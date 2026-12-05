@@ -137,10 +137,12 @@ DashboardStatsResult calculateDashboardStatsIsolate(DashboardStatsPayload payloa
     if (AggregatorService.isBillableOrder(data)) {
       totalRevenue += ((data['totalAmount'] as num?) ?? 0.0).toDouble();
       
-      // Hourly logic
+      // Hourly logic (aligned to Qatar Standard Time UTC+3)
       final created = dateValue(data['timestamp'] ?? data['createdAt']);
       if (created != null) {
-        final hour = created.hour.toString().padLeft(2, '0');
+        final utc = created.isUtc ? created : created.toUtc();
+        final qatarDt = utc.add(const Duration(hours: 3));
+        final hour = qatarDt.hour.toString().padLeft(2, '0');
         final current = hourlyMap[hour]!;
         hourlyMap[hour] = HourlyOrderDataModel(
           hour,
@@ -174,17 +176,19 @@ DashboardStatsResult calculateDashboardStatsIsolate(DashboardStatsPayload payloa
       }
     }
 
-    // 3. Best Seller
-    final rawItems = data['items'] ?? data['orderItems'] ?? data['cartItems'];
-    if (rawItems is Iterable) {
-      for (final rawItem in rawItems) {
-        if (rawItem is Map) {
-          final item = Map<String, dynamic>.from(rawItem);
-          final name = (item['name'] ?? item['itemName'] ?? item['menuItemName'] ?? item['dishName'] ?? item['title'])?.toString().trim();
-          if (name != null && name.isNotEmpty) {
-            final qtyNum = item['quantity'] ?? item['qty'] ?? 1;
-            final qty = (qtyNum is num) ? qtyNum.toDouble() : (double.tryParse(qtyNum.toString()) ?? 1.0);
-            quantities[name] = (quantities[name] ?? 0) + (qty <= 0 ? 1 : qty);
+    // 3. Best Seller (only count completed/billable orders)
+    if (AggregatorService.isBillableOrder(data)) {
+      final rawItems = data['items'] ?? data['orderItems'] ?? data['cartItems'];
+      if (rawItems is Iterable) {
+        for (final rawItem in rawItems) {
+          if (rawItem is Map) {
+            final item = Map<String, dynamic>.from(rawItem);
+            final name = (item['name'] ?? item['itemName'] ?? item['menuItemName'] ?? item['dishName'] ?? item['title'])?.toString().trim();
+            if (name != null && name.isNotEmpty) {
+              final qtyNum = item['quantity'] ?? item['qty'] ?? 1;
+              final qty = (qtyNum is num) ? qtyNum.toDouble() : (double.tryParse(qtyNum.toString()) ?? 1.0);
+              quantities[name] = (quantities[name] ?? 0) + (qty <= 0 ? 1 : qty);
+            }
           }
         }
       }
@@ -203,24 +207,24 @@ DashboardStatsResult calculateDashboardStatsIsolate(DashboardStatsPayload payloa
   for (final data in payload.expenses) {
     final status = (data['status'] ?? '').toString().toLowerCase();
     if (status == 'cancelled' || status == 'voided') continue;
-    
+
     final payments = data['paymentHistory'] as List?;
-    var paymentTotal = 0.0;
-    if (payments != null) {
+    final hasPaymentHistory = payments != null && payments.isNotEmpty;
+
+    if (hasPaymentHistory) {
+      // Expense tracks payments: ONLY sum payments that occurred within this window
       for (final p in payments) {
         if (p is Map) {
           final paidAt = dateValue(p['paidAt']);
-          if (paidAt != null && !paidAt.isBefore(windowStart) && paidAt.isBefore(windowEnd)) {
-            paymentTotal += ((p['amount'] as num?) ?? 0.0).toDouble();
+          if (paidAt != null && !paidAt.isBefore(windowStart) && !paidAt.isAfter(windowEnd)) {
+            expenseTotal += ((p['amount'] as num?) ?? 0.0).toDouble();
           }
         }
       }
-    }
-    if (paymentTotal > 0) {
-      expenseTotal += paymentTotal;
     } else {
+      // Only fall back to startDate if no payment records exist at all
       final startDate = dateValue(data['startDate']);
-      if (startDate != null && !startDate.isBefore(windowStart) && startDate.isBefore(windowEnd)) {
+      if (startDate != null && !startDate.isBefore(windowStart) && !startDate.isAfter(windowEnd)) {
         expenseTotal += ((data['amount'] as num?) ?? 0.0).toDouble();
       }
     }

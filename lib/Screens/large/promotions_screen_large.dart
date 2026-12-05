@@ -781,17 +781,25 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         });
       });
     }
-    return Container(
-      padding: const EdgeInsets.all(16),
-      margin: const EdgeInsets.fromLTRB(32, 24, 32, 0),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: glassBorder),
-        boxShadow: premiumShadow,
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
+    return LayoutBuilder(
+      builder: (context, outerConstraints) {
+        final compactCard = outerConstraints.maxWidth < 960;
+        return Container(
+          padding: EdgeInsets.all(compactCard ? 12 : 16),
+          margin: EdgeInsets.fromLTRB(
+            compactCard ? 16 : 32,
+            compactCard ? 16 : 24,
+            compactCard ? 16 : 32,
+            0,
+          ),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: glassBorder),
+            boxShadow: premiumShadow,
+          ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
           final compact = constraints.maxWidth < 1180;
           final veryCompact = constraints.maxWidth < 880;
           final categoryTabs = _buildPillToggle(
@@ -883,6 +891,8 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
           );
         },
       ),
+    );
+      },
     );
   }
 
@@ -1126,19 +1136,10 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                     int totalOrders = 0;
                     Set<String> uniqueCustomers = {};
 
-                    final billableStatuses = {
-                      AppConstants.statusDelivered,
-                      'completed',
-                      AppConstants.statusPaid,
-                      AppConstants.statusCollected,
-                    };
-
                     if (orderSnapshot.hasData) {
                       final validOrders = orderSnapshot.data!.docs.where((doc) {
                         final data = _safeData(doc.data());
-                        final status =
-                            (data['status'] ?? '').toString().toLowerCase();
-                        return billableStatuses.contains(status);
+                        return AppConstants.isRevenueOrder(data);
                       }).toList();
 
                       totalOrders = validOrders.length;
@@ -1380,7 +1381,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
             if (snapshot.connectionState == ConnectionState.waiting) {
               return const Center(
                 child: Padding(
-                  padding: EdgeInsets.all(32),
+                  padding: EdgeInsets.all(24),
                   child: CircularProgressIndicator(),
                 ),
               );
@@ -1970,7 +1971,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         final displayMax = maxCount < 5 ? 5 : maxCount;
 
         return Container(
-          padding: const EdgeInsets.all(32),
+          padding: EdgeInsets.all(
+            MediaQuery.sizeOf(context).width < 1100 ? 18 : 32,
+          ),
           decoration: BoxDecoration(
             color: cardBg,
             borderRadius: BorderRadius.circular(24),
@@ -2115,18 +2118,20 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }) {
     final borderRadius = BorderRadius.circular(compactLayout ? 18 : 24);
     final headerPadding = compactLayout
-        ? const EdgeInsets.fromLTRB(20, 14, 12, 12)
-        : const EdgeInsets.all(32);
+        ? const EdgeInsets.fromLTRB(16, 12, 12, 10)
+        : const EdgeInsets.all(24);
     final bodyPadding = compactLayout
-        ? const EdgeInsets.symmetric(horizontal: 20)
-        : const EdgeInsets.symmetric(horizontal: 32);
+        ? const EdgeInsets.symmetric(horizontal: 16)
+        : const EdgeInsets.symmetric(horizontal: 24);
+    final double desktopSidebarWidth =
+        MediaQuery.sizeOf(context).width < 1260 ? 360 : 420;
 
     if (_selectedPromoId == null) {
       return Container(
-        width: compactLayout ? double.infinity : 420,
+        width: compactLayout ? double.infinity : desktopSidebarWidth,
         margin: compactLayout
-            ? const EdgeInsets.fromLTRB(20, 0, 20, 20)
-            : const EdgeInsets.fromLTRB(0, 32, 32, 32),
+            ? const EdgeInsets.fromLTRB(16, 0, 16, 16)
+            : const EdgeInsets.fromLTRB(0, 24, 24, 24),
         decoration: BoxDecoration(
           color: cardBg,
           borderRadius: borderRadius,
@@ -2179,10 +2184,10 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     }
 
     return Container(
-      width: compactLayout ? double.infinity : 420,
+      width: compactLayout ? double.infinity : desktopSidebarWidth,
       margin: compactLayout
-          ? const EdgeInsets.fromLTRB(20, 0, 20, 20)
-          : const EdgeInsets.fromLTRB(0, 32, 32, 32),
+          ? const EdgeInsets.fromLTRB(16, 0, 16, 16)
+          : const EdgeInsets.fromLTRB(0, 24, 24, 24),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: borderRadius,
@@ -3746,10 +3751,12 @@ class _PromotionItemPickerDialogState
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       backgroundColor: isDark ? const Color(0xFF2B2D30) : Colors.white,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
       child: Container(
-        width: 580,
-        constraints: const BoxConstraints(maxHeight: 640),
+        width: math.min(580.0, MediaQuery.sizeOf(context).width - 32),
+        constraints: BoxConstraints(
+          maxHeight: math.min(640.0, MediaQuery.sizeOf(context).height - 48),
+        ),
         child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
           stream: itemStream,
           builder: (context, snapshot) {
@@ -4125,10 +4132,12 @@ class _PromotionCategoryPickerDialogState
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       backgroundColor: isDark ? const Color(0xFF2B2D30) : Colors.white,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
       child: Container(
-        width: 520,
-        constraints: const BoxConstraints(maxHeight: 600),
+        width: math.min(520.0, MediaQuery.sizeOf(context).width - 32),
+        constraints: BoxConstraints(
+          maxHeight: math.min(600.0, MediaQuery.sizeOf(context).height - 48),
+        ),
         child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
           stream: categoryStream,
           builder: (context, snapshot) {

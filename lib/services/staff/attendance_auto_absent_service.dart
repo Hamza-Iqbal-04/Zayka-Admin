@@ -27,11 +27,13 @@ import 'staff_service.dart';
 
 class AttendanceAutoAbsentService extends ChangeNotifier
     with WidgetsBindingObserver {
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final FirebaseFirestore? _dbInstance;
+  FirebaseFirestore get _db => _dbInstance ?? FirebaseFirestore.instance;
 
   /// Inject StaffService so we can delegate to its single-source-of-truth
   /// methods rather than duplicating Firestore write logic here.
-  final StaffService _staffService;
+  final StaffService? _staffServiceInstance;
+  StaffService get _staffService => _staffServiceInstance ?? StaffService();
 
   Timer? _timer;
   bool _running = false;
@@ -42,8 +44,9 @@ class AttendanceAutoAbsentService extends ChangeNotifier
   final SafeChangeNotifierDispatch _notifyDispatch =
       SafeChangeNotifierDispatch();
 
-  AttendanceAutoAbsentService({required StaffService staffService})
-      : _staffService = staffService {
+  AttendanceAutoAbsentService({StaffService? staffService, FirebaseFirestore? db})
+      : _staffServiceInstance = staffService,
+        _dbInstance = db {
     try {
       WidgetsBinding.instance.addObserver(this);
     } catch (_) {}
@@ -61,16 +64,22 @@ class AttendanceAutoAbsentService extends ChangeNotifier
   }
 
   bool get isRunning => _running;
+  bool get isMonitoring => _running;
+  List<String> get currentBranchIds => List.unmodifiable(_currentBranchIds);
+  void stopMonitoring() => stop();
 
   // ── Public API ───────────────────────────────────────────────────────────
+
+  DateTime? get lastProcessedCycleAt => null;
 
   /// Start monitoring. Safe to call repeatedly; cancels any previous timer.
   void startMonitoring({
     required List<String> branchIds,
-    required AttendanceConfigService config,
+    AttendanceConfigService? config,
   }) {
     if (_disposed) return; // EC-8: ignore if already disposed
-    _lastConfig = config;
+    if (config != null) _lastConfig = config;
+    final effectiveConfig = _lastConfig ?? AttendanceConfigService();
     final normalizedBranchIds = _normalizeBranchIds(branchIds);
 
     final bool branchIdsChanged =
@@ -85,9 +94,14 @@ class AttendanceAutoAbsentService extends ChangeNotifier
     _timer?.cancel();
     _running = true;
 
-    _scheduleInitialCycle(branchIds: normalizedBranchIds, config: config);
+    _scheduleInitialCycle(branchIds: _currentBranchIds, config: effectiveConfig);
     _timer = Timer.periodic(const Duration(minutes: 3), (_) {
-      _runCycle(branchIds: normalizedBranchIds, config: config);
+      // Fix BE-07: Read live state fields rather than closure-captured branch IDs
+      final activeBranches = List<String>.from(_currentBranchIds);
+      final activeConfig = _lastConfig ?? effectiveConfig;
+      if (activeBranches.isNotEmpty) {
+        _runCycle(branchIds: activeBranches, config: activeConfig);
+      }
     });
     _safeNotify();
   }

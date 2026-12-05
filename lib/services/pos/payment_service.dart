@@ -96,4 +96,33 @@ class PaymentService {
     );
     return result.toMap();
   }
+
+  /// Records an atomic partial tender against an order.
+  /// If subsequent tenders fail or are cancelled, this tender remains securely recorded
+  /// without corrupting the register or prematurely closing the order.
+  static Future<Map<String, dynamic>> recordPartialTender({
+    required String orderId,
+    required PosPayment tender,
+    required String branchId,
+    String? operationId,
+    String? recordedBy,
+    String? role,
+    bool isManager = false,
+  }) async {
+    final result = await PosFirestoreMutationService.instance.finalizePayment(
+      orderIds: [orderId],
+      keepOpenOrderIds: [orderId], // Keep table/order open
+      payment: tender,
+      paymentMode: 'split_partial',
+      operationId:
+          operationId ?? 'postender_${DateTime.now().microsecondsSinceEpoch}',
+      actor: PosMutationActor.current(
+        fallbackId: recordedBy,
+        role: role,
+        branchIds: [branchId],
+        isManager: isManager,
+      ),
+    );
+    return result.toMap();
+  }
 }

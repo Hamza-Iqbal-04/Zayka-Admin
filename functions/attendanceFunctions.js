@@ -194,9 +194,12 @@ function registerAttendanceFunctions(exports, deps) {
                 };
 
                 if (!isInside) {
+                    const distFormatted = dist >= 1000
+                        ? `${(dist / 1000).toFixed(1)}km`
+                        : `${Math.round(dist)}m`;
                     throw new HttpsError(
                         "failed-precondition",
-                        `Clock-in blocked by geofence: You are ${Math.round(dist)}m away from the branch (max allowed: ${Math.round(allowedRadius)}m).`
+                        `You are ${distFormatted} from the branch. Move closer to clock in. (Max allowed: ${Math.round(allowedRadius)}m)`
                     );
                 }
             }
@@ -247,7 +250,10 @@ function registerAttendanceFunctions(exports, deps) {
         const hasSchedule = Boolean(matchedShift && matchedShift.startTime);
 
         if (!hasSchedule) {
-            if (!cfg.allow_unscheduled) {
+            const allowUnscheduled = cfg.allow_unscheduled !== undefined
+                ? Boolean(cfg.allow_unscheduled)
+                : (cfg.allow_unscheduled_clock_in !== undefined ? Boolean(cfg.allow_unscheduled_clock_in) : true);
+            if (!allowUnscheduled) {
                 throw new HttpsError("failed-precondition", "Staff member is not scheduled for today and unscheduled arrivals are disabled.");
             }
             status = "unscheduled_present";
@@ -389,6 +395,22 @@ function registerAttendanceFunctions(exports, deps) {
         const docRef = db.collection("attendance").doc(docId);
         const notes = (data.notes || "").toString().trim();
 
+        // [BUG-ATT-1 FIX] Load config so we can use max_hours_per_day instead of hardcoding 16
+        let clockOutCfg = { max_hours_per_day: 16 };
+        try {
+            const clockOutBranchId = (data.branchId || "").toString().trim();
+            const cfgTarget = clockOutBranchId || "default";
+            const cfgSnap = await db.collection("attendance_config").doc(cfgTarget).get();
+            if (cfgSnap.exists) {
+                clockOutCfg = { ...clockOutCfg, ...(cfgSnap.data() || {}) };
+            } else {
+                const defCfg = await db.collection("attendance_config").doc("default").get();
+                if (defCfg.exists) clockOutCfg = { ...clockOutCfg, ...(defCfg.data() || {}) };
+            }
+        } catch (cfgErr) {
+            logger.warn("[attendanceClockOut] Config load failed, using fallback maxHours=16:", cfgErr);
+        }
+
         await db.runTransaction(async (transaction) => {
             const snap = await transaction.get(docRef);
             if (!snap.exists) {
@@ -439,20 +461,29 @@ function registerAttendanceFunctions(exports, deps) {
             const breakHours = totalBreakMinutes / 60;
             let netHours = Math.max(0, rawHours - breakHours);
 
-            const maxHours = 16;
+            const maxHours = Math.min(Math.max(parseInt(clockOutCfg.max_hours_per_day) || 16, 8), 24);
             let isSuspicious = false;
+            let suspiciousReason = null;
             if (netHours > maxHours) {
                 netHours = maxHours;
                 isSuspicious = true;
+                suspiciousReason = `Shift duration exceeded ${maxHours} hours.`;
+            } else if (clockOutDate < clockInDate) {
+                isSuspicious = true;
+                suspiciousReason = "Clock-out timestamp is earlier than clock-in timestamp (inverted clocks).";
+            } else if (rawDiffMs < 10 * 60 * 1000) {
+                // IND-03: Clock-in and clock-out within 10 minutes
+                isSuspicious = true;
+                suspiciousReason = "Clock-in and clock-out occurred within 10 minutes.";
             }
 
             // Calculate overtime and early leave based on scheduled shift
             let earlyLeaveMinutes = 0;
             let overtimeMinutes = 0;
-            let updatedStatus = d.status || "present";
+            let updatedStatus = isSuspicious ? "suspicious" : (d.status || "present");
             const scheduledEnd = d.scheduledEnd || "";
 
-            if (scheduledEnd) {
+            if (scheduledEnd && !isSuspicious) {
                 const endMins = parseShiftMinutes(scheduledEnd);
                 if (endMins !== null) {
                     const clockOutMins = nowQatar.hour * 60 + nowQatar.minute;
@@ -478,6 +509,8 @@ function registerAttendanceFunctions(exports, deps) {
                 breaks: updatedBreaks,
                 totalBreakMinutes,
                 isOnBreak: false,
+                isSuspicious,
+                ...(suspiciousReason ? { suspiciousReason } : {}),
                 earlyLeaveMinutes,
                 overtimeMinutes,
                 status: isSuspicious ? "suspicious" : updatedStatus,
@@ -602,16 +635,22 @@ function registerAttendanceFunctions(exports, deps) {
 
             transaction.update(docRef, updates);
 
-            // Append to audit trail
+            // Append to audit trail in subcollection AND top-level collection (IND-05)
             const auditRef = docRef.collection("audit_trail").doc();
-            transaction.set(auditRef, {
+            const auditData = {
+                attendanceDocId: docId,
+                staffId: d.staffId || "",
+                branchId: branchId,
                 action: "approve_unscheduled",
                 actor: callerEmail,
                 timestamp: FieldValue.serverTimestamp(),
                 reason: note || "Manager approval of unscheduled attendance",
                 previousStatus: d.status,
                 newStatus: "present",
-            });
+            };
+            transaction.set(auditRef, auditData);
+            const globalAuditRef = db.collection("attendance_audit_logs").doc();
+            transaction.set(globalAuditRef, auditData);
         });
 
         return { success: true, docId };
@@ -653,14 +692,20 @@ function registerAttendanceFunctions(exports, deps) {
             });
 
             const auditRef = docRef.collection("audit_trail").doc();
-            transaction.set(auditRef, {
+            const auditData = {
+                attendanceDocId: docId,
+                staffId: d.staffId || "",
+                branchId: branchId,
                 action: "reject_unscheduled",
                 actor: callerEmail,
                 timestamp: FieldValue.serverTimestamp(),
                 reason: note,
                 previousStatus: d.status,
                 newStatus: "rejected",
-            });
+            };
+            transaction.set(auditRef, auditData);
+            const globalAuditRef = db.collection("attendance_audit_logs").doc();
+            transaction.set(globalAuditRef, auditData);
         });
 
         return { success: true, docId };
@@ -716,9 +761,12 @@ function registerAttendanceFunctions(exports, deps) {
 
             transaction.update(docRef, updates);
 
-            // Write immutable audit trail
+            // Write immutable audit trail in subcollection AND top-level collection (IND-05)
             const auditRef = docRef.collection("audit_trail").doc();
-            transaction.set(auditRef, {
+            const auditData = {
+                attendanceDocId: docId,
+                staffId: original.staffId || "",
+                branchId: branchId,
                 action: "regularize",
                 actor: callerEmail,
                 timestamp: FieldValue.serverTimestamp(),
@@ -735,7 +783,10 @@ function registerAttendanceFunctions(exports, deps) {
                     overtimeMinutes: newOvertime,
                     lateMinutes: newLate,
                 },
-            });
+            };
+            transaction.set(auditRef, auditData);
+            const globalAuditRef = db.collection("attendance_audit_logs").doc();
+            transaction.set(globalAuditRef, auditData);
         });
 
         return { success: true, docId };

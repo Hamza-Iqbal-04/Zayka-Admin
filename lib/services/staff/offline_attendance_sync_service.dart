@@ -5,22 +5,36 @@ import 'package:flutter/foundation.dart';
 
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../Widgets/TimeUtils.dart';
+import 'attendance_mutation_service.dart';
 import 'hr_safety.dart';
 import 'offline_attendance_queue.dart';
 import 'staff_service.dart';
 
 class OfflineAttendanceSyncService extends ChangeNotifier {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final StaffService _staffService;
+  final AttendanceMutationService _mutationService;
+
+  OfflineAttendanceSyncService({
+    StaffService? staffService,
+    AttendanceMutationService? mutationService,
+  })  : _staffService = staffService ?? StaffService(),
+        _mutationService = mutationService ?? AttendanceMutationService();
+
   Timer? _debounce;
   bool _isReconciling = false;
   DateTime? _lastRunAt;
   int _lastSyncedCount = 0;
   int _lastFailedCount = 0;
+  int _pendingCount = 0;
+  bool _justSynced = false;
 
   bool get isReconciling => _isReconciling;
   DateTime? get lastRunAt => _lastRunAt;
   int get lastSyncedCount => _lastSyncedCount;
   int get lastFailedCount => _lastFailedCount;
+  int get pendingCount => _pendingCount;
+  bool get justSynced => _justSynced;
 
   /// Operations that require manager authority and are strictly blocked from client replay.
   static const privilegedOperationTypes = {
@@ -130,6 +144,9 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
     var synced = 0;
     var failed = 0;
     try {
+      // [OFF-01] Ensure any locally saved SharedPreferences queue items are synced to Firestore
+      await OfflineAttendanceQueue.syncLocalQueueToFirestore();
+
       final allowedBranches = branchIds.toSet();
       final snap = await _db
           .collection(OfflineAttendanceQueue.collection)
@@ -142,6 +159,9 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
           final db = HrSafety.date(b.data()['createdAt']) ?? DateTime(0);
           return da.compareTo(db);
         });
+
+      _pendingCount = docs.length;
+      notifyListeners();
 
       for (final doc in docs) {
         final data = doc.data();
@@ -172,6 +192,9 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
           failed++;
         }
       }
+
+      // Sweep stale failed ops older than 14 days (BE-06)
+      unawaited(_archiveStaleFailedOperations());
     } catch (e) {
       debugPrint('⚠️ Offline attendance reconcile failed: $e');
     } finally {
@@ -179,7 +202,15 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
       _lastRunAt = TimeUtils.nowQatar();
       _lastSyncedCount = synced;
       _lastFailedCount = failed;
+      _pendingCount = 0;
       _isReconciling = false;
+      if (synced > 0) {
+        _justSynced = true;
+        Future.delayed(const Duration(seconds: 3), () {
+          _justSynced = false;
+          notifyListeners();
+        });
+      }
       notifyListeners();
     }
   }
@@ -197,6 +228,12 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
     final now = Timestamp.fromDate(TimeUtils.nowQatar());
 
     try {
+      // BE-06 / OFF-02: Check exponential retry backoff timestamp
+      final nextRetryAt = HrSafety.date(data['nextRetryAt']);
+      if (nextRetryAt != null && nextRetryAt.isAfter(TimeUtils.nowQatar())) {
+        return false;
+      }
+
       final type = data['type']?.toString() ?? '';
       final payload = _map(data['payload']);
       final shape = validateQueuedOperationShape(type: type, payload: payload);
@@ -250,15 +287,22 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
         'updatedAt': FieldValue.serverTimestamp(),
         'lastError': null,
       });
+      await OfflineAttendanceQueue.removeFromLocalQueue(ref.id);
       return true;
     } catch (e, stack) {
       debugPrint(
           '⚠️ Offline attendance operation ${ref.id} failed: $e\n$stack');
-      final shouldRetry = nextAttempt < 3 && _isRetryable(e);
+      final shouldRetry = nextAttempt < 4 && _isRetryable(e);
+      // BE-06 / OFF-02: Exponential backoff delay (2^attempts * 15 seconds)
+      final backoffSeconds = (1 << nextAttempt) * 15;
+      final retryAt = TimeUtils.nowQatar().add(Duration(seconds: backoffSeconds));
+
       await ref.update({
         'status': shouldRetry
             ? OfflineAttendanceQueue.pending
             : OfflineAttendanceQueue.failed,
+        'attempts': nextAttempt,
+        'nextRetryAt': shouldRetry ? Timestamp.fromDate(retryAt) : null,
         'lastError': e.toString(),
         'failedAt': shouldRetry ? null : FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
@@ -400,6 +444,7 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
       'lastError': message,
       'skipReason': reason,
     });
+    await OfflineAttendanceQueue.removeFromLocalQueue(ref.id);
   }
 
   String _attendanceDocIdForPayload(Map<String, dynamic> payload) {
@@ -469,19 +514,42 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
           }
         }
         try {
-          await StaffService().clockIn(
-            staffId: _str(payload['staffId']),
-            staffEmail: _str(payload['staffEmail']),
-            staffName: _str(payload['staffName']),
-            branchIds: _stringList(payload['branchIds']),
-            scheduledStart: _optionalStr(payload['scheduledStart']),
-            scheduledEnd: _optionalStr(payload['scheduledEnd']),
-            shiftId: _optionalStr(payload['shiftId']),
-            overrideClockInTime: _dateTamperProof(payload['clockInAt']),
-            latitude: payload['latitude'] is num ? (payload['latitude'] as num).toDouble() : null,
-            longitude: payload['longitude'] is num ? (payload['longitude'] as num).toDouble() : null,
-            accuracy: payload['accuracy'] is num ? (payload['accuracy'] as num).toDouble() : null,
-          );
+          final branchList = _stringList(payload['branchIds']);
+          final primaryBranch = branchList.isNotEmpty ? branchList.first : '';
+          bool usedCloudFunction = false;
+          try {
+            // Route through Cloud Functions with authentic offline timestamp preserved
+            final punchTime = _dateTamperProof(payload['clockInAt']);
+            await _mutationService.clockIn(
+              staffId: _str(payload['staffId']),
+              branchId: primaryBranch,
+              employeePin: _optionalStr(payload['employeePin']),
+              terminalDeviceId: _optionalStr(payload['terminalDeviceId']),
+              latitude: payload['latitude'] is num ? (payload['latitude'] as num).toDouble() : null,
+              longitude: payload['longitude'] is num ? (payload['longitude'] as num).toDouble() : null,
+              accuracy: payload['accuracy'] is num ? (payload['accuracy'] as num).toDouble() : null,
+              offlineQueuedPunchTime: punchTime,
+            );
+            usedCloudFunction = true;
+          } catch (funcErr) {
+            debugPrint('ℹ️ [OfflineSync] Cloud Function clock-in fallback to StaffService: $funcErr');
+          }
+
+          if (!usedCloudFunction) {
+            await _staffService.clockIn(
+              staffId: _str(payload['staffId']),
+              staffEmail: _str(payload['staffEmail']),
+              staffName: _str(payload['staffName']),
+              branchIds: branchList,
+              scheduledStart: _optionalStr(payload['scheduledStart']),
+              scheduledEnd: _optionalStr(payload['scheduledEnd']),
+              shiftId: _optionalStr(payload['shiftId']),
+              overrideClockInTime: _dateTamperProof(payload['clockInAt']),
+              latitude: payload['latitude'] is num ? (payload['latitude'] as num).toDouble() : null,
+              longitude: payload['longitude'] is num ? (payload['longitude'] as num).toDouble() : null,
+              accuracy: payload['accuracy'] is num ? (payload['accuracy'] as num).toDouble() : null,
+            );
+          }
         } catch (e) {
           if (e.toString().contains('already clocked in')) {
             debugPrint('ℹ️ [OfflineSync] Staff $docId was already clocked in, treating as synced.');
@@ -507,7 +575,7 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
           return;
         }
         try {
-          await StaffService().startBreak(
+          await _staffService.startBreak(
             startBreakDocId,
             breakType: _str(payload['breakType']).isNotEmpty
                 ? _str(payload['breakType'])
@@ -539,7 +607,7 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
           return;
         }
         try {
-          await StaffService().endBreak(endBreakDocId);
+          await _staffService.endBreak(endBreakDocId);
         } catch (e) {
           if (e.toString().contains('not currently on a break')) {
             debugPrint('ℹ️ [OfflineSync] Break for $endBreakDocId was already ended, treating as synced.');
@@ -563,7 +631,7 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
           );
           return;
         }
-        await StaffService().clockOut(
+        await _staffService.clockOut(
           _str(payload['attendanceDocId']),
           notes: _optionalStr(payload['notes']),
           overrideClockOutTime: _dateTamperProof(payload['clockOutAt']),
@@ -636,14 +704,49 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
           '⚠️ [OfflineSync-Security] Future client timestamp detected: $clientTime. Clamping to server sync time: $serverTime.');
       return serverTime;
     }
-    // 2. Excessive past time drift: Clamp to 7 days cutoff to prevent ancient retro-active time theft,
-    // while allowing full weekend (48h-72h) offline operations to preserve their authentic calendar date.
-    if (serverTime.difference(clientTime) > const Duration(days: 7)) {
+    // 2. Excessive past time drift (BE-05): Clamp to 72 hours (3 days) cutoff to prevent stale replay,
+    // while allowing full weekend offline operations to preserve their authentic calendar date.
+    if (serverTime.difference(clientTime) > const Duration(hours: 72)) {
       debugPrint(
-          '⚠️ [OfflineSync-Security] Excessive past client timestamp (>7d): $clientTime. Clamping to 7d cutoff.');
-      return serverTime.subtract(const Duration(days: 7));
+          '⚠️ [OfflineSync-Security] Excessive past client timestamp (>72h): $clientTime. Clamping to 72h cutoff.');
+      return serverTime.subtract(const Duration(hours: 72));
     }
+
+    // 3. Qatar calendar boundary check (SEC-06):
+    // Replayed timestamp must align with valid recent calendar days (today, yesterday, or 2 days ago in Qatar time).
+    final serverDateOnly = DateTime(serverTime.year, serverTime.month, serverTime.day);
+    final clientDateOnly = DateTime(clientTime.year, clientTime.month, clientTime.day);
+    if (serverDateOnly.difference(clientDateOnly).inDays > 3) {
+      debugPrint(
+          '⚠️ [OfflineSync-Security] Replayed timestamp crosses excessive calendar days. Clamping to 72h.');
+      return serverTime.subtract(const Duration(hours: 72));
+    }
+
     return clientTime;
+  }
+
+  /// Archive failed queue items older than 14 days to keep queue collection lean (resolves BE-06).
+  Future<void> _archiveStaleFailedOperations() async {
+    try {
+      final cutoff = TimeUtils.nowQatar().subtract(const Duration(days: 14));
+      final cutoffTs = Timestamp.fromDate(cutoff);
+      final staleSnap = await _db
+          .collection(OfflineAttendanceQueue.collection)
+          .where('status', isEqualTo: OfflineAttendanceQueue.failed)
+          .where('failedAt', isLessThan: cutoffTs)
+          .limit(25)
+          .get();
+
+      for (final doc in staleSnap.docs) {
+        await _db.collection('offline_queue_archive').doc(doc.id).set({
+          ...doc.data(),
+          'archivedAt': FieldValue.serverTimestamp(),
+        });
+        await doc.reference.delete();
+      }
+    } catch (e) {
+      debugPrint('⚠️ Stale offline queue archive sweep failed: $e');
+    }
   }
 
   @override
@@ -698,12 +801,6 @@ String _str(dynamic value) => value?.toString() ?? '';
 String? _optionalStr(dynamic value) {
   final text = value?.toString().trim() ?? '';
   return text.isEmpty ? null : text;
-}
-
-int _int(dynamic value, {required int fallback}) {
-  if (value is num) return value.toInt();
-  if (value is String) return int.tryParse(value.trim()) ?? fallback;
-  return fallback;
 }
 
 DateTime _date(dynamic value) => _dateOrNull(value) ?? DateTime.now();

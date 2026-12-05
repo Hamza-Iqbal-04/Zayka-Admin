@@ -26,9 +26,9 @@ class PremiumMenuItemCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final data = item.data() as Map<String, dynamic>;
     final imageUrl = data['imageUrl'] as String?;
-    final name = data['name'] ?? 'Unnamed Item';
-    final nameAr = data['name_ar'] as String? ?? '';
-    final description = data['description'] ?? 'No description';
+    final name = (data['name'] ?? 'Unnamed Item').toString();
+    final nameAr = (data['name_ar'] ?? data['nameAr'] ?? data['arabicName'] ?? '').toString();
+    final description = (data['description'] ?? data['description_ar'] ?? data['descriptionAr'] ?? 'No description').toString();
     final price = (data['price'] as num?)?.toDouble() ?? 0.0;
     final discountedPrice = (data['discountedPrice'] as num?)?.toDouble();
     final discountExpiryTimestamp = data['discountExpiryDate'] as Timestamp?;
@@ -258,6 +258,73 @@ class PremiumMenuItemCard extends StatelessWidget {
                           ),
                       ],
                     ),
+
+                  // 2b. RECIPE & MARGIN METRICS
+                  if (menuInventoryIntegrationEnabled) ...[
+                    Builder(builder: (context) {
+                      final dishCost = (data['dishCost'] as num?)?.toDouble();
+                      final recipeId = (data['recipeId'] as String?)?.trim();
+                      final hasRecipe = recipeId != null && recipeId.isNotEmpty;
+                      final effectivePrice =
+                          hasDiscount ? discountedPrice : price;
+                      final double? margin = (dishCost != null && dishCost > 0 && effectivePrice > 0)
+                          ? ((effectivePrice - dishCost) / effectivePrice) * 100
+                          : null;
+
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: isDark ? Colors.white.withOpacity(0.04) : Colors.grey[50],
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: isDark ? Colors.white10 : Colors.grey.shade200,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              hasRecipe ? Icons.menu_book_rounded : Icons.menu_book_outlined,
+                              size: 13,
+                              color: hasRecipe ? Colors.green : Colors.grey,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              hasRecipe
+                                  ? (dishCost != null && dishCost > 0
+                                      ? 'Cost: ${CurrencyFormatter.format(dishCost)}'
+                                      : 'Recipe Linked')
+                                  : 'No Recipe',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: hasRecipe
+                                    ? (isDark ? Colors.white70 : Colors.grey[800])
+                                    : Colors.grey,
+                              ),
+                            ),
+                            const Spacer(),
+                            if (margin != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: (margin >= 60 ? Colors.green : Colors.orange).withOpacity(0.12),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  '${margin.toStringAsFixed(0)}% Margin',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                    color: margin >= 60 ? Colors.green : Colors.orange,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      );
+                    }),
+                  ],
 
                   // 3. FOOTER (Price & Actions)
                   Row(

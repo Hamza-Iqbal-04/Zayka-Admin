@@ -49,6 +49,20 @@ class _LeaveTabState extends State<LeaveTab>
   void initState() {
     super.initState();
     _leaveService = context.read<LeaveManagementService>();
+    // Preload "All Requests" stream in background after 2 seconds to warm up cache (resolves UI-06)
+    Future.delayed(const Duration(seconds: 2), () {
+      if (!mounted) return;
+      final branchIds = normalizeBranchIds(widget.branchIds);
+      if (_allLeavesSub == null) {
+        _allLeavesSub = _leaveService
+            .getLeaveRequestsStream(branchIds: branchIds)
+            .listen(
+              _allLeavesCtrl.add,
+              onError: _allLeavesCtrl.addError,
+              cancelOnError: false,
+            );
+      }
+    });
   }
 
   @override
@@ -84,9 +98,17 @@ class _LeaveTabState extends State<LeaveTab>
           );
     }
 
-    // Lazy load "All Requests" stream only when active or pre-loaded (fixes A-FQ-3)
-    if (_subTab == 1 && (_allLeavesSub == null || !scopeMatches)) {
+    // "All Requests" stream: maintain if active or preloaded (resolves UI-06)
+    if ((_subTab == 1 || _allLeavesSub != null) && !scopeMatches) {
       _allLeavesSub?.cancel();
+      _allLeavesSub = _leaveService
+          .getLeaveRequestsStream(branchIds: branchIds)
+          .listen(
+            _allLeavesCtrl.add,
+            onError: _allLeavesCtrl.addError,
+            cancelOnError: false,
+          );
+    } else if (_subTab == 1 && _allLeavesSub == null) {
       _allLeavesSub = _leaveService
           .getLeaveRequestsStream(branchIds: branchIds)
           .listen(

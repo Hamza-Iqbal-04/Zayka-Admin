@@ -440,34 +440,46 @@ class OrderHistoryScreenState extends State<OrderHistoryScreen> {
     final Color glassBorder =
         isDark ? const Color(0xFF303134) : Colors.black.withValues(alpha: 0.06);
 
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
     return Container(
       color: theme.scaffoldBackgroundColor,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildKPIGrid(primary, isDark, cardBg, glassBorder),
-            const SizedBox(height: 32),
-            Row(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final stackSidebar = constraints.maxWidth < 840;
+          final sidebarWidth = compact ? 230.0 : 280.0;
+          return SingleChildScrollView(
+            padding: EdgeInsets.all(compact ? 16 : 32),
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Filter Sidebar
-                SizedBox(
-                  width: 280,
-                  child:
-                      _buildFilterSidebar(primary, isDark, cardBg, glassBorder),
-                ),
-                const SizedBox(width: 32),
-                // Data Table Section
-                Expanded(
-                  child: _buildTransactionTable(
-                      primary, isDark, cardBg, glassBorder),
-                ),
+                _buildKPIGrid(primary, isDark, cardBg, glassBorder),
+                SizedBox(height: compact ? 18 : 32),
+                if (stackSidebar) ...[
+                  _buildFilterSidebar(primary, isDark, cardBg, glassBorder),
+                  const SizedBox(height: 16),
+                  _buildTransactionTable(primary, isDark, cardBg, glassBorder),
+                ] else
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Filter Sidebar
+                      SizedBox(
+                        width: sidebarWidth,
+                        child: _buildFilterSidebar(
+                            primary, isDark, cardBg, glassBorder),
+                      ),
+                      SizedBox(width: compact ? 16 : 32),
+                      // Data Table Section
+                      Expanded(
+                        child: _buildTransactionTable(
+                            primary, isDark, cardBg, glassBorder),
+                      ),
+                    ],
+                  ),
               ],
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -1665,9 +1677,15 @@ class OrderDetailsDialog extends StatelessWidget {
         backgroundColor: isDark ? const Color(0xFF303134) : Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         child: Container(
-          constraints: const BoxConstraints(maxWidth: 600),
+          constraints: ResponsiveHelper.dialogConstraints(
+            context,
+            maxWidth: 600,
+            maxHeight: 680,
+          ),
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(32),
+            padding: EdgeInsets.all(
+              ResponsiveHelper.isCompactWithinLarge(context) ? 20 : 32,
+            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,

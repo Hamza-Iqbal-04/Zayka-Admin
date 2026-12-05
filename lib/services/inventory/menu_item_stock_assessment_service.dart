@@ -815,8 +815,13 @@ class MenuItemStockAssessmentService {
           break;
         }
 
+        final effYield = (ing.yieldPercent > 0 && ing.yieldPercent <= 100)
+            ? ing.yieldPercent / 100.0
+            : 1.0;
+        final rawRequired = converted / effYield;
+
         final available = ing.getAvailable(branchId);
-        if (available < converted) {
+        if (available < rawRequired) {
           outOfStockIds.add(menuItemId);
           break;
         }
@@ -927,6 +932,11 @@ class MenuItemStockAssessmentService {
         requiredStock = converted;
         displayUnit = ingredient.unit;
       }
+
+      final effYield = (ingredient.yieldPercent > 0 && ingredient.yieldPercent <= 100)
+          ? ingredient.yieldPercent / 100.0
+          : 1.0;
+      requiredStock = requiredStock / effYield;
 
       if (requiredStock <= 0) continue;
 
@@ -1059,12 +1069,17 @@ class MenuItemStockAssessmentService {
       );
     }
 
-    if (available < convertedRequired) {
-      final deficit = convertedRequired - available;
+    final effYield = (ingredient.yieldPercent > 0 && ingredient.yieldPercent <= 100)
+        ? ingredient.yieldPercent / 100.0
+        : 1.0;
+    final effectiveRawRequired = convertedRequired / effYield;
+
+    if (available < effectiveRawRequired) {
+      final deficit = effectiveRawRequired - available;
       return MenuItemStockStatus(
         severity: MenuItemStockSeverity.out,
         reason:
-            'Insufficient stock: ${available.toStringAsFixed(2)}${ingredient.unit} available, needs ${convertedRequired.toStringAsFixed(2)}${ingredient.unit} (Short by ${deficit.toStringAsFixed(2)})',
+            'Insufficient stock: ${available.toStringAsFixed(2)}${ingredient.unit} available, needs ${effectiveRawRequired.toStringAsFixed(2)}${ingredient.unit} (Short by ${deficit.toStringAsFixed(2)})',
         affectedIngredientId: ingredient.id,
         affectedIngredientName: ingredient.name,
       );

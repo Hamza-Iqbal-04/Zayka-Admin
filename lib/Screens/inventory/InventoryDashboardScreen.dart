@@ -576,79 +576,94 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     final selectedIndex = tabs.isEmpty
         ? 0
         : _tabController.index.clamp(0, tabs.length - 1).toInt();
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
 
     return Container(
       width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(24, 18, 24, 12),
-      padding: const EdgeInsets.all(8),
+      margin: EdgeInsets.fromLTRB(
+        compact ? 14 : 24,
+        compact ? 10 : 18,
+        compact ? 14 : 24,
+        compact ? 8 : 12,
+      ),
+      padding: EdgeInsets.all(compact ? 6 : 8),
       decoration: BoxDecoration(
         color: colors.surfaceSubtle,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(compact ? 14 : 18),
         border: Border.all(color: colors.border),
       ),
       child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
-        child: Row(
-          children: List.generate(tabs.length, (i) {
-            final tab = tabs[i];
-            final selected = selectedIndex == i;
-            final foreground = selected ? Colors.white : colors.textSecondary;
-            final background = selected ? colors.primary : Colors.transparent;
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              child: Row(
+                children: List.generate(tabs.length, (i) {
+                  final tab = tabs[i];
+                  final selected = selectedIndex == i;
+                  final foreground = selected ? Colors.white : colors.textSecondary;
+                  final background = selected ? colors.primary : Colors.transparent;
 
-            return Padding(
-              padding: EdgeInsets.only(right: i == tabs.length - 1 ? 0 : 8),
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: () => _tabController.animateTo(i),
-                  borderRadius: BorderRadius.circular(14),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    curve: Curves.easeOutCubic,
-                    constraints: const BoxConstraints(minHeight: 46),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 11,
+                  return Padding(
+                    padding: EdgeInsets.only(
+                      right: i == tabs.length - 1 ? 0 : (compact ? 6 : 8),
                     ),
-                    decoration: BoxDecoration(
-                      color: background,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: selected
-                            ? colors.primary
-                            : colors.border.withValues(alpha: 0.8),
-                      ),
-                      boxShadow:
-                          selected ? colors.panelShadow(blur: 12, y: 4) : null,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(tab.icon, size: 18, color: foreground),
-                        const SizedBox(width: 8),
-                        Text(
-                          tab.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.outfit(
-                            fontSize: 14,
-                            fontWeight:
-                                selected ? FontWeight.w800 : FontWeight.w700,
-                            color: foreground,
-                            letterSpacing: 0,
-                            textStyle: theme.textTheme.labelLarge,
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        onTap: () => _tabController.animateTo(i),
+                        borderRadius: BorderRadius.circular(compact ? 11 : 14),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          curve: Curves.easeOutCubic,
+                          constraints: BoxConstraints(
+                            minHeight: compact ? 38 : 46,
+                          ),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: compact ? 12 : 16,
+                            vertical: compact ? 7 : 11,
+                          ),
+                          decoration: BoxDecoration(
+                            color: background,
+                            borderRadius:
+                                BorderRadius.circular(compact ? 11 : 14),
+                            border: Border.all(
+                              color: selected
+                                  ? colors.primary
+                                  : colors.border.withValues(alpha: 0.8),
+                            ),
+                            boxShadow:
+                                selected ? colors.panelShadow(blur: 12, y: 4) : null,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                tab.icon,
+                                size: compact ? 16 : 18,
+                                color: foreground,
+                              ),
+                              SizedBox(width: compact ? 6 : 8),
+                              Text(
+                                tab.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.outfit(
+                                  fontSize: compact ? 13 : 14,
+                                  fontWeight:
+                                      selected ? FontWeight.w800 : FontWeight.w700,
+                                  color: foreground,
+                                  letterSpacing: 0,
+                                  textStyle: theme.textTheme.labelLarge,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
+                      ),
                     ),
-                  ),
-                ),
+                  );
+                }),
               ),
-            );
-          }),
-        ),
-      ),
+            ),
     );
   }
 
@@ -701,11 +716,12 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
 
   Widget _buildFeatureUnavailableState(String message) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
     return Center(
       child: Container(
         constraints: const BoxConstraints(maxWidth: 460),
-        margin: const EdgeInsets.all(24),
-        padding: const EdgeInsets.all(28),
+        margin: EdgeInsets.all(compact ? 16 : 24),
+        padding: EdgeInsets.all(compact ? 20 : 28),
         decoration: BoxDecoration(
           color: isDark ? const Color(0xFF202124) : Colors.white,
           borderRadius: BorderRadius.circular(20),
@@ -1086,10 +1102,12 @@ class _StockOverviewTabState extends State<_StockOverviewTab>
                         ),
                     ];
 
+                    final compactOverview =
+                        ResponsiveHelper.isCompactWithinLarge(context);
                     return ListView(
                       key: const PageStorageKey<String>('stock_overview_list'),
                       controller: _scrollController,
-                      padding: const EdgeInsets.all(24),
+                      padding: EdgeInsets.all(compactOverview ? 16 : 24),
                       children: [
                         // ─── KPI Stats ─────────────────────────────────
                         _safeStockSection(
@@ -1107,7 +1125,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab>
                           ),
                         ),
                         if (widget.showExpiredWriteOff) ...[
-                          const SizedBox(height: 18),
+                          SizedBox(height: compactOverview ? 14 : 18),
                           _safeStockSection(
                             source:
                                 'InventoryDashboardScreen.stockOverview.expiryReview',
@@ -1119,11 +1137,11 @@ class _StockOverviewTabState extends State<_StockOverviewTab>
                             ),
                           ),
                         ],
-                        const SizedBox(height: 24),
+                        SizedBox(height: compactOverview ? 16 : 24),
                         // ─── AI Reorder + Stock Movement Side-by-Side ──
                         LayoutBuilder(
                           builder: (context, constraints) {
-                            final isStacked = constraints.maxWidth < 950;
+                            final isStacked = constraints.maxWidth < 880;
                             final reorderCard = widget.showAiReorder
                                 ? _safeStockSection(
                                     source:
@@ -1686,6 +1704,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab>
     final expiringDenom = totalItems > 0 ? totalItems.toDouble() : 1.0;
 
     return LargeKpiGrid(
+      forceSingleLine: !ResponsiveHelper.isCompactWithinLarge(context),
       cardBg: colors.surface,
       glassBorder: colors.border,
       premiumShadow: colors.panelShadow(blur: 32, y: 12),
@@ -1763,11 +1782,12 @@ class _StockOverviewTabState extends State<_StockOverviewTab>
         offset: const Offset(0, 12),
       ),
     ];
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
     return Container(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.all(compact ? 16 : 24),
       decoration: BoxDecoration(
         color: cardBg,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(compact ? 18 : 24),
         border: Border.all(color: glassBorder, width: 1),
         boxShadow: premiumShadow,
       ),
@@ -1779,19 +1799,26 @@ class _StockOverviewTabState extends State<_StockOverviewTab>
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: Theme.of(context).textTheme.bodyLarge?.color,
-                  letterSpacing: -0.3,
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: compact ? 16 : 18,
+                    fontWeight: FontWeight.bold,
+                    color: Theme.of(context).textTheme.bodyLarge?.color,
+                    letterSpacing: -0.3,
+                  ),
                 ),
               ),
-              if (trailing != null) trailing,
+              if (trailing != null) ...[
+                const SizedBox(width: 8),
+                trailing,
+              ],
             ],
           ),
-          const SizedBox(height: 16),
+          SizedBox(height: compact ? 12 : 16),
           fillContent ? Expanded(child: child) : child,
         ],
       ),
@@ -1808,13 +1835,18 @@ class _StockOverviewTabState extends State<_StockOverviewTab>
         final glassBorder = isDark
             ? const Color(0xFF3C4043).withOpacity(0.15)
             : Colors.black.withOpacity(0.06);
+        final bounds = ResponsiveHelper.dialogConstraints(
+          context,
+          maxWidth: 700,
+          maxHeight: MediaQuery.sizeOf(context).height * 0.8,
+        );
+        final compact = ResponsiveHelper.isCompactWithinLarge(context);
         return Dialog(
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
           child: Container(
-            width: 700,
-            constraints: BoxConstraints(
-                maxHeight: MediaQuery.of(context).size.height * 0.8),
+            width: bounds.maxWidth,
+            constraints: BoxConstraints(maxHeight: bounds.maxHeight),
             decoration: BoxDecoration(
               color: cardBg,
               borderRadius: BorderRadius.circular(24),
@@ -1833,8 +1865,10 @@ class _StockOverviewTabState extends State<_StockOverviewTab>
             child: Column(
               children: [
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: compact ? 16 : 24,
+                    vertical: compact ? 12 : 16,
+                  ),
                   decoration: BoxDecoration(
                     color: cardBg,
                     borderRadius:
@@ -2442,8 +2476,10 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
               final catGlassBorder = isDarkCat
                   ? const Color(0xFF3C4043).withOpacity(0.15)
                   : Colors.black.withOpacity(0.06);
-              return SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
+                return SingleChildScrollView(
+                padding: EdgeInsets.all(
+                  ResponsiveHelper.isCompactWithinLarge(context) ? 16 : 24,
+                ),
                 child: Container(
                   decoration: BoxDecoration(
                     color: catCardBg,
@@ -2925,21 +2961,25 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                 ..sort(_compareMenuItems);
 
               if (filtered.isEmpty) {
+                final compactEmpty =
+                    ResponsiveHelper.isCompactWithinLarge(context);
                 return Center(
                   child: Padding(
-                    padding: const EdgeInsets.all(32),
+                    padding: EdgeInsets.all(compactEmpty ? 20 : 32),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Icon(Icons.restaurant_menu_rounded,
-                            size: 64, color: Theme.of(context).disabledColor),
-                        const SizedBox(height: 16),
+                            size: compactEmpty ? 52 : 64,
+                            color: Theme.of(context).disabledColor),
+                        SizedBox(height: compactEmpty ? 12 : 16),
                         Text(
                           widget.searchQuery.isNotEmpty
                               ? 'No menu items match your search.'
                               : 'No menu items found.',
+                          textAlign: TextAlign.center,
                           style: TextStyle(
-                              fontSize: 18,
+                              fontSize: compactEmpty ? 16 : 18,
                               fontWeight: FontWeight.w600,
                               color: Theme.of(context)
                                   .textTheme
@@ -2950,11 +2990,14 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                         const SizedBox(height: 8),
                         Text(
                           'Import your spreadsheet (Excel/CSV) or add items manually.',
+                          textAlign: TextAlign.center,
                           style: TextStyle(color: Theme.of(context).disabledColor),
                         ),
-                        const SizedBox(height: 24),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
+                        SizedBox(height: compactEmpty ? 16 : 24),
+                        Wrap(
+                          spacing: 12,
+                          runSpacing: 10,
+                          alignment: WrapAlignment.center,
                           children: [
                             ElevatedButton.icon(
                               icon: const Icon(Icons.cloud_upload_rounded),
@@ -2963,20 +3006,21 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                                 backgroundColor:
                                     Theme.of(context).colorScheme.primary,
                                 foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 20, vertical: 16),
+                                padding: EdgeInsets.symmetric(
+                                    horizontal: compactEmpty ? 16 : 20,
+                                    vertical: compactEmpty ? 12 : 16),
                                 shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(12)),
                               ),
                               onPressed: () => _handleBulkUpload(context),
                             ),
-                            const SizedBox(width: 16),
                             OutlinedButton.icon(
                               icon: const Icon(Icons.add_rounded),
                               label: const Text('Add Menu Item'),
                               style: OutlinedButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 20, vertical: 16),
+                                padding: EdgeInsets.symmetric(
+                                    horizontal: compactEmpty ? 16 : 20,
+                                    vertical: compactEmpty ? 12 : 16),
                                 shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(12)),
                               ),
@@ -3002,8 +3046,10 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
               final menuGlassBorder = isDarkMenu
                   ? const Color(0xFF3C4043).withOpacity(0.15)
                   : Colors.black.withOpacity(0.06);
-              return SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
+                return SingleChildScrollView(
+                padding: EdgeInsets.all(
+                  ResponsiveHelper.isCompactWithinLarge(context) ? 16 : 24,
+                ),
                 child: Container(
                   decoration: BoxDecoration(
                     color: menuCardBg,

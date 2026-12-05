@@ -5,7 +5,7 @@ Future<String?> showForceClearPinDialog(
   BuildContext context, {
   required String tableName,
   String message =
-      'This will close stuck table orders, QR sessions, and service requests. Use it only when the table cannot be cleared normally.',
+      'This will forcefully reset the table status to available and unbind any stuck orders or QR sessions. Default PIN is 1234 if not customized.',
 }) {
   return showDialog<String>(
     context: context,
@@ -154,15 +154,16 @@ class _ForceClearPinDialogState extends State<_ForceClearPinDialog> {
               },
               decoration: InputDecoration(
                 labelText: 'Manager PIN',
-                hintText: '4-8 digits',
+                hintText: '4-8 digits (default: 1234)',
+                helperText: 'Default PIN is 1234 if not customized in Table Management',
                 prefixIcon: const Icon(Icons.pin_rounded),
                 suffixIcon: IconButton(
                   tooltip: _obscure ? 'Show PIN' : 'Hide PIN',
                   onPressed: () => setState(() => _obscure = !_obscure),
                   icon: Icon(
                     _obscure
-                        ? Icons.visibility_outlined
-                        : Icons.visibility_off_outlined,
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
                   ),
                 ),
                 border: OutlineInputBorder(

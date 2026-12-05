@@ -14,7 +14,9 @@ import '../theme/app_theme_tokens.dart';
 import '../main.dart'; // For UserScopeService
 
 class MyTimeClockWidget extends StatefulWidget {
-  const MyTimeClockWidget({super.key});
+  final bool? compact;
+
+  const MyTimeClockWidget({super.key, this.compact});
 
   @override
   State<MyTimeClockWidget> createState() => _MyTimeClockWidgetState();
@@ -741,7 +743,7 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
     if (!HrSafety.attendanceOperational(features)) return const SizedBox.shrink();
 
     final screenWidth = MediaQuery.sizeOf(context).width;
-    final isCompact = screenWidth < 520;
+    final isCompact = widget.compact ?? (screenWidth < 520);
 
     return StreamBuilder<QuerySnapshot>(
       stream: staffService.getTodayAttendanceStream(

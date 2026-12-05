@@ -260,7 +260,7 @@ class SupplierEmailService {
     return 'Dear ${contact.isEmpty ? 'Supplier' : contact},\n\n'
         '${body.trim()}\n\n'
         'Supplier: ${supplier.companyName}\n'
-        'Sent by $senderName through Qore Admin.';
+        'Sent by $senderName through Chowking Admin (Powered by QORE ERP).';
   }
 
   bool canSendDirectly(UserScopeService scope) {
@@ -277,7 +277,7 @@ class SupplierEmailService {
 
   static String defaultSubject(Supplier supplier) {
     final name = supplier.companyName.trim();
-    return name.isEmpty ? 'Message from Qore Suite' : 'Message for $name';
+    return name.isEmpty ? 'Message from Chowking' : 'Message for $name';
   }
 
   static String defaultBody(Supplier supplier, UserScopeService scope) {
@@ -289,7 +289,7 @@ class SupplierEmailService {
     return '$greeting\n\n'
         'Please review the details below and reply with your confirmation.\n\n'
         'Regards,\n'
-        '${sender.isEmpty ? 'Qore Procurement Team' : sender}';
+        '${sender.isEmpty ? 'Chowking Procurement Team' : sender}';
   }
 
   static String displayError(Object error) {

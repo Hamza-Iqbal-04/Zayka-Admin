@@ -18,31 +18,110 @@ class AttendanceMutationService {
     }
   }
 
-  /// Server-authoritative employee clock-in
+  static Exception _cleanCallableException(dynamic e, String defaultMessage) {
+    if (e == null) return Exception(defaultMessage);
+
+    String? message;
+    if (e is FirebaseFunctionsException) {
+      message = e.message;
+    } else {
+      try {
+        message = (e as dynamic).message?.toString();
+      } catch (_) {}
+    }
+
+    var raw = (message != null && message.trim().isNotEmpty) ? message : e.toString().trim();
+    while (raw.startsWith('Exception: ')) {
+      raw = raw.substring('Exception: '.length).trim();
+    }
+
+    final lower = raw.toLowerCase();
+    if (lower.contains('converted future') ||
+        lower.contains('legacyjavascriptobject') ||
+        lower.contains('[object object]') ||
+        lower.contains('nullrejectionexception') ||
+        lower.contains('firebasefunctionsexception')) {
+      final match = RegExp(
+        r'(?:converted\s+future.*?:\s*|FirebaseFunctionsException\([^,]+,\s*[^,]+,\s*)(.*)$',
+        caseSensitive: false,
+      ).firstMatch(raw);
+      if (match != null && match.group(1) != null && match.group(1)!.trim().isNotEmpty) {
+        var inner = match.group(1)!.trim();
+        while (inner.startsWith('Exception: ')) {
+          inner = inner.substring('Exception: '.length).trim();
+        }
+        if (inner.endsWith(')')) {
+          inner = inner.substring(0, inner.length - 1).trim();
+        }
+        if (!inner.toLowerCase().contains('converted future') &&
+            !inner.toLowerCase().contains('[object object]') &&
+            inner.isNotEmpty &&
+            inner != 'null') {
+          return Exception(inner);
+        }
+      }
+      return Exception(defaultMessage);
+    }
+
+    return Exception(raw.isNotEmpty ? raw : defaultMessage);
+  }
+
+  Future<Map<String, dynamic>> _call(
+    HttpsCallable callable,
+    Map<String, dynamic> payload, {
+    required String actionLabel,
+  }) async {
+    try {
+      final result = await callable.call(payload);
+      final data = result.data;
+      if (data is Map) {
+        return Map<String, dynamic>.from(data);
+      }
+      return <String, dynamic>{};
+    } on FirebaseFunctionsException catch (e) {
+      debugPrint('⛔ [AttendanceMutationService.$actionLabel] ${e.code}: ${e.message}');
+      throw _cleanCallableException(e, 'Failed to $actionLabel.');
+    } catch (e) {
+      debugPrint('⛔ [AttendanceMutationService.$actionLabel] error: $e');
+      throw _cleanCallableException(e, 'Failed to $actionLabel.');
+    }
+  }
+
+  /// Server-authoritative employee clock-in with Fraud Prevention & Offline Replay preservation
   Future<Map<String, dynamic>> clockIn({
     required String staffId,
     required String branchId,
+    String? employeePin,
+    String? terminalDeviceId,
+    String? terminalAuthToken,
+    String? photoAuditUrl,
     double? latitude,
     double? longitude,
     double? accuracy,
+    DateTime? offlineQueuedPunchTime,
   }) async {
-    try {
-      final callable = _functions.httpsCallable('attendanceClockIn');
-      final result = await callable.call<Map<String, dynamic>>({
+    final callable = _functions.httpsCallable('attendanceClockIn');
+    return await _call(
+      callable,
+      {
         'staffId': staffId,
         'branchId': branchId,
+        if (employeePin != null && employeePin.trim().isNotEmpty)
+          'employeePin': employeePin.trim(),
+        if (terminalDeviceId != null && terminalDeviceId.trim().isNotEmpty)
+          'terminalDeviceId': terminalDeviceId.trim(),
+        if (terminalAuthToken != null && terminalAuthToken.trim().isNotEmpty)
+          'terminalAuthToken': terminalAuthToken.trim(),
+        if (photoAuditUrl != null && photoAuditUrl.trim().isNotEmpty)
+          'photoAuditUrl': photoAuditUrl.trim(),
         if (latitude != null) 'latitude': latitude,
         if (longitude != null) 'longitude': longitude,
         if (accuracy != null) 'accuracy': accuracy,
-      });
-      return Map<String, dynamic>.from(result.data);
-    } on FirebaseFunctionsException catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.clockIn] ${e.code}: ${e.message}');
-      throw Exception(e.message ?? 'Failed to clock in.');
-    } catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.clockIn] error: $e');
-      rethrow;
-    }
+        if (offlineQueuedPunchTime != null)
+          'offlineQueuedPunchTime': offlineQueuedPunchTime.toIso8601String(),
+      },
+      actionLabel: 'clock in',
+    );
   }
 
   /// Server-authoritative employee clock-out
@@ -50,20 +129,15 @@ class AttendanceMutationService {
     required String attendanceDocId,
     String? notes,
   }) async {
-    try {
-      final callable = _functions.httpsCallable('attendanceClockOut');
-      final result = await callable.call<Map<String, dynamic>>({
+    final callable = _functions.httpsCallable('attendanceClockOut');
+    return await _call(
+      callable,
+      {
         'attendanceDocId': attendanceDocId,
         if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
-      });
-      return Map<String, dynamic>.from(result.data);
-    } on FirebaseFunctionsException catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.clockOut] ${e.code}: ${e.message}');
-      throw Exception(e.message ?? 'Failed to clock out.');
-    } catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.clockOut] error: $e');
-      rethrow;
-    }
+      },
+      actionLabel: 'clock out',
+    );
   }
 
   /// Starts an active break on server
@@ -72,40 +146,30 @@ class AttendanceMutationService {
     String breakType = 'meal',
     String? note,
   }) async {
-    try {
-      final callable = _functions.httpsCallable('attendanceStartBreak');
-      final result = await callable.call<Map<String, dynamic>>({
+    final callable = _functions.httpsCallable('attendanceStartBreak');
+    return await _call(
+      callable,
+      {
         'attendanceDocId': attendanceDocId,
         'breakType': breakType,
         if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
-      });
-      return Map<String, dynamic>.from(result.data);
-    } on FirebaseFunctionsException catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.startBreak] ${e.code}: ${e.message}');
-      throw Exception(e.message ?? 'Failed to start break.');
-    } catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.startBreak] error: $e');
-      rethrow;
-    }
+      },
+      actionLabel: 'start break',
+    );
   }
 
   /// Ends an active break on server
   Future<Map<String, dynamic>> endBreak({
     required String attendanceDocId,
   }) async {
-    try {
-      final callable = _functions.httpsCallable('attendanceEndBreak');
-      final result = await callable.call<Map<String, dynamic>>({
+    final callable = _functions.httpsCallable('attendanceEndBreak');
+    return await _call(
+      callable,
+      {
         'attendanceDocId': attendanceDocId,
-      });
-      return Map<String, dynamic>.from(result.data);
-    } on FirebaseFunctionsException catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.endBreak] ${e.code}: ${e.message}');
-      throw Exception(e.message ?? 'Failed to end break.');
-    } catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.endBreak] error: $e');
-      rethrow;
-    }
+      },
+      actionLabel: 'end break',
+    );
   }
 
   /// Approves unscheduled attendance on server
@@ -113,20 +177,15 @@ class AttendanceMutationService {
     required String docId,
     String? note,
   }) async {
-    try {
-      final callable = _functions.httpsCallable('attendanceApproveUnscheduled');
-      final result = await callable.call<Map<String, dynamic>>({
+    final callable = _functions.httpsCallable('attendanceApproveUnscheduled');
+    return await _call(
+      callable,
+      {
         'docId': docId,
         if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
-      });
-      return Map<String, dynamic>.from(result.data);
-    } on FirebaseFunctionsException catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.approveUnscheduled] ${e.code}: ${e.message}');
-      throw Exception(e.message ?? 'Failed to approve unscheduled attendance.');
-    } catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.approveUnscheduled] error: $e');
-      rethrow;
-    }
+      },
+      actionLabel: 'approve unscheduled attendance',
+    );
   }
 
   /// Rejects unscheduled attendance on server
@@ -134,20 +193,15 @@ class AttendanceMutationService {
     required String docId,
     required String reason,
   }) async {
-    try {
-      final callable = _functions.httpsCallable('attendanceRejectUnscheduled');
-      final result = await callable.call<Map<String, dynamic>>({
+    final callable = _functions.httpsCallable('attendanceRejectUnscheduled');
+    return await _call(
+      callable,
+      {
         'docId': docId,
         'reason': reason.trim(),
-      });
-      return Map<String, dynamic>.from(result.data);
-    } on FirebaseFunctionsException catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.rejectUnscheduled] ${e.code}: ${e.message}');
-      throw Exception(e.message ?? 'Failed to reject unscheduled attendance.');
-    } catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.rejectUnscheduled] error: $e');
-      rethrow;
-    }
+      },
+      actionLabel: 'reject unscheduled attendance',
+    );
   }
 
   /// Regularizes attendance record on server with audit trail
@@ -160,9 +214,10 @@ class AttendanceMutationService {
     int? newLateMinutes,
     String? newNote,
   }) async {
-    try {
-      final callable = _functions.httpsCallable('attendanceRegularize');
-      final result = await callable.call<Map<String, dynamic>>({
+    final callable = _functions.httpsCallable('attendanceRegularize');
+    return await _call(
+      callable,
+      {
         'docId': docId,
         'reason': reason.trim(),
         if (newStatus != null) 'newStatus': newStatus,
@@ -170,15 +225,9 @@ class AttendanceMutationService {
         if (newOvertimeMinutes != null) 'newOvertimeMinutes': newOvertimeMinutes,
         if (newLateMinutes != null) 'newLateMinutes': newLateMinutes,
         if (newNote != null) 'newNote': newNote.trim(),
-      });
-      return Map<String, dynamic>.from(result.data);
-    } on FirebaseFunctionsException catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.regularizeRecord] ${e.code}: ${e.message}');
-      throw Exception(e.message ?? 'Failed to regularize attendance record.');
-    } catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.regularizeRecord] error: $e');
-      rethrow;
-    }
+      },
+      actionLabel: 'regularize attendance record',
+    );
   }
 
   /// Finalizes payroll run atomically on server
@@ -191,9 +240,10 @@ class AttendanceMutationService {
     String? existingRunId,
     bool forceRegenerate = false,
   }) async {
-    try {
-      final callable = _functions.httpsCallable('finalizePayrollRun');
-      final result = await callable.call<Map<String, dynamic>>({
+    final callable = _functions.httpsCallable('finalizePayrollRun');
+    return await _call(
+      callable,
+      {
         'startDate': startDate,
         'endDate': endDate,
         'branchIds': branchIds,
@@ -201,15 +251,9 @@ class AttendanceMutationService {
         if (configSnapshot != null) 'configSnapshot': configSnapshot,
         if (existingRunId != null) 'existingRunId': existingRunId,
         'forceRegenerate': forceRegenerate,
-      });
-      return Map<String, dynamic>.from(result.data);
-    } on FirebaseFunctionsException catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.finalizePayrollRun] ${e.code}: ${e.message}');
-      throw Exception(e.message ?? 'Failed to finalize payroll run.');
-    } catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.finalizePayrollRun] error: $e');
-      rethrow;
-    }
+      },
+      actionLabel: 'finalize payroll run',
+    );
   }
 
   /// Cancels payroll run and safely manages attendance lock state on server
@@ -217,20 +261,15 @@ class AttendanceMutationService {
     required String runId,
     required String reason,
   }) async {
-    try {
-      final callable = _functions.httpsCallable('cancelPayrollRun');
-      final result = await callable.call<Map<String, dynamic>>({
+    final callable = _functions.httpsCallable('cancelPayrollRun');
+    return await _call(
+      callable,
+      {
         'runId': runId,
         'reason': reason,
-      });
-      return Map<String, dynamic>.from(result.data);
-    } on FirebaseFunctionsException catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.cancelPayrollRun] ${e.code}: ${e.message}');
-      throw Exception(e.message ?? 'Failed to cancel payroll run.');
-    } catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.cancelPayrollRun] error: $e');
-      rethrow;
-    }
+      },
+      actionLabel: 'cancel payroll run',
+    );
   }
 
   /// Unlocks approved, un-disbursed payroll run on server
@@ -238,20 +277,15 @@ class AttendanceMutationService {
     required String runId,
     required String reason,
   }) async {
-    try {
-      final callable = _functions.httpsCallable('unlockPayrollRun');
-      final result = await callable.call<Map<String, dynamic>>({
+    final callable = _functions.httpsCallable('unlockPayrollRun');
+    return await _call(
+      callable,
+      {
         'runId': runId,
         'reason': reason,
-      });
-      return Map<String, dynamic>.from(result.data);
-    } on FirebaseFunctionsException catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.unlockPayrollRun] ${e.code}: ${e.message}');
-      throw Exception(e.message ?? 'Failed to unlock payroll run.');
-    } catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.unlockPayrollRun] error: $e');
-      rethrow;
-    }
+      },
+      actionLabel: 'unlock payroll run',
+    );
   }
 
   /// Applies payroll adjustment on server with negative & ghost staff validation
@@ -262,23 +296,18 @@ class AttendanceMutationService {
     required String label,
     required double amount,
   }) async {
-    try {
-      final callable = _functions.httpsCallable('applyPayrollAdjustment');
-      final result = await callable.call<Map<String, dynamic>>({
+    final callable = _functions.httpsCallable('applyPayrollAdjustment');
+    return await _call(
+      callable,
+      {
         'runId': runId,
         'staffId': staffId,
         'type': type,
         'label': label,
         'amount': amount,
-      });
-      return Map<String, dynamic>.from(result.data);
-    } on FirebaseFunctionsException catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.applyPayrollAdjustment] ${e.code}: ${e.message}');
-      throw Exception(e.message ?? 'Failed to apply payroll adjustment.');
-    } catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.applyPayrollAdjustment] error: $e');
-      rethrow;
-    }
+      },
+      actionLabel: 'apply payroll adjustment',
+    );
   }
 
   /// Configures verified employer WPS credentials on server
@@ -287,20 +316,51 @@ class AttendanceMutationService {
     required String payerBankBic,
     required String payerIban,
   }) async {
-    try {
-      final callable = _functions.httpsCallable('savePayrollEmployerCredentials');
-      final result = await callable.call<Map<String, dynamic>>({
+    final callable = _functions.httpsCallable('savePayrollEmployerCredentials');
+    return await _call(
+      callable,
+      {
         'employerEstId': employerEstId,
         'payerBankBic': payerBankBic,
         'payerIban': payerIban,
-      });
-      return Map<String, dynamic>.from(result.data);
-    } on FirebaseFunctionsException catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.savePayrollEmployerCredentials] ${e.code}: ${e.message}');
-      throw Exception(e.message ?? 'Failed to save employer WPS credentials.');
-    } catch (e) {
-      debugPrint('⛔ [AttendanceMutationService.savePayrollEmployerCredentials] error: $e');
-      rethrow;
-    }
+      },
+      actionLabel: 'save employer WPS credentials',
+    );
+  }
+
+  /// Removes payroll adjustment on server with authorative authorization & audit trail
+  Future<Map<String, dynamic>> removePayrollAdjustment({
+    required String runId,
+    required String staffId,
+    required String adjustmentId,
+  }) async {
+    final callable = _functions.httpsCallable('removePayrollAdjustment');
+    return await _call(
+      callable,
+      {
+        'runId': runId,
+        'staffId': staffId,
+        'adjustmentId': adjustmentId,
+      },
+      actionLabel: 'remove payroll adjustment',
+    );
+  }
+
+  /// Logs server-authoritative payroll audit event (e.g. WPS file export, payslip download)
+  Future<Map<String, dynamic>> logPayrollAuditEvent({
+    required String type,
+    required String runId,
+    Map<String, dynamic> data = const {},
+  }) async {
+    final callable = _functions.httpsCallable('logPayrollAuditEvent');
+    return await _call(
+      callable,
+      {
+        'type': type,
+        'runId': runId,
+        'data': data,
+      },
+      actionLabel: 'log payroll audit event',
+    );
   }
 }

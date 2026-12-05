@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,6 +19,8 @@ import '../../Widgets/SafeDropdown.dart';
 import '../../utils/currency_formatter.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/Permissions.dart';
+import '../inventory/bulk_upload_studio.dart';
+import '../../services/inventory/bulk_import_service.dart';
 
 class RecipesScreen extends StatefulWidget {
   const RecipesScreen({super.key});
@@ -78,7 +79,9 @@ class _RecipesScreenState extends State<RecipesScreen> {
                     ? all
                     : all.where((r) {
                         final q = _searchQuery;
-                        if (r.name.toLowerCase().contains(q)) {
+                        if (r.name.toLowerCase().contains(q) ||
+                            (r.nameAr != null &&
+                                r.nameAr!.toLowerCase().contains(q))) {
                           return true;
                         }
                         if (r.categoryTags
@@ -150,33 +153,74 @@ class _RecipesScreenState extends State<RecipesScreen> {
           ),
           if (canManage) ...[
             const SizedBox(height: 10),
-            // Recalculate All Costs button
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: _isRecalculating
-                    ? null
-                    : () => _recalculateAll(context, branchIds),
-                icon: _isRecalculating
-                    ? SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2, color: colors.primary),
-                      )
-                    : const Icon(Icons.calculate_outlined, size: 18),
-                label: Text(
-                  _isRecalculating ? 'Recalculating…' : 'Recalculate All Costs',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      final userScope = context.read<UserScopeService>();
+                      final branchFilter = context.read<BranchFilterService>();
+                      final branchNames = <String, String>{};
+                      for (final id in userScope.branchIds) {
+                        branchNames[id] = branchFilter.getBranchName(id);
+                      }
+                      final result = await showBulkUploadStudio(
+                        context,
+                        service: BulkImportService(),
+                        availableBranchIds: userScope.branchIds,
+                        branchNames: branchNames,
+                      );
+                      if (result != null && mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Import complete: ${result.recipesCreated + result.recipesUpdated} recipes updated!',
+                            ),
+                            backgroundColor: Colors.green,
+                          ),
+                        );
+                      }
+                    },
+                    icon: Icon(Icons.cloud_upload_rounded, size: 18, color: colors.primary),
+                    label: Text(
+                      'Bulk Upload Recipes',
+                      style: TextStyle(fontWeight: FontWeight.w600, color: colors.primary),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(color: colors.primary),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                  ),
                 ),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: colors.primary,
-                  side: BorderSide(color: colors.primary),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12)),
-                  padding: const EdgeInsets.symmetric(vertical: 12),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _isRecalculating
+                        ? null
+                        : () => _recalculateAll(context, branchIds),
+                    icon: _isRecalculating
+                        ? SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: colors.primary),
+                          )
+                        : const Icon(Icons.calculate_outlined, size: 18),
+                    label: Text(
+                      _isRecalculating ? 'Recalculating…' : 'Recalculate All Costs',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: colors.primary,
+                      side: BorderSide(color: colors.primary),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
           ],
         ],
@@ -249,21 +293,33 @@ class _RecipesScreenState extends State<RecipesScreen> {
   // ─── DELETE ────────────────────────────────────────────────────────────────
 
   Future<void> _confirmDelete(BuildContext ctx, RecipeModel recipe) async {
+    final colors = ctx.appColors;
     final confirm = await showDialog<bool>(
       context: ctx,
       builder: (_) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Delete Recipe?'),
+        backgroundColor: colors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: colors.border),
+        ),
+        title:
+            Text('Delete Recipe?', style: TextStyle(color: colors.textPrimary)),
         content: Text(
-            '"${recipe.name}" will be deactivated and hidden from all screens.'),
+          '"${recipe.name}" will be deactivated and hidden from all screens.',
+          style: TextStyle(color: colors.textSecondary),
+        ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel')),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text('Cancel', style: TextStyle(color: colors.textMuted)),
+          ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete', style: TextStyle(color: Colors.white)),
+            child: const Text('Delete'),
           ),
         ],
       ),
@@ -405,17 +461,38 @@ class _RecipeCard extends StatelessWidget {
                       Row(
                         children: [
                           Expanded(
-                            child: Text(
-                              r.name,
-                              style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.bold,
-                                  color: Theme.of(context)
-                                      .textTheme
-                                      .bodyLarge
-                                      ?.color),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  r.name,
+                                  style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.bold,
+                                      color: Theme.of(context)
+                                          .textTheme
+                                          .bodyLarge
+                                          ?.color),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                if (r.nameAr != null && r.nameAr!.isNotEmpty) ...[
+                                  const SizedBox(height: 1),
+                                  Text(
+                                    r.nameAr!,
+                                    textDirection: TextDirection.rtl,
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        color: Theme.of(context)
+                                            .textTheme
+                                            .bodyMedium
+                                            ?.color
+                                            ?.withValues(alpha: 0.55)),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ],
+                              ],
                             ),
                           ),
                           if (r.isGlobal)
@@ -643,6 +720,7 @@ class _RecipeFormSheet extends StatefulWidget {
 class _RecipeFormSheetState extends State<_RecipeFormSheet> {
   final _formKey = GlobalKey<FormState>();
   final _nameCtr = TextEditingController();
+  final _nameArCtr = TextEditingController();
   final _descCtr = TextEditingController();
   final _prepTimeCtr = TextEditingController();
   final _yieldCtr = TextEditingController();
@@ -650,12 +728,13 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
 
   late String _difficultyLevel;
   late List<String> _categoryTags;
+  late List<String> _allergenTags;
   late List<RecipeIngredientLine> _ingredientLines;
   late List<String> _instructions;
   late bool _isActive;
   late bool _isGlobal; // ✅ Apply to All Branches
 
-  final List<File> _newPhotos = [];
+  final List<Uint8List> _newPhotoBytes = [];
   List<String> _existingPhotoUrls = [];
   bool _isLoading = false;
   double _liveCost = 0.0;
@@ -703,12 +782,14 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
     super.initState();
     final e = widget.existing;
     _nameCtr.text = e?.name ?? '';
+    _nameArCtr.text = e?.nameAr ?? '';
     _descCtr.text = e?.description ?? '';
     _prepTimeCtr.text = e?.prepTimeMinutes.toString() ?? '';
     _yieldCtr.text = e?.yield_ ?? '';
     _servingSizeCtr.text = e?.servingSize ?? '';
     _difficultyLevel = e?.difficultyLevel ?? 'easy';
     _categoryTags = List.from(e?.categoryTags ?? []);
+    _allergenTags = List.from(e?.allergenTags ?? []);
     _ingredientLines = List.from(e?.ingredients ?? []);
     _instructions =
         List.from(e?.instructions.isNotEmpty == true ? e!.instructions : ['']);
@@ -809,7 +890,10 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
             continue;
           }
         }
-        cost += ingredient.costPerUnit * qty;
+        final rawYield = ingredient.yieldPercent;
+        final effectiveYield =
+            (rawYield > 0 && rawYield <= 100) ? rawYield / 100.0 : 1.0;
+        cost += (ingredient.costPerUnit * qty) / effectiveYield;
       }
     }
     setState(() => _liveCost = cost);
@@ -882,6 +966,7 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
   @override
   void dispose() {
     _nameCtr.dispose();
+    _nameArCtr.dispose();
     _descCtr.dispose();
     _prepTimeCtr.dispose();
     _yieldCtr.dispose();
@@ -987,6 +1072,10 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
                     _buildTextInput(_nameCtr, 'Recipe Name',
                         required: true, icon: Icons.label_outline),
                     const SizedBox(height: 12),
+                    _buildTextInput(_nameArCtr, 'Recipe Name (Arabic)',
+                        hint: 'اسم الوصفة بالعربية',
+                        icon: Icons.translate_outlined),
+                    const SizedBox(height: 12),
                     _buildTextInput(_descCtr, 'Description',
                         maxLines: 3, icon: Icons.description_outlined),
                     const SizedBox(height: 12),
@@ -1062,6 +1151,49 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
                           onSelected: (v) => setState(() => v
                               ? _categoryTags.add(tag)
                               : _categoryTags.remove(tag)),
+                          color: WidgetStateProperty.resolveWith((states) {
+                            if (states.contains(WidgetState.selected)) {
+                              return Theme.of(context).colorScheme.primary;
+                            }
+                            return Theme.of(context).colorScheme.surface;
+                          }),
+                          side: BorderSide(
+                            color: selected
+                                ? Theme.of(context).colorScheme.primary
+                                : Colors.grey.shade300,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 20),
+
+                    // Allergen tags
+                    _sectionLabel('Allergen Tags'),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: RecipeModel.allergenTagOptions.map((tag) {
+                        final selected = _allergenTags.contains(tag);
+                        return FilterChip(
+                          label: Text(tag,
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  color: selected
+                                      ? Theme.of(context).colorScheme.onPrimary
+                                      : Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.color,
+                                  fontWeight: FontWeight.w600)),
+                          selected: selected,
+                          showCheckmark: false,
+                          onSelected: (v) => setState(() => v
+                              ? _allergenTags.add(tag)
+                              : _allergenTags.remove(tag)),
                           color: WidgetStateProperty.resolveWith((states) {
                             if (states.contains(WidgetState.selected)) {
                               return Theme.of(context).colorScheme.primary;
@@ -1463,13 +1595,14 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
     // Find selected ingredient
     final selectedIngredient =
         _allIngredients.where((i) => i.id == line.ingredientId).firstOrNull;
+    final colors = context.appColors;
     final ingredientItems = SafeDropdown.uniqueItems(
       _allIngredients.map(
         (i) => DropdownMenuItem<String>(
           value: i.id,
           child: Text(
             i.name,
-            style: const TextStyle(fontSize: 13),
+            style: TextStyle(fontSize: 13, color: colors.textPrimary),
             overflow: TextOverflow.ellipsis,
           ),
         ),
@@ -1483,7 +1616,8 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
       _standardUnits.map(
         (unit) => DropdownMenuItem<String>(
           value: unit,
-          child: Text(unit, style: const TextStyle(fontSize: 12)),
+          child: Text(unit,
+              style: TextStyle(fontSize: 12, color: colors.textPrimary)),
         ),
       ),
     );
@@ -1505,9 +1639,9 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: colors.surfaceSubtle,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.grey.shade200),
+        border: Border.all(color: colors.border),
       ),
       child: Row(
         children: [
@@ -1534,17 +1668,17 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
             child: DropdownButtonFormField<String>(
               value: safeIngredientId,
               hint: Text('Ingredient',
-                  style: TextStyle(fontSize: 13, color: Colors.grey[500])),
+                  style: TextStyle(fontSize: 13, color: colors.textMuted)),
               isExpanded: true,
               focusColor: Colors.transparent,
-              dropdownColor: Colors.white,
-              style: const TextStyle(fontSize: 13, color: Colors.black87),
+              dropdownColor: colors.surface,
+              style: TextStyle(fontSize: 13, color: colors.textPrimary),
               icon: Icon(Icons.keyboard_arrow_down_rounded,
-                  color: Colors.grey[500], size: 18),
+                  color: colors.textMuted, size: 18),
               decoration: InputDecoration(
                 enabledBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(10),
-                    borderSide: BorderSide(color: Colors.grey.shade300)),
+                    borderSide: BorderSide(color: colors.border)),
                 focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(10),
                     borderSide: BorderSide(
@@ -1552,12 +1686,12 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
                         width: 1.5)),
                 border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(10),
-                    borderSide: BorderSide(color: Colors.grey.shade300)),
+                    borderSide: BorderSide(color: colors.border)),
                 contentPadding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                 isDense: true,
                 filled: true,
-                fillColor: Colors.white,
+                fillColor: colors.surface,
               ),
               items: ingredientItems,
               onChanged: (newId) {
@@ -1598,7 +1732,7 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
               decoration: InputDecoration(
                 enabledBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(10),
-                    borderSide: BorderSide(color: Colors.grey.shade300)),
+                    borderSide: BorderSide(color: colors.border)),
                 focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(10),
                     borderSide: BorderSide(
@@ -1606,12 +1740,12 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
                         width: 1.5)),
                 border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(10),
-                    borderSide: BorderSide(color: Colors.grey.shade300)),
+                    borderSide: BorderSide(color: colors.border)),
                 contentPadding:
                     const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
                 isDense: true,
                 filled: true,
-                fillColor: Colors.white,
+                fillColor: colors.surface,
               ),
               onChanged: (v) {
                 final qty = double.tryParse(v) ?? 0;
@@ -1620,7 +1754,7 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
                   _recalcLiveCost();
                 });
               },
-              style: const TextStyle(fontSize: 13),
+              style: TextStyle(fontSize: 13, color: colors.textPrimary),
             ),
           ),
           const SizedBox(width: 6),
@@ -1629,12 +1763,12 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
             child: DropdownButtonFormField<String>(
               value: safeUnit,
               isExpanded: true,
-              dropdownColor: Colors.white,
-              style: const TextStyle(fontSize: 12, color: Colors.black87),
+              dropdownColor: colors.surface,
+              style: TextStyle(fontSize: 12, color: colors.textPrimary),
               decoration: InputDecoration(
                 enabledBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(10),
-                    borderSide: BorderSide(color: Colors.grey.shade300)),
+                    borderSide: BorderSide(color: colors.border)),
                 focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(10),
                     borderSide: BorderSide(
@@ -1642,12 +1776,12 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
                         width: 1.5)),
                 border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(10),
-                    borderSide: BorderSide(color: Colors.grey.shade300)),
+                    borderSide: BorderSide(color: colors.border)),
                 contentPadding:
                     const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
                 isDense: true,
                 filled: true,
-                fillColor: Colors.white,
+                fillColor: colors.surface,
               ),
               items: unitItems,
               onChanged: (nextUnit) {
@@ -1867,7 +2001,7 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
             );
           }),
           // New photos
-          ..._newPhotos.asMap().entries.map((entry) {
+          ..._newPhotoBytes.asMap().entries.map((entry) {
             return Stack(
               children: [
                 Container(
@@ -1877,14 +2011,14 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(12),
                     image: DecorationImage(
-                        image: FileImage(entry.value), fit: BoxFit.cover),
+                        image: MemoryImage(entry.value), fit: BoxFit.cover),
                   ),
                 ),
                 Positioned(
                   top: 2,
                   right: 12,
                   child: GestureDetector(
-                    onTap: () => setState(() => _newPhotos.removeAt(entry.key)),
+                    onTap: () => setState(() => _newPhotoBytes.removeAt(entry.key)),
                     child: Container(
                       padding: const EdgeInsets.all(3),
                       decoration: const BoxDecoration(
@@ -1939,7 +2073,10 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
     final picked =
         await _imagePicker.pickImage(source: source, imageQuality: 70);
     if (picked != null && mounted) {
-      setState(() => _newPhotos.add(File(picked.path)));
+      final bytes = await picked.readAsBytes();
+      if (bytes.isNotEmpty) {
+        setState(() => _newPhotoBytes.add(bytes));
+      }
     }
   }
 
@@ -1960,10 +2097,14 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
 
       // Upload new photos
       final uploadedUrls = <String>[];
-      for (int i = 0; i < _newPhotos.length; i++) {
+      for (int i = 0; i < _newPhotoBytes.length; i++) {
+        final timestamp = DateTime.now().millisecondsSinceEpoch;
         final ref =
-            FirebaseStorage.instance.ref().child('recipes/$id/photo_$i.jpg');
-        await ref.putFile(_newPhotos[i]);
+            FirebaseStorage.instance.ref().child('recipes/$id/photo_${timestamp}_$i.jpg');
+        await ref.putData(
+          _newPhotoBytes[i],
+          SettableMetadata(contentType: 'image/jpeg'),
+        );
         uploadedUrls.add(await ref.getDownloadURL());
       }
 
@@ -1972,10 +2113,12 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
           _instructions.where((s) => s.trim().isNotEmpty).toList();
       final now = DateTime.now();
 
+      final nameAr = _nameArCtr.text.trim();
       final recipe = RecipeModel(
         id: id,
         branchIds: widget.branchIds,
         name: _nameCtr.text.trim(),
+        nameAr: nameAr.isNotEmpty ? nameAr : null,
         description: _descCtr.text.trim(),
         ingredients: _normalizedRecipeLinesForSave(),
         totalCost: _liveCost,
@@ -1985,7 +2128,7 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
         servingSize: _servingSizeCtr.text.trim(),
         difficultyLevel: _difficultyLevel,
         categoryTags: _categoryTags,
-        allergenTags: [], // Handle allergens separately if needed later, using empty list for now
+        allergenTags: _allergenTags,
         photoUrls: allPhotoUrls,
         linkedMenuItemId: _linkedMenuItemId,
         linkedMenuItemName: _linkedMenuItemName,
@@ -2157,90 +2300,100 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
     String Function(String) labelFn,
     void Function(String) onSelect,
   ) {
+    final colors = context.appColors;
     showModalBottomSheet(
       context: context,
+      backgroundColor: Colors.transparent,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) => Container(
-        padding: const EdgeInsets.symmetric(vertical: 20),
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 40,
-              height: 4,
-              margin: const EdgeInsets.only(bottom: 20),
-              decoration: BoxDecoration(
-                color: Colors.grey[300],
-                borderRadius: BorderRadius.circular(2),
-              ),
+      builder: (ctx) => Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 680),
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 20),
+            decoration: BoxDecoration(
+              color: colors.surface,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
+              border: Border.all(color: colors.border),
             ),
-            Text(title,
-                style:
-                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 16),
-            Flexible(
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: items.length,
-                itemBuilder: (ctx, i) {
-                  final item = items[i];
-                  final selected = item == current;
-                  IconData itemIcon = Icons.label_outline;
-                  if (title == 'Difficulty') {
-                    itemIcon = _getDifficultyIcon(item);
-                  }
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 40,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 20),
+                  decoration: BoxDecoration(
+                    color: colors.border,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Text(title,
+                    style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: colors.textPrimary)),
+                const SizedBox(height: 16),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: items.length,
+                    itemBuilder: (ctx, i) {
+                      final item = items[i];
+                      final selected = item == current;
+                      IconData itemIcon = Icons.label_outline;
+                      if (title == 'Difficulty') {
+                        itemIcon = _getDifficultyIcon(item);
+                      }
 
-                  return ListTile(
-                    onTap: () {
-                      onSelect(item);
-                      Navigator.pop(ctx);
-                    },
-                    leading: Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: selected
-                              ? Theme.of(context)
-                                  .colorScheme
-                                  .primary
-                                  .withValues(alpha: 0.3)
-                              : Colors.grey.shade200,
+                      return ListTile(
+                        onTap: () {
+                          onSelect(item);
+                          Navigator.pop(ctx);
+                        },
+                        leading: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: selected
+                                ? colors.primary.withValues(alpha: 0.1)
+                                : colors.surfaceSubtle,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: selected
+                                  ? colors.primary
+                                  : colors.border,
+                            ),
+                          ),
+                          child: Icon(itemIcon,
+                              size: 18,
+                              color: selected
+                                  ? colors.primary
+                                  : colors.textMuted),
                         ),
-                      ),
-                      child: Icon(itemIcon,
-                          size: 18,
-                          color: selected
-                              ? Theme.of(context).colorScheme.primary
-                              : Colors.grey[600]),
-                    ),
-                    title: Text(labelFn(item),
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight:
-                              selected ? FontWeight.bold : FontWeight.normal,
-                          color: selected
-                              ? Theme.of(context).colorScheme.primary
-                              : Colors.black87,
-                        )),
-                    trailing: selected
-                        ? Icon(Icons.check_circle,
-                            color: Theme.of(context).colorScheme.primary,
-                            size: 20)
-                        : null,
-                  );
-                },
-              ),
+                        title: Text(labelFn(item),
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: selected
+                                  ? FontWeight.bold
+                                  : FontWeight.normal,
+                              color: selected
+                                  ? colors.primary
+                                  : colors.textPrimary,
+                            )),
+                        trailing: selected
+                            ? Icon(Icons.check_circle,
+                                color: colors.primary, size: 20)
+                            : null,
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 20),
+              ],
             ),
-            const SizedBox(height: 20),
-          ],
+          ),
         ),
       ),
     );

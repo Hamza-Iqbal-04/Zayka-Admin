@@ -3,6 +3,7 @@ import '../../Models/IngredientModel.dart';
 import '../../Models/expense_model.dart';
 import '../../utils/currency_formatter.dart';
 import '../SafeDropdown.dart';
+import '../../theme/app_theme_tokens.dart';
 
 class PurchasedIngredientPicker extends StatefulWidget {
   final List<IngredientModel> availableIngredients;
@@ -44,19 +45,34 @@ class _PurchasedIngredientPickerState
     final result = await showDialog<ExpensePurchasedIngredient>(
       context: context,
       builder: (ctx) {
+        final colors = ctx.appColors;
         return StatefulBuilder(
           builder: (context, setDialogState) {
             final dropdownItems = SafeDropdown.uniqueItems(
               widget.availableIngredients.map(
                 (ing) => DropdownMenuItem<IngredientModel>(
                   value: ing,
-                  child: Text('${ing.name} (${ing.unit})'),
+                  child: Text(
+                    '${ing.name} (${ing.unit})',
+                    style: TextStyle(color: colors.textPrimary),
+                  ),
                 ),
               ),
             );
 
             return AlertDialog(
-              title: const Text('Add Purchased Ingredient'),
+              backgroundColor: colors.surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(color: colors.border),
+              ),
+              title: Text(
+                'Add Purchased Ingredient',
+                style: TextStyle(
+                  color: colors.textPrimary,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
               content: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -66,8 +82,17 @@ class _PurchasedIngredientPickerState
                         selectedIngredient,
                         dropdownItems,
                       ),
-                      decoration:
-                          const InputDecoration(labelText: 'Ingredient *'),
+                      dropdownColor: colors.surface,
+                      decoration: InputDecoration(
+                        labelText: 'Ingredient *',
+                        labelStyle: TextStyle(color: colors.textMuted),
+                        enabledBorder: OutlineInputBorder(
+                          borderSide: BorderSide(color: colors.border),
+                        ),
+                        border: OutlineInputBorder(
+                          borderSide: BorderSide(color: colors.border),
+                        ),
+                      ),
                       items: dropdownItems,
                       onChanged: (val) {
                         if (val != null) {
@@ -82,9 +107,17 @@ class _PurchasedIngredientPickerState
                       controller: qtyController,
                       keyboardType: const TextInputType.numberWithOptions(
                           decimal: true),
+                      style: TextStyle(color: colors.textPrimary),
                       decoration: InputDecoration(
                         labelText:
                             'Quantity (${selectedIngredient?.unit ?? ''}) *',
+                        labelStyle: TextStyle(color: colors.textMuted),
+                        enabledBorder: OutlineInputBorder(
+                          borderSide: BorderSide(color: colors.border),
+                        ),
+                        border: OutlineInputBorder(
+                          borderSide: BorderSide(color: colors.border),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -92,9 +125,18 @@ class _PurchasedIngredientPickerState
                       controller: costController,
                       keyboardType: const TextInputType.numberWithOptions(
                           decimal: true),
-                      decoration: const InputDecoration(
+                      style: TextStyle(color: colors.textPrimary),
+                      decoration: InputDecoration(
                         labelText: 'Unit Cost (Optional)',
+                        labelStyle: TextStyle(color: colors.textMuted),
                         hintText: 'e.g. 15.50',
+                        hintStyle: TextStyle(color: colors.textMuted),
+                        enabledBorder: OutlineInputBorder(
+                          borderSide: BorderSide(color: colors.border),
+                        ),
+                        border: OutlineInputBorder(
+                          borderSide: BorderSide(color: colors.border),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -102,9 +144,11 @@ class _PurchasedIngredientPickerState
                       onTap: () async {
                         final date = await showDatePicker(
                           context: ctx,
-                          initialDate: expiryDate ?? DateTime.now().add(const Duration(days: 30)),
+                          initialDate: expiryDate ??
+                              DateTime.now().add(const Duration(days: 30)),
                           firstDate: DateTime.now(),
-                          lastDate: DateTime.now().add(const Duration(days: 3650)),
+                          lastDate:
+                              DateTime.now().add(const Duration(days: 3650)),
                         );
                         if (date != null) {
                           setDialogState(() {
@@ -113,9 +157,15 @@ class _PurchasedIngredientPickerState
                         }
                       },
                       child: InputDecorator(
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Expiry Date (Optional)',
-                          border: OutlineInputBorder(),
+                          labelStyle: TextStyle(color: colors.textMuted),
+                          border: OutlineInputBorder(
+                            borderSide: BorderSide(color: colors.border),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderSide: BorderSide(color: colors.border),
+                          ),
                         ),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -125,10 +175,13 @@ class _PurchasedIngredientPickerState
                                   ? "${expiryDate!.year}-${expiryDate!.month.toString().padLeft(2, '0')}-${expiryDate!.day.toString().padLeft(2, '0')}"
                                   : 'Select Expiry Date',
                               style: TextStyle(
-                                color: expiryDate != null ? null : Theme.of(context).hintColor,
+                                color: expiryDate != null
+                                    ? colors.textPrimary
+                                    : colors.textMuted,
                               ),
                             ),
-                            const Icon(Icons.calendar_today, size: 16),
+                            Icon(Icons.calendar_today,
+                                size: 16, color: colors.textMuted),
                           ],
                         ),
                       ),
@@ -136,9 +189,18 @@ class _PurchasedIngredientPickerState
                     const SizedBox(height: 12),
                     TextField(
                       controller: batchController,
-                      decoration: const InputDecoration(
+                      style: TextStyle(color: colors.textPrimary),
+                      decoration: InputDecoration(
                         labelText: 'Batch Number (Optional)',
+                        labelStyle: TextStyle(color: colors.textMuted),
                         hintText: 'e.g. BATCH-001',
+                        hintStyle: TextStyle(color: colors.textMuted),
+                        enabledBorder: OutlineInputBorder(
+                          borderSide: BorderSide(color: colors.border),
+                        ),
+                        border: OutlineInputBorder(
+                          borderSide: BorderSide(color: colors.border),
+                        ),
                       ),
                     ),
                   ],
@@ -147,7 +209,8 @@ class _PurchasedIngredientPickerState
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(ctx),
-                  child: const Text('Cancel'),
+                  child: Text('Cancel',
+                      style: TextStyle(color: colors.textMuted)),
                 ),
                 ElevatedButton(
                   onPressed: () {
@@ -175,10 +238,16 @@ class _PurchasedIngredientPickerState
                         quantity: qty,
                         unitCost: unitCost,
                         expiryDate: expiryDate,
-                        batchNumber: batchController.text.trim().isEmpty ? null : batchController.text.trim(),
+                        batchNumber: batchController.text.trim().isEmpty
+                            ? null
+                            : batchController.text.trim(),
                       ),
                     );
                   },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: colors.primary,
+                    foregroundColor: colors.buttonText,
+                  ),
                   child: const Text('Add'),
                 ),
               ],

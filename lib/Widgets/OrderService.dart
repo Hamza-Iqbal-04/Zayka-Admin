@@ -13,6 +13,7 @@ import '../services/aggregators/aggregator_service.dart';
 import '../services/pos/pos_models.dart';
 import '../services/pos/payment_service.dart';
 import '../services/pos/pos_service.dart';
+import '../services/pos/pos_order_lifecycle.dart';
 import '../Screens/core/ConnectionUtils.dart';
 import '../services/settings/rider_assignment_config_service.dart';
 import '../services/orders/live_order_safety.dart';
@@ -274,27 +275,9 @@ class OrderService {
     List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
   ) {
     double totalRevenue = 0;
-    final billableStatuses = {
-      AppConstants.statusDelivered,
-      'completed',
-      AppConstants.statusPaid,
-      AppConstants.statusCollected,
-    };
-
     for (var doc in docs) {
       final data = doc.data();
-      final status = (data['status'] ?? '').toString().toLowerCase();
-      final isExchange = data['isExchange'] == true;
-
-      bool shouldCount = billableStatuses.contains(status);
-
-      if (!shouldCount &&
-          isExchange &&
-          status == AppConstants.statusPreparing) {
-        shouldCount = true;
-      }
-
-      if (shouldCount) {
+      if (AppConstants.isRevenueOrder(data)) {
         totalRevenue += (data['totalAmount'] as num? ?? 0).toDouble();
       }
     }
@@ -376,55 +359,57 @@ class OrderService {
       });
     }
 
-    final controller =
-        StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>>();
-    final latest = <int, QuerySnapshot<Map<String, dynamic>>>{};
-    final failed = <int>{};
-    final subscriptions =
-        <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
+    return Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>.multi(
+      (controller) {
+        final latest = <int, QuerySnapshot<Map<String, dynamic>>>{};
+        final failed = <int>{};
+        final subscriptions =
+            <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
 
-    void emit() {
-      final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
-      for (final snapshot in latest.values) {
-        for (final doc in snapshot.docs) {
-          byId[doc.id] = doc;
+        void emit() {
+          final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+          for (final snapshot in latest.values) {
+            for (final doc in snapshot.docs) {
+              byId[doc.id] = doc;
+            }
+          }
+          final docs = byId.values.toList(growable: false);
+          if (sort != null) docs.sort(sort);
+          if (!controller.isClosed) controller.add(docs);
         }
-      }
-      final docs = byId.values.toList(growable: false);
-      if (sort != null) docs.sort(sort);
-      if (!controller.isClosed) controller.add(docs);
-    }
 
-    for (var i = 0; i < queries.length; i++) {
-      subscriptions.add(
-        queries[i].snapshots().listen(
-          (snapshot) {
-            latest[i] = snapshot;
-            failed.remove(i);
-            emit();
-          },
-          onError: (error, stackTrace) {
-            failed.add(i);
-            debugPrint('OrderService branch stream $i failed: $error');
-            if (latest.isNotEmpty) {
-              emit();
-              return;
-            }
-            if (!controller.isClosed && failed.length == queries.length) {
-              controller.addError(error, stackTrace);
-            }
-          },
-        ),
-      );
-    }
+        for (var i = 0; i < queries.length; i++) {
+          final index = i;
+          subscriptions.add(
+            queries[index].snapshots().listen(
+              (snapshot) {
+                latest[index] = snapshot;
+                failed.remove(index);
+                emit();
+              },
+              onError: (error, stackTrace) {
+                failed.add(index);
+                debugPrint('OrderService branch stream $index failed: $error');
+                if (latest.isNotEmpty) {
+                  emit();
+                  return;
+                }
+                if (!controller.isClosed && failed.length == queries.length) {
+                  controller.addError(error, stackTrace);
+                }
+              },
+            ),
+          );
+        }
 
-    controller.onCancel = () async {
-      for (final subscription in subscriptions) {
-        await subscription.cancel();
-      }
-    };
-
-    return controller.stream;
+        controller.onCancel = () async {
+          for (final subscription in subscriptions) {
+            await subscription.cancel();
+          }
+        };
+      },
+      isBroadcast: true,
+    );
   }
 
   List<Query<Map<String, dynamic>>> _branchScopedQueries(
@@ -564,20 +549,35 @@ class OrderService {
               data['status'],
             );
 
-            if (AppConstants.isTerminalStatus(currentStatus)) {
-              throw Exception(
-                "Cannot cancel an order that is already completed!",
-              );
+            final isAlreadyCancelled =
+                currentStatus == AppConstants.statusCancelled ||
+                    currentStatus == AppConstants.statusRefunded ||
+                    currentStatus == 'voided';
+            if (isAlreadyCancelled) {
+              // Already cancelled; exit idempotently without throwing.
+              return;
             }
+
+            final wasPaid = currentStatus == AppConstants.statusPaid ||
+                (data['paymentStatus']?.toString().toLowerCase() == 'paid') ||
+                data['isPaid'] == true;
 
             final Map<String, dynamic> updates = {
               'status': AppConstants.statusCancelled,
               'orderStatus': AppConstants.statusCancelled,
+              if (wasPaid) 'paymentStatus': 'refunded',
               'timestamps.cancelled': FieldValue.serverTimestamp(),
               'riderId': FieldValue.delete(),
               // ✅ FIX: Clear cloud-function self-write guard so subsequent
               // Firestore triggers are not silently blocked by Guard 4.
               '_cloudFunctionUpdate': FieldValue.delete(),
+              // ✅ Clear pending pricing review flags upon cancellation
+              if (data['pricingIntegrityFailed'] == true)
+                'pricingIntegrityFailed': FieldValue.delete(),
+              if (data['requiresReview'] == true)
+                'requiresReview': FieldValue.delete(),
+              if (data['fraudFlag'] == true)
+                'fraudFlag': FieldValue.delete(),
               // Always append to statusHistory for audit
               'statusHistory': FieldValue.arrayUnion([
                 {
@@ -585,6 +585,7 @@ class OrderService {
                   'timestamp': Timestamp.now(),
                   'by': sanitizedEmail,
                   if (sanitizedReason != null) 'reason': sanitizedReason,
+                  if (wasPaid) 'paymentRefunded': true,
                 },
               ]),
             };
@@ -614,6 +615,15 @@ class OrderService {
           }).timeout(AppConstants.firestoreWriteTimeout);
 
           await RiderAssignmentService.cancelAutoAssignment(sanitizedOrderId);
+          unawaited(
+            WalletPosPaymentSettlement().refundOrReleaseForOrder(
+              orderId: sanitizedOrderId,
+              reason: sanitizedReason ?? 'Order cancelled',
+              source: 'order_service_cancellation',
+            ).catchError((e) {
+              debugPrint('⚠️ OrderService: Background wallet refund failed: $e');
+            }),
+          );
           try {
             final finalSnap = await orderRef.get();
             if (finalSnap.exists) {
@@ -673,6 +683,7 @@ class OrderService {
                   PosService.cleanupTableIfEmpty(
                     branchIds: branchIds,
                     tableId: tableId,
+                    excludeOrderIds: [sanitizedOrderId],
                   ).catchError((e, stack) {
                     AppLogger.error(
                       '⛔ OrderService: Table cleanup after cancellation failed',
@@ -999,10 +1010,16 @@ class OrderService {
                     ? List<String>.from(finalData['branchIds'])
                     : <String>[];
 
+                final isOrderFinished = newStatus == AppConstants.statusCancelled ||
+                    newStatus == AppConstants.statusPaid ||
+                    (newStatus == AppConstants.statusServed &&
+                        PosOrderLifecycle.isPaymentCaptured(finalData));
+
                 unawaited(
                   PosService.cleanupTableIfEmpty(
                     branchIds: branchIds,
                     tableId: tableId,
+                    excludeOrderIds: isOrderFinished ? [sanitizedOrderId] : null,
                   ).catchError((e, stack) {
                     AppLogger.error(
                       '⛔ OrderService: Table cleanup after status update failed',

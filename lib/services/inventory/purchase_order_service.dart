@@ -1,11 +1,15 @@
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import '../../Models/inventory/supplier.dart';
 import '../../Models/inventory/purchase_order.dart';
 import '../../Models/inventory/supplier_item_price.dart';
 import '../../constants.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../utils/perishable_batch_utils.dart';
+import '../../utils/safe_firestore_value.dart';
 import '../../utils/unit_utils.dart';
+import '../ingredients/recipe_service.dart';
 import 'offline_inventory_queue.dart';
 import 'inventory_branch_query_helper.dart';
 import 'supplier_price_service.dart';
@@ -966,6 +970,34 @@ class PurchaseOrderService {
     final operationId = (receiptOperationId ?? '').trim().isNotEmpty
         ? receiptOperationId!.trim()
         : 'po_receive_${poId}_${operationTime.millisecondsSinceEpoch}';
+    final costChangedIngredientIds = <String>{};
+
+    // Pre-fetch contracted master prices for this PO's supplier
+    final Map<String, double> contractPricesByIngredient = {};
+    try {
+      final poSnapPre = await _poCol.doc(poId).get();
+      final preSupplierId = (poSnapPre.data()?['supplierId'] ?? '').toString();
+      if (preSupplierId.isNotEmpty) {
+        final priceDocs = await _priceCol
+            .where('supplierId', isEqualTo: preSupplierId)
+            .where('isActive', isEqualTo: true)
+            .get();
+        for (final doc in priceDocs.docs) {
+          final pData = doc.data();
+          final ingId = (pData['ingredientId'] ?? '').toString();
+          final cost = SafeFirestoreValue.number(
+            pData['normalizedUnitCost'] ?? pData['pricePerPurchaseUnit'],
+            fallback: 0.0,
+          );
+          if (ingId.isNotEmpty && cost > 0) {
+            contractPricesByIngredient[ingId] = cost;
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ Contract master prices pre-fetch bypassed: $e');
+    }
+
     await _db.runTransaction((tx) async {
       final recordedBy = userName ?? userId ?? 'system';
       final poRef = _poCol.doc(poId);
@@ -1170,6 +1202,42 @@ class PurchaseOrderService {
         final vendorBatchNumber =
             (row['vendorBatchNumber'] ?? row['lotNumber'] ?? '').toString().trim();
         var batchAllocations = <Map<String, dynamic>>[];
+        final currentCost = (ing['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+        if (stockUnitCost > 0 && (currentCost - stockUnitCost).abs() > 0.0001) {
+          costChangedIngredientIds.add(ingredientId);
+        }
+
+        // ── PURCHASE PRICE VARIANCE (PPV) & CONTRACT OVERRUN AUDIT ──
+        final supplierId = (po['supplierId'] ?? '').toString();
+        final contractPrice = contractPricesByIngredient[ingredientId] ?? 0.0;
+        double priceVariancePercent = 0.0;
+        bool hasContractOverrun = false;
+
+        if (contractPrice > 0 && stockUnitCost > contractPrice * 1.02) {
+          hasContractOverrun = true;
+          priceVariancePercent =
+              ((stockUnitCost - contractPrice) / contractPrice) * 100;
+
+          // Record Contract Price Overrun Alert in inventory_alerts
+          final alertRef = _db.collection('inventory_alerts').doc();
+          tx.set(alertRef, {
+            'branchIds': branchIds,
+            'type': 'contract_price_overrun',
+            'severity': 'critical',
+            'supplierId': supplierId,
+            'supplierName': po['supplierName'] ?? '',
+            'ingredientId': ingredientId,
+            'ingredientName': row['ingredientName'] ?? ingredientId,
+            'poId': poId,
+            'poNumber': po['poNumber'] ?? '',
+            'contractedPrice': contractPrice,
+            'invoicedPrice': stockUnitCost,
+            'priceVariancePercent': priceVariancePercent,
+            'financialImpact': (stockUnitCost - contractPrice) * stockDeltaQty,
+            'createdAt': operationTs,
+            'status': 'open',
+          });
+        }
 
         final updates = <String, dynamic>{
           'branchStocks.$targetBranch': newStock,
@@ -1220,6 +1288,10 @@ class PurchaseOrderService {
           'quantity': stockDeltaQty,
           'unit': stockUnit,
           'unitCost': stockUnitCost,
+          if (contractPrice > 0) 'contractMasterPrice': contractPrice,
+          if (hasContractOverrun) 'hasContractOverrun': true,
+          if (priceVariancePercent > 0)
+            'priceVariancePercent': priceVariancePercent,
           'purchaseQuantity': deltaQty,
           'purchaseUnit': purchaseUnit,
           'purchaseUnitCost': purchasePricePerUnit,
@@ -1334,6 +1406,17 @@ class PurchaseOrderService {
         );
       }
     });
+
+    for (final ingId in costChangedIngredientIds) {
+      unawaited(
+        RecipeService()
+            .recalculateCosts(targetIngredientId: ingId)
+            .catchError((e) {
+          debugPrint('⚠️ [PO Receive] Cost recalc failed for $ingId: $e');
+          return 0;
+        }),
+      );
+    }
   }
 
   Future<void> _syncPurchaseOrderPayable({
@@ -1855,6 +1938,7 @@ class PurchaseOrderService {
     final operationTs = Timestamp.fromDate(operationTime);
     final directReceiveId =
         'direct_receive_${operationTime.millisecondsSinceEpoch}';
+    final directCostChangedIngredientIds = <String>{};
     await _db.runTransaction((tx) async {
       final normalizedRows = <Map<String, dynamic>>[];
       final ingredientRefs =
@@ -1918,6 +2002,10 @@ class PurchaseOrderService {
           shelfLifeDays: shelfLifeDays,
         );
         var batchAllocations = <Map<String, dynamic>>[];
+        final currentCost = (ing['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+        if (stockUnitCost > 0 && (currentCost - stockUnitCost).abs() > 0.0001) {
+          directCostChangedIngredientIds.add(ingredientId);
+        }
 
         final updates = <String, dynamic>{
           'branchStocks.$targetBranch': newStock,
@@ -2057,6 +2145,17 @@ class PurchaseOrderService {
         });
       }
     });
+
+    for (final ingId in directCostChangedIngredientIds) {
+      unawaited(
+        RecipeService()
+            .recalculateCosts(targetIngredientId: ingId)
+            .catchError((e) {
+          debugPrint('⚠️ [DirectReceive] Cost recalc failed for $ingId: $e');
+          return 0;
+        }),
+      );
+    }
   }
 
   static String _safeDocSegment(String value) {

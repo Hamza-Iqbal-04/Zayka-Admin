@@ -329,19 +329,22 @@ class _AttendanceTableState extends State<AttendanceTable> {
     return LayoutBuilder(
       builder: (context, constraints) {
         if (constraints.maxWidth < 720) {
-          return Column(
-            children: widget.records
-                .map(
-                  (r) => AttendanceMobileCard(
-                    record: r,
-                    primaryColor: widget.primaryColor,
-                    staffService: widget.staffService,
-                    managerEmail: widget.managerEmail,
-                    allowedBranchIds: widget.allowedBranchIds,
-                    showDate: widget.showDate,
-                  ),
-                )
-                .toList(),
+          return ListView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: widget.records.length,
+            addRepaintBoundaries: true,
+            itemBuilder: (context, index) {
+              final r = widget.records[index];
+              return AttendanceMobileCard(
+                record: r,
+                primaryColor: widget.primaryColor,
+                staffService: widget.staffService,
+                managerEmail: widget.managerEmail,
+                allowedBranchIds: widget.allowedBranchIds,
+                showDate: widget.showDate,
+              );
+            },
           );
         }
 
@@ -375,22 +378,29 @@ class _AttendanceTableState extends State<AttendanceTable> {
                         primaryColor: widget.primaryColor,
                       ),
                       const Divider(height: 1),
-                      ...widget.records.map((r) {
-                        final docId = r['_docId']?.toString() ?? '';
-                        final isSelected = _selectedDocIds.contains(docId);
-                        return AttendanceRow(
-                          record: r,
-                          primaryColor: widget.primaryColor,
-                          staffService: widget.staffService,
-                          managerEmail: widget.managerEmail,
-                          allowedBranchIds: widget.allowedBranchIds,
-                          showDate: widget.showDate,
-                          isSelected: isSelected,
-                          onSelect: (val) {
-                            if (docId.isNotEmpty) _toggleSelectRow(docId);
-                          },
-                        );
-                      }),
+                      ListView.builder(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        itemCount: widget.records.length,
+                        addRepaintBoundaries: true,
+                        itemBuilder: (context, index) {
+                          final r = widget.records[index];
+                          final docId = r['_docId']?.toString() ?? '';
+                          final isSelected = _selectedDocIds.contains(docId);
+                          return AttendanceRow(
+                            record: r,
+                            primaryColor: widget.primaryColor,
+                            staffService: widget.staffService,
+                            managerEmail: widget.managerEmail,
+                            allowedBranchIds: widget.allowedBranchIds,
+                            showDate: widget.showDate,
+                            isSelected: isSelected,
+                            onSelect: (val) {
+                              if (docId.isNotEmpty) _toggleSelectRow(docId);
+                            },
+                          );
+                        },
+                      ),
                     ],
                   ),
                 ),

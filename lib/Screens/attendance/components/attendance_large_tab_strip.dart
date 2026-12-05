@@ -17,6 +17,8 @@ class AttendanceLargeTabStrip extends StatelessWidget {
     required this.horizontalPadding,
     required this.pendingStream,
     this.initialPendingSnapshot,
+    this.staleStream,
+    this.initialStaleSnapshot,
     required this.filterBranchIds,
     required this.primaryColor,
     required this.onViewPending,
@@ -27,6 +29,8 @@ class AttendanceLargeTabStrip extends StatelessWidget {
   final double horizontalPadding;
   final Stream<QuerySnapshot> pendingStream;
   final QuerySnapshot? initialPendingSnapshot;
+  final Stream<List<Map<String, dynamic>>>? staleStream;
+  final List<Map<String, dynamic>>? initialStaleSnapshot;
   final List<String> filterBranchIds;
   final Color primaryColor;
   final VoidCallback onViewPending;
@@ -129,6 +133,54 @@ class AttendanceLargeTabStrip extends StatelessWidget {
             );
           },
         ),
+        // ── Stale sessions banner (inline, alert, below tab bar) ───────────
+        if (staleStream != null)
+          StreamBuilder<List<Map<String, dynamic>>>(
+            stream: staleStream,
+            initialData: initialStaleSnapshot,
+            builder: (context, snap) {
+              final list = snap.data ?? [];
+              if (list.isEmpty) return const SizedBox.shrink();
+              return Container(
+                margin: EdgeInsets.fromLTRB(
+                    horizontalPadding, 0, horizontalPadding, 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEF4444).withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                      color: const Color(0xFFEF4444).withValues(alpha: 0.4)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.warning_amber_rounded,
+                        color: Color(0xFFEF4444), size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '${list.length} overnight stale session${list.length > 1 ? 's' : ''} detected without clock-out.',
+                        style: TextStyle(
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xFFFCA5A5)
+                              : const Color(0xFF991B1B),
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: onViewPending,
+                      style: TextButton.styleFrom(
+                          foregroundColor: const Color(0xFFEF4444)),
+                      child: const Text('Review',
+                          style: TextStyle(fontWeight: FontWeight.w900)),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
       ],
     );
   }

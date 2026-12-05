@@ -120,6 +120,11 @@ class _HomeScreenState extends State<HomeScreen> {
     return currentTab == AppTab.pos || currentTab == AppTab.kitchenDisplay;
   }
 
+  bool get _currentTabIsInventory {
+    if (_currentIndex < 0 || _currentIndex >= _visibleTabs.length) return false;
+    return _visibleTabs[_currentIndex] == AppTab.inventory;
+  }
+
   bool _subscriptionBannerDismissed = false;
   bool _lastLicenseAlertWasExpired = false;
   int _currentIndex = 0;
@@ -134,6 +139,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _lastKnownBranchId;
   IndustryType? _lastKnownIndustry;
   bool _isSidebarCollapsed = false;
+  bool _didInitCompactSidebar = false;
   String _lastKnownPermissions = '';
   String _lastBadgeScopeKey = '';
   String _lastCkScopeKey = '';
@@ -169,8 +175,9 @@ class _HomeScreenState extends State<HomeScreen> {
   final double _pointerOffsetDx = 0;
   final double _pointerOffsetDy = 0;
 
-  // ── NEW: State for expanded submenus ──
-  final Set<String> _expandedMenuSections = {};
+  // ── State for expanded submenus (persisted across tab switches) ──
+  static final Set<String> _persistedExpandedMenuSections = {};
+  Set<String> get _expandedMenuSections => _persistedExpandedMenuSections;
 
   // ── NEW: Define the hierarchical layout ──
   List<dynamic> get _menuLayout {
@@ -234,6 +241,9 @@ class _HomeScreenState extends State<HomeScreen> {
     context.read<GlobalSearchService>().clearQuery();
     setState(() {
       _currentIndex = index;
+      if (ResponsiveHelper.isCompactWithinLarge(context) && nextTabIsKiosk) {
+        _isSidebarCollapsed = true;
+      }
       _showDashboardReturn = rememberDashboardReturn && tab != AppTab.dashboard;
     });
   }
@@ -450,7 +460,7 @@ class _HomeScreenState extends State<HomeScreen> {
             child: NavigationBar(
               selectedIndex:
                   selectedIndex.clamp(0, destinations.length - 1).toInt(),
-              height: 66,
+              height: 76,
               backgroundColor: colors.surface,
               indicatorColor: colors.primary.withValues(alpha: 0.14),
               labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
@@ -898,6 +908,12 @@ class _HomeScreenState extends State<HomeScreen> {
     super.didChangeDependencies();
 
     _cacheLifecycleServices();
+    if (!_didInitCompactSidebar) {
+      _didInitCompactSidebar = true;
+      if (ResponsiveHelper.isCompactWithinLarge(context)) {
+        _isSidebarCollapsed = true;
+      }
+    }
     _ensureShellPopupSubscriptions();
 
     final userScope = Provider.of<UserScopeService>(context);
@@ -2313,10 +2329,10 @@ class _HomeScreenState extends State<HomeScreen> {
       final Color cardBg = colors.surface;
       final Color glassBorder = colors.border;
       final bool compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
-      final double shellGap = compactLarge ? 10 : 16;
-      final double shellRadius = compactLarge ? 20 : 24;
+      final double shellGap = compactLarge ? 8 : 16;
+      final double shellRadius = compactLarge ? 18 : 24;
       final double appBarHeight =
-          hasBottomRow ? (compactLarge ? 128 : 140) : (compactLarge ? 72 : 80);
+          hasBottomRow ? (compactLarge ? 116 : 140) : (compactLarge ? 64 : 80);
 
       return _wrapOperationalListeners(
         _withDashboardReturn(_withLicenseNotice(
@@ -2561,20 +2577,21 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildGlobalBranchSelector() {
+  Widget _buildGlobalBranchSelector({bool compact = false}) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
     final branchIds = userScope.branchIds.toSet().toList();
     final effectiveBranchId = branchFilter.effectiveSelectedBranchId(branchIds);
     final showSelector = branchIds.length > 1;
+    final double nameMaxWidth = compact ? 92 : 120;
 
     if (branchIds.isEmpty) return const SizedBox.shrink();
     branchFilter.loadBranchNames(branchIds);
 
     if (!showSelector && effectiveBranchId != null) {
       return Container(
-        margin: const EdgeInsets.symmetric(horizontal: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        margin: EdgeInsets.symmetric(horizontal: compact ? 2 : 4),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10, vertical: 6),
         decoration: BoxDecoration(
           color: Theme.of(context).colorScheme.primary.withOpacity(0.08),
           borderRadius: BorderRadius.circular(20),
@@ -2586,16 +2603,17 @@ class _HomeScreenState extends State<HomeScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(Icons.store,
-                size: 16, color: Theme.of(context).colorScheme.primary),
-            const SizedBox(width: 6),
+                size: compact ? 15 : 16,
+                color: Theme.of(context).colorScheme.primary),
+            const SizedBox(width: 5),
             ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 120),
+              constraints: BoxConstraints(maxWidth: nameMaxWidth),
               child: Text(
                 branchFilter.getBranchName(effectiveBranchId),
                 style: TextStyle(
                   color: Theme.of(context).colorScheme.primary,
                   fontWeight: FontWeight.w600,
-                  fontSize: 12,
+                  fontSize: compact ? 11.5 : 12,
                 ),
                 overflow: TextOverflow.ellipsis,
               ),
@@ -2606,12 +2624,13 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 4),
+      margin: EdgeInsets.symmetric(horizontal: compact ? 2 : 4),
       child: PopupMenuButton<String>(
         offset: const Offset(0, 45),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          padding:
+              EdgeInsets.symmetric(horizontal: compact ? 8 : 10, vertical: 6),
           decoration: BoxDecoration(
             color: Theme.of(context).colorScheme.primary.withOpacity(0.08),
             borderRadius: BorderRadius.circular(20),
@@ -2623,10 +2642,11 @@ class _HomeScreenState extends State<HomeScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(Icons.store,
-                  size: 16, color: Theme.of(context).colorScheme.primary),
-              const SizedBox(width: 6),
+                  size: compact ? 15 : 16,
+                  color: Theme.of(context).colorScheme.primary),
+              const SizedBox(width: 5),
               ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 120),
+                constraints: BoxConstraints(maxWidth: nameMaxWidth),
                 child: Text(
                   effectiveBranchId == null
                       ? 'All Branches'
@@ -2634,7 +2654,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   style: TextStyle(
                     color: Theme.of(context).colorScheme.primary,
                     fontWeight: FontWeight.w600,
-                    fontSize: 12,
+                    fontSize: compact ? 11.5 : 12,
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -2707,6 +2727,7 @@ class _HomeScreenState extends State<HomeScreen> {
       case 'Dashboard':
         return 'Track orders, riders, and revenue in real-time';
       case 'Inventory':
+      case 'Stock':
         return 'Monitor stock levels, waste, and stocktakes';
       case 'Orders':
         return 'Monitor and manage real-time customer orders';
@@ -2824,9 +2845,11 @@ class _HomeScreenState extends State<HomeScreen> {
       double width = 300}) {
     final searchService = context.watch<GlobalSearchService>();
     final colors = context.appColors;
+    final compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
+    final effectiveWidth = compactLarge ? math.min(width, 200.0) : width;
     return Container(
-      width: width,
-      margin: const EdgeInsets.only(right: 16),
+      width: effectiveWidth,
+      margin: EdgeInsets.only(right: compactLarge ? 10 : 16),
       child: TextField(
         onChanged: (v) => searchService.updateQuery(v.trim().toLowerCase()),
         decoration: InputDecoration(
@@ -2838,10 +2861,10 @@ class _HomeScreenState extends State<HomeScreen> {
               borderRadius: BorderRadius.circular(10),
               borderSide: BorderSide.none),
           contentPadding:
-              const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
+              const EdgeInsets.symmetric(vertical: 0, horizontal: 14),
           isDense: true,
         ),
-        style: TextStyle(fontSize: 14, color: colors.textPrimary),
+        style: TextStyle(fontSize: compactLarge ? 13 : 14, color: colors.textPrimary),
       ),
     );
   }
@@ -3114,7 +3137,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (appBarTitle == 'Dashboard') {
       addExport(null);
-    } else if (appBarTitle == 'Inventory') {
+    } else if (appBarTitle == 'Inventory' || appBarTitle == 'Stock' || _currentTabIsInventory) {
       if (FeatureAccessMatrix.requirementForScreenAction(
         ScreenAction.quickStockIn,
       ).allows(featureService, isDevAdmin: false)) {
@@ -3124,6 +3147,24 @@ class _HomeScreenState extends State<HomeScreen> {
           onTap: () => _triggerScreenAction(ScreenAction.quickStockIn),
         );
       }
+      add(
+        label: 'Bulk Upload',
+        icon: Icons.cloud_upload_rounded,
+        onTap: () {
+          final userScope = context.read<UserScopeService>();
+          final branchFilter = context.read<BranchFilterService>();
+          final branchNames = <String, String>{};
+          for (final id in userScope.branchIds) {
+            branchNames[id] = branchFilter.getBranchName(id);
+          }
+          showBulkUploadStudio(
+            context,
+            service: BulkImportService(),
+            availableBranchIds: userScope.branchIds,
+            branchNames: branchNames,
+          );
+        },
+      );
       if (FeatureAccessMatrix.requirementForReportSection('inventory_stock')
           .allows(featureService, isDevAdmin: false)) {
         addExport({'inventory'}, label: 'Export Inventory');
@@ -3384,6 +3425,7 @@ class _HomeScreenState extends State<HomeScreen> {
   ) {
     final userScope = context.read<UserScopeService>();
     final branchFilter = context.read<BranchFilterService>();
+    final compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
     final canAskQore = const FeatureAccessRequirement(
       label: 'Ask Qore',
       anyOf: [FeatureKey('ai', 'ask_qore')],
@@ -3391,41 +3433,46 @@ class _HomeScreenState extends State<HomeScreen> {
     final canUseAttendanceClock = FeatureAccessMatrix.forTab(AppTab.attendance)
         .allows(featureService, isDevAdmin: false);
 
-    double width = 320; // Title, subtitle, padding
-    if (_showDashboardReturn && appBarTitle != 'Dashboard') width += 170;
+    double width = compactLarge ? 210 : 320; // Title, subtitle, padding
+    if (_showDashboardReturn && appBarTitle != 'Dashboard') {
+      width += compactLarge ? 140 : 170;
+    }
 
     // Screen specific action buttons / search bars
+    final double searchDelta = compactLarge ? -100 : 0;
     if (appBarTitle == 'Dashboard') width += 60;
-    if (appBarTitle == 'Inventory') width += 460;
+    if (appBarTitle == 'Inventory' || appBarTitle == 'Stock' || _currentTabIsInventory) {
+      width += compactLarge ? 380 : 460;
+    }
     if (appBarTitle == 'Staff Management') width += 150;
-    if (appBarTitle == 'Orders') width += 320;
-    if (appBarTitle == 'Procurement') width += 420;
-    if (appBarTitle == 'Riders') width += 390;
-    if (appBarTitle == 'Assignments') width += 260;
-    if (appBarTitle == 'Suppliers') width += 540;
-    if (appBarTitle == 'Expenses') width += 560;
+    if (appBarTitle == 'Orders') width += 320 + searchDelta;
+    if (appBarTitle == 'Procurement') width += 420 + searchDelta;
+    if (appBarTitle == 'Riders') width += 390 + searchDelta;
+    if (appBarTitle == 'Assignments') width += 260 + searchDelta;
+    if (appBarTitle == 'Suppliers') width += 540 + (compactLarge ? -60 : 0);
+    if (appBarTitle == 'Expenses') width += 560 + searchDelta;
     if (appBarTitle == 'Promotions') width += 80;
     if (appBarTitle == 'Customer Outreach') width += 80;
-    if (appBarTitle == 'Central Kitchen') width += 400;
+    if (appBarTitle == 'Central Kitchen') width += 400 + searchDelta;
     if (appBarTitle.contains('Report') || appBarTitle == 'Analytics') width += 80;
 
     // Global trailing controls
-    if (_hasPosAndKdsAccess) width += 160;
-    if (_currentTabIsPosOrKds) width += 50;
-    width += 52; // Notifications
-    if (canAskQore) width += 50;
-    if (canUseAttendanceClock) width += 140;
+    if (_hasPosAndKdsAccess) width += compactLarge ? 124 : 160;
+    if (_currentTabIsPosOrKds) width += 46;
+    width += 48; // Notifications
+    if (canAskQore) width += 46;
+    if (canUseAttendanceClock) width += compactLarge ? 105 : 140;
     if (userScope.role != 'sales' &&
         userScope.role != 'sales_agent' &&
         appBarTitle != 'App Control' &&
         appBarTitle != 'Client Onboarding') {
-      width += 170; // Branch selector
+      width += compactLarge ? 132 : 170; // Branch selector
       if (branchFilter.effectiveSelectedBranchId(userScope.branchIds) != null) {
-        width += 120; // Restaurant toggle
-        width += 140; // Aggregator dropdown
+        width += compactLarge ? 86 : 120; // Restaurant toggle
+        width += compactLarge ? 112 : 140; // Aggregator dropdown
       }
     }
-    return math.max(width, 1100.0);
+    return compactLarge ? width : math.max(width, 1100.0);
   }
 
   PreferredSizeWidget _buildAppBar(
@@ -3443,6 +3490,8 @@ class _HomeScreenState extends State<HomeScreen> {
         .allows(featureService, isDevAdmin: false);
     final subtitle = _getScreenSubtitle(appBarTitle);
     final pageActions = _getScreenActions(appBarTitle, context);
+    final bool compactLarge =
+        !isMobile && ResponsiveHelper.isCompactWithinLarge(context);
     final bool hasBottomRow = !isMobile && pageActions.isNotEmpty;
     final colors = context.appColors;
     final primary = colors.primary;
@@ -3454,8 +3503,8 @@ class _HomeScreenState extends State<HomeScreen> {
             .allows(featureService, isDevAdmin: false);
 
     return AppBar(
-      toolbarHeight: isMobile ? kToolbarHeight : 80,
-      titleSpacing: isMobile ? null : 24,
+      toolbarHeight: isMobile ? kToolbarHeight : (compactLarge ? 64 : 80),
+      titleSpacing: isMobile ? null : (compactLarge ? 16 : 24),
       centerTitle: isMobile,
       elevation: 0,
       backgroundColor: backgroundColor,
@@ -3467,20 +3516,24 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           Text(
             appBarTitle == 'Dashboard' ? 'Dashboard Overview' : appBarTitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: primary,
               fontWeight: FontWeight.bold,
-              fontSize: isMobile ? 20 : 26,
+              fontSize: isMobile ? 20 : (compactLarge ? 21 : 26),
               letterSpacing: 0,
             ),
           ),
           if (!isMobile && subtitle.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.only(top: 2),
+              padding: const EdgeInsets.only(top: 1),
               child: Text(
                 subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 14,
+                  fontSize: compactLarge ? 12 : 14,
                   color: colors.textMuted,
                   fontWeight: FontWeight.normal,
                 ),
@@ -3507,6 +3560,8 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         if (appBarTitle == 'Dashboard' ||
             appBarTitle == 'Inventory' ||
+            appBarTitle == 'Stock' ||
+            _currentTabIsInventory ||
             appBarTitle == 'Orders' ||
             appBarTitle == 'Procurement' ||
             appBarTitle == 'Riders' ||
@@ -3532,7 +3587,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 size: 22,
               ),
             ),
-          if (appBarTitle == 'Inventory') ...[
+          if (appBarTitle == 'Inventory' ||
+              appBarTitle == 'Stock' ||
+              _currentTabIsInventory) ...[
             if (canRunQuickStockIn)
               TextButton.icon(
                 onPressed: () =>
@@ -3551,25 +3608,47 @@ class _HomeScreenState extends State<HomeScreen> {
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                 ),
               ),
-            _buildAppBarIconAction(
-              onPressed: () {
-                final userScope = context.read<UserScopeService>();
-                final branchFilter = context.read<BranchFilterService>();
-                final branchNames = <String, String>{};
-                for (final id in userScope.branchIds) {
-                  branchNames[id] = branchFilter.getBranchName(id);
-                }
-                showBulkUploadStudio(
-                  context,
-                  service: BulkImportService(),
-                  availableBranchIds: userScope.branchIds,
-                  branchNames: branchNames,
-                );
-              },
-              icon: Icons.cloud_upload_rounded,
-              tooltip: 'Bulk Upload',
-              context: context,
-            ),
+            if (!isMobile)
+              _buildAppBarButton(
+                icon: Icons.cloud_upload_rounded,
+                label: 'Bulk Upload',
+                primary: Theme.of(context).colorScheme.primary,
+                context: context,
+                onTap: () {
+                  final userScope = context.read<UserScopeService>();
+                  final branchFilter = context.read<BranchFilterService>();
+                  final branchNames = <String, String>{};
+                  for (final id in userScope.branchIds) {
+                    branchNames[id] = branchFilter.getBranchName(id);
+                  }
+                  showBulkUploadStudio(
+                    context,
+                    service: BulkImportService(),
+                    availableBranchIds: userScope.branchIds,
+                    branchNames: branchNames,
+                  );
+                },
+              )
+            else
+              _buildAppBarIconAction(
+                onPressed: () {
+                  final userScope = context.read<UserScopeService>();
+                  final branchFilter = context.read<BranchFilterService>();
+                  final branchNames = <String, String>{};
+                  for (final id in userScope.branchIds) {
+                    branchNames[id] = branchFilter.getBranchName(id);
+                  }
+                  showBulkUploadStudio(
+                    context,
+                    service: BulkImportService(),
+                    availableBranchIds: userScope.branchIds,
+                    branchNames: branchNames,
+                  );
+                },
+                icon: Icons.cloud_upload_rounded,
+                tooltip: 'Bulk Upload',
+                context: context,
+              ),
             if (canExportInventory)
               _buildAppBarIconAction(
                 onPressed: () =>
@@ -3764,8 +3843,12 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
         if (_hasPosAndKdsAccess)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: _buildPosKdsSwitchButton(context, colors),
+            padding: EdgeInsets.symmetric(horizontal: compactLarge ? 2 : 4),
+            child: _buildPosKdsSwitchButton(
+              context,
+              colors,
+              compact: compactLarge,
+            ),
           ),
         if (!isMobile && _currentTabIsPosOrKds)
           _buildAppBarIconAction(
@@ -3794,18 +3877,21 @@ class _HomeScreenState extends State<HomeScreen> {
             icon: Icon(Icons.auto_awesome,
                 color: Theme.of(context).colorScheme.primary),
           ),
-        if (canUseAttendanceClock) const MyTimeClockWidget(),
+        if (canUseAttendanceClock)
+          MyTimeClockWidget(compact: compactLarge ? true : null),
         if (userScope.role != 'sales' && userScope.role != 'sales_agent' && appBarTitle != 'App Control' && appBarTitle != 'Client Onboarding') ...[
-          _buildGlobalBranchSelector(),
+          _buildGlobalBranchSelector(compact: compactLarge),
           if (branchFilter.effectiveSelectedBranchId(userScope.branchIds) != null) ...[
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8.0),
+              padding: EdgeInsets.symmetric(horizontal: compactLarge ? 4.0 : 8.0),
               child: _buildRestaurantToggle(statusService),
             ),
             if (!isMobile)
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 4.0),
-                child: AggregatorStoreStatusDropdown(),
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: compactLarge ? 2.0 : 4.0),
+                child: AggregatorStoreStatusDropdown(
+                  isCompact: ResponsiveHelper.viewportSizeOf(context).width < 1180,
+                ),
               ),
           ],
         ],
@@ -3843,9 +3929,13 @@ class _HomeScreenState extends State<HomeScreen> {
       ],
       bottom: hasBottomRow
           ? PreferredSize(
-              preferredSize: const Size.fromHeight(60),
+              preferredSize: Size.fromHeight(compactLarge ? 52 : 60),
               child: Container(
-                padding: const EdgeInsets.only(left: 24, right: 24, bottom: 16),
+                padding: EdgeInsets.only(
+                  left: compactLarge ? 16 : 24,
+                  right: compactLarge ? 16 : 24,
+                  bottom: compactLarge ? 10 : 16,
+                ),
                 child: Row(
                   children: pageActions,
                 ),
@@ -4007,7 +4097,10 @@ class _HomeScreenState extends State<HomeScreen> {
       _visibleTabs.contains(AppTab.kitchenDisplay);
 
   Widget _buildPosKdsSwitchButton(
-      BuildContext context, dynamic colors) {
+    BuildContext context,
+    dynamic colors, {
+    bool compact = false,
+  }) {
     if (!_hasPosAndKdsAccess) return const SizedBox.shrink();
 
     final currentTab = _currentIndex >= 0 && _currentIndex < _visibleTabs.length
@@ -4033,7 +4126,10 @@ class _HomeScreenState extends State<HomeScreen> {
         },
         borderRadius: BorderRadius.circular(12),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 9 : 12,
+            vertical: compact ? 5 : 6,
+          ),
           decoration: BoxDecoration(
             color: colors.primary.withValues(alpha: isDark ? 0.2 : 0.12),
             borderRadius: BorderRadius.circular(12),
@@ -4045,14 +4141,14 @@ class _HomeScreenState extends State<HomeScreen> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(targetIcon, size: 16, color: colors.primary),
-              const SizedBox(width: 6),
+              Icon(targetIcon, size: compact ? 15 : 16, color: colors.primary),
+              SizedBox(width: compact ? 4 : 6),
               Text(
                 'Switch to $targetLabel',
                 style: TextStyle(
                   color: colors.primary,
                   fontWeight: FontWeight.w800,
-                  fontSize: 12.5,
+                  fontSize: compact ? 11.5 : 12.5,
                 ),
               ),
             ],
@@ -4197,7 +4293,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(12),
                     child: Image.asset(
-                      'assets/Qore.JPG',
+                      'assets/chowking.webp',
                       fit: BoxFit.cover,
                     ),
                   ),
@@ -4247,7 +4343,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(10),
                       child: Image.asset(
-                        'assets/Qore.JPG',
+                        'assets/chowking.webp',
                         fit: BoxFit.cover,
                       ),
                     ),
@@ -4577,6 +4673,24 @@ class _HomeScreenState extends State<HomeScreen> {
         tooltip: 'Help',
         icon: Icons.help_center_rounded,
         onTap: () => HelpCenterDialog.show(context),
+      ),
+      _buildSidebarUtilityButton(
+        tooltip: 'Bulk Upload Studio',
+        icon: Icons.cloud_upload_rounded,
+        onTap: () {
+          final userScope = context.read<UserScopeService>();
+          final branchFilter = context.read<BranchFilterService>();
+          final branchNames = <String, String>{};
+          for (final id in userScope.branchIds) {
+            branchNames[id] = branchFilter.getBranchName(id);
+          }
+          showBulkUploadStudio(
+            context,
+            service: BulkImportService(),
+            availableBranchIds: userScope.branchIds,
+            branchNames: branchNames,
+          );
+        },
       ),
       _buildSidebarProfileButton(userScope, isDark),
       _buildSidebarLogoutButton(authService),

@@ -22,7 +22,11 @@ import '../../services/staff/hr_safety.dart';
 import '../../utils/currency_formatter.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../analytics/CashFlowFullScreen.dart';
+import '../analytics/AnalyticsScreen.dart';
+import '../../Widgets/ExportReportDialog.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../utils/responsive_helper.dart';
 import '../../Widgets/BusinessActivityLedger.dart';
 import '../../services/analytics/analytics_cache_service.dart';
 
@@ -71,6 +75,15 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   List<String> _effectiveBranchIds = [];
   bool _isSuperAdmin = false;
 
+  // Cached futures to prevent infinite refetches & freezes on scroll
+  Future<List<QueryDocumentSnapshot>>? _attendanceFuture;
+  String? _attendanceQueryKey;
+  Future<ProfitLossSnapshot>? _pnlFuture;
+  String? _pnlQueryKey;
+  Future<HRAnalyticsSnapshot>? _hrFuture;
+  String? _hrQueryKey;
+  final ScrollController _scrollController = ScrollController();
+
   @override
   void initState() {
     super.initState();
@@ -84,6 +97,19 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         end: cache.cachedDateRange!.end.subtract(const Duration(days: 1)),
       );
     }
+
+    if (AnalyticsScreen.autoShowExportDialog) {
+      AnalyticsScreen.autoShowExportDialog = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _showExportDialog();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
   }
 
   @override
@@ -104,6 +130,16 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   Future<void> _fetchData({bool force = false}) async {
     if (!mounted) return;
     
+    if (force) {
+      _attendanceFuture = null;
+      _attendanceQueryKey = null;
+      _pnlFuture = null;
+      _pnlQueryKey = null;
+      _hrFuture = null;
+      _hrQueryKey = null;
+      _aggregatorConfigsFuture = AggregatorService().getConfigsOnce();
+    }
+
     final queryStart = TimeUtils.startOfRestaurantDay(_dateRange.start);
     final queryEndExclusive = TimeUtils.startOfRestaurantDay(_dateRange.end)
         .add(const Duration(days: 1));
@@ -114,6 +150,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       branchIds: _effectiveBranchIds,
       isSuperAdmin: _isSuperAdmin,
       forceRefresh: force,
+    );
+  }
+
+  Future<void> _showExportDialog() async {
+    await ExportReportDialog.show(
+      context,
+      initialDateRange: _dateRange,
     );
   }
 
@@ -185,7 +228,15 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   return false;
                 }
 
-                // 2. Order Type Filter
+                // 2. Exact Date Range Filter
+                final ts = _orderTimestamp(data);
+                if (ts != null) {
+                  if (ts.isBefore(_dateRange.start) || ts.isAfter(_dateRange.end)) {
+                    return false;
+                  }
+                }
+
+                // 3. Order Type Filter
                 if (_orderTypeFilter != 'All') {
                   final rawDocType = (data['Order_type'] ??
                           data['orderType'] ??
@@ -279,35 +330,37 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     required Color chartLabelColor,
     required Color chartGridColor,
   }) {
-    final width = MediaQuery.sizeOf(context).width;
-    final horizontalPadding = width < 900 ? 16.0 : 32.0;
-    final orderMetrics = _calculateOrderMetrics(allOrders, aggregatorConfigs);
-    
-    // Filter billable orders for charts and leaderboards
-    final billableOrders = allOrders.where((doc) {
-      final data = doc.data() as Map<String, dynamic>;
-      return _isBillableOrderData(data);
-    }).toList();
+    return LayoutBuilder(
+      builder: (context, bodyConstraints) {
+        final width = bodyConstraints.maxWidth;
+        final horizontalPadding = width < 960 ? 16.0 : 32.0;
+        final orderMetrics = _calculateOrderMetrics(allOrders, aggregatorConfigs);
 
-    final visibleTabs = _visibleReportTabs(widget.reportView);
-    final activeTab = _activeReportTab(visibleTabs);
-    final children = <Widget>[];
+        // Filter billable orders for charts and leaderboards
+        final billableOrders = allOrders.where((doc) {
+          final data = doc.data() as Map<String, dynamic>;
+          return _isBillableOrderData(data);
+        }).toList();
 
-    void addSection(Widget section, {double gap = 32}) {
-      children.add(section);
-      children.add(SizedBox(height: gap));
-    }
+        final visibleTabs = _visibleReportTabs(widget.reportView);
+        final activeTab = _activeReportTab(visibleTabs);
+        final children = <Widget>[];
 
-    addSection(
-      _buildReportTabs(
-        visibleTabs,
-        activeTab,
-        primaryColor,
-        glassBorder,
-        width < 980,
-      ),
-      gap: 24,
-    );
+        void addSection(Widget section, {double gap = 32}) {
+          children.add(section);
+          children.add(SizedBox(height: width < 960 ? math.min(gap, 20.0) : gap));
+        }
+
+        addSection(
+          _buildReportTabs(
+            visibleTabs,
+            activeTab,
+            primaryColor,
+            glassBorder,
+            width < 980,
+          ),
+          gap: 24,
+        );
 
     switch (widget.reportView) {
       case AnalyticsReportView.sales:
@@ -602,15 +655,25 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       children.add(const SizedBox(height: 16));
     }
 
-    return SingleChildScrollView(
-      padding: EdgeInsets.symmetric(
-        horizontal: horizontalPadding,
-        vertical: width < 900 ? 20 : 32,
+    return Scrollbar(
+      controller: _scrollController,
+      thumbVisibility: true,
+      trackVisibility: true,
+      interactive: true,
+      child: SingleChildScrollView(
+        controller: _scrollController,
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.symmetric(
+          horizontal: horizontalPadding,
+          vertical: width < 960 ? 18 : 32,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: children,
+        ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: children,
-      ),
+    );
+      },
     );
   }
 
@@ -799,6 +862,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       builder: (context, constraints) {
         if (constraints.maxWidth < breakpoint) {
           return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               left,
               SizedBox(height: spacing),
@@ -806,15 +870,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             ],
           );
         }
-        return IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(flex: leftFlex, child: left),
-              SizedBox(width: spacing),
-              Expanded(flex: rightFlex, child: right),
-            ],
-          ),
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(flex: leftFlex, child: left),
+            SizedBox(width: spacing),
+            Expanded(flex: rightFlex, child: right),
+          ],
         );
       },
     );
@@ -832,9 +894,15 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     final _lastFetchedAt = cacheService.lastFetchedAt;
     final _isLoadingOrders = cacheService.isLoading;
 
+    final compactFilter = ResponsiveHelper.isCompactWithinLarge(context);
     return Container(
-      padding: const EdgeInsets.all(16),
-      margin: const EdgeInsets.fromLTRB(32, 24, 32, 0),
+      padding: EdgeInsets.all(compactFilter ? 12 : 16),
+      margin: EdgeInsets.fromLTRB(
+        compactFilter ? 16 : 32,
+        compactFilter ? 14 : 24,
+        compactFilter ? 16 : 32,
+        0,
+      ),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
@@ -1007,6 +1075,44 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                     ),
                   ),
                   const SizedBox(width: 12),
+                  // ✅ Export Report Button
+                  InkWell(
+                    onTap: _showExportDialog,
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.green.withOpacity(0.08),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: Colors.green.withOpacity(0.3),
+                        ),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.file_download_outlined,
+                            size: 14,
+                            color: Colors.green,
+                          ),
+                          SizedBox(width: 8),
+                          Text(
+                            'Export Report',
+                            style: TextStyle(
+                              color: Colors.green,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
                 ],
               ),
             ),
@@ -1161,11 +1267,14 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         final picked = await showDateRangePicker(
           context: context,
           firstDate: DateTime(2020),
-          lastDate: TimeUtils.nowQatar(),
+          lastDate: TimeUtils.nowQatar().add(const Duration(days: 1)),
           initialDateRange: _dateRange,
         );
         if (picked != null) {
-          setState(() => _dateRange = picked);
+          setState(() => _dateRange = DateTimeRange(
+            start: DateTime(picked.start.year, picked.start.month, picked.start.day, 0, 0, 0),
+            end: DateTime(picked.end.year, picked.end.month, picked.end.day, 23, 59, 59, 999),
+          ));
           _fetchData(force: true);
         }
       },
@@ -1274,7 +1383,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           ),
           card(
             'Completion Rate',
-            '${metrics.completionRate.toStringAsFixed(3)}%',
+            '${metrics.completionRate.toStringAsFixed(1)}%',
             '${metrics.openOrders} open',
             metrics.completionRate >= 85 ? Colors.green : Colors.orange,
             Icons.task_alt_rounded,
@@ -1283,7 +1392,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           ),
           card(
             'Repeat Customers',
-            '${metrics.repeatCustomerRate.toStringAsFixed(3)}%',
+            '${metrics.repeatCustomerRate.toStringAsFixed(1)}%',
             '${metrics.repeatCustomers} repeat',
             Colors.blue,
             Icons.person_add,
@@ -1292,7 +1401,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           ),
           card(
             'Problem Rate',
-            '${metrics.problemRate.toStringAsFixed(3)}%',
+            '${metrics.problemRate.toStringAsFixed(1)}%',
             '${metrics.cancelledOrders} orders',
             metrics.problemRate <= 3 ? Colors.green : Colors.red,
             Icons.report_problem,
@@ -1351,7 +1460,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           label: 'Discounts Given',
           value: CurrencyFormatter.format(metrics.discountTotal),
           note: metrics.grossRevenue > 0
-              ? '${(metrics.discountTotal / metrics.grossRevenue * 100).toStringAsFixed(3)}% of revenue'
+              ? '${(metrics.discountTotal / metrics.grossRevenue * 100).toStringAsFixed(1)}% of revenue'
               : 'No revenue impact',
           icon: Icons.local_offer_rounded,
           color: Colors.pink,
@@ -1480,7 +1589,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           label: 'Aggregator Gross',
           value: CurrencyFormatter.format(metrics.aggregatorGrossSales),
           note:
-              '${metrics.aggregatorShare.toStringAsFixed(3)}% of order volume',
+              '${metrics.aggregatorShare.toStringAsFixed(1)}% of order volume',
           icon: Icons.storefront_rounded,
           color: Colors.teal,
         ),
@@ -1586,7 +1695,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         label: 'Dine-in Orders',
         value: '${metrics.dineInOrders}',
         note:
-            '${billableCount > 0 ? (metrics.dineInOrders / billableCount * 100).toStringAsFixed(3) : '0.0'}% of flow',
+            '${billableCount > 0 ? (metrics.dineInOrders / billableCount * 100).toStringAsFixed(1) : '0.0'}% of flow',
         icon: Icons.table_restaurant_rounded,
         color: Colors.indigo,
       ),
@@ -1599,7 +1708,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       ),
       _DetailMetricTile(
         label: 'Avg Spend/Guest',
-        value: 'QAR ${metrics.avgSpendPerGuest.toStringAsFixed(2)}',
+        value: CurrencyFormatter.format(metrics.avgSpendPerGuest),
         note: 'Dine-in revenue per guest',
         icon: Icons.monetization_on_outlined,
         color: Colors.green,
@@ -1607,7 +1716,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       _DetailMetricTile(
         label: 'Delivery Orders',
         value: '${metrics.deliveryOrders}',
-        note: '${metrics.deliveryShare.toStringAsFixed(3)}% of order volume',
+        note: '${metrics.deliveryShare.toStringAsFixed(1)}% of order volume',
         icon: Icons.delivery_dining_rounded,
         color: Colors.teal,
       ),
@@ -1864,8 +1973,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         .where((entry) => entry.value.isAggregator)
         .toList()
       ..sort((a, b) {
-        final at = (a.key['timestamp'] as Timestamp?)?.toDate() ?? DateTime(0);
-        final bt = (b.key['timestamp'] as Timestamp?)?.toDate() ?? DateTime(0);
+        final at = _orderTimestamp(a.key) ?? DateTime(0);
+        final bt = _orderTimestamp(b.key) ?? DateTime(0);
         return bt.compareTo(at);
       });
     final recentRows = aggregatorOrders.take(6).toList();
@@ -2017,7 +2126,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         children: recentRows.map((entry) {
           final data = entry.key;
           final charge = entry.value;
-          final ts = (data['timestamp'] as Timestamp?)?.toDate();
+          final ts = _orderTimestamp(data);
           final orderId =
               (data['docId'] ?? data['orderId'] ?? data['id'] ?? '').toString();
           final shortId = orderId.length > 8
@@ -2080,8 +2189,9 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       );
     }
 
+    final compactCard = ResponsiveHelper.isCompactWithinLarge(context);
     return Container(
-      padding: const EdgeInsets.all(28),
+      padding: EdgeInsets.all(compactCard ? 18 : 28),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
@@ -2214,10 +2324,16 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       23,
       59,
     );
-    final pnlFuture = ProfitLossService().getPnLSnapshot(branchIds, start, end);
+    final pnlKey =
+        '${branchIds.join(",")}|${start.millisecondsSinceEpoch}|${end.millisecondsSinceEpoch}';
+    if (_pnlFuture == null || _pnlQueryKey != pnlKey) {
+      _pnlQueryKey = pnlKey;
+      _pnlFuture = ProfitLossService().getPnLSnapshot(branchIds, start, end);
+    }
 
+    final compactPnl = ResponsiveHelper.isCompactWithinLarge(context);
     return Container(
-      padding: const EdgeInsets.all(28),
+      padding: EdgeInsets.all(compactPnl ? 18 : 28),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
@@ -2266,22 +2382,22 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           ),
           const SizedBox(height: 24),
           FutureBuilder<ProfitLossSnapshot>(
-            future: pnlFuture,
+            future: _pnlFuture,
             builder: (context, snap) {
-              if (!snap.hasData) {
-                return const Center(
-                  child: Padding(
-                    padding: EdgeInsets.all(32),
-                    child: CircularProgressIndicator(),
-                  ),
-                );
-              }
               if (snap.hasError) {
                 return Padding(
                   padding: const EdgeInsets.all(16),
                   child: Text(
                     'Failed to load P&L data.',
                     style: TextStyle(color: appTextVariant.withOpacity(0.6)),
+                  ),
+                );
+              }
+              if (!snap.hasData) {
+                return const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(32),
+                    child: CircularProgressIndicator(),
                   ),
                 );
               }
@@ -2321,6 +2437,35 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
               return Column(
                 children: [
+                  if (pnl.warnings.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(12),
+                          border:
+                              Border.all(color: Colors.amber.withOpacity(0.3)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.warning_amber_rounded,
+                                color: Colors.amber, size: 20),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                pnl.warnings.join('; '),
+                                style: const TextStyle(
+                                    color: Colors.amber,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   // KPI row
                   _responsiveWrap(
                     [
@@ -2502,9 +2647,10 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   ) {
     final title = _importedGraphTitle ?? 'Imported Graph';
     final source = _importedGraphSource ?? 'Uploaded file';
+    final compactChart = ResponsiveHelper.viewportSizeOf(context).height < 820;
     return Container(
-      height: 460,
-      padding: const EdgeInsets.all(28),
+      height: compactChart ? 360 : 460,
+      padding: EdgeInsets.all(compactChart ? 18 : 28),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
@@ -2760,20 +2906,29 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     final theme = Theme.of(context);
     final primary = theme.colorScheme.primary;
     final colors = context.appColors;
+    final bounds = ResponsiveHelper.dialogConstraints(
+      context,
+      maxWidth: 900,
+      maxHeight: 680,
+    );
+    final compactDialog = ResponsiveHelper.isCompactWithinLarge(context);
     return showDialog<bool>(
       context: context,
       builder: (dialogContext) => Dialog(
         backgroundColor: colors.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        insetPadding: const EdgeInsets.symmetric(horizontal: 40, vertical: 40),
+        insetPadding: EdgeInsets.symmetric(
+          horizontal: compactDialog ? 20 : 40,
+          vertical: compactDialog ? 20 : 40,
+        ),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(
-            maxWidth: 900,
-            minWidth: 600,
-            minHeight: 500,
+          constraints: BoxConstraints(
+            maxWidth: bounds.maxWidth,
+            minWidth: math.min(bounds.maxWidth, 600),
+            maxHeight: bounds.maxHeight,
           ),
           child: Padding(
-            padding: const EdgeInsets.all(32),
+            padding: EdgeInsets.all(compactDialog ? 20 : 32),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -3159,19 +3314,21 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     final Map<String, double> salesData = {};
 
     if (isHourly) {
+      final labelFormat =
+          diff.inHours > 24 ? DateFormat('MMM dd HH:00') : DateFormat('HH:00');
       for (int i = 0; i <= diff.inHours; i++) {
         final time = _dateRange.start.add(Duration(hours: i));
-        final label = DateFormat('HH:00').format(time);
+        final label = labelFormat.format(time);
         salesData[label] = 0;
       }
 
       for (var doc in orders) {
-        final data = doc.data() as Map<String, dynamic>;
-        final timestamp = _safeTimestamp(data['timestamp']);
+        final data = _docData(doc);
+        final timestamp = _orderTimestamp(data);
         if (timestamp == null) continue;
-        final label = DateFormat('HH:00').format(timestamp);
+        final label = labelFormat.format(timestamp);
         if (salesData.containsKey(label)) {
-          salesData[label] = salesData[label]! + _orderTotal(data);
+          salesData[label] = (salesData[label] ?? 0) + _orderTotal(data);
         }
       }
     } else {
@@ -3182,12 +3339,12 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       }
 
       for (var doc in orders) {
-        final data = doc.data() as Map<String, dynamic>;
-        final timestamp = _safeTimestamp(data['timestamp']);
+        final data = _docData(doc);
+        final timestamp = _orderTimestamp(data);
         if (timestamp == null) continue;
         final label = DateFormat('MMM dd').format(timestamp);
         if (salesData.containsKey(label)) {
-          salesData[label] = salesData[label]! + _orderTotal(data);
+          salesData[label] = (salesData[label] ?? 0) + _orderTotal(data);
         }
       }
     }
@@ -3196,9 +3353,10 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       return {'label': e.key, 'value': e.value};
     }).toList();
 
+    final compactChart = ResponsiveHelper.viewportSizeOf(context).height < 820;
     return Container(
-      height: 500, // Kept fixed to ensure chart renders correctly
-      padding: const EdgeInsets.all(32),
+      height: compactChart ? 380 : 500, // Kept fixed to ensure chart renders correctly
+      padding: EdgeInsets.all(compactChart ? 18 : 32),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
@@ -3392,9 +3550,10 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       });
     });
 
+    final compactChart = ResponsiveHelper.viewportSizeOf(context).height < 820;
     return Container(
-      height: 500, // Kept fixed to match adjacent chart
-      padding: const EdgeInsets.all(32),
+      height: compactChart ? 380 : 500, // Kept fixed to match adjacent chart
+      padding: EdgeInsets.all(compactChart ? 18 : 32),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
@@ -3455,7 +3614,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               ],
             ),
           ),
-          const Spacer(), // Replaces fixed height for fluid spacing
+          const SizedBox(height: 16),
           Expanded(
             child: SingleChildScrollView(
               physics: const BouncingScrollPhysics(),
@@ -3465,7 +3624,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                     .map((d) {
                   return _buildChannelLegend(
                     d['label'] as String,
-                    '${(d['value'] as double).toStringAsFixed(3)}%',
+                    '${(d['value'] as double).toStringAsFixed(1)}%',
                     d['color'] as Color,
                     appText,
                   );
@@ -3632,7 +3791,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
     final sortedRiders = riderDeliveries.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
-    final topRiders = sortedRiders.take(2).toList();
+    final topRiders = sortedRiders.take(5).toList();
 
     return _buildLeaderboardBox(
       'Top Riders',
@@ -3644,7 +3803,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       appText,
       [
         if (topRiders.isEmpty)
-          Center(
+          const Center(
             child: Text(
               'No delivery data',
               style: TextStyle(color: Colors.grey, fontSize: 12),
@@ -3658,7 +3817,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             return _buildLeaderboardItem(
               name,
               '$count Deliveries',
-              riderRatings[name]?.toStringAsFixed(3) ?? '4.8',
+              riderRatings[name]?.toStringAsFixed(1) ?? '4.8',
               index.toString(),
               '',
               primaryColor,
@@ -3693,7 +3852,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         premiumShadow,
         appText,
         [
-          Center(
+          const Center(
             child: Text(
               'No data',
               style: TextStyle(color: Colors.grey, fontSize: 12),
@@ -3705,10 +3864,11 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
     final Map<String, int> productSales = {};
     for (var doc in orders) {
-      final data = doc.data() as Map<String, dynamic>;
+      final data = _docData(doc);
       // Support both 'items' (POS) and 'cart' (Legacy/Web)
       final items = (data['items'] ?? data['cart']) as List? ?? [];
       for (var item in items) {
+        if (item is! Map) continue;
         final name = item['name']?.toString() ?? 'Unknown';
         final qty = (item['quantity'] as num?)?.toInt() ?? 1;
         productSales[name] = (productSales[name] ?? 0) + qty;
@@ -3716,7 +3876,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     }
     final sortedProducts = productSales.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
-    final topProducts = sortedProducts.take(2).toList();
+    final topProducts = sortedProducts.take(5).toList();
 
     return _buildLeaderboardBox(
       'Best Sellers',
@@ -3793,15 +3953,21 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
     final Map<String, double> customerSpend = {};
     for (var doc in orders) {
-      final data = doc.data() as Map<String, dynamic>;
-      final name = data['customerName']?.toString() ??
-          data['customerPhone']?.toString() ??
-          'Guest';
+      final data = _docData(doc);
+      final customerKey = _customerKey(data);
+      if (customerKey.isEmpty) continue; // Skip anonymous walk-ins and guests
+      final name = (data['customerName'] ??
+              data['customer_name'] ??
+              data['name'] ??
+              data['customerPhone'] ??
+              customerKey)
+          .toString()
+          .trim();
       customerSpend[name] = (customerSpend[name] ?? 0) + _orderTotal(data);
     }
     final sortedCustomers = customerSpend.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
-    final topCustomers = sortedCustomers.take(2).toList();
+    final topCustomers = sortedCustomers.take(5).toList();
 
     return _buildLeaderboardBox(
       'Loyal Patrons',
@@ -3995,31 +4161,31 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     Color appText,
     Color appTextVariant,
   ) {
+    final isCurrentDayOnly = _isLast24h();
     final now = TimeUtils.nowQatar();
     final startOfToday = TimeUtils.startOfRestaurantDay(now);
 
-    // Filter only current day transactions
-    final todayOrders = orders.where((doc) {
-      final data = doc.data() as Map<String, dynamic>;
-      final ts = _safeTimestamp(data['timestamp']);
-      return ts != null && ts.isAfter(startOfToday);
+    // If viewing Last 24h, focus on current day; otherwise respect the selected date range orders
+    final filteredOrders = orders.where((doc) {
+      final data = _docData(doc);
+      if (isCurrentDayOnly) {
+        final ts = _orderTimestamp(data);
+        return ts != null && ts.isAfter(startOfToday);
+      }
+      return true;
     }).toList();
 
     // Sort by timestamp descending
-    todayOrders.sort((a, b) {
-      final aTs = _safeTimestamp(
-        (a.data() as Map<String, dynamic>)['timestamp'],
-      );
-      final bTs = _safeTimestamp(
-        (b.data() as Map<String, dynamic>)['timestamp'],
-      );
+    filteredOrders.sort((a, b) {
+      final aTs = _orderTimestamp(_docData(a));
+      final bTs = _orderTimestamp(_docData(b));
       if (aTs == null && bTs == null) return 0;
       if (aTs == null) return 1;
       if (bTs == null) return -1;
       return bTs.compareTo(aTs);
     });
 
-    final recentOrders = todayOrders.take(10).toList();
+    final recentOrders = filteredOrders.take(50).toList();
 
     return Container(
       width: double.infinity,
@@ -4034,12 +4200,16 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.all(32),
+            padding: EdgeInsets.all(
+              ResponsiveHelper.isCompactWithinLarge(context) ? 18 : 32,
+            ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  'Live Transaction Flow',
+                  isCurrentDayOnly
+                      ? 'Live Transaction Flow'
+                      : 'Transaction Flow',
                   style: TextStyle(
                     color: appText,
                     fontSize: 20,
@@ -4048,12 +4218,18 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 ),
                 Row(
                   children: [
-                    Icon(Icons.circle, color: Colors.green, size: 8),
+                    Icon(
+                      Icons.circle,
+                      color: isCurrentDayOnly ? Colors.green : primaryColor,
+                      size: 8,
+                    ),
                     const SizedBox(width: 8),
                     Text(
-                      'TODAY',
+                      isCurrentDayOnly
+                          ? 'TODAY'
+                          : '${filteredOrders.length} IN RANGE',
                       style: TextStyle(
-                        color: Colors.green,
+                        color: isCurrentDayOnly ? Colors.green : primaryColor,
                         fontSize: 12,
                         fontWeight: FontWeight.w900,
                       ),
@@ -4075,7 +4251,9 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'No transactions recorded today',
+                    isCurrentDayOnly
+                        ? 'No transactions recorded today'
+                        : 'No transactions recorded for this period',
                     style: TextStyle(
                       color: appTextVariant.withOpacity(0.5),
                       fontSize: 13,
@@ -4123,23 +4301,29 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                           isHeader: true,
                         ),
                         ...recentOrders.map((doc) {
-                          final data = doc.data() as Map<String, dynamic>;
-                          final timestamp = _safeTimestamp(data['timestamp']);
-                          final rawOrderId = (data['orderId'] ?? doc.id).toString();
+                          final data = _docData(doc);
+                          final timestamp = _orderTimestamp(data);
+                          final rawOrderId =
+                              (data['orderId'] ?? data['orderNumber'] ?? doc.id).toString();
                           final displayOrderId = rawOrderId.length > 8
                               ? rawOrderId.substring(0, 8)
                               : rawOrderId;
+                          final channel = (data['Order_source'] ??
+                                  data['orderSource'] ??
+                                  data['source'] ??
+                                  data['platform'] ??
+                                  data['Order_type'] ??
+                                  'POS')
+                              .toString();
                           return _buildTableRow(
                             [
                               displayOrderId.isEmpty ? 'Unknown' : displayOrderId,
                               data['customerName']?.toString() ?? 'Guest',
                               data['status']?.toString() ?? 'Pending',
-                              data['Order_source']?.toString() ?? 'POS',
+                              channel,
                               _tenderSummary(data),
                               timestamp == null ? '--' : timeago(timestamp),
-                              CurrencyFormatter.format(
-                                ((data['totalAmount'] as num?)?.toDouble() ?? 0),
-                              ),
+                              CurrencyFormatter.format(_orderTotal(data)),
                             ],
                             primaryColor,
                             isDark,
@@ -4255,14 +4439,21 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       displayDate = '${_getMonthName(start.month)} ${start.year} - ${_getMonthName(end.month)} ${end.year}';
     }
     
-    final hrFuture = _aggregateHRAnalytics(
-      effectiveBranchIds,
-      _dateRange.start,
-      _dateRange.end,
-    );
+    final hrKey =
+        '${effectiveBranchIds.join(",")}|${start.millisecondsSinceEpoch}|${end.millisecondsSinceEpoch}';
+    if (_hrFuture == null || _hrQueryKey != hrKey) {
+      _hrQueryKey = hrKey;
+      _hrFuture = _aggregateHRAnalytics(
+        effectiveBranchIds,
+        _dateRange.start,
+        _dateRange.end,
+      );
+    }
     // Also get revenue from the order stream for payroll-% calculation
     // We derive it from the parent StreamBuilder's allOrders. Since we can't
     // access it here directly we re-read it via FutureBuilder as a snapshot.
+    final compactHr = ResponsiveHelper.isCompactWithinLarge(context);
+    final hrPad = compactHr ? 18.0 : 28.0;
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
@@ -4274,14 +4465,18 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(28, 28, 28, 16),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            padding: EdgeInsets.fromLTRB(hrPad, hrPad, hrPad, compactHr ? 12 : 16),
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 10,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         Container(
                           padding: const EdgeInsets.all(9),
@@ -4300,7 +4495,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                           'Payroll & HR Report',
                           style: TextStyle(
                             color: appText,
-                            fontSize: 20,
+                            fontSize: compactHr ? 18 : 20,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
@@ -4338,11 +4533,11 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             ),
           ),
           FutureBuilder<HRAnalyticsSnapshot>(
-            future: hrFuture,
+            future: _hrFuture,
             builder: (context, snap) {
               if (snap.connectionState == ConnectionState.waiting) {
                 return Padding(
-                  padding: const EdgeInsets.all(48),
+                  padding: EdgeInsets.all(compactHr ? 28 : 48),
                   child: Center(
                     child: CircularProgressIndicator(color: primaryColor),
                   ),
@@ -4361,7 +4556,12 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               final hr = snap.data!;
               if (!hr.hasData) {
                 return Padding(
-                  padding: const EdgeInsets.fromLTRB(28, 8, 28, 36),
+                  padding: EdgeInsets.fromLTRB(
+                    hrPad,
+                    8,
+                    hrPad,
+                    compactHr ? 20 : 36,
+                  ),
                   child: Container(
                     padding: const EdgeInsets.all(24),
                     decoration: BoxDecoration(
@@ -4412,7 +4612,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 children: [
                   // KPI Grid — row 1: payroll
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(28, 0, 28, 12),
+                    padding: EdgeInsets.fromLTRB(hrPad, 0, hrPad, 12),
                     child: _responsiveWrap(
                       [
                         _buildHRKpiCard(
@@ -4469,7 +4669,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   ),
                   // KPI Grid — row 2: leave management
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(28, 0, 28, 20),
+                    padding: EdgeInsets.fromLTRB(hrPad, 0, hrPad, 16),
                     child: _responsiveWrap(
                       [
                         _buildHRKpiCard(
@@ -4524,7 +4724,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   ),
                   // Payroll + leave summary hint bar
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(28, 0, 28, 24),
+                    padding: EdgeInsets.fromLTRB(hrPad, 0, hrPad, hrPad),
                     child: Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 20,
@@ -4945,16 +5145,49 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     final endStr =
         '${rangeEnd.year}-${rangeEnd.month.toString().padLeft(2, '0')}-${rangeEnd.day.toString().padLeft(2, '0')}';
 
-    Query query = FirebaseFirestore.instance
-        .collection('attendance')
-        .where('date', isGreaterThanOrEqualTo: startStr)
-        .where('date', isLessThanOrEqualTo: endStr);
+    final normalizedBranches = List<String>.from(branchIds)..sort();
+    final queryKey = '$startStr|$endStr|${normalizedBranches.join(",")}';
+    if (_attendanceFuture == null || _attendanceQueryKey != queryKey) {
+      _attendanceQueryKey = queryKey;
+      final baseQuery = FirebaseFirestore.instance
+          .collection('attendance')
+          .where('date', isGreaterThanOrEqualTo: startStr)
+          .where('date', isLessThanOrEqualTo: endStr);
+      _attendanceFuture = BranchQuerySnapshotHelper.getByBranches(
+        baseQuery: baseQuery,
+        branchIds: branchIds,
+        isSuperAdmin: _isSuperAdmin,
+        operation: 'AnalyticsScreenLarge.attendance',
+      );
+    }
 
-    return FutureBuilder<QuerySnapshot>(
-      future: query.get(),
+    return FutureBuilder<List<QueryDocumentSnapshot>>(
+      future: _attendanceFuture,
       builder: (context, snap) {
         // Section header always visible
         final header = _attendanceHeader(primaryColor, appText, appTextVariant);
+
+        if (snap.hasError) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              header,
+              const SizedBox(height: 24),
+              LargeScreenErrorState(
+                title: 'Unable to load attendance analytics',
+                message: '${snap.error}',
+                source: 'AnalyticsScreenLarge.attendance',
+                error: snap.error,
+                onRetry: () {
+                  setState(() {
+                    _attendanceFuture = null;
+                    _attendanceQueryKey = null;
+                  });
+                },
+              ),
+            ],
+          );
+        }
 
         if (!snap.hasData) {
           return Column(
@@ -4967,12 +5200,12 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           );
         }
 
-        final allDocs = snap.data!.docs;
+        final allDocs = snap.data ?? const [];
 
-        // Filter by branch client-side.
+        // Filter by branch client-side safely.
         final records = allDocs
             .where((d) {
-              final data = d.data() as Map<String, dynamic>;
+              final data = (d.data() as Map<String, dynamic>?) ?? {};
               if (branchIds.isEmpty) return true;
               final docBranches = _branchIdsFromData(data);
               if (docBranches.isEmpty) {
@@ -4980,17 +5213,19 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               }
               return branchIds.any((id) => docBranches.contains(id));
             })
-            .map((d) => d.data() as Map<String, dynamic>)
+            .map((d) => (d.data() as Map<String, dynamic>?) ?? {})
             .toList();
 
         if (records.isEmpty) {
+          final compactAttendance =
+              ResponsiveHelper.isCompactWithinLarge(context);
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               header,
-              const SizedBox(height: 24),
+              SizedBox(height: compactAttendance ? 16 : 24),
               Container(
-                padding: const EdgeInsets.all(40),
+                padding: EdgeInsets.all(compactAttendance ? 24 : 40),
                 decoration: BoxDecoration(
                   color: cardBg,
                   borderRadius: BorderRadius.circular(24),
@@ -5007,7 +5242,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                       ),
                       const SizedBox(height: 12),
                       Text(
-                        'No attendance records in the last 7 days.',
+                        'No attendance records in the selected period.',
                         style: TextStyle(color: appTextVariant, fontSize: 14),
                       ),
                     ],
@@ -5019,57 +5254,62 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         }
 
         // ── Compute KPIs ────────────────────────────────────────────────────
-        int totalRecords = records.length;
-        int presentCount = records
-            .where(
-              (r) => [
-                'present',
-                'early',
-                'regularized',
-                'overtime',
-                'unscheduled_present',
-                'approved_leave',
-              ].contains(r['status']),
-            )
-            .length;
-        int lateCount = records
-            .where(
-              (r) =>
-                  ['late', 'very_late', 'partial_shift'].contains(r['status']),
-            )
-            .length;
-        int absentCount = records.where((r) => r['status'] == 'absent').length;
+        final int totalRecords = records.length;
+        int presentCount = 0;
+        int lateCount = 0;
+        int absentCount = 0;
+        double totalHours = 0.0;
 
-        double attendanceRate =
-            totalRecords > 0 ? (presentCount / totalRecords) * 100 : 0;
-        double lateRate =
-            totalRecords > 0 ? (lateCount / totalRecords) * 100 : 0;
+        for (final r in records) {
+          final status = HrSafety.normalizeStatus(r['status']);
+          if ([
+            'present',
+            'early',
+            'regularized',
+            'overtime',
+            'unscheduled_present',
+            'approved_leave',
+          ].contains(status)) {
+            presentCount++;
+          } else if (['late', 'very_late', 'partial_shift'].contains(status)) {
+            lateCount++;
+          } else if (status == 'absent') {
+            absentCount++;
+          }
 
-        double totalHours = records.fold(
-          0.0,
-          (sum, r) {
-            final ci = HrSafety.date(r['clockIn']);
-            final co = HrSafety.date(r['clockOut']);
-            double h = 0.0;
-            if (ci != null && co != null) {
-              h = co.difference(ci).inSeconds / 3600.0;
-              if (h < 0) h = 0.0;
-            }
-            return sum + h;
-          },
-        );
-        double avgHours = totalRecords > 0 ? totalHours / totalRecords : 0.0;
+          final ci = HrSafety.date(r['clockIn']);
+          final co = HrSafety.date(r['clockOut']);
+          if (ci != null && co != null) {
+            double h = co.difference(ci).inSeconds / 3600.0;
+            if (h > 0 && h.isFinite && !h.isNaN) totalHours += h;
+          }
+        }
+
+        final double attendanceRate = totalRecords > 0
+            ? ((presentCount / totalRecords) * 100).clamp(0.0, 100.0)
+            : 0.0;
+        final double lateRate = totalRecords > 0
+            ? ((lateCount / totalRecords) * 100).clamp(0.0, 100.0)
+            : 0.0;
+        final double avgHours =
+            totalRecords > 0 ? (totalHours / totalRecords) : 0.0;
 
         // ── Range trend data ─────────────────────────────────────────────────
         final Map<String, Map<String, int>> dayData = {};
-        final totalDays = rangeEnd.difference(rangeStart).inDays + 1;
+        final rawDays = rangeEnd.difference(rangeStart).inDays + 1;
+        final totalDays = rawDays.clamp(1, 31);
+        final effectiveStart = totalDays < rawDays
+            ? rangeEnd.subtract(Duration(days: totalDays - 1))
+            : rangeStart;
+
         for (int i = 0; i < totalDays; i++) {
-          final d = rangeStart.add(Duration(days: i));
+          final d = effectiveStart.add(Duration(days: i));
           final label = '${d.month}/${d.day}';
           dayData[label] = {'present': 0, 'late': 0, 'absent': 0};
         }
+
         for (final r in records) {
-          final dateStr = r['date'] as String? ?? '';
+          final dateStr = HrSafety.text(r['date']);
           if (dateStr.isEmpty) continue;
           final parts = dateStr.split('-');
           if (parts.length < 3) continue;
@@ -5077,7 +5317,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           final day = int.tryParse(parts[2]) ?? 0;
           final label = '$m/$day';
           if (!dayData.containsKey(label)) continue;
-          final status = r['status'] as String? ?? '';
+          final status = HrSafety.normalizeStatus(r['status']);
           if ([
             'present',
             'early',
@@ -5105,7 +5345,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         // ── Status breakdown for donut ────────────────────────────────────
         final Map<String, int> statusMap = {};
         for (final r in records) {
-          final s = (r['status'] as String?) ?? 'unknown';
+          final s = HrSafety.normalizeStatus(r['status'], fallback: 'unknown');
           statusMap[s] = (statusMap[s] ?? 0) + 1;
         }
         final statusColors = {
@@ -5120,8 +5360,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           'unscheduled_present': const Color(0xFFFCD34D),
           'regularized': const Color(0xFF14B8A6),
           'rejected': const Color(0xFF9CA3AF),
-          'approved_leave': const Color(0xFF22C55E), // LMS: paid leave
-          'unpaid_leave': const Color(0xFFEF4444), // LMS: unpaid leave
+          'approved_leave': const Color(0xFF22C55E),
+          'unpaid_leave': const Color(0xFFEF4444),
         };
         final statusLabels = {
           'present': 'Present',
@@ -5143,15 +5383,24 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         final Map<String, int> lateMinMap = {};
         final Map<String, String> nameMap = {};
         for (final r in records) {
-          final status = r['status'] as String? ?? '';
+          final status = HrSafety.normalizeStatus(r['status']);
           if (!['late', 'very_late', 'partial_shift'].contains(status)) {
             continue;
           }
-          final id = r['staffEmail'] as String? ?? '';
+          final id = HrSafety.text(
+            r['staffId'],
+            fallback: HrSafety.text(
+              r['staffEmail'],
+              fallback: r['id']?.toString() ?? '',
+            ),
+          ).trim();
           if (id.isEmpty) continue;
-          nameMap[id] = r['staffName'] as String? ?? id;
-          lateMinMap[id] = (lateMinMap[id] ?? 0) +
-              ((r['lateMinutes'] as num?)?.toInt() ?? 0);
+          final name = HrSafety.text(r['staffName'], fallback: id).trim();
+          nameMap[id] = name.isNotEmpty ? name : id;
+          final mins = HrSafety.integer(r['lateMinutes']);
+          if (mins > 0) {
+            lateMinMap[id] = (lateMinMap[id] ?? 0) + mins;
+          }
         }
         final topLate = lateMinMap.entries.toList()
           ..sort((a, b) => b.value.compareTo(a.value));
@@ -5169,14 +5418,14 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               [
                 _attKpi(
                   'Attendance Rate',
-                  '${attendanceRate.toStringAsFixed(3)}%',
+                  '${attendanceRate.toStringAsFixed(1)}%',
                   Icons.how_to_reg,
                   attendanceRate >= 90
                       ? const Color(0xFF22C55E)
                       : attendanceRate >= 70
                           ? const Color(0xFFF59E0B)
                           : const Color(0xFFEF4444),
-                  attendanceRate / 100,
+                  (attendanceRate / 100).clamp(0.0, 1.0),
                   cardBg,
                   glassBorder,
                   premiumShadow,
@@ -5184,21 +5433,21 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 ),
                 _attKpi(
                   'Late Rate',
-                  '${lateRate.toStringAsFixed(3)}%',
+                  '${lateRate.toStringAsFixed(1)}%',
                   Icons.timer_off_rounded,
                   const Color(0xFFF59E0B),
-                  lateRate / 100,
+                  (lateRate / 100).clamp(0.0, 1.0),
                   cardBg,
                   glassBorder,
                   premiumShadow,
                   appTextVariant,
                 ),
                 _attKpi(
-                  'Absent (7d)',
+                  'Absent (Period)',
                   '$absentCount',
                   Icons.person_off_rounded,
                   const Color(0xFFEF4444),
-                  absentCount > 0
+                  totalRecords > 0
                       ? (absentCount / totalRecords).clamp(0.0, 1.0)
                       : 0.0,
                   cardBg,
@@ -5208,7 +5457,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 ),
                 _attKpi(
                   'Avg Hours/Shift',
-                  '${avgHours.toStringAsFixed(3)}h',
+                  '${avgHours.toStringAsFixed(1)}h',
                   Icons.access_time_rounded,
                   primaryColor,
                   (avgHours / 10).clamp(0.0, 1.0),
@@ -5231,7 +5480,9 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               leftFlex: 3,
               rightFlex: 2,
               left: SizedBox(
-                height: 380,
+                height: ResponsiveHelper.viewportSizeOf(context).height < 820
+                    ? 320
+                    : 380,
                 child: _buildAttTrendChart(
                   trendList,
                   primaryColor,
@@ -5245,7 +5496,9 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 ),
               ),
               right: SizedBox(
-                height: 380,
+                height: ResponsiveHelper.viewportSizeOf(context).height < 820
+                    ? 320
+                    : 380,
                 child: _buildStatusDonut(
                   statusMap,
                   statusColors,
@@ -5346,6 +5599,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     List<BoxShadow> premiumShadow,
     Color appTextVariant,
   ) {
+    final double safeProgress =
+        progress.isFinite && !progress.isNaN ? progress.clamp(0.0, 1.0) : 0.0;
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
@@ -5393,7 +5648,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           ClipRRect(
             borderRadius: BorderRadius.circular(4),
             child: LinearProgressIndicator(
-              value: progress.clamp(0.0, 1.0),
+              value: safeProgress,
               backgroundColor: glassBorder.withOpacity(0.5),
               valueColor: AlwaysStoppedAnimation<Color>(color),
               minHeight: 4,
@@ -5415,96 +5670,128 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     Color chartLabelColor,
     Color chartGridColor,
   ) {
-    return Container(
-      padding: const EdgeInsets.all(32),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: glassBorder),
-        boxShadow: premiumShadow,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '7-Day Attendance Trend',
-            style: TextStyle(
-              color: appText,
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
+    final compactChartCard = ResponsiveHelper.isCompactWithinLarge(context);
+    try {
+      return Container(
+        padding: EdgeInsets.all(compactChartCard ? 18 : 32),
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: glassBorder),
+          boxShadow: premiumShadow,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Attendance Trend',
+              style: TextStyle(
+                color: appText,
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+              ),
             ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Present · Late · Absent per day',
-            style: TextStyle(
-              color: appTextVariant.withOpacity(0.6),
-              fontSize: 13,
+            const SizedBox(height: 4),
+            Text(
+              'Present · Late · Absent per day',
+              style: TextStyle(
+                color: appTextVariant.withOpacity(0.6),
+                fontSize: 13,
+              ),
             ),
-          ),
-          const SizedBox(height: 24),
-          Expanded(
-            child: SfCartesianChart(
-              plotAreaBorderWidth: 0,
-              backgroundColor: Colors.transparent,
-              primaryXAxis: CategoryAxis(
-                axisLine: const AxisLine(width: 0),
-                majorGridLines: const MajorGridLines(width: 0),
-                labelStyle: TextStyle(
-                  color: chartLabelColor.withOpacity(0.7),
-                  fontSize: 11,
-                ),
-              ),
-              primaryYAxis: NumericAxis(
-                isVisible: true,
-                axisLine: const AxisLine(width: 0),
-                labelStyle: TextStyle(
-                  color: chartLabelColor.withOpacity(0.6),
-                  fontSize: 11,
-                ),
-                majorGridLines: MajorGridLines(
-                  width: 1,
-                  color: chartGridColor.withOpacity(0.5),
-                  dashArray: const [4, 4],
-                ),
-                interval: 1,
-              ),
-              legend: Legend(
-                isVisible: true,
-                textStyle: TextStyle(color: appText, fontSize: 11),
-              ),
-              tooltipBehavior: TooltipBehavior(enable: false),
-              series: <CartesianSeries<Map<String, dynamic>, String>>[
-                StackedColumnSeries<Map<String, dynamic>, String>(
-                  name: 'Present',
-                  dataSource: trendList,
-                  xValueMapper: (d, _) => d['label'] as String,
-                  yValueMapper: (d, _) => d['present'] as double,
-                  color: const Color(0xFF22C55E),
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(4),
+            const SizedBox(height: 24),
+            if (trendList.isEmpty)
+              Expanded(
+                child: Center(
+                  child: Text(
+                    'No trend data available',
+                    style: TextStyle(color: appTextVariant, fontSize: 13),
                   ),
                 ),
-                StackedColumnSeries<Map<String, dynamic>, String>(
-                  name: 'Late',
-                  dataSource: trendList,
-                  xValueMapper: (d, _) => d['label'] as String,
-                  yValueMapper: (d, _) => d['late'] as double,
-                  color: const Color(0xFFF59E0B),
+              )
+            else
+              Expanded(
+                child: IgnorePointer(
+                  child: SfCartesianChart(
+                    plotAreaBorderWidth: 0,
+                    backgroundColor: Colors.transparent,
+                    primaryXAxis: CategoryAxis(
+                      axisLine: const AxisLine(width: 0),
+                      majorGridLines: const MajorGridLines(width: 0),
+                      labelStyle: TextStyle(
+                        color: chartLabelColor.withOpacity(0.7),
+                        fontSize: 11,
+                      ),
+                    ),
+                    primaryYAxis: NumericAxis(
+                      isVisible: true,
+                      axisLine: const AxisLine(width: 0),
+                      labelStyle: TextStyle(
+                        color: chartLabelColor.withOpacity(0.6),
+                        fontSize: 11,
+                      ),
+                      majorGridLines: MajorGridLines(
+                        width: 1,
+                        color: chartGridColor.withOpacity(0.5),
+                        dashArray: const [4, 4],
+                      ),
+                      interval: 1,
+                    ),
+                    legend: Legend(
+                      isVisible: true,
+                      textStyle: TextStyle(color: appText, fontSize: 11),
+                    ),
+                    tooltipBehavior: TooltipBehavior(enable: false),
+                    series: <CartesianSeries<Map<String, dynamic>, String>>[
+                      StackedColumnSeries<Map<String, dynamic>, String>(
+                        name: 'Present',
+                        dataSource: trendList,
+                        xValueMapper: (d, _) => d['label'] as String,
+                        yValueMapper: (d, _) => d['present'] as double,
+                        color: const Color(0xFF22C55E),
+                        borderRadius: const BorderRadius.vertical(
+                          top: Radius.circular(4),
+                        ),
+                      ),
+                      StackedColumnSeries<Map<String, dynamic>, String>(
+                        name: 'Late',
+                        dataSource: trendList,
+                        xValueMapper: (d, _) => d['label'] as String,
+                        yValueMapper: (d, _) => d['late'] as double,
+                        color: const Color(0xFFF59E0B),
+                      ),
+                      StackedColumnSeries<Map<String, dynamic>, String>(
+                        name: 'Absent',
+                        dataSource: trendList,
+                        xValueMapper: (d, _) => d['label'] as String,
+                        yValueMapper: (d, _) => d['absent'] as double,
+                        color: const Color(0xFFEF4444),
+                      ),
+                    ],
+                  ),
                 ),
-                StackedColumnSeries<Map<String, dynamic>, String>(
-                  name: 'Absent',
-                  dataSource: trendList,
-                  xValueMapper: (d, _) => d['label'] as String,
-                  yValueMapper: (d, _) => d['absent'] as double,
-                  color: const Color(0xFFEF4444),
-                ),
-              ],
-            ),
+              ),
+          ],
+        ),
+      );
+    } catch (e, stack) {
+      debugPrint('Error building attendance trend chart: $e\n$stack');
+      return Container(
+        padding: EdgeInsets.all(compactChartCard ? 18 : 32),
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: glassBorder),
+          boxShadow: premiumShadow,
+        ),
+        child: Center(
+          child: Text(
+            'Unable to render trend chart',
+            style: TextStyle(color: appTextVariant, fontSize: 13),
           ),
-        ],
-      ),
-    );
+        ),
+      );
+    }
   }
 
   Widget _buildStatusDonut(
@@ -5518,69 +5805,102 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     Color appText,
     Color appTextVariant,
   ) {
-    final donutData = statusMap.entries
-        .where((e) => e.value > 0)
-        .map(
-          (e) => {
-            'label': statusLabels[e.key] ?? e.key,
-            'value': e.value.toDouble(),
-            'color': statusColors[e.key] ?? Colors.grey,
-          },
-        )
-        .toList();
+    final compactChartCard = ResponsiveHelper.isCompactWithinLarge(context);
+    try {
+      final donutData = statusMap.entries
+          .where((e) => e.value > 0)
+          .map(
+            (e) => {
+              'label': statusLabels[e.key] ?? e.key,
+              'value': e.value.toDouble(),
+              'color': statusColors[e.key] ?? Colors.grey,
+            },
+          )
+          .toList();
 
-    return Container(
-      padding: const EdgeInsets.all(32),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: glassBorder),
-        boxShadow: premiumShadow,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Status Breakdown',
-            style: TextStyle(
-              color: appText,
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '7-day distribution',
-            style: TextStyle(
-              color: appTextVariant.withOpacity(0.6),
-              fontSize: 13,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Expanded(
-            child: SfCircularChart(
-              backgroundColor: Colors.transparent,
-              legend: Legend(
-                isVisible: true,
-                textStyle: TextStyle(color: appText, fontSize: 11),
-                overflowMode: LegendItemOverflowMode.wrap,
+      return Container(
+        padding: EdgeInsets.all(compactChartCard ? 18 : 32),
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: glassBorder),
+          boxShadow: premiumShadow,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Status Breakdown',
+              style: TextStyle(
+                color: appText,
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
               ),
-              tooltipBehavior: TooltipBehavior(enable: false),
-              series: <CircularSeries>[
-                DoughnutSeries<Map<String, dynamic>, String>(
-                  dataSource: donutData,
-                  xValueMapper: (d, _) => d['label'] as String,
-                  yValueMapper: (d, _) => d['value'] as double,
-                  pointColorMapper: (d, _) => d['color'] as Color,
-                  innerRadius: '60%',
-                  dataLabelSettings: DataLabelSettings(isVisible: false),
-                ),
-              ],
             ),
+            const SizedBox(height: 4),
+            Text(
+              'Distribution across selected period',
+              style: TextStyle(
+                color: appTextVariant.withOpacity(0.6),
+                fontSize: 13,
+              ),
+            ),
+            const SizedBox(height: 16),
+            if (donutData.isEmpty)
+              Expanded(
+                child: Center(
+                  child: Text(
+                    'No status distribution data',
+                    style: TextStyle(color: appTextVariant, fontSize: 13),
+                  ),
+                ),
+              )
+            else
+              Expanded(
+                child: IgnorePointer(
+                  child: SfCircularChart(
+                    backgroundColor: Colors.transparent,
+                    legend: Legend(
+                      isVisible: true,
+                      textStyle: TextStyle(color: appText, fontSize: 11),
+                      overflowMode: LegendItemOverflowMode.wrap,
+                    ),
+                    tooltipBehavior: TooltipBehavior(enable: false),
+                    series: <CircularSeries>[
+                      DoughnutSeries<Map<String, dynamic>, String>(
+                        dataSource: donutData,
+                        xValueMapper: (d, _) => d['label'] as String,
+                        yValueMapper: (d, _) => d['value'] as double,
+                        pointColorMapper: (d, _) => d['color'] as Color,
+                        innerRadius: '60%',
+                        dataLabelSettings:
+                            const DataLabelSettings(isVisible: false),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    } catch (e, stack) {
+      debugPrint('Error building status donut: $e\n$stack');
+      return Container(
+        padding: EdgeInsets.all(compactChartCard ? 18 : 32),
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: glassBorder),
+          boxShadow: premiumShadow,
+        ),
+        child: Center(
+          child: Text(
+            'Unable to render status breakdown',
+            style: TextStyle(color: appTextVariant, fontSize: 13),
           ),
-        ],
-      ),
-    );
+        ),
+      );
+    }
   }
 
   Widget _buildTopLateLeaderboard(
@@ -5593,134 +5913,162 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     Color appText,
     Color appTextVariant,
   ) {
-    return Container(
-      padding: const EdgeInsets.all(32),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: glassBorder),
-        boxShadow: premiumShadow,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(
-                Icons.timer_off_rounded,
-                color: Color(0xFFF59E0B),
-                size: 22,
-              ),
-              const SizedBox(width: 12),
-              Text(
-                'Top Late Arrivals (7d)',
-                style: TextStyle(
-                  color: appText,
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
+    final compactChartCard = ResponsiveHelper.isCompactWithinLarge(context);
+    try {
+      return Container(
+        padding: EdgeInsets.all(compactChartCard ? 18 : 32),
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: glassBorder),
+          boxShadow: premiumShadow,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(
+                  Icons.timer_off_rounded,
+                  color: Color(0xFFF59E0B),
+                  size: 22,
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Ranked by total late minutes',
-            style: TextStyle(
-              color: appTextVariant.withOpacity(0.6),
-              fontSize: 13,
+                const SizedBox(width: 12),
+                Text(
+                  'Top Late Arrivals',
+                  style: TextStyle(
+                    color: appText,
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ],
             ),
-          ),
-          const SizedBox(height: 24),
-          if (top5.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 32),
-              child: Center(
-                child: Column(
-                  children: [
-                    const Icon(
-                      Icons.check_circle_rounded,
-                      color: Color(0xFF22C55E),
-                      size: 48,
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      'No late arrivals this week! 🎉',
-                      style: TextStyle(color: appTextVariant, fontSize: 14),
-                    ),
-                  ],
-                ),
+            const SizedBox(height: 4),
+            Text(
+              'Ranked by total late minutes',
+              style: TextStyle(
+                color: appTextVariant.withOpacity(0.6),
+                fontSize: 13,
               ),
-            )
-          else
-            ...top5.asMap().entries.map((entry) {
-              final rank = entry.key + 1;
-              final id = entry.value.key;
-              final mins = entry.value.value;
-              final name = nameMap[id] ?? id;
-              final maxMins = top5.isNotEmpty ? top5.first.value.toDouble() : 1;
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 16),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 28,
-                      child: Text(
-                        '#$rank',
-                        style: TextStyle(
-                          color: rank == 1
-                              ? const Color(0xFFEF4444)
-                              : appTextVariant,
-                          fontWeight: FontWeight.w900,
-                          fontSize: 14,
+            ),
+            const SizedBox(height: 24),
+            if (top5.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 32),
+                child: Center(
+                  child: Column(
+                    children: [
+                      const Icon(
+                        Icons.check_circle_rounded,
+                        color: Color(0xFF22C55E),
+                        size: 48,
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'No late arrivals in this period! 🎉',
+                        style: TextStyle(color: appTextVariant, fontSize: 14),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              ...top5.asMap().entries.map((entry) {
+                final rank = entry.key + 1;
+                final id = entry.value.key;
+                final mins = entry.value.value;
+                final name = (nameMap[id] ?? id).toString();
+                final double maxMins = top5.isNotEmpty && top5.first.value > 0
+                    ? top5.first.value.toDouble()
+                    : 1.0;
+                final double ratio = maxMins > 0 ? (mins / maxMins) : 0.0;
+                final double safeProgress = ratio.isFinite && !ratio.isNaN
+                    ? ratio.clamp(0.0, 1.0)
+                    : 0.0;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 28,
+                        child: Text(
+                          '#$rank',
+                          style: TextStyle(
+                            color: rank == 1
+                                ? const Color(0xFFEF4444)
+                                : appTextVariant,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 14,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            name,
-                            style: TextStyle(
-                              color: appText,
-                              fontWeight: FontWeight.w700,
-                              fontSize: 14,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(4),
-                            child: LinearProgressIndicator(
-                              value: mins / maxMins,
-                              backgroundColor: const Color(
-                                0xFFF59E0B,
-                              ).withOpacity(0.1),
-                              valueColor: const AlwaysStoppedAnimation<Color>(
-                                Color(0xFFF59E0B),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              name,
+                              style: TextStyle(
+                                color: appText,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 14,
                               ),
-                              minHeight: 6,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 6),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(4),
+                              child: LinearProgressIndicator(
+                                value: safeProgress,
+                                backgroundColor: const Color(
+                                  0xFFF59E0B,
+                                ).withOpacity(0.1),
+                                valueColor: const AlwaysStoppedAnimation<Color>(
+                                  Color(0xFFF59E0B),
+                                ),
+                                minHeight: 6,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 16),
-                    Text(
-                      '${mins}m',
-                      style: const TextStyle(
-                        color: Color(0xFFF59E0B),
-                        fontWeight: FontWeight.w900,
-                        fontSize: 15,
+                      const SizedBox(width: 16),
+                      Text(
+                        '${mins}m',
+                        style: const TextStyle(
+                          color: Color(0xFFF59E0B),
+                          fontWeight: FontWeight.w900,
+                          fontSize: 15,
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-              );
-            }),
-        ],
-      ),
-    );
+                    ],
+                  ),
+                );
+              }),
+          ],
+        ),
+      );
+    } catch (e, stack) {
+      debugPrint('Error building top late leaderboard: $e\n$stack');
+      return Container(
+        padding: const EdgeInsets.all(24),
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: glassBorder),
+          boxShadow: premiumShadow,
+        ),
+        child: Center(
+          child: Text(
+            'Unable to display late arrivals',
+            style: TextStyle(color: appTextVariant, fontSize: 13),
+          ),
+        ),
+      );
+    }
   }
 
   Widget _buildAttendanceSummaryTable(
@@ -5735,208 +6083,260 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     Color appText,
     Color appTextVariant,
   ) {
-    final Map<String, Map<String, dynamic>> staffSummary = {};
-    for (final r in records) {
-      final id = r['staffEmail'] as String? ?? '';
-      if (id.isEmpty) continue;
-      staffSummary.putIfAbsent(
-        id,
-        () => {
-          'name': r['staffName'] ?? id,
-          'present': 0,
-          'late': 0,
-          'absent': 0,
-          'hours': 0.0,
-          'shifts': 0,
-        },
-      );
-      final status = r['status'] as String? ?? '';
-      final s = staffSummary[id]!;
-      s['shifts'] = (s['shifts'] as int) + 1;
-      final ci = HrSafety.date(r['clockIn']);
-      final co = HrSafety.date(r['clockOut']);
-      double calcHours = 0.0;
-      if (ci != null && co != null) {
-        calcHours = co.difference(ci).inSeconds / 3600.0;
-        if (calcHours < 0) calcHours = 0.0;
-      }
-      s['hours'] = (s['hours'] as double) + calcHours;
-      if (['present', 'early', 'regularized', 'overtime'].contains(status)) {
-        s['present'] = (s['present'] as int) + 1;
-      } else if (['late', 'very_late', 'partial_shift'].contains(status)) {
-        s['late'] = (s['late'] as int) + 1;
-      } else if (status == 'absent') {
-        s['absent'] = (s['absent'] as int) + 1;
-      }
-    }
-
-    final staffList = staffSummary.values.toList()
-      ..sort((a, b) => (b['present'] as int).compareTo(a['present'] as int));
-
-    return Container(
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: glassBorder),
-        boxShadow: premiumShadow,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(32),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(Icons.people_rounded, color: primaryColor, size: 22),
-                    const SizedBox(width: 12),
-                    Text(
-                      'Per-Staff Summary (7d)',
-                      style: TextStyle(
-                        color: appText,
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Shifts · Present · Late · Absent · Avg Hours',
-                  style: TextStyle(
-                    color: appTextVariant.withOpacity(0.6),
-                    fontSize: 13,
-                  ),
-                ),
-              ],
-            ),
+    try {
+      final Map<String, Map<String, dynamic>> staffSummary = {};
+      for (final r in records) {
+        final id = HrSafety.text(
+          r['staffId'],
+          fallback: HrSafety.text(
+            r['staffEmail'],
+            fallback: r['id']?.toString() ?? '',
           ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-            decoration: BoxDecoration(
-              color: innerBoxBg,
-              border: Border(
-                bottom: BorderSide(color: glassBorder),
-                top: BorderSide(color: glassBorder),
+        ).trim();
+        if (id.isEmpty) continue;
+        final staffName = HrSafety.text(r['staffName'], fallback: id).trim();
+        staffSummary.putIfAbsent(
+          id,
+          () => {
+            'name': staffName.isNotEmpty ? staffName : id,
+            'present': 0,
+            'late': 0,
+            'absent': 0,
+            'hours': 0.0,
+            'shifts': 0,
+          },
+        );
+        final status = HrSafety.normalizeStatus(r['status']);
+        final s = staffSummary[id]!;
+        s['shifts'] = ((s['shifts'] as num?)?.toInt() ?? 0) + 1;
+        final ci = HrSafety.date(r['clockIn']);
+        final co = HrSafety.date(r['clockOut']);
+        double calcHours = 0.0;
+        if (ci != null && co != null) {
+          calcHours = co.difference(ci).inSeconds / 3600.0;
+          if (calcHours < 0 || calcHours.isNaN || !calcHours.isFinite) {
+            calcHours = 0.0;
+          }
+        }
+        s['hours'] = ((s['hours'] as num?)?.toDouble() ?? 0.0) + calcHours;
+        if ([
+          'present',
+          'early',
+          'regularized',
+          'overtime',
+          'unscheduled_present',
+          'approved_leave',
+        ].contains(status)) {
+          s['present'] = ((s['present'] as num?)?.toInt() ?? 0) + 1;
+        } else if (['late', 'very_late', 'partial_shift'].contains(status)) {
+          s['late'] = ((s['late'] as num?)?.toInt() ?? 0) + 1;
+        } else if (status == 'absent') {
+          s['absent'] = ((s['absent'] as num?)?.toInt() ?? 0) + 1;
+        }
+      }
+
+      final staffList = staffSummary.values.toList()
+        ..sort((a, b) {
+          final bPres = (b['present'] as num?)?.toInt() ?? 0;
+          final aPres = (a['present'] as num?)?.toInt() ?? 0;
+          return bPres.compareTo(aPres);
+        });
+
+      return Container(
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: glassBorder),
+          boxShadow: premiumShadow,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.all(
+                ResponsiveHelper.isCompactWithinLarge(context) ? 18 : 32,
               ),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  flex: 3,
-                  child: Text(
-                    'EMPLOYEE',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.people_rounded, color: primaryColor, size: 22),
+                      const SizedBox(width: 12),
+                      Text(
+                        'Per-Staff Summary',
+                        style: TextStyle(
+                          color: appText,
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Shifts · Present · Late · Absent · Avg Hours',
                     style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 1,
                       color: appTextVariant.withOpacity(0.6),
+                      fontSize: 13,
                     ),
                   ),
-                ),
-                Expanded(child: _th('SHIFTS', appTextVariant)),
-                Expanded(child: _th('PRES', appTextVariant)),
-                Expanded(child: _th('LATE', appTextVariant)),
-                Expanded(child: _th('ABS', appTextVariant)),
-                Expanded(child: _th('AVG H', appTextVariant)),
-              ],
-            ),
-          ),
-          Expanded(
-            child: SingleChildScrollView(
-              child: Column(
-                children: [
-                  ...staffList.take(8).map((s) {
-                    final shifts = s['shifts'] as int;
-                    final present = s['present'] as int;
-                    final late = s['late'] as int;
-                    final absent = s['absent'] as int;
-                    final hours = s['hours'] as double;
-                    final avgH = shifts > 0 ? hours / shifts : 0.0;
-                    return Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 24,
-                        vertical: 16,
-                      ),
-                      decoration: BoxDecoration(
-                        border: Border(bottom: BorderSide(color: glassBorder)),
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            flex: 3,
-                            child: Text(
-                              s['name'] as String,
-                              style: TextStyle(
-                                color: appText,
-                                fontWeight: FontWeight.w600,
-                                fontSize: 13,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              '$shifts',
-                              style: TextStyle(
-                                color: appTextVariant,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              '$present',
-                              style: const TextStyle(
-                                color: Color(0xFF22C55E),
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              '$late',
-                              style: TextStyle(
-                                color: late > 0
-                                    ? const Color(0xFFF59E0B)
-                                    : appTextVariant,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              '$absent',
-                              style: TextStyle(
-                                color: absent > 0
-                                    ? const Color(0xFFEF4444)
-                                    : appTextVariant,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              '${avgH.toStringAsFixed(3)}h',
-                              style: TextStyle(color: appText, fontSize: 13),
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  }),
                 ],
               ),
             ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+              decoration: BoxDecoration(
+                color: innerBoxBg,
+                border: Border(
+                  bottom: BorderSide(color: glassBorder),
+                  top: BorderSide(color: glassBorder),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: Text(
+                      'EMPLOYEE',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 1,
+                        color: appTextVariant.withOpacity(0.6),
+                      ),
+                    ),
+                  ),
+                  Expanded(child: _th('SHIFTS', appTextVariant)),
+                  Expanded(child: _th('PRES', appTextVariant)),
+                  Expanded(child: _th('LATE', appTextVariant)),
+                  Expanded(child: _th('ABS', appTextVariant)),
+                  Expanded(child: _th('AVG H', appTextVariant)),
+                ],
+              ),
+            ),
+            Column(
+              children: staffList.isEmpty
+                  ? [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 32),
+                        child: Center(
+                          child: Text(
+                            'No staff attendance records in this period',
+                            style:
+                                TextStyle(color: appTextVariant, fontSize: 13),
+                          ),
+                        ),
+                      ),
+                    ]
+                  : staffList.take(8).map((s) {
+                      final int shifts = (s['shifts'] as num?)?.toInt() ?? 0;
+                      final int present = (s['present'] as num?)?.toInt() ?? 0;
+                      final int late = (s['late'] as num?)?.toInt() ?? 0;
+                      final int absent = (s['absent'] as num?)?.toInt() ?? 0;
+                      final double hours =
+                          (s['hours'] as num?)?.toDouble() ?? 0.0;
+                      final double avgH = shifts > 0 ? (hours / shifts) : 0.0;
+                      final String staffName =
+                          (s['name'] ?? 'Unknown').toString();
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 24,
+                          vertical: 16,
+                        ),
+                        decoration: BoxDecoration(
+                          border:
+                              Border(bottom: BorderSide(color: glassBorder)),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: Text(
+                                staffName,
+                                style: TextStyle(
+                                  color: appText,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            Expanded(
+                              child: Text(
+                                '$shifts',
+                                style: TextStyle(
+                                  color: appTextVariant,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: Text(
+                                '$present',
+                                style: const TextStyle(
+                                  color: Color(0xFF22C55E),
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: Text(
+                                '$late',
+                                style: TextStyle(
+                                  color: late > 0
+                                      ? const Color(0xFFF59E0B)
+                                      : appTextVariant,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: Text(
+                                '$absent',
+                                style: TextStyle(
+                                  color: absent > 0
+                                      ? const Color(0xFFEF4444)
+                                      : appTextVariant,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: Text(
+                                '${avgH.toStringAsFixed(1)}h',
+                                style: TextStyle(color: appText, fontSize: 13),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }).toList(),
+            ),
+          ],
+        ),
+      );
+    } catch (e, stack) {
+      debugPrint('Error building attendance summary table: $e\n$stack');
+      return Container(
+        padding: const EdgeInsets.all(24),
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: glassBorder),
+          boxShadow: premiumShadow,
+        ),
+        child: Center(
+          child: Text(
+            'Unable to display staff summary',
+            style: TextStyle(color: appTextVariant, fontSize: 13),
           ),
-        ],
-      ),
-    );
+        ),
+      );
+    }
   }
 
   double _safeDouble(dynamic value) {
@@ -5957,6 +6357,24 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     if (value is String) {
       final parsed = DateTime.tryParse(value);
       return parsed == null ? null : TimeUtils.getRestaurantTime(parsed);
+    }
+    return null;
+  }
+
+  DateTime? _orderTimestamp(Map<String, dynamic> data) {
+    for (final key in const [
+      'timestamp',
+      'createdAt',
+      'createdAtMs',
+      'orderDate',
+      'date',
+      'time',
+    ]) {
+      final val = data[key];
+      if (val != null) {
+        final parsed = _safeTimestamp(val);
+        if (parsed != null) return parsed;
+      }
     }
     return null;
   }
@@ -6000,7 +6418,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   }
 
   bool _isBillableOrderData(Map<String, dynamic> data) {
-    return AggregatorService.isBillableOrder(data);
+    return AppConstants.isRevenueOrder(data);
   }
 
   _OrderReportMetrics _calculateOrderMetrics(
@@ -6310,6 +6728,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       'grandTotal',
       'finalTotal',
       'netTotal',
+      'total',
       'amount',
     ]);
   }

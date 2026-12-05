@@ -122,6 +122,27 @@ class KdsData {
         .toString()
         .toLowerCase()
         .trim();
+    final itemName = (item['name'] ?? item['dishName'] ?? item['itemName'] ?? '')
+        .toString()
+        .toLowerCase()
+        .trim();
+    if (target == 'fryer' || target == 'fry') {
+      return category.contains('fry') ||
+          category.contains('crispy') ||
+          category.contains('chip') ||
+          category.contains('nugget') ||
+          category.contains('wing') ||
+          category.contains('tempura') ||
+          itemName.contains('fries') ||
+          itemName.contains(' fry') ||
+          itemName.startsWith('fry') ||
+          itemName.contains('chips') ||
+          itemName.contains('nugget') ||
+          itemName.contains('crispy') ||
+          itemName.contains('tempura') ||
+          itemName.contains('wings') ||
+          itemName.contains('wedges');
+    }
     if (target == 'bar') {
       return category.contains('beverage') ||
           category.contains('drink') ||
@@ -130,28 +151,53 @@ class KdsData {
           category.contains('cocktail') ||
           category.contains('mocktail') ||
           category.contains('coffee') ||
-          category.contains('tea');
+          category.contains('tea') ||
+          itemName.contains('mojito') ||
+          itemName.contains('cocktail') ||
+          itemName.contains('mocktail') ||
+          itemName.contains('juice') ||
+          itemName.contains('shake') ||
+          itemName.contains('smoothie') ||
+          itemName.contains('coffee') ||
+          itemName.contains('tea') ||
+          itemName.contains('soda') ||
+          itemName.contains('cola') ||
+          itemName.contains('drink');
     }
     if (target == 'grill') {
       return category.contains('grill') ||
           category.contains('bbq') ||
           category.contains('tandoor') ||
           category.contains('kebab') ||
-          category.contains('steak');
+          category.contains('steak') ||
+          itemName.contains('steak') ||
+          itemName.contains('grill') ||
+          itemName.contains('bbq') ||
+          itemName.contains('kebab') ||
+          itemName.contains('burger') ||
+          itemName.contains('tandoor') ||
+          itemName.contains('tikka');
     }
     if (target == 'pantry') {
       return category.contains('salad') ||
           category.contains('dessert') ||
           category.contains('pantry') ||
           category.contains('cold') ||
-          category.contains('appetizer');
+          category.contains('appetizer') ||
+          itemName.contains('salad') ||
+          itemName.contains('dessert') ||
+          itemName.contains('ice cream') ||
+          itemName.contains('soup');
     }
     if (target == 'kitchen') {
       return !category.contains('beverage') &&
           !category.contains('drink') &&
           !category.contains('juice') &&
           !category.contains('cocktail') &&
-          !category.contains('mocktail');
+          !category.contains('mocktail') &&
+          !itemName.contains('mojito') &&
+          !itemName.contains('cocktail') &&
+          !itemName.contains('mocktail');
     }
     return true;
   }

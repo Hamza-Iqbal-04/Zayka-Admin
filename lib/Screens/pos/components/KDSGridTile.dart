@@ -59,9 +59,17 @@ class KDSGridTile extends StatelessWidget {
     final statusLabel = _statusLabel(status);
     final statusColor = _statusAccentColor(status);
 
-    final hasPricingReview = data['pricingIntegrityFailed'] == true ||
-        data['requiresReview'] == true ||
-        data['fraudFlag'] == true;
+    final statusLower = status.toLowerCase();
+    final bool isCancelled = statusLower == 'cancelled' ||
+        statusLower == 'canceled' ||
+        statusLower == 'rejected' ||
+        statusLower == 'voided' ||
+        data['orderStatus']?.toString().toLowerCase() == 'cancelled';
+
+    final hasPricingReview = !isCancelled &&
+        (data['pricingIntegrityFailed'] == true ||
+            data['requiresReview'] == true ||
+            data['fraudFlag'] == true);
 
     return GestureDetector(
       onTap: onTap,

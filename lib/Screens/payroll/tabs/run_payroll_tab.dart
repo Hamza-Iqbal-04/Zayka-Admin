@@ -118,6 +118,11 @@ class _RunPayrollTabState extends State<RunPayrollTab>
   @override
   bool get wantKeepAlive => true;
 
+  static bool _globalComputeInProgress = false;
+  static DateTime? _lastComputeTime;
+  String? _lastObservedBranchId;
+  bool _hasInitializedBranch = false;
+
   bool _canUsePayrollForCurrentTier() {
     final features = context.read<AppFeatureService>();
     return PayrollActionGuard.payrollOperational(features);
@@ -128,6 +133,32 @@ class _RunPayrollTabState extends State<RunPayrollTab>
       context,
       Exception(PayrollService.payrollFeatureDisabledMessage),
     );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final branchFilter = context.watch<BranchFilterService>();
+    final currentBranchId = branchFilter.selectedBranchId;
+    if (!_hasInitializedBranch) {
+      _lastObservedBranchId = currentBranchId;
+      _hasInitializedBranch = true;
+    } else if (_lastObservedBranchId != currentBranchId) {
+      _lastObservedBranchId = currentBranchId;
+      // MEDIUM-8: Reset preview & run status when branch selection changes
+      setState(() {
+        _previewData = null;
+        _dataComputedAt = null;
+        _previewFingerprint = null;
+        _lastSavedRunId = null;
+        _isReopenedRun = false;
+        _existingRunDetails = null;
+        _isOverlapping = false;
+        _overlappingRunMessage = null;
+        _alreadyProcessedCount = 0;
+      });
+      _checkIfAlreadySaved();
+    }
   }
 
   @override
@@ -330,17 +361,32 @@ class _RunPayrollTabState extends State<RunPayrollTab>
         _previewData = null;
         _dataComputedAt = null;
         _previewFingerprint = null;
+        // MEDIUM-8: Reset run state when date range changes so UI doesn't carry
+        // over stale approved/reopened status from the previous period.
+        _lastSavedRunId = null;
+        _isReopenedRun = false;
+        _existingRunDetails = null;
+        _isOverlapping = false;
+        _overlappingRunMessage = null;
+        _alreadyProcessedCount = 0;
       });
       await _checkIfAlreadySaved();
     }
   }
 
   Future<void> _runGeneration() async {
-    if (_isLoading) return;
+    if (_isLoading || _globalComputeInProgress) return;
+    final now = DateTime.now();
+    if (_lastComputeTime != null && now.difference(_lastComputeTime!) < const Duration(milliseconds: 1500)) {
+      debugPrint('ℹ️ [Payroll] Computation rate-limited — please wait a moment.');
+      return;
+    }
     if (!_canUsePayrollForCurrentTier()) {
       _showPayrollDisabledNotice();
       return;
     }
+    _globalComputeInProgress = true;
+    _lastComputeTime = now;
     setState(() => _isLoading = true);
     try {
       final config = context.read<PayrollConfigService>();
@@ -367,6 +413,15 @@ class _RunPayrollTabState extends State<RunPayrollTab>
           );
       if (!listEquals(_computingForBranchIds, currentBranchIds)) {
         debugPrint('⚠️ [Payroll] Branch selection changed during compute. Discarding stale result.');
+        // LOW-7: Inform the user their branch changed and the result was discarded.
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Branch changed — payroll preview was discarded. Please re-run payroll.'),
+              duration: Duration(seconds: 4),
+            ),
+          );
+        }
         return;
       }
 
@@ -386,6 +441,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
             branchIds: branchIds,
             summaries: result.summaries,
             configSnapshot: config.toConfigSnapshot(branchId),
+            adjustments: _existingRunDetails?.adjustments ?? const {},
           );
         });
       }
@@ -398,6 +454,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
         );
       }
     } finally {
+      _globalComputeInProgress = false;
       if (mounted) setState(() => _isLoading = false);
     }
   }
@@ -537,10 +594,24 @@ class _RunPayrollTabState extends State<RunPayrollTab>
         endDate: _endDate,
         branchIds: branchIds,
       );
+      // CRIT-5: Differentiate between an approved run (blocked) and a reopened
+      // run (allowed). The _isReopenedRun flag may be stale from initState,
+      // so we re-query the latest status at save time.
       if (latestRunId != null) {
-        throw Exception(
-          'This payroll period is already approved and locked. Use adjustments for corrections.',
-        );
+        final latestRun = await _payrollService.getPayrollRunById(latestRunId);
+        final isCurrentlyReopened = latestRun?.isReopened ?? false;
+        if (!isCurrentlyReopened) {
+          throw Exception(
+            'This payroll period is already approved and locked. Use adjustments for corrections.',
+          );
+        }
+        // Run is reopened — update local state and continue
+        if (mounted) {
+          setState(() {
+            _isReopenedRun = true;
+            _existingRunDetails = latestRun;
+          });
+        }
       }
       final overlappingRun = await _payrollService.findOverlappingPayrollRun(
         startDate: _startDate,
@@ -573,13 +644,14 @@ class _RunPayrollTabState extends State<RunPayrollTab>
         branchIds: branchIds,
         summaries: latestPreviewResult.summaries,
         configSnapshot: config.toConfigSnapshot(branchId),
+        adjustments: _existingRunDetails?.adjustments ?? const {},
       );
       if (_previewFingerprint == null ||
           latestFingerprint != _previewFingerprint) {
         setState(() {
           _previewData = latestPreviewResult.summaries;
           _alreadyProcessedCount = latestPreviewResult.alreadyProcessedCount;
-          _dataComputedAt = DateTime.now();
+          _dataComputedAt = TimeUtils.nowQatar(); // LOW-3: use Qatar time
           _lastComputedBranchIds = List.from(branchIds);
           _previewFingerprint = latestFingerprint;
         });
@@ -665,7 +737,9 @@ class _RunPayrollTabState extends State<RunPayrollTab>
   }
 
   bool get _isPartialMonth {
-    return _endDate.isAfter(DateTime.now());
+    // CRIT-7: Use Qatar time (AST, UTC+3) not device local time so the
+    // partial-month warning is accurate regardless of the admin's timezone.
+    return _endDate.isAfter(TimeUtils.nowQatar());
   }
 
   bool get _hasZeroSalary {
@@ -1863,7 +1937,10 @@ class _RunPayrollTabState extends State<RunPayrollTab>
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, tableConstraints) {
-                    final isWide = tableConstraints.maxWidth >= 1000;
+                    // [BUG-UI-2 FIX] Match the control-panel breakpoint (760 px)
+                    // so the table never shows a horizontal scrollbar when the
+                    // panel above is already in wide-row mode.
+                    final isWide = tableConstraints.maxWidth >= 760;
                     Widget buildTableContent() {
                       return Column(
                         children: [

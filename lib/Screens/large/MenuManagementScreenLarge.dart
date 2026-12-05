@@ -66,75 +66,83 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
     }
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: Row(
-        children: [
-          // LEFT PANE: CATEGORIES
-          SizedBox(
-            width: 350, // Fixed width for categories
-            child: Container(
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF303134) : Colors.white,
-                border: Border(
-                    right: BorderSide(
-                  color: isDark
-                      ? const Color(0xFF3C4043).withValues(alpha: 0.15)
-                      : Colors.black.withValues(alpha: 0.06),
-                )),
-              ),
-              child: Column(
-                children: [
-                  _buildCategoriesHeader(),
-                  Expanded(
-                    child: _CategoriesList(
-                      selectedCategoryId:
-                          _showTrending ? null : _selectedCategoryId,
-                      onCategorySelected: (id) => setState(() {
-                        _selectedCategoryId = id;
-                        _showTrending = false;
-                      }),
-                    ),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final isCompactWorkspace = constraints.maxWidth < 1020;
+          final double categoryPaneWidth = constraints.maxWidth < 780
+              ? 210.0
+              : (isCompactWorkspace ? 250.0 : 350.0);
+          return Row(
+            children: [
+              // LEFT PANE: CATEGORIES
+              SizedBox(
+                width: categoryPaneWidth,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF303134) : Colors.white,
+                    border: Border(
+                        right: BorderSide(
+                      color: isDark
+                          ? const Color(0xFF3C4043).withValues(alpha: 0.15)
+                          : Colors.black.withValues(alpha: 0.06),
+                    )),
                   ),
-                ],
-              ),
-            ),
-          ),
-
-          // RIGHT PANE: MENU ITEMS
-          Expanded(
-            child: Column(
-              children: [
-                _buildMenuItemsHeader(showAiTrending: showAiTrending),
-                Expanded(
-                  child: _showTrending && showAiTrending
-                      ? const TrendingSuggestionsPanel()
-                      : _selectedCategoryId == null
-                          ? Center(
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                    Icons.restaurant_menu,
-                                    size: 64,
-                                    color: theme.hintColor,
-                                  ),
-                                  const SizedBox(height: 16),
-                                  Text('Select a category to view items',
-                                      style: TextStyle(
-                                          color:
-                                              theme.textTheme.bodyLarge?.color,
-                                          fontSize: 18)),
-                                ],
-                              ),
-                            )
-                          : _MenuItemsGrid(
-                              categoryId: _selectedCategoryId!,
-                              searchQuery: _searchQuery,
-                            ),
+                  child: Column(
+                    children: [
+                      _buildCategoriesHeader(),
+                      Expanded(
+                        child: _CategoriesList(
+                          selectedCategoryId:
+                              _showTrending ? null : _selectedCategoryId,
+                          onCategorySelected: (id) => setState(() {
+                            _selectedCategoryId = id;
+                            _showTrending = false;
+                          }),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
-          ),
-        ],
+              ),
+
+              // RIGHT PANE: MENU ITEMS
+              Expanded(
+                child: Column(
+                  children: [
+                    _buildMenuItemsHeader(showAiTrending: showAiTrending),
+                    Expanded(
+                      child: _showTrending && showAiTrending
+                          ? const TrendingSuggestionsPanel()
+                          : _selectedCategoryId == null
+                              ? Center(
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        Icons.restaurant_menu,
+                                        size: 64,
+                                        color: theme.hintColor,
+                                      ),
+                                      const SizedBox(height: 16),
+                                      Text('Select a category to view items',
+                                          style: TextStyle(
+                                              color: theme.textTheme.bodyLarge
+                                                  ?.color,
+                                              fontSize: 18)),
+                                    ],
+                                  ),
+                                )
+                              : _MenuItemsGrid(
+                                  categoryId: _selectedCategoryId!,
+                                  searchQuery: _searchQuery,
+                                ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -182,79 +190,81 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF303134) : Colors.white,
-        border: Border(
-            bottom: BorderSide(
-          color: isDark
-              ? const Color(0xFF3C4043).withValues(alpha: 0.15)
-              : Colors.black.withValues(alpha: 0.06),
-        )),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: TextField(
-              controller: _searchController,
-              decoration: InputDecoration(
-                hintText: 'Search items...',
-                prefixIcon: Icon(Icons.search, color: theme.hintColor),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  borderSide: BorderSide.none,
-                ),
-                filled: true,
-                fillColor:
-                    isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-              ),
-              onChanged: _onSearchChanged,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compactHeader = constraints.maxWidth < 780;
+        final searchField = TextField(
+          controller: _searchController,
+          decoration: InputDecoration(
+            hintText: 'Search items...',
+            prefixIcon: Icon(Icons.search, color: theme.hintColor),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(compactHeader ? 12 : 16),
+              borderSide: BorderSide.none,
+            ),
+            filled: true,
+            fillColor:
+                isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
+            isDense: compactHeader,
+            contentPadding: EdgeInsets.symmetric(
+              horizontal: compactHeader ? 12 : 16,
+              vertical: compactHeader ? 10 : 14,
             ),
           ),
-          if (showAiTrending) ...[
-            const SizedBox(width: 16),
+          onChanged: _onSearchChanged,
+        );
+
+        final actionButtons = <Widget>[
+          if (showAiTrending)
             ElevatedButton.icon(
-              icon: Icon(Icons.trending_up,
-                  color: _showTrending ? Colors.white : primary),
+              icon: Icon(
+                Icons.trending_up,
+                size: compactHeader ? 18 : 20,
+                color: _showTrending ? Colors.white : primary,
+              ),
               label: Text(_showTrending ? 'Hide Trends' : 'AI Trends'),
               onPressed: () => setState(() => _showTrending = !_showTrending),
               style: ElevatedButton.styleFrom(
                 backgroundColor: _showTrending
                     ? primary
                     : primary.withValues(
-                        alpha: theme.brightness == Brightness.dark ? 0.16 : 0.08),
+                        alpha: isDark ? 0.16 : 0.08),
                 foregroundColor: _showTrending ? Colors.white : primary,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                padding: EdgeInsets.symmetric(
+                  horizontal: compactHeader ? 12 : 16,
+                  vertical: compactHeader ? 11 : 16,
+                ),
                 elevation: 0,
                 shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    side: BorderSide(color: primary.withValues(alpha: 0.24))),
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(color: primary.withValues(alpha: 0.24)),
+                ),
               ),
             ),
-          ],
-          const SizedBox(width: 12),
           ElevatedButton.icon(
-            icon: const Icon(Icons.cloud_upload_rounded),
-            label: const Text('Bulk Upload Studio'),
+            icon: Icon(
+              Icons.cloud_upload_rounded,
+              size: compactHeader ? 18 : 20,
+            ),
+            label: Text(compactHeader ? 'Bulk Upload' : 'Bulk Upload Studio'),
             onPressed: () => _handleBulkUpload(context),
             style: ElevatedButton.styleFrom(
               backgroundColor: primary.withValues(alpha: isDark ? 0.16 : 0.08),
               foregroundColor: primary,
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+              padding: EdgeInsets.symmetric(
+                horizontal: compactHeader ? 12 : 16,
+                vertical: compactHeader ? 11 : 16,
+              ),
               elevation: 0,
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: BorderSide(color: primary.withValues(alpha: 0.3))),
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: primary.withValues(alpha: 0.3)),
+              ),
             ),
           ),
-          if (_selectedCategoryId != null && !_showTrending) ...[
-            const SizedBox(width: 12),
+          if (_selectedCategoryId != null && !_showTrending)
             ElevatedButton.icon(
-              icon: const Icon(Icons.add),
+              icon: Icon(Icons.add, size: compactHeader ? 18 : 20),
               label: const Text('Add Item'),
               onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute(
@@ -266,15 +276,56 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
               style: ElevatedButton.styleFrom(
                 backgroundColor: primary,
                 foregroundColor: Colors.white,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                padding: EdgeInsets.symmetric(
+                  horizontal: compactHeader ? 14 : 20,
+                  vertical: compactHeader ? 11 : 16,
+                ),
                 shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
             ),
-          ],
-        ],
-      ),
+        ];
+
+        return Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: compactHeader ? 14 : 24,
+            vertical: compactHeader ? 12 : 16,
+          ),
+          decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF303134) : Colors.white,
+            border: Border(
+              bottom: BorderSide(
+                color: isDark
+                    ? const Color(0xFF3C4043).withValues(alpha: 0.15)
+                    : Colors.black.withValues(alpha: 0.06),
+              ),
+            ),
+          ),
+          child: compactHeader
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    searchField,
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: actionButtons,
+                    ),
+                  ],
+                )
+              : Row(
+                  children: [
+                    Expanded(child: searchField),
+                    for (final btn in actionButtons) ...[
+                      const SizedBox(width: 12),
+                      btn,
+                    ],
+                  ],
+                ),
+        );
+      },
     );
   }
 
@@ -666,28 +717,33 @@ class _MenuItemsGrid extends StatelessWidget {
           );
         }
 
-        return GridView.builder(
-          padding: const EdgeInsets.all(24),
-          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-            maxCrossAxisExtent: 300,
-            mainAxisExtent: 440,
-            crossAxisSpacing: 20,
-            mainAxisSpacing: 20,
-          ),
-          itemCount: docs.length,
-          itemBuilder: (context, index) {
-            final doc = docs[index];
-            return PremiumMenuItemCard(
-              item: doc,
-              onEdit: () => Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => DishEditScreenLarge(
-                    doc: doc,
-                    categoryId: categoryId,
-                  ),
-                ),
+        return LayoutBuilder(
+          builder: (context, gridConstraints) {
+            final compactGrid = gridConstraints.maxWidth < 780;
+            return GridView.builder(
+              padding: EdgeInsets.all(compactGrid ? 14 : 24),
+              gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: compactGrid ? 290 : 310,
+                mainAxisExtent: compactGrid ? 390 : 440,
+                crossAxisSpacing: compactGrid ? 14 : 20,
+                mainAxisSpacing: compactGrid ? 14 : 20,
               ),
-              onDelete: () => _deleteItem(context, doc),
+              itemCount: docs.length,
+              itemBuilder: (context, index) {
+                final doc = docs[index];
+                return PremiumMenuItemCard(
+                  item: doc,
+                  onEdit: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => DishEditScreenLarge(
+                        doc: doc,
+                        categoryId: categoryId,
+                      ),
+                    ),
+                  ),
+                  onDelete: () => _deleteItem(context, doc),
+                );
+              },
             );
           },
         );

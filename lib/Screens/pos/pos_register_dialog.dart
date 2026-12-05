@@ -137,6 +137,43 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
         onClose: (_isOpening || _isForceClosingStale)
             ? null
             : () => Navigator.pop(context, 'cancel'),
+        actions: [
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: (_isOpening || _isForceClosingStale)
+                  ? null
+                  : () => Navigator.pop(context, 'cancel'),
+              style: AppFormStyles.outlineButton(context),
+              icon: const Icon(Icons.arrow_back, size: 18),
+              label: const Text('Cancel',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: ElevatedButton.icon(
+              onPressed:
+                  (_isOpening || _isForceClosingStale || _staleSession != null)
+                      ? null
+                      : _openRegister,
+              style: AppFormStyles.primaryButton(context),
+              icon: _isOpening
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.lock_open, size: 18),
+              label: Text(
+                _isOpening ? 'Opening...' : 'Open Register',
+                style: const TextStyle(fontWeight: FontWeight.w900),
+              ),
+            ),
+          ),
+        ],
         child: Form(
           key: _formKey,
           child: Column(
@@ -215,10 +252,14 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                   prefixText: AppConstants.currencySymbol,
                 ),
                 validator: (v) {
-                  if (v == null || v.isEmpty) return 'Enter opening balance';
-                  final amount = double.tryParse(v);
-                  if (amount == null || amount < 0) {
+                  if (v == null || v.trim().isEmpty) return 'Enter opening balance';
+                  final amount = double.tryParse(v.trim());
+                  if (amount == null) return 'Invalid amount';
+                  if (amount < 0) {
                     return 'Amount cannot be negative';
+                  }
+                  if (amount > 500000) {
+                    return 'Amount exceeds maximum till capacity (500,000 ${AppConstants.currencySymbol})';
                   }
                   return null;
                 },
@@ -228,6 +269,7 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
               TextFormField(
                 controller: _notesController,
                 maxLines: 2,
+                maxLength: 500,
                 style: TextStyle(color: colors.textPrimary),
                 decoration: AppFormStyles.inputDecoration(
                   context,
@@ -238,43 +280,6 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
             ],
           ),
         ),
-        actions: [
-          Expanded(
-            child: OutlinedButton.icon(
-              onPressed: (_isOpening || _isForceClosingStale)
-                  ? null
-                  : () => Navigator.pop(context, 'cancel'),
-              style: AppFormStyles.outlineButton(context),
-              icon: const Icon(Icons.arrow_back, size: 18),
-              label: const Text('Cancel',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: ElevatedButton.icon(
-              onPressed:
-                  (_isOpening || _isForceClosingStale || _staleSession != null)
-                      ? null
-                      : _openRegister,
-              style: AppFormStyles.primaryButton(context),
-              icon: _isOpening
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Icon(Icons.lock_open, size: 18),
-              label: Text(
-                _isOpening ? 'Opening...' : 'Open Register',
-                style: const TextStyle(fontWeight: FontWeight.w900),
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }
@@ -314,9 +319,10 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
   }
 
   Future<void> _openRegister() async {
+    if (_isOpening || _isForceClosingStale) return;
     if (!_formKey.currentState!.validate()) return;
 
-    final balance = double.parse(_balanceController.text);
+    final balance = double.tryParse(_balanceController.text.trim()) ?? 0.0;
     if (balance == 0.0 && _staleSession == null) {
       final confirm = await showDialog<bool>(
         context: context,
@@ -335,7 +341,7 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
               ],
             ),
             content: Text(
-              'Are you sure the starting cash balance is exactly QAR 0.00?\n\n'
+              'Are you sure the starting cash balance is exactly ${AppConstants.currencySymbol}0.00?\n\n'
               'Usually a register has a starting float for making change.',
               style: TextStyle(color: dialogColors.textSecondary),
             ),
@@ -356,6 +362,7 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
       if (confirm != true) return;
     }
 
+    if (_isOpening || _isForceClosingStale) return;
     setState(() => _isOpening = true);
     try {
       final session = await widget.registerService.openRegister(
@@ -386,7 +393,9 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
         setState(() => _succeeded = true);
         _successAnim.forward();
         await Future.delayed(const Duration(milliseconds: 900));
-        if (mounted) Navigator.pop(context, _resultSession);
+        if (mounted && Navigator.canPop(context)) {
+          Navigator.pop(context, _resultSession);
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -433,17 +442,18 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
   final _closingBalanceController = TextEditingController();
   final _notesController = TextEditingController();
   bool _isClosing = false;
+  bool _isPrintingZReport = false;
   bool _succeeded = false;
   late final AnimationController _successAnim;
 
-  double get _expectedBalance =>
-      widget.session.openingBalance + widget.totalSales;
 
   /// INDUSTRY GRADE: Expected amount of cash physically in the register drawer.
   /// Card and online payments never enter the till, so only cash sales are added.
+  /// Cash refunds paid out of the till are deducted to prevent false shortages.
   double get _expectedCashBalance {
-    final cashSales = widget.metrics?.totalCashSales ?? widget.totalSales;
-    return widget.session.openingBalance + cashSales;
+    final cashSales = widget.metrics?.totalCashSales ?? 0.0;
+    final totalRefunds = widget.metrics?.totalRefunds ?? 0.0;
+    return widget.session.openingBalance + cashSales - totalRefunds;
   }
 
   double get _variance {
@@ -454,7 +464,8 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
 
   bool get _hasLargeVariance {
     final absVariance = _variance.abs();
-    if (_expectedBalance > 0 && (absVariance / _expectedBalance) > 0.05) {
+    final absExpected = _expectedCashBalance.abs();
+    if (absExpected > 0 && (absVariance / absExpected) > 0.05) {
       return true;
     }
     if (absVariance > 50) return true;
@@ -577,7 +588,9 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
         '${duration.inHours}h ${duration.inMinutes.remainder(60)}m';
     final m = widget.metrics ?? RegisterSessionMetrics.empty();
 
-    return Dialog(
+    return PopScope(
+      canPop: !_isClosing && !_isPrintingZReport,
+      child: Dialog(
       backgroundColor: colors.surface,
       shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(24),
@@ -745,8 +758,8 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                           (widget.metrics?.totalOnlineSales ?? 0) > 0) ...[
                         const SizedBox(height: 8),
                         Text(
-                          'Card: QAR ${(widget.metrics?.totalCardSales ?? 0).toStringAsFixed(2)}'
-                          '${(widget.metrics?.totalOnlineSales ?? 0) > 0 ? " • Online: QAR ${(widget.metrics?.totalOnlineSales ?? 0).toStringAsFixed(2)}" : ""}'
+                          'Card: ${CurrencyFormatter.format(widget.metrics?.totalCardSales ?? 0)}'
+                          '${(widget.metrics?.totalOnlineSales ?? 0) > 0 ? " • Online: ${CurrencyFormatter.format(widget.metrics?.totalOnlineSales ?? 0)}" : ""}'
                           ' (not included — these don\'t enter the till)',
                           style: TextStyle(
                               fontSize: 11,
@@ -787,8 +800,13 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                     prefixText: AppConstants.currencySymbol,
                   ),
                   validator: (v) {
-                    if (v == null || v.isEmpty) return 'Enter closing balance';
-                    if (double.tryParse(v) == null) return 'Invalid amount';
+                    if (v == null || v.trim().isEmpty) return 'Enter closing balance';
+                    final amount = double.tryParse(v.trim());
+                    if (amount == null) return 'Invalid amount';
+                    if (amount < 0) return 'Amount cannot be negative';
+                    if (amount > 500000) {
+                      return 'Amount exceeds maximum till capacity (500,000 ${AppConstants.currencySymbol})';
+                    }
                     return null;
                   },
                 ),
@@ -801,8 +819,8 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                         _variance < 0 ? Icons.trending_down : Icons.trending_up,
                     color: _variance < 0 ? colors.danger : colors.warning,
                     message: _variance < 0
-                        ? 'Cash short by QAR ${_variance.abs().toStringAsFixed(2)}. Please verify your count.'
-                        : 'Cash over by QAR ${_variance.abs().toStringAsFixed(2)}. Please verify your count.',
+                        ? 'Cash short by ${CurrencyFormatter.format(_variance.abs())}. Please verify your count.'
+                        : 'Cash over by ${CurrencyFormatter.format(_variance.abs())}. Please verify your count.',
                   ),
                 ],
 
@@ -810,6 +828,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                 TextFormField(
                   controller: _notesController,
                   maxLines: 2,
+                  maxLength: 500,
                   style: TextStyle(color: colors.textPrimary),
                   decoration: AppFormStyles.inputDecoration(
                     context,
@@ -817,69 +836,102 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                   ),
                 ),
                 const SizedBox(height: 24),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextButton(
-                        onPressed: _isClosing
-                            ? null
-                            : () => Navigator.pop(context, false),
-                        style: TextButton.styleFrom(
-                          foregroundColor: colors.textSecondary,
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                        ),
-                        child: const Text('Cancel'),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isCompact = constraints.maxWidth < 440;
+                    final cancelButton = TextButton(
+                      onPressed: (_isClosing || _isPrintingZReport)
+                          ? null
+                          : () {
+                              if (mounted && Navigator.canPop(context)) {
+                                Navigator.pop(context, false);
+                              }
+                            },
+                      style: TextButton.styleFrom(
+                        foregroundColor: colors.textSecondary,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      flex: 2,
-                      child: OutlinedButton.icon(
-                        onPressed: _isClosing ? null : _handlePrintZReport,
-                        icon: const Icon(Icons.print, size: 16),
-                        label: const Text('Z-REPORT', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
+                      child: const Text('Cancel'),
+                    );
+
+                    final printButton = OutlinedButton.icon(
+                      onPressed: (_isClosing || _isPrintingZReport)
+                          ? null
+                          : _handlePrintZReport,
+                      icon: _isPrintingZReport
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.print, size: 16),
+                      label: Text(
+                        _isPrintingZReport ? 'PRINTING...' : 'Z-REPORT',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      flex: 2,
-                      child: ElevatedButton.icon(
-                        onPressed: _isClosing ? null : _closeRegister,
-                        style: widget.isForceClosed
-                            ? AppFormStyles.warningButton(context)
-                            : AppFormStyles.dangerButton(context),
-                        icon: _isClosing
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
-                                ))
-                            : const Icon(Icons.lock, size: 18),
-                        label: Text(
-                          _isClosing
-                              ? 'Closing...'
-                              : widget.isForceClosed
-                                  ? 'FORCE CLOSE'
-                                  : 'CLOSE REGISTER',
-                          style: const TextStyle(
-                              fontWeight: FontWeight.w900, letterSpacing: 1),
-                        ),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
-                    ),
-                  ],
+                    );
+
+                    final closeButton = ElevatedButton.icon(
+                      onPressed: (_isClosing || _isPrintingZReport) ? null : _closeRegister,
+                      style: widget.isForceClosed
+                          ? AppFormStyles.warningButton(context)
+                          : AppFormStyles.dangerButton(context),
+                      icon: _isClosing
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.lock, size: 18),
+                      label: Text(
+                        _isClosing
+                            ? 'Closing...'
+                            : widget.isForceClosed
+                                ? 'FORCE CLOSE'
+                                : 'CLOSE REGISTER',
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w900, letterSpacing: 1),
+                      ),
+                    );
+
+                    if (isCompact) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          closeButton,
+                          const SizedBox(height: 8),
+                          printButton,
+                          const SizedBox(height: 4),
+                          cancelButton,
+                        ],
+                      );
+                    }
+
+                    return Row(
+                      children: [
+                        Expanded(child: cancelButton),
+                        const SizedBox(width: 8),
+                        Expanded(flex: 2, child: printButton),
+                        const SizedBox(width: 8),
+                        Expanded(flex: 2, child: closeButton),
+                      ],
+                    );
+                  },
                 ),
               ],
             ),
           ),
         ),
       ),
-    );
+    ),
+  );
   }
 
   Widget _buildSummaryCard(String label, String value, Color color) {
@@ -911,7 +963,9 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
   }
 
   Future<void> _handlePrintZReport() async {
-    final closing = double.tryParse(_closingBalanceController.text) ?? _expectedCashBalance;
+    if (_isPrintingZReport || _isClosing) return;
+    setState(() => _isPrintingZReport = true);
+    final closing = double.tryParse(_closingBalanceController.text.trim()) ?? _expectedCashBalance;
     try {
       await ZReportService.printZReport(
         context: context,
@@ -921,16 +975,21 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
         expectedCashBalance: _expectedCashBalance,
         variance: closing - _expectedCashBalance,
         closedBy: widget.userEmail,
-        notes: _notesController.text,
+        notes: _notesController.text.trim(),
       );
     } catch (e) {
       if (mounted) {
         showAppErrorDialog(context, Exception('Failed to print Z-Report: $e'));
       }
+    } finally {
+      if (mounted) {
+        setState(() => _isPrintingZReport = false);
+      }
     }
   }
 
   Future<void> _closeRegister() async {
+    if (_isClosing || _isPrintingZReport) return;
     if (!_formKey.currentState!.validate()) return;
 
     if (_hasLargeVariance) {
@@ -959,7 +1018,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
               ],
             ),
             content: Text(
-              'The variance is QAR ${_variance.abs().toStringAsFixed(2)} (${_variance < 0 ? "short" : "over"}). Are you sure you want to close the register?',
+              'The variance is ${CurrencyFormatter.format(_variance.abs())} (${_variance < 0 ? "short" : "over"}). Are you sure you want to close the register?',
               style: TextStyle(color: dialogColors.textSecondary),
             ),
             actions: [
@@ -979,6 +1038,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
       if (proceed != true) return;
     }
 
+    if (_isClosing || _isPrintingZReport) return;
     setState(() => _isClosing = true);
     final durationMinutes =
         TimeUtils.nowQatar().difference(widget.session.openedAt).inMinutes;
@@ -986,8 +1046,8 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
     try {
       await widget.registerService.closeRegister(
         sessionId: widget.session.id,
-        closingBalance: double.parse(_closingBalanceController.text),
-        expectedBalance: _expectedBalance,
+        closingBalance: double.tryParse(_closingBalanceController.text.trim()) ?? _expectedCashBalance,
+        expectedBalance: _expectedCashBalance,
         closedBy: widget.userEmail,
         notes: _notesController.text.trim(),
         metrics: widget.metrics,
@@ -1001,7 +1061,9 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
         setState(() => _succeeded = true);
         _successAnim.forward();
         await Future.delayed(const Duration(milliseconds: 900));
-        if (mounted) Navigator.pop(context, true);
+        if (mounted && Navigator.canPop(context)) {
+          Navigator.pop(context, true);
+        }
       }
     } catch (e) {
       if (mounted) {

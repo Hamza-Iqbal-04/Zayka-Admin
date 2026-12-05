@@ -37,10 +37,6 @@ class AttendanceConfigService extends ChangeNotifier {
 
   /// Call once the user has authenticated. Starts real-time sync with attendance_config document.
   Future<void> load() async {
-    if (kIsWeb) {
-      await Future.delayed(const Duration(milliseconds: 1500));
-    }
-
     try {
       _subscription?.cancel();
       _subscription = _db.collection(_docPath).doc(_docId).snapshots().listen(
@@ -75,8 +71,11 @@ class AttendanceConfigService extends ChangeNotifier {
         HrSafety.integer(d['very_late_threshold_minutes'], fallback: 60);
     if (veryLateThresholdMinutes <= 0) veryLateThresholdMinutes = 60;
     maxHoursPerDay = HrSafety.integer(d['max_hours_per_day'], fallback: 16);
-    allowUnscheduled =
-        d['allow_unscheduled'] is bool ? d['allow_unscheduled'] as bool : true;
+    allowUnscheduled = d['allow_unscheduled'] is bool
+        ? d['allow_unscheduled'] as bool
+        : (d['allow_unscheduled_clock_in'] is bool
+            ? d['allow_unscheduled_clock_in'] as bool
+            : true);
 
     final validation = AttendanceActionGuard.validateConfig(
       gracePeriodMinutes: gracePeriodMinutes,

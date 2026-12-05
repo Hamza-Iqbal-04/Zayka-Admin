@@ -58,6 +58,8 @@ dependencies:
   rxdart: ^0.28.0
   file_picker: ^10.3.10
   flutter_map_cancellable_tile_provider: ^2.0.0
+  crypto: ^3.0.6
+  encrypt: ^5.0.3
   google_fonts: ^6.3.2
   google_generative_ai: ^0.4.7
   fl_chart: ^0.68.0
@@ -66,7 +68,8 @@ dependencies:
   flutter_cache_manager: ^3.4.1 # ✅ Explicit dep for KioskImageCacheManager
   mobile_scanner: ^7.2.0
   webview_flutter: ^4.13.1
-  encrypt: ^5.0.3
+  archive: ^3.6.1
+  uuid: ^4.6.0
 
 dev_dependencies:
   flutter_test:
@@ -80,13 +83,14 @@ dev_dependencies:
 flutter_launcher_icons:
   android: true
   ios: true
-  image_path: "assets/Qore.JPG"
+  image_path: "assets/chowking.webp"
 
 # Flutter-specific configuration
 flutter:
   uses-material-design: true
   assets:
     - assets/
+    - assets/chowking.webp
     - assets/google_logo.png
     - assets/admin.jpg
     - assets/Qore.JPG

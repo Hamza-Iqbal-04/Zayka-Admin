@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -219,6 +220,12 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
         rows,
       );
     } else if (choice == 'pdf') {
+      Uint8List? logoBytes;
+      try {
+        final logoData = await rootBundle.load('assets/chowking.webp');
+        logoBytes = logoData.buffer.asUint8List();
+      } catch (_) {}
+
       final pdf = pw.Document();
       pdf.addPage(
         pw.MultiPage(
@@ -232,16 +239,33 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
             ),
             child: pw.Row(
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: pw.CrossAxisAlignment.center,
               children: [
-                pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                pw.Row(
+                  crossAxisAlignment: pw.CrossAxisAlignment.center,
                   children: [
-                    pw.Text('Actual vs. Theoretical Inventory Audit',
-                        style: pw.TextStyle(
-                            fontSize: 16, fontWeight: pw.FontWeight.bold)),
-                    pw.Text('Branch: $branchName  |  Period: $rangeStr',
-                        style: const pw.TextStyle(
-                            fontSize: 10, color: PdfColors.grey700)),
+                    if (logoBytes != null) ...[
+                      pw.Container(
+                        width: 40,
+                        height: 40,
+                        child: pw.Image(
+                          pw.MemoryImage(logoBytes),
+                          fit: pw.BoxFit.contain,
+                        ),
+                      ),
+                      pw.SizedBox(width: 10),
+                    ],
+                    pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Text('Actual vs. Theoretical Inventory Audit',
+                            style: pw.TextStyle(
+                                fontSize: 16, fontWeight: pw.FontWeight.bold)),
+                        pw.Text('Chowking Restaurant  |  Branch: $branchName  |  Period: $rangeStr',
+                            style: const pw.TextStyle(
+                                fontSize: 10, color: PdfColors.grey700)),
+                      ],
+                    ),
                   ],
                 ),
                 pw.Text(
@@ -250,6 +274,15 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
                         fontSize: 10, color: PdfColors.grey700)),
               ],
             ),
+          ),
+          footer: (ctx) => pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Text('Powered by QORE ERP',
+                  style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
+              pw.Text('Page ${ctx.pageNumber} of ${ctx.pagesCount}',
+                  style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600)),
+            ],
           ),
           build: (ctx) => [
             pw.SizedBox(height: 10),

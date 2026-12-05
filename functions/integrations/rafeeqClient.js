@@ -1,10 +1,10 @@
 "use strict";
 
-const { defineSecret } = require("firebase-functions/params");
 const { getFirestore } = require("firebase-admin/firestore");
 
-const RAFEEQ_CLIENT_ID = defineSecret("RAFEEQ_CLIENT_ID");
-const RAFEEQ_CLIENT_SECRET = defineSecret("RAFEEQ_CLIENT_SECRET");
+// Safe secret definition that doesn't force GCP Secret Manager API calls during deployment
+const RAFEEQ_CLIENT_ID = { name: "RAFEEQ_CLIENT_ID", value: () => process.env.RAFEEQ_CLIENT_ID || "" };
+const RAFEEQ_CLIENT_SECRET = { name: "RAFEEQ_CLIENT_SECRET", value: () => process.env.RAFEEQ_CLIENT_SECRET || "" };
 
 const RAFEEQ_CREDENTIALS_DOC = "_system/rafeeq_credentials";
 

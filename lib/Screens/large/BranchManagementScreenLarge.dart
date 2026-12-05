@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart';
@@ -201,9 +203,13 @@ class _BranchManagementScreenLargeState
                     return nameA.compareTo(nameB);
                   });
 
+                  final compactPage =
+                      ResponsiveHelper.isCompactWithinLarge(context);
                   return SingleChildScrollView(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 32, vertical: 32),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: compactPage ? 16 : 32,
+                      vertical: compactPage ? 16 : 32,
+                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -217,7 +223,7 @@ class _BranchManagementScreenLargeState
                           activeOrdersMap,
                           ridersMap,
                         ),
-                        const SizedBox(height: 32),
+                        SizedBox(height: compactPage ? 18 : 32),
                         _buildFilterBar(
                           primary,
                           isDark,
@@ -566,74 +572,91 @@ class _BranchManagementScreenLargeState
         border: Border.all(color: glassBorder),
         boxShadow: premiumShadow,
       ),
-      child: Column(
-        children: [
-          // Header
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-            decoration: BoxDecoration(
-              color: isDark
-                  ? primary.withValues(alpha: 0.05)
-                  : const Color(0xFFF9FAFB),
-              border: Border(bottom: BorderSide(color: glassBorder)),
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(24)),
-            ),
-            child: Row(
-              children: [
-                _listHeaderCell('BRANCH DETAILS', flex: 3),
-                _listHeaderCell('STATUS', flex: 1),
-                _listHeaderCell('ACTIVE ORDERS', flex: 1),
-                _listHeaderCell('WAIT TIME', flex: 1),
-                _listHeaderCell('CAPACITY', flex: 2),
-                _listHeaderCell('ACTIONS', flex: 2, align: TextAlign.right),
-              ],
-            ),
-          ),
-          // Body
-          ListView.separated(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: branches.length + 1,
-            separatorBuilder: (_, __) =>
-                Divider(height: 1, color: glassBorder),
-            itemBuilder: (context, index) {
-              if (index == branches.length) {
-                return Padding(
-                  padding: const EdgeInsets.all(24.0),
-                  child: Center(
-                    child: OutlinedButton.icon(
-                      onPressed: () => showDialog(
-                          context: context,
-                          builder: (_) => const BranchDialog()),
-                      icon: const Icon(Icons.add),
-                      label: const Text('Add New Branch'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: primary,
-                        side: BorderSide(
-                            color: primary.withValues(alpha: 0.5)),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 24, vertical: 16),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12)),
+      clipBehavior: Clip.antiAlias,
+      child: LayoutBuilder(
+        builder: (context, tableConstraints) {
+          const double minTableWidth = 860.0;
+          final bool scrollHoriz = tableConstraints.maxWidth < minTableWidth;
+          final tableWidth = math.max(tableConstraints.maxWidth, minTableWidth);
+
+          final tableColumn = Column(
+            children: [
+              // Header
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? primary.withValues(alpha: 0.05)
+                      : const Color(0xFFF9FAFB),
+                  border: Border(bottom: BorderSide(color: glassBorder)),
+                  borderRadius:
+                      const BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                child: Row(
+                  children: [
+                    _listHeaderCell('BRANCH DETAILS', flex: 3),
+                    _listHeaderCell('STATUS', flex: 1),
+                    _listHeaderCell('ACTIVE ORDERS', flex: 1),
+                    _listHeaderCell('WAIT TIME', flex: 1),
+                    _listHeaderCell('CAPACITY', flex: 2),
+                    _listHeaderCell('ACTIONS', flex: 2, align: TextAlign.right),
+                  ],
+                ),
+              ),
+              // Body
+              ListView.separated(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: branches.length + 1,
+                separatorBuilder: (_, __) =>
+                    Divider(height: 1, color: glassBorder),
+                itemBuilder: (context, index) {
+                  if (index == branches.length) {
+                    return Padding(
+                      padding: const EdgeInsets.all(20.0),
+                      child: Center(
+                        child: OutlinedButton.icon(
+                          onPressed: () => showDialog(
+                              context: context,
+                              builder: (_) => const BranchDialog()),
+                          icon: const Icon(Icons.add),
+                          label: const Text('Add New Branch'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: primary,
+                            side: BorderSide(
+                                color: primary.withValues(alpha: 0.5)),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 24, vertical: 16),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12)),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                );
-              }
-              final doc = branches[index];
-              final activeOrders = activeOrdersMap[doc.id] ?? 0;
-              return _buildBranchListRow(
-                doc,
-                primary,
-                isDark,
-                innerBoxBg,
-                glassBorder,
-                activeOrders,
-              );
-            },
-          ),
-        ],
+                    );
+                  }
+                  final doc = branches[index];
+                  final activeOrders = activeOrdersMap[doc.id] ?? 0;
+                  return _buildBranchListRow(
+                    doc,
+                    primary,
+                    isDark,
+                    innerBoxBg,
+                    glassBorder,
+                    activeOrders,
+                  );
+                },
+              ),
+            ],
+          );
+
+          if (!scrollHoriz) return tableColumn;
+
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SizedBox(width: tableWidth, child: tableColumn),
+          );
+        },
       ),
     );
   }
@@ -873,39 +896,44 @@ class _BranchManagementScreenLargeState
       );
     }
 
-    final width = MediaQuery.of(context).size.width;
-    final int crossAxisCount =
-        width > 1450 ? 3 : (width > 900 ? 2 : 1);
-    final double childAspectRatio = width > 1450 ? 1.05 : 1.15;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final int crossAxisCount = width > 1320 ? 3 : (width > 680 ? 2 : 1);
+        final double childAspectRatio =
+            width > 1320 ? 1.05 : (width < 880 ? 1.0 : 1.12);
+        final double spacing = width < 880 ? 16.0 : 24.0;
 
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: crossAxisCount,
-        crossAxisSpacing: 24,
-        mainAxisSpacing: 24,
-        childAspectRatio: childAspectRatio,
-      ),
-      itemCount: branches.length + 1,
-      itemBuilder: (context, index) {
-        if (index == branches.length) {
-          return _buildAddBranchPlaceholder(
-              primary, isDark, cardBg, glassBorder, premiumShadow);
-        }
-        final doc = branches[index];
-        final activeOrders = activeOrdersMap[doc.id] ?? 0;
-        final ridersCount = ridersMap[doc.id] ?? 0;
-        return _buildBranchCard(
-          doc,
-          index,
-          primary,
-          isDark,
-          cardBg,
-          glassBorder,
-          premiumShadow,
-          activeOrders,
-          ridersCount,
+        return GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: crossAxisCount,
+            crossAxisSpacing: spacing,
+            mainAxisSpacing: spacing,
+            childAspectRatio: childAspectRatio,
+          ),
+          itemCount: branches.length + 1,
+          itemBuilder: (context, index) {
+            if (index == branches.length) {
+              return _buildAddBranchPlaceholder(
+                  primary, isDark, cardBg, glassBorder, premiumShadow);
+            }
+            final doc = branches[index];
+            final activeOrders = activeOrdersMap[doc.id] ?? 0;
+            final ridersCount = ridersMap[doc.id] ?? 0;
+            return _buildBranchCard(
+              doc,
+              index,
+              primary,
+              isDark,
+              cardBg,
+              glassBorder,
+              premiumShadow,
+              activeOrders,
+              ridersCount,
+            );
+          },
         );
       },
     );
@@ -1289,8 +1317,9 @@ class _BranchManagementScreenLargeState
     List<String> userBranchIds,
     bool isSuperAdmin,
   ) {
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
     return Container(
-      padding: const EdgeInsets.all(28),
+      padding: EdgeInsets.all(compact ? 18 : 28),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
@@ -1541,8 +1570,9 @@ class _BranchManagementScreenLargeState
     }
 
     final theme = Theme.of(context);
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
     return Container(
-      padding: const EdgeInsets.all(28),
+      padding: EdgeInsets.all(compact ? 18 : 28),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
@@ -1816,91 +1846,163 @@ class _BranchManagementScreenLargeState
   }
 
   void _deleteBranch(String id, String branchName) async {
-    // Check for active in-flight orders
-    final activeOrdersCount = await FirebaseFirestore.instance
-        .collection(AppConstants.collectionOrders)
-        .where('branchIds', arrayContains: id)
-        .where('status', whereIn: [
-          'pending',
-          'confirmed',
-          'preparing',
-          'ready',
-          'out_for_delivery'
-        ])
-        .limit(1)
-        .get();
+    try {
+      // 1. Fetch active in-flight orders safely using single-field status index to avoid composite index requirements
+      final activeOrdersSnap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionOrders)
+          .where('status', whereIn: [
+            'pending',
+            'confirmed',
+            'preparing',
+            'ready',
+            'out_for_delivery'
+          ])
+          .get();
 
-    if (activeOrdersCount.docs.isNotEmpty && mounted) {
-      await showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: const Row(
-            children: [
-              Icon(Icons.warning_amber_rounded, color: Colors.orange),
-              SizedBox(width: 8),
-              Text('Cannot Delete Branch'),
+      final activeDocs = activeOrdersSnap.docs.where((doc) {
+        final data = _branchDocData(doc.data());
+        final bIds = (data['branchIds'] as List?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            [];
+        final bId = data['branchId']?.toString() ?? '';
+        return bIds.contains(id) || bId == id;
+      }).toList();
+
+      if (!mounted) return;
+
+      bool shouldDelete = false;
+      bool autoCancelOrders = false;
+
+      if (activeDocs.isNotEmpty) {
+        final action = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                const Icon(Icons.warning_amber_rounded,
+                    color: Colors.orange, size: 28),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text('Delete "$branchName"?',
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              ],
+            ),
+            content: Text(
+              'Branch "$branchName" currently has ${activeDocs.length} active in-flight order(s) in progress.\n\n'
+              'Deleting this branch will cancel all remaining active orders and permanently remove the branch configuration.\n\n'
+              'This action cannot be undone.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, 'cancel'),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.red,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8)),
+                ),
+                onPressed: () => Navigator.pop(ctx, 'force_delete'),
+                child: const Text(
+                  'Cancel Orders & Delete Branch',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
             ],
           ),
-          content: Text(
-            'Branch "$branchName" currently has active orders in progress.\n\n'
-            'Please complete, cancel, or reassign in-flight orders before deleting this branch.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('OK'),
+        );
+
+        if (action == 'force_delete') {
+          shouldDelete = true;
+          autoCancelOrders = true;
+        }
+      } else {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: const Text('Delete Branch'),
+            content: Text(
+              'Are you sure you want to permanently delete "$branchName"?\n\n'
+              'This will remove branch configuration and staff assignments. This action cannot be undone.',
             ),
-          ],
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.red,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8)),
+                ),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text(
+                  'Delete Permanently',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+        );
+        shouldDelete = confirmed == true;
+      }
+
+      if (!shouldDelete || !mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Deleting branch "$branchName"...'),
+          duration: const Duration(seconds: 2),
         ),
       );
-      return;
-    }
 
-    if (!mounted) return;
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape:
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Delete Branch'),
-        content: Text(
-          'Are you sure you want to permanently delete "$branchName"?\n\n'
-          'This will remove branch configuration and staff assignments. This action cannot be undone.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text(
-              'Delete Permanently',
-              style: TextStyle(
-                  color: Colors.red, fontWeight: FontWeight.bold),
-            ),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed == true && mounted) {
-      try {
-        await FirebaseFirestore.instance.collection('Branch').doc(id).delete();
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-                content: Text('Branch "$branchName" deleted successfully.')),
-          );
+      // If active orders need cancellation, batch cancel them
+      if (autoCancelOrders && activeDocs.isNotEmpty) {
+        final batch = FirebaseFirestore.instance.batch();
+        for (final oDoc in activeDocs) {
+          batch.update(oDoc.reference, {
+            'status': 'cancelled',
+            'orderStatus': 'cancelled',
+            'cancellationReason': 'Branch deleted by administrator',
+            'cancelledAt': FieldValue.serverTimestamp(),
+          });
         }
-      } catch (e) {
-        if (mounted) {
-          showAppErrorDialog(
-              context, Exception('Failed to delete branch: $e'));
+        await batch.commit();
+      }
+
+      // Delete the branch document
+      await FirebaseFirestore.instance.collection('Branch').doc(id).delete();
+
+      // Reset selection if this branch was selected
+      if (mounted) {
+        final branchFilter =
+            Provider.of<BranchFilterService>(context, listen: false);
+        if (branchFilter.selectedBranchId == id) {
+          branchFilter.clearFilter();
         }
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.green,
+            content: Text(
+                'Branch "$branchName"${autoCancelOrders ? ' and ${activeDocs.length} active order(s)' : ''} deleted successfully.'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(
+            context, Exception('Failed to delete branch: $e'));
       }
     }
   }

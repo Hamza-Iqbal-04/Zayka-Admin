@@ -5,6 +5,7 @@ import 'package:csv/csv.dart';
 import 'package:excel/excel.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../Models/IngredientModel.dart';
+import '../../utils/excel_sanitizer.dart';
 
 class IngredientImportResult {
   final int createdCount;
@@ -222,7 +223,7 @@ class ExcelImportService {
       ).convert(text);
     }
 
-    final excel = Excel.decodeBytes(bytes);
+    final excel = ExcelSanitizer.decode(bytes);
     if (excel.tables.isEmpty) {
       throw const FormatException('The selected spreadsheet is empty.');
     }

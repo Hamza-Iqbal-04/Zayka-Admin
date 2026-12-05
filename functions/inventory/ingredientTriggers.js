@@ -72,7 +72,9 @@ function computeRecipeCost(lines, ingredientDataMap) {
         }
 
         if (qty > 0 && isFinite(qty)) {
-            total += costPerUnit * qty;
+            const rawYield = Number(data.yieldPercent) || 100.0;
+            const effectiveYield = (rawYield > 0 && rawYield <= 100) ? rawYield / 100.0 : 1.0;
+            total += (costPerUnit * qty) / effectiveYield;
         }
     }
     return Math.round(total * 10000) / 10000; // 4 decimal places

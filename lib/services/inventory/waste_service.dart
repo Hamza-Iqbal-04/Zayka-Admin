@@ -723,12 +723,11 @@ class WasteService {
         write();
       }
 
-      // If stock was clamped, recalculate estimated loss proportionally to actual deducted
-      double finalEstimatedLoss = estimatedLoss;
-      if (itemType == 'ingredient' && quantity > 0 && actualDeducted < quantity) {
-        final double unitLoss = estimatedLoss / quantity;
-        finalEstimatedLoss = actualDeducted * unitLoss;
-      }
+      // Preserve full physical loss so restaurant shrinkage is not masked by inventory deficits.
+      // Additionally track inventory-deducted loss value for ledger reconciliation.
+      final double unitLoss = quantity > 0 ? (estimatedLoss / quantity) : 0.0;
+      final double inventoryDeductedLoss = actualDeducted * unitLoss;
+      final double finalEstimatedLoss = estimatedLoss;
 
       // Create Waste Entry atomically
       tx.set(doc, {
@@ -752,6 +751,8 @@ class WasteService {
         'reason': reason,
         'reasonNote': reasonNote,
         'estimatedLoss': finalEstimatedLoss,
+        'physicalLoss': estimatedLoss,
+        'inventoryDeductedLoss': inventoryDeductedLoss,
         'wasteDate': Timestamp.fromDate(wasteDate),
         'recordedBy': recordedBy,
         'notes': notes,

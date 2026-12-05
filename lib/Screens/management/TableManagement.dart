@@ -354,91 +354,111 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
     final branchName = branchData['name'] ?? 'Unnamed Branch';
     final tables = TableDataUtils.tablesFromBranch(branchData);
 
-    return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      // ── Sidebar: Branch List ──
-      Container(
-          width: 360,
-          decoration: BoxDecoration(
-            color: cardBg,
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: glassBorder),
-            boxShadow: premiumShadow,
-          ),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Locations',
-                          style: TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w900,
-                              color: appText,
-                              letterSpacing: -0.5)),
-                    ])),
-            Divider(height: 1, color: glassBorder),
-            Expanded(
-                child: ListView.builder(
-              padding: const EdgeInsets.all(16),
-              itemCount: branches.length,
-              itemBuilder: (ctx, i) => _buildSidebarBranchItem(
-                  branches[i],
-                  activeBranch.id == branches[i].id,
-                  primaryColor,
-                  innerBoxBg,
-                  glassBorder,
-                  appText,
-                  appTextVariant),
-            ))
-          ])),
-      const SizedBox(width: 32),
-      // ── Main Area: Tables Grid ──
-      Expanded(
-          child: Container(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compactTables = constraints.maxWidth < 960;
+        final double sidebarWidth = constraints.maxWidth < 800
+            ? 220.0
+            : (compactTables ? 250.0 : 360.0);
+        final double gap = compactTables ? 16.0 : 32.0;
+        final double panePadding = compactTables ? 16.0 : 32.0;
+
+        return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          // ── Sidebar: Branch List ──
+          Container(
+              width: sidebarWidth,
               decoration: BoxDecoration(
                 color: cardBg,
                 borderRadius: BorderRadius.circular(24),
                 border: Border.all(color: glassBorder),
                 boxShadow: premiumShadow,
               ),
-              child: Column(children: [
-                Padding(
-                    padding: const EdgeInsets.all(32),
-                    child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.all(8),
-                                      decoration: BoxDecoration(
-                                        color: primaryColor.withOpacity(0.1),
-                                        borderRadius: BorderRadius.circular(8),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                        padding: EdgeInsets.all(compactTables ? 16 : 24),
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Locations',
+                                  style: TextStyle(
+                                      fontSize: compactTables ? 18 : 20,
+                                      fontWeight: FontWeight.w900,
+                                      color: appText,
+                                      letterSpacing: -0.5)),
+                            ])),
+                    Divider(height: 1, color: glassBorder),
+                    Expanded(
+                        child: ListView.builder(
+                      padding: EdgeInsets.all(compactTables ? 10 : 16),
+                      itemCount: branches.length,
+                      itemBuilder: (ctx, i) => _buildSidebarBranchItem(
+                          branches[i],
+                          activeBranch.id == branches[i].id,
+                          primaryColor,
+                          innerBoxBg,
+                          glassBorder,
+                          appText,
+                          appTextVariant),
+                    ))
+                  ])),
+          SizedBox(width: gap),
+          // ── Main Area: Tables Grid ──
+          Expanded(
+              child: Container(
+                  decoration: BoxDecoration(
+                    color: cardBg,
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: glassBorder),
+                    boxShadow: premiumShadow,
+                  ),
+                  child: Column(children: [
+                    Padding(
+                        padding: EdgeInsets.all(panePadding),
+                        child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Container(
+                                            padding: const EdgeInsets.all(8),
+                                            decoration: BoxDecoration(
+                                              color:
+                                                  primaryColor.withOpacity(0.1),
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                            ),
+                                            child: Icon(Icons.business_rounded,
+                                                color: primaryColor, size: 20),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: Text(branchName,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                    fontSize:
+                                                        compactTables ? 20 : 24,
+                                                    fontWeight: FontWeight.w900,
+                                                    color: appText,
+                                                    letterSpacing: -0.5)),
+                                          ),
+                                        ],
                                       ),
-                                      child: Icon(Icons.business_rounded,
-                                          color: primaryColor, size: 20),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Text(branchName,
-                                        style: TextStyle(
-                                            fontSize: 24,
-                                            fontWeight: FontWeight.w900,
-                                            color: appText,
-                                            letterSpacing: -0.5)),
-                                  ],
-                                ),
-                                const SizedBox(height: 8),
-                                Text('${tables.length} Active Tables',
-                                    style: TextStyle(
-                                        fontSize: 13,
-                                        color: appTextVariant,
-                                        fontWeight: FontWeight.w600)),
-                              ]),
+                                      const SizedBox(height: 8),
+                                      Text('${tables.length} Active Tables',
+                                          style: TextStyle(
+                                              fontSize: 13,
+                                              color: appTextVariant,
+                                              fontWeight: FontWeight.w600)),
+                                    ]),
+                              ),
                           Wrap(
                             spacing: 10,
                             runSpacing: 10,
@@ -469,10 +489,17 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
                                 ),
                               ElevatedButton.icon(
                                 onPressed: () =>
-                                    TableDialogHelper.showTableDialog(context,
-                                        branchId: activeBranch.id,
-                                        existingTableData: const {},
-                                        isEdit: false),
+                                    TableDialogHelper.showTableDialog(
+                                  context,
+                                  branchId: activeBranch.id,
+                                  existingTableData: const {},
+                                  isEdit: false,
+                                  availableZones: tables.values
+                                      .map((v) => TableDataUtils.zone(
+                                          TableDataUtils.tableMap(v)))
+                                      .toSet()
+                                      .toList(),
+                                ),
                                 icon: const Icon(Icons.add, size: 18),
                                 label: const Text('New Table',
                                     style: TextStyle(
@@ -501,13 +528,13 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
                             appText,
                             appTextVariant)
                         : GridView.builder(
-                            padding: const EdgeInsets.all(32),
+                            padding: EdgeInsets.all(panePadding),
                             gridDelegate:
-                                const SliverGridDelegateWithMaxCrossAxisExtent(
-                              maxCrossAxisExtent: 380,
+                                SliverGridDelegateWithMaxCrossAxisExtent(
+                              maxCrossAxisExtent: compactTables ? 310 : 380,
                               mainAxisExtent: 145,
-                              crossAxisSpacing: 20,
-                              mainAxisSpacing: 20,
+                              crossAxisSpacing: compactTables ? 14 : 20,
+                              mainAxisSpacing: compactTables ? 14 : 20,
                             ),
                             itemCount: tables.length,
                             itemBuilder: (ctx, i) {
@@ -524,7 +551,9 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
                             },
                           ))
               ])))
-    ]);
+        ]);
+      },
+    );
   }
 
   Widget _buildSidebarBranchItem(
@@ -742,8 +771,17 @@ class _BranchTableAccordion extends StatelessWidget {
             icon: const Icon(Icons.add_rounded, size: 18),
             label: const Text("New",
                 style: TextStyle(fontWeight: FontWeight.bold)),
-            onPressed: () => TableDialogHelper.showTableDialog(context,
-                branchId: branchId, existingTableData: const {}, isEdit: false),
+            onPressed: () => TableDialogHelper.showTableDialog(
+              context,
+              branchId: branchId,
+              existingTableData: const {},
+              isEdit: false,
+              availableZones: tables.values
+                  .map((v) =>
+                      TableDataUtils.zone(TableDataUtils.tableMap(v)))
+                  .toSet()
+                  .toList(),
+            ),
             style: ElevatedButton.styleFrom(
               backgroundColor: primaryColor,
               foregroundColor: Colors.white,
@@ -892,11 +930,18 @@ class _TableListItem extends StatelessWidget {
                 IconButton(
                   icon: const Icon(Icons.edit_document,
                       color: Colors.blue, size: 18),
-                  onPressed: () => TableDialogHelper.showTableDialog(context,
-                      branchId: branchId,
-                      existingTableData: tableData,
-                      isEdit: true,
-                      existingTableId: tableId),
+                  onPressed: () => TableDialogHelper.showTableDialog(
+                    context,
+                    branchId: branchId,
+                    existingTableData: tableData,
+                    isEdit: true,
+                    existingTableId: tableId,
+                    availableZones: allTables.values
+                        .map((v) =>
+                            TableDataUtils.zone(TableDataUtils.tableMap(v)))
+                        .toSet()
+                        .toList(),
+                  ),
                   constraints: const BoxConstraints(),
                   padding: const EdgeInsets.all(8),
                 ),
@@ -1056,11 +1101,18 @@ class _TableCardLarge extends StatelessWidget {
                   IconButton(
                     icon: const Icon(Icons.edit_document,
                         color: Colors.blue, size: 20),
-                    onPressed: () => TableDialogHelper.showTableDialog(context,
-                        branchId: branchId,
-                        existingTableData: tableData,
-                        isEdit: true,
-                        existingTableId: tableId),
+                    onPressed: () => TableDialogHelper.showTableDialog(
+                      context,
+                      branchId: branchId,
+                      existingTableData: tableData,
+                      isEdit: true,
+                      existingTableId: tableId,
+                      availableZones: allTables.values
+                          .map((v) =>
+                              TableDataUtils.zone(TableDataUtils.tableMap(v)))
+                          .toSet()
+                          .toList(),
+                    ),
                     tooltip: 'Edit Configuration',
                     constraints: const BoxConstraints(),
                     padding: const EdgeInsets.all(8),

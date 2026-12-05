@@ -89,9 +89,11 @@ class LiveOrderReadModel {
   }
 
   bool get hasPricingIntegrityIssue =>
-      data['pricingIntegrityFailed'] == true || 
-      data['fraudFlag'] == true || 
-      data['requiresReview'] == true;
+      !isCancelledLike &&
+      !isRefundedLike &&
+      (data['pricingIntegrityFailed'] == true || 
+       data['fraudFlag'] == true || 
+       data['requiresReview'] == true);
 
   bool get canPrintCustomerReceipt => !isCancelledLike && !isRefundedLike;
 
@@ -239,6 +241,15 @@ class LiveOrderReadModel {
       throw const LiveOrderSafetyException(
         'Pricing Integrity Check Failed: Mismatch between order total and authoritative prices. Review required.',
       );
+    }
+    
+    if (next == 'cancelled' || next == 'rejected' || next == 'voided') {
+      if (order.isCancelledLike || order.isRefundedLike) {
+        throw const LiveOrderSafetyException(
+          'This order is already cancelled or refunded.',
+        );
+      }
+      return;
     }
     
     if (order.isTerminalForActions && !isSameStatus(order.status, next)) {

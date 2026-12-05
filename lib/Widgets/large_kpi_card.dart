@@ -9,6 +9,7 @@ class LargeKpiMetric {
   final double progress;
   final VoidCallback? onTap;
   final String? tooltip;
+  final bool isSelected;
 
   const LargeKpiMetric({
     required this.label,
@@ -16,9 +17,10 @@ class LargeKpiMetric {
     required this.trend,
     required this.icon,
     required this.color,
-    required this.progress,
+    this.progress = 1.0,
     this.onTap,
     this.tooltip,
+    this.isSelected = false,
   });
 }
 
@@ -29,6 +31,8 @@ class LargeKpiGrid extends StatelessWidget {
   final List<BoxShadow> premiumShadow;
   final Color appTextVariant;
   final Color appText;
+  final bool forceSingleLine;
+  final int? maxColumns;
 
   const LargeKpiGrid({
     super.key,
@@ -38,6 +42,8 @@ class LargeKpiGrid extends StatelessWidget {
     required this.premiumShadow,
     required this.appTextVariant,
     required this.appText,
+    this.forceSingleLine = false,
+    this.maxColumns,
   });
 
   @override
@@ -52,10 +58,66 @@ class LargeKpiGrid extends StatelessWidget {
         final maxWidth = constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : fallbackWidth;
-        final compact = maxWidth < 1120;
-        final spacing = compact ? 10.0 : 16.0;
-        final columns = _columnCount(maxWidth, metrics.length);
+        final count = metrics.length;
+        final columns = _columnCount(maxWidth, count);
+        final spacing = 14.0;
+        const minCardWidth = 195.0;
+
+        if (forceSingleLine) {
+          final totalSpacing = spacing * (count - 1);
+          final fittingItemWidth = (maxWidth - totalSpacing) / count;
+          final needsScroll = fittingItemWidth < minCardWidth;
+          final itemWidth = needsScroll ? minCardWidth : fittingItemWidth;
+
+          if (needsScroll) {
+            return SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              clipBehavior: Clip.none,
+              child: Row(
+                children: [
+                  for (int i = 0; i < count; i++) ...[
+                    if (i > 0) SizedBox(width: spacing),
+                    SizedBox(
+                      width: itemWidth,
+                      child: LargeKpiCard(
+                        metric: metrics[i],
+                        compact: true,
+                        cardBg: cardBg,
+                        glassBorder: glassBorder,
+                        premiumShadow: premiumShadow,
+                        appTextVariant: appTextVariant,
+                        appText: appText,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          } else {
+            return Row(
+              children: [
+                for (int i = 0; i < count; i++) ...[
+                  if (i > 0) SizedBox(width: spacing),
+                  Expanded(
+                    child: LargeKpiCard(
+                      metric: metrics[i],
+                      compact: itemWidth < 230,
+                      cardBg: cardBg,
+                      glassBorder: glassBorder,
+                      premiumShadow: premiumShadow,
+                      appTextVariant: appTextVariant,
+                      appText: appText,
+                    ),
+                  ),
+                ],
+              ],
+            );
+          }
+        }
+
         final itemWidth = (maxWidth - spacing * (columns - 1)) / columns;
+        final isCompact = itemWidth < 230;
 
         return Wrap(
           spacing: spacing,
@@ -66,7 +128,7 @@ class LargeKpiGrid extends StatelessWidget {
                   width: itemWidth,
                   child: LargeKpiCard(
                     metric: metric,
-                    compact: compact,
+                    compact: isCompact,
                     cardBg: cardBg,
                     glassBorder: glassBorder,
                     premiumShadow: premiumShadow,
@@ -83,17 +145,45 @@ class LargeKpiGrid extends StatelessWidget {
 
   int _columnCount(double width, int count) {
     if (count <= 1) return 1;
+    int cols;
     if (count <= 4) {
-      if (width >= 1200) return count;
-      if (width >= 800) return (count >= 3 ? 3 : 2);
-      if (width >= 500) return 2;
-      return 1;
+      if (width >= 1100) {
+        cols = count;
+      } else if (width >= 780) {
+        cols = count == 4 ? 2 : (count >= 3 ? 3 : 2);
+      } else if (width >= 500) {
+        cols = 2;
+      } else {
+        cols = 1;
+      }
+    } else if (count == 5) {
+      if (width >= 1180) {
+        cols = 5;
+      } else if (width >= 860) {
+        cols = 3;
+      } else if (width >= 560) {
+        cols = 2;
+      } else {
+        cols = 1;
+      }
+    } else {
+      // count > 5 (e.g. 6 to 9 metrics like on Attendance screen)
+      if (width >= 1500) {
+        cols = 5;
+      } else if (width >= 1100) {
+        cols = 4;
+      } else if (width >= 780) {
+        cols = 3;
+      } else if (width >= 520) {
+        cols = 2;
+      } else {
+        cols = 1;
+      }
     }
-    if (width >= 1700) return 5;
-    if (width >= 1300) return 4;
-    if (width >= 960) return 3;
-    if (width >= 600) return 2;
-    return 1;
+    if (maxColumns != null && maxColumns! > 0) {
+      cols = cols > maxColumns! ? maxColumns! : cols;
+    }
+    return cols;
   }
 }
 
@@ -126,19 +216,20 @@ class LargeKpiCard extends StatelessWidget {
             ? Icons.trending_down
             : Icons.info_outline_rounded;
     final cardPadding = compact
-        ? const EdgeInsets.symmetric(horizontal: 12, vertical: 10)
-        : const EdgeInsets.symmetric(horizontal: 24, vertical: 20);
-    final cardRadius = compact ? 18.0 : 24.0;
-    final iconBox = compact ? 30.0 : 40.0;
-    final iconSize = compact ? 16.0 : 20.0;
-    final badgeVertical = compact ? 3.0 : 5.0;
-    final badgeHorizontal = compact ? 7.0 : 10.0;
-    final labelSize = compact ? 9.0 : 10.0;
-    final valueSize = compact ? 20.0 : 28.0;
-    final trendSize = compact ? 10.0 : 11.0;
-    final cardHeight = compact ? 154.0 : 180.0;
+        ? const EdgeInsets.symmetric(horizontal: 14, vertical: 12)
+        : const EdgeInsets.symmetric(horizontal: 18, vertical: 16);
+    final cardRadius = compact ? 16.0 : 20.0;
+    final iconBox = compact ? 32.0 : 38.0;
+    final iconSize = compact ? 16.0 : 18.0;
+    final badgeVertical = compact ? 3.0 : 4.0;
+    final badgeHorizontal = compact ? 6.0 : 8.0;
+    final labelSize = compact ? 9.5 : 10.5;
+    final valueSize = compact ? 22.0 : 26.0;
+    final trendSize = compact ? 9.5 : 10.5;
+    final cardHeight = compact ? 150.0 : 164.0;
     final progress = metric.progress.clamp(0.0, 1.0).toDouble();
 
+    final isSelected = metric.isSelected;
     final card = SizedBox(
       height: cardHeight,
       child: MouseRegion(
@@ -152,13 +243,30 @@ class LargeKpiCard extends StatelessWidget {
             splashColor: metric.color.withValues(alpha: 0.08),
             highlightColor: metric.color.withValues(alpha: 0.04),
             hoverColor: metric.color.withValues(alpha: 0.04),
-            child: Container(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
               padding: cardPadding,
               decoration: BoxDecoration(
-                color: cardBg,
+                color: isSelected
+                    ? metric.color.withValues(alpha: 0.1)
+                    : cardBg,
                 borderRadius: BorderRadius.circular(cardRadius),
-                border: Border.all(color: glassBorder),
-                boxShadow: premiumShadow,
+                border: Border.all(
+                  color: isSelected
+                      ? metric.color
+                      : glassBorder,
+                  width: isSelected ? 1.8 : 1.0,
+                ),
+                boxShadow: isSelected
+                    ? [
+                        ...premiumShadow,
+                        BoxShadow(
+                          color: metric.color.withValues(alpha: 0.25),
+                          blurRadius: 16,
+                          offset: const Offset(0, 4),
+                        ),
+                      ]
+                    : premiumShadow,
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -181,61 +289,69 @@ class LargeKpiCard extends StatelessWidget {
                           size: iconSize,
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Container(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: badgeHorizontal,
-                            vertical: badgeVertical,
-                          ),
-                          decoration: BoxDecoration(
-                            color: metric.color.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                trendIcon,
-                                color: metric.color,
-                                size: compact ? 11 : 12,
-                              ),
-                              SizedBox(width: compact ? 4 : 6),
-                              Flexible(
-                                child: Text(
-                                  metric.trend,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: metric.color,
-                                    fontSize: trendSize,
-                                    fontWeight: FontWeight.w900,
-                                    letterSpacing: 0.2,
+                      if (metric.trend.trim().isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Container(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: badgeHorizontal,
+                              vertical: badgeVertical,
+                            ),
+                            decoration: BoxDecoration(
+                              color: metric.color.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  trendIcon,
+                                  color: metric.color,
+                                  size: compact ? 11 : 12,
+                                ),
+                                SizedBox(width: compact ? 4 : 5),
+                                Flexible(
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerLeft,
+                                    child: Text(
+                                      metric.trend,
+                                      maxLines: 1,
+                                      style: TextStyle(
+                                        color: metric.color,
+                                        fontSize: trendSize,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: 0.2,
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
-                  SizedBox(height: compact ? 8 : 16),
+                  SizedBox(height: compact ? 6 : 12),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        metric.label.toUpperCase(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: appTextVariant.withValues(alpha: 0.7),
-                          fontSize: labelSize,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: compact ? 0.6 : 1.2,
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          metric.label.toUpperCase(),
+                          maxLines: 1,
+                          style: TextStyle(
+                            color: appTextVariant.withValues(alpha: 0.7),
+                            fontSize: labelSize,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: compact ? 0.4 : 0.8,
+                          ),
                         ),
                       ),
-                      SizedBox(height: compact ? 4 : 6),
+                      SizedBox(height: compact ? 3 : 5),
                       FittedBox(
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
@@ -252,7 +368,7 @@ class LargeKpiCard extends StatelessWidget {
                       ),
                     ],
                   ),
-                  SizedBox(height: compact ? 8 : 20),
+                  SizedBox(height: compact ? 6 : 14),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(4),
                     child: LinearProgressIndicator(

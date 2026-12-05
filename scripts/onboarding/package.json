@@ -1,0 +1,21 @@
+{
+  "name": "zayka-provisioning",
+  "version": "1.0.0",
+  "description": "Industry-grade client provisioning system for the Zayka restaurant platform",
+  "main": "provision_client.js",
+  "scripts": {
+    "provision": "node provision_client.js",
+    "dry-run": "node provision_client.js --dry-run",
+    "help": "node provision_client.js --help",
+    "test-presets": "node -e \"const {TIER_PRESETS,validatePreset}=require('./lib/feature_presets');for(const [t,p] of Object.entries(TIER_PRESETS)){const e=validatePreset(p);console.log(t+':'+(e.length?e.join(','):'✓ valid'));}\""
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "dotenv": "^17.4.2",
+    "firebase-admin": "^13.0.0"
+  },
+  "private": true,
+  "license": "UNLICENSED"
+}

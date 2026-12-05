@@ -1009,116 +1009,131 @@ class _RestaurantTimingScreenLargeState
         offset: const Offset(0, 12),
       )
     ];
-    final compactLarge = MediaQuery.sizeOf(context).width < 1100;
-    final pagePadding = compactLarge ? 20.0 : 32.0;
-    final sectionGap = compactLarge ? 20.0 : 32.0;
-
     final body = Scaffold(
       backgroundColor: scaffoldBg,
-      body: SingleChildScrollView(
-        padding: EdgeInsets.all(pagePadding),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildMasterHeaderCard(context, userScope, branchFilter, availableBranchIds, isDark,
-                cardBg, innerBoxBg, glassBorder, premiumShadow),
-            SizedBox(height: sectionGap),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final innerWidth = constraints.maxWidth;
+          final compactInner = innerWidth < 1100;
+          final stackPanes = innerWidth < 960;
+          final innerPagePadding = compactInner ? 16.0 : 32.0;
+          final innerSectionGap = compactInner ? 16.0 : 32.0;
 
-            // KPI Row
-            Builder(
-              builder: (context) {
-                final laborMetrics = _calculateLaborMetrics();
-                final fulfillmentMetrics = _calculateStaffingFulfillment();
-                final coverageMetrics = _calculateCoverageMetrics();
-                final conflictsCount = _calculateConflicts();
-                final branchCurrency =
-                    _branchData['currency']?.toString() ?? 'QAR';
+          final scheduleGrid = WeeklyScheduleGrid(
+            schedule: _prepareScheduleData(),
+            dayStatus: _prepareDayStatus(),
+            onAddShift: (day) => _addShift(day),
+            onDeleteShift: (day, index) => _deleteShift(day, index),
+            onUpdateShift: (day, index, data) =>
+                _updateShift(day, index, data, existing: data),
+            onToggleDay: (day, isOpen) => _toggleDay(day, isOpen),
+          );
 
-                return TimingKpiRow(
-                  projectedLaborCost:
-                      (laborMetrics['cost'] as double).toStringAsFixed(0),
-                  laborCostSubtitle: laborMetrics['subtitle'] as String?,
-                  laborEfficiency:
-                      (fulfillmentMetrics['percentage'] as int).toString(),
-                  efficiencySubtitle:
-                      fulfillmentMetrics['subtitle'] as String?,
-                  shiftConflicts: conflictsCount,
-                  conflictsSubtitle: conflictsCount > 0
-                      ? '$conflictsCount overlap(s) detected'
-                      : 'All shifts conflict-free',
-                  scheduleCoverage: coverageMetrics['percentage'] as int,
-                  coverageSubtitle: coverageMetrics['subtitle'] as String?,
-                  currency: branchCurrency,
+          final rightCards = <Widget>[
+            KitchenLoadCard(
+              preparationTime: prepTime,
+              onPreparationTimeChanged: (v) => _updatePrepTime(v),
+              isUpdatingPrepTime: _isSaving,
+              rushModeOverride: _branchData['rushModeEnabled'] ?? false,
+              onRushModeChanged: (v) => _toggleRushMode(v),
+              isTogglingRushMode: _isTogglingRushMode,
+              throttleRules: _getThrottleRules(),
+              onAddRule: () => _showThrottleRuleDialog(),
+              onDeleteRule: _deleteThrottleRule,
+              onEditRule: (idx) => _showThrottleRuleDialog(idx),
+            ),
+            SizedBox(height: innerSectionGap),
+            HolidayClosuresCard(
+              holidays: _prepareHolidayData(),
+              onAddHoliday: _addHoliday,
+              onDeleteHoliday: (i) => _deleteHoliday(i),
+              onEditHoliday: (i) => _editHoliday(i),
+            ),
+            SizedBox(height: innerSectionGap),
+            TimingLogsCard(
+              branchId: _currentBranchId,
+              onViewAll: () {
+                showDialog(
+                  context: context,
+                  builder: (_) => ChangeLogDialog(branchId: _currentBranchId),
                 );
               },
             ),
-            SizedBox(height: sectionGap),
+          ];
 
-            // Main Content Area
-            Row(
+          return SingleChildScrollView(
+            padding: EdgeInsets.all(innerPagePadding),
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Left Column (Schedule)
-                Expanded(
-                  flex: 3,
-                  child: Column(
+                _buildMasterHeaderCard(
+                    context,
+                    userScope,
+                    branchFilter,
+                    availableBranchIds,
+                    isDark,
+                    cardBg,
+                    innerBoxBg,
+                    glassBorder,
+                    premiumShadow),
+                SizedBox(height: innerSectionGap),
+
+                // KPI Row
+                Builder(
+                  builder: (context) {
+                    final laborMetrics = _calculateLaborMetrics();
+                    final fulfillmentMetrics = _calculateStaffingFulfillment();
+                    final coverageMetrics = _calculateCoverageMetrics();
+                    final conflictsCount = _calculateConflicts();
+                    final branchCurrency =
+                        _branchData['currency']?.toString() ?? 'QAR';
+
+                    return TimingKpiRow(
+                      projectedLaborCost:
+                          (laborMetrics['cost'] as double).toStringAsFixed(0),
+                      laborCostSubtitle: laborMetrics['subtitle'] as String?,
+                      laborEfficiency:
+                          (fulfillmentMetrics['percentage'] as int).toString(),
+                      efficiencySubtitle:
+                          fulfillmentMetrics['subtitle'] as String?,
+                      shiftConflicts: conflictsCount,
+                      conflictsSubtitle: conflictsCount > 0
+                          ? '$conflictsCount overlap(s) detected'
+                          : 'All shifts conflict-free',
+                      scheduleCoverage: coverageMetrics['percentage'] as int,
+                      coverageSubtitle: coverageMetrics['subtitle'] as String?,
+                      currency: branchCurrency,
+                    );
+                  },
+                ),
+                SizedBox(height: innerSectionGap),
+
+                // Main Content Area
+                if (stackPanes)
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      WeeklyScheduleGrid(
-                        schedule: _prepareScheduleData(),
-                        dayStatus: _prepareDayStatus(),
-                        onAddShift: (day) => _addShift(day),
-                        onDeleteShift: (day, index) => _deleteShift(day, index),
-                        onUpdateShift: (day, index, data) =>
-                            _updateShift(day, index, data, existing: data),
-                        onToggleDay: (day, isOpen) => _toggleDay(day, isOpen),
+                      scheduleGrid,
+                      SizedBox(height: innerSectionGap),
+                      ...rightCards,
+                    ],
+                  )
+                else
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(flex: 3, child: scheduleGrid),
+                      SizedBox(width: innerSectionGap),
+                      Expanded(
+                        flex: 2,
+                        child: Column(children: rightCards),
                       ),
                     ],
                   ),
-                ),
-                SizedBox(width: sectionGap),
-                // Right Column (Kitchen Load, Holidays, & Recent Logs)
-                Expanded(
-                  flex: 2,
-                  child: Column(
-                    children: [
-                      KitchenLoadCard(
-                        preparationTime: prepTime,
-                        onPreparationTimeChanged: (v) => _updatePrepTime(v),
-                        isUpdatingPrepTime: _isSaving,
-                        rushModeOverride:
-                            _branchData['rushModeEnabled'] ?? false,
-                        onRushModeChanged: (v) => _toggleRushMode(v),
-                        isTogglingRushMode: _isTogglingRushMode,
-                        throttleRules: _getThrottleRules(),
-                        onAddRule: () => _showThrottleRuleDialog(),
-                        onDeleteRule: _deleteThrottleRule,
-                        onEditRule: (idx) => _showThrottleRuleDialog(idx),
-                      ),
-                      SizedBox(height: sectionGap),
-                      HolidayClosuresCard(
-                        holidays: _prepareHolidayData(),
-                        onAddHoliday: _addHoliday,
-                        onDeleteHoliday: (i) => _deleteHoliday(i),
-                        onEditHoliday: (i) => _editHoliday(i),
-                      ),
-                      SizedBox(height: sectionGap),
-                      TimingLogsCard(
-                        branchId: _currentBranchId,
-                        onViewAll: () {
-                          showDialog(
-                            context: context,
-                            builder: (_) =>
-                                ChangeLogDialog(branchId: _currentBranchId),
-                          );
-                        },
-                      ),
-                    ],
-                  ),
-                ),
               ],
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
     
@@ -1844,12 +1859,14 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
         isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
     final primary = theme.colorScheme.primary;
 
+    final media = MediaQuery.sizeOf(context);
+    final isCompact = media.width < 1100;
     return Dialog(
       backgroundColor: cardBg,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
-        width: 400,
-        padding: const EdgeInsets.all(32),
+        width: (media.width - 48).clamp(280.0, 400.0).toDouble(),
+        padding: EdgeInsets.all(isCompact ? 20 : 32),
         child: Form(
           key: _formKey,
           child: Column(
@@ -2263,13 +2280,15 @@ class _ChangeLogDialogState extends State<ChangeLogDialog> {
     final Color glassBorder =
         isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
 
+    final media = MediaQuery.sizeOf(context);
+    final isCompact = media.width < 1100;
     return Dialog(
       backgroundColor: cardBg,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
-        width: 600,
-        height: 500,
-        padding: const EdgeInsets.all(32),
+        width: (media.width - 48).clamp(280.0, 600.0).toDouble(),
+        height: (media.height - 64).clamp(320.0, 500.0).toDouble(),
+        padding: EdgeInsets.all(isCompact ? 20 : 32),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

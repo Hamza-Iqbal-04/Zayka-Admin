@@ -1,4 +1,8 @@
+import 'package:uuid/uuid.dart';
 import '../../constants.dart';
+import 'pos_money.dart';
+
+const _uuid = Uuid();
 
 /// POS Order Type
 enum PosOrderType {
@@ -96,13 +100,26 @@ class PosCartItem {
   final String? imageUrl;
   final String? categoryId;
   final String? categoryName;
-  int quantity;
+  int _quantity;
   String notes;
-  double discountPercent;
+  double _discountPercent;
   List<PosAddon> addons;
   bool isAddOn;
   final String lineId;
   final double? dishCost;
+  final double taxPercent;
+  final String taxLabel;
+  final bool isTaxInclusive;
+
+  int get quantity => _quantity;
+  set quantity(int value) {
+    _quantity = value.clamp(1, 9999);
+  }
+
+  double get discountPercent => _discountPercent;
+  set discountPercent(double value) {
+    _discountPercent = value.clamp(0.0, 100.0);
+  }
 
   PosCartItem({
     required this.productId,
@@ -112,14 +129,19 @@ class PosCartItem {
     this.imageUrl,
     this.categoryId,
     this.categoryName,
-    this.quantity = 1,
+    int quantity = 1,
     this.notes = '',
-    this.discountPercent = 0.0,
+    double discountPercent = 0.0,
     List<PosAddon>? addons,
     this.isAddOn = false,
     String? lineId,
     this.dishCost,
-  })  : addons = addons ?? [],
+    this.taxPercent = 0.0,
+    this.taxLabel = '',
+    this.isTaxInclusive = true,
+  })  : _quantity = quantity.clamp(1, 9999),
+        _discountPercent = discountPercent.clamp(0.0, 100.0),
+        addons = addons ?? [],
         lineId = lineId ?? _generateLineId(productId);
 
   static String _generateLineId(String productId) {
@@ -128,19 +150,55 @@ class PosCartItem {
         .replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_')
         .replaceAll(RegExp(r'_+'), '_');
     final prefix = safeProduct.isEmpty ? 'item' : safeProduct;
-    return 'pos_${prefix}_${DateTime.now().microsecondsSinceEpoch}';
+    return 'pos_${prefix}_${_uuid.v4().substring(0, 8)}';
   }
 
-  double get unitAddonsPrice =>
-      addons.fold(0.0, (acc, a) => acc + (a.price * a.count));
+  double get unitAddonsPrice {
+    var total = PosMoney.zero();
+    for (final a in addons) {
+      final addonPrice = PosMoney.fromDouble(a.price);
+      final count = a.count > 0 ? a.count : 1;
+      total += addonPrice * count;
+    }
+    return total.toDouble();
+  }
 
-  double get unitGrossPrice => price + unitAddonsPrice;
+  double get unitGrossPrice {
+    final basePrice = PosMoney.fromDouble(price);
+    final addonsPrice = PosMoney.fromDouble(unitAddonsPrice);
+    return (basePrice + addonsPrice).toDouble();
+  }
+
+  /// Tax amount per unit (exclusive or extracted from inclusive price)
+  double get unitTaxAmount {
+    if (taxPercent <= 0) return 0.0;
+    final base = PosMoney.fromDouble(unitGrossPrice);
+    if (isTaxInclusive) {
+      // Extract tax: tax = price - (price / (1 + rate))
+      final divisor = 1.0 + (taxPercent / 100.0);
+      final preTax = PosMoney.fromDouble(base.toDouble() / divisor);
+      return (base - preTax).toDouble();
+    } else {
+      // Add tax: tax = price * rate
+      return PosMoney.fromDouble(
+        base.toDouble() * (taxPercent / 100.0),
+      ).toDouble();
+    }
+  }
+
+  /// Total tax for this line item (quantity * unit tax)
+  double get lineTaxAmount {
+    return (PosMoney.fromDouble(unitTaxAmount) * quantity).toDouble();
+  }
 
   double get subtotal {
-    final double grossTotal = unitGrossPrice * quantity;
-    final double discount = grossTotal * (discountPercent / 100);
-    // Round to 2 decimal places to prevent floating point inaccuracies in currency
-    return double.parse((grossTotal - discount).toStringAsFixed(2));
+    final gross = PosMoney.fromDouble(unitGrossPrice) * quantity;
+    if (discountPercent <= 0) {
+      return gross.toDouble();
+    }
+    final discount =
+        PosMoney.fromDouble(gross.toDouble() * (discountPercent / 100));
+    return (gross - discount).clampZero().toDouble();
   }
 
   /// Convert to Firestore-compatible map (matches existing order item schema)
@@ -159,11 +217,43 @@ class PosCartItem {
       'total': subtotal,
       if (notes.isNotEmpty) 'notes': notes,
       if (discountPercent > 0) 'discountPercent': discountPercent,
+      if (taxPercent > 0) ...{
+        'taxPercent': taxPercent,
+        'taxLabel': taxLabel,
+        'taxAmount': lineTaxAmount,
+        'isTaxInclusive': isTaxInclusive,
+      },
       if (imageUrl != null) 'imageUrl': imageUrl,
       if (dishCost != null) 'dishCost': dishCost,
       if (addons.isNotEmpty) 'addons': addons.map((a) => a.toMap()).toList(),
       if (isAddOn) 'isAddOn': true,
     };
+  }
+
+  factory PosCartItem.fromOrderItemMap(Map<String, dynamic> map) {
+    final addonsRaw = map['addons'] as List<dynamic>?;
+    final addonsList = addonsRaw != null
+        ? addonsRaw.map((a) => PosAddon.fromMap(a as Map<String, dynamic>)).toList()
+        : <PosAddon>[];
+    return PosCartItem(
+      productId: (map['productId'] ?? map['menuItemId'] ?? map['itemId'] ?? '').toString(),
+      name: (map['name'] ?? '').toString(),
+      nameAr: map['name_ar']?.toString(),
+      price: (map['price'] as num?)?.toDouble() ?? 0.0,
+      imageUrl: map['imageUrl']?.toString(),
+      categoryId: map['categoryId']?.toString(),
+      categoryName: map['categoryName']?.toString(),
+      quantity: (map['quantity'] as num?)?.toInt() ?? 1,
+      notes: (map['notes'] ?? '').toString(),
+      discountPercent: (map['discountPercent'] as num?)?.toDouble() ?? 0.0,
+      addons: addonsList,
+      isAddOn: map['isAddOn'] == true,
+      lineId: map['lineId']?.toString(),
+      dishCost: (map['dishCost'] as num?)?.toDouble(),
+      taxPercent: (map['taxPercent'] as num?)?.toDouble() ?? 0.0,
+      taxLabel: (map['taxLabel'] ?? '').toString(),
+      isTaxInclusive: map['isTaxInclusive'] != false,
+    );
   }
 
   PosCartItem copyWith({
@@ -172,6 +262,9 @@ class PosCartItem {
     double? discountPercent,
     List<PosAddon>? addons,
     double? dishCost,
+    double? taxPercent,
+    String? taxLabel,
+    bool? isTaxInclusive,
   }) {
     return PosCartItem(
       productId: productId,
@@ -188,6 +281,9 @@ class PosCartItem {
       dishCost: dishCost ?? this.dishCost,
       isAddOn: isAddOn,
       lineId: lineId,
+      taxPercent: taxPercent ?? this.taxPercent,
+      taxLabel: taxLabel ?? this.taxLabel,
+      isTaxInclusive: isTaxInclusive ?? this.isTaxInclusive,
     );
   }
 }
@@ -218,7 +314,11 @@ class PosAddon {
     this.ingredients,
   });
 
-  double get totalPrice => price * (count > 0 ? count : 1);
+  double get totalPrice {
+    final p = PosMoney.fromDouble(price);
+    final c = count > 0 ? count : 1;
+    return (p * c).toDouble();
+  }
   double get effectiveIngredientQuantity =>
       (ingredientQuantity ?? 1.0) * (count > 0 ? count : 1);
 
@@ -313,6 +413,8 @@ class PosPayment {
   final int? walletPoints;
   final int? walletValueMinor;
   final int? walletRateVersion;
+  final double? taxAmount;
+  final double? taxRate;
 
   /// Per-person item breakdown for split bills.
   /// Keys are person names, values are lists of {name, qty, amount} maps.
@@ -331,9 +433,14 @@ class PosPayment {
     this.walletPoints,
     this.walletValueMinor,
     this.walletRateVersion,
+    this.taxAmount,
+    this.taxRate,
     this.itemAssignments,
     DateTime? timestamp,
-  })  : appliedAmount = appliedAmount ?? (amount - change).clamp(0.0, amount),
+  })  : appliedAmount = appliedAmount ??
+            (PosMoney.fromDouble(amount) - PosMoney.fromDouble(change))
+                .clampZero()
+                .toDouble(),
         timestamp = timestamp ?? DateTime.now();
 
   Map<String, dynamic> toMap() {
@@ -349,6 +456,8 @@ class PosPayment {
       if (walletPoints != null) 'walletPoints': walletPoints,
       if (walletValueMinor != null) 'walletValueMinor': walletValueMinor,
       if (walletRateVersion != null) 'walletRateVersion': walletRateVersion,
+      if (taxAmount != null) 'taxAmount': taxAmount,
+      if (taxRate != null) 'taxRate': taxRate,
       if (itemAssignments != null) 'itemAssignments': itemAssignments,
       'timestamp': timestamp.toIso8601String(),
     };
@@ -370,6 +479,8 @@ class PosPayment {
       walletPoints: map['walletPoints'] as int?,
       walletValueMinor: map['walletValueMinor'] as int?,
       walletRateVersion: map['walletRateVersion'] as int?,
+      taxAmount: (map['taxAmount'] as num?)?.toDouble(),
+      taxRate: (map['taxRate'] as num?)?.toDouble(),
       itemAssignments: (map['itemAssignments'] as Map<String, dynamic>?)?.map(
         (key, value) => MapEntry(
           key,

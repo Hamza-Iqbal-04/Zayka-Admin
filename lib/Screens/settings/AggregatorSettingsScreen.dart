@@ -2891,12 +2891,14 @@ class _RafeeqDiagnosticsTabState extends State<_RafeeqDiagnosticsTab> {
   void _showAuditLogs() async {
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Diagnostics Audit Logs (Super Admin)'),
-        content: SizedBox(
-          width: 600,
-          height: 400,
-          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      builder: (ctx) {
+        final media = MediaQuery.sizeOf(ctx);
+        return AlertDialog(
+          title: const Text('Diagnostics Audit Logs (Super Admin)'),
+          content: SizedBox(
+            width: (media.width - 64).clamp(280.0, 600.0).toDouble(),
+            height: (media.height - 160).clamp(240.0, 400.0).toDouble(),
+            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
             stream: FirebaseFirestore.instance
                 .collection('rafeeq_diagnostics_logs')
                 .orderBy('executedAt', descending: true)
@@ -2950,7 +2952,8 @@ class _RafeeqDiagnosticsTabState extends State<_RafeeqDiagnosticsTab> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
         ],
-      ),
+      );
+      },
     );
   }
 

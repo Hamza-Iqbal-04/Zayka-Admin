@@ -81,24 +81,32 @@ class LeaveRequest {
     this.isPaid = true,
   });
 
-  Map<String, dynamic> toMap() => {
-        'staffId': staffId,
-        'staffName': staffName,
-        'staffEmail': staffEmail,
-        'branchIds': branchIds,
-        'startDate': _dateStr(startDate),
-        'endDate': _dateStr(endDate),
-        'leaveType': leaveType.key,
-        'reason': reason,
-        'status': status.key,
-        'requestedAt': Timestamp.fromDate(requestedAt),
-        'reviewedBy': reviewedBy,
-        'reviewedAt':
-            reviewedAt != null ? Timestamp.fromDate(reviewedAt!) : null,
-        'reviewNote': reviewNote,
-        'totalDays': totalDays,
-        'isPaid': isPaid,
-      };
+  Map<String, dynamic> toMap() {
+    final startNoonUtc = DateTime.utc(startDate.year, startDate.month, startDate.day, 12, 0, 0);
+    final endNoonUtc = DateTime.utc(endDate.year, endDate.month, endDate.day, 12, 0, 0);
+    return {
+      'staffId': staffId,
+      'staffName': staffName,
+      'staffEmail': staffEmail,
+      'branchIds': branchIds,
+      'startDate': _dateStr(startDate),
+      'endDate': _dateStr(endDate),
+      'startDateTimestamp': Timestamp.fromDate(startNoonUtc),
+      'endDateTimestamp': Timestamp.fromDate(endNoonUtc),
+      'startTimestamp': Timestamp.fromDate(startNoonUtc),
+      'endTimestamp': Timestamp.fromDate(endNoonUtc),
+      'leaveType': leaveType.key,
+      'reason': reason,
+      'status': status.key,
+      'requestedAt': Timestamp.fromDate(requestedAt),
+      'reviewedBy': reviewedBy,
+      'reviewedAt':
+          reviewedAt != null ? Timestamp.fromDate(reviewedAt!) : null,
+      'reviewNote': reviewNote,
+      'totalDays': totalDays,
+      'isPaid': isPaid,
+    };
+  }
 
   factory LeaveRequest.fromFirestore(DocumentSnapshot doc) {
     final parsed = tryFromFirestore(doc);
@@ -126,8 +134,8 @@ class LeaveRequest {
       final staffId = HrSafety.text(d['staffId']).trim();
       final staffName = HrSafety.text(d['staffName']).trim();
       final staffEmail = HrSafety.text(d['staffEmail']).trim();
-      final startDate = _parseNullableDate(d['startDate']);
-      final endDate = _parseNullableDate(d['endDate']);
+      final startDate = _parseNullableDate(d['startDateTimestamp'] ?? d['startTimestamp'] ?? d['startDate']);
+      final endDate = _parseNullableDate(d['endDateTimestamp'] ?? d['endTimestamp'] ?? d['endDate']);
       if (id.trim().isEmpty ||
           staffId.isEmpty ||
           startDate == null ||

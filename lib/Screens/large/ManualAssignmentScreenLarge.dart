@@ -19,6 +19,7 @@ import '../../services/aggregators/aggregator_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../services/core/app_feature_service.dart';
+import '../../utils/responsive_helper.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Date Preset Enum
@@ -191,92 +192,109 @@ class _ManualAssignmentScreenLargeState
 
           final avgWait = _calculateAvgWait(filteredDocs);
 
-          return Column(
-            children: [
-              // ═══════ MAIN CONTENT ═══════
-              Expanded(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // ═══════ FILTER BAR ═══════
-                      Center(
-                        child: _buildFilterBar(
-                          context,
-                          primaryColor,
-                          cardBg,
-                          glassBorder,
-                          premiumShadow,
-                        ),
-                      ),
-                      const SizedBox(height: 20),
+          return LayoutBuilder(
+            builder: (context, bodyConstraints) {
+              final innerWidth = bodyConstraints.maxWidth;
+              final pagePadding = ResponsiveHelper.contentPaddingValue(innerWidth);
+              final double viewportHeight =
+                  ResponsiveHelper.viewportSizeOf(context).height;
+              final double splitHeight =
+                  math.max(440.0, viewportHeight - 250.0);
+              final bool stackPanes = innerWidth < 840;
+              final double queueWidth =
+                  innerWidth < 1050 ? 290.0 : 360.0;
 
-                      // ═══════ METRICS ROW ═══════
-                      _buildMetricsRow(
-                        primary: primaryColor,
-                        pending: filteredDocs.length,
-                        overdue: overdueCount,
-                        avgWait: avgWait,
-                        branchLabel: _buildBranchLabel(userScope, branchFilter),
-                        isDark: isDark,
-                        cardBg: cardBg,
-                        premiumShadow: premiumShadow,
-                      ),
-                      const SizedBox(height: 20),
+              final queueWidget = _buildOrderQueue(
+                filteredDocs,
+                branchFilter,
+                selectedDoc?.id,
+                primaryColor,
+                cardBg,
+                glassBorder,
+                premiumShadow,
+              );
 
-                      // ═══════ TWO-PANEL LAYOUT ═══════
-                      SizedBox(
-                        height: math.max(
-                          640.0,
-                          MediaQuery.of(context).size.height - 340,
-                        ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            // Left: Order Queue
+              final detailWidget = selectedDoc != null
+                  ? _AssignmentDetailPane(
+                      orderId: selectedDoc.id,
+                      initialOrderDoc: selectedDoc,
+                      userScope: userScope,
+                      branchFilter: branchFilter,
+                      onClose: _clearSelection,
+                      cardBg: cardBg,
+                      glassBorder: glassBorder,
+                      premiumShadow: premiumShadow,
+                    )
+                  : _buildEmptyDetail(
+                      primaryColor,
+                      cardBg,
+                      glassBorder,
+                      premiumShadow,
+                    );
+
+              return Column(
+                children: [
+                  // ═══════ MAIN CONTENT ═══════
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: EdgeInsets.all(pagePadding),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // ═══════ FILTER BAR ═══════
+                          Center(
+                            child: _buildFilterBar(
+                              context,
+                              primaryColor,
+                              cardBg,
+                              glassBorder,
+                              premiumShadow,
+                            ),
+                          ),
+                          SizedBox(height: innerWidth < 960 ? 14 : 20),
+
+                          // ═══════ METRICS ROW ═══════
+                          _buildMetricsRow(
+                            primary: primaryColor,
+                            pending: filteredDocs.length,
+                            overdue: overdueCount,
+                            avgWait: avgWait,
+                            branchLabel: _buildBranchLabel(userScope, branchFilter),
+                            isDark: isDark,
+                            cardBg: cardBg,
+                            premiumShadow: premiumShadow,
+                          ),
+                          SizedBox(height: innerWidth < 960 ? 14 : 20),
+
+                          // ═══════ TWO-PANEL LAYOUT ═══════
+                          if (stackPanes)
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                SizedBox(height: 360, child: queueWidget),
+                                const SizedBox(height: 16),
+                                SizedBox(height: 500, child: detailWidget),
+                              ],
+                            )
+                          else
                             SizedBox(
-                              width: 360,
-                              child: _buildOrderQueue(
-                                filteredDocs,
-                                branchFilter,
-                                selectedDoc?.id,
-                                primaryColor,
-                                cardBg,
-                                glassBorder,
-                                premiumShadow,
+                              height: splitHeight,
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  SizedBox(width: queueWidth, child: queueWidget),
+                                  SizedBox(width: innerWidth < 1050 ? 14 : 20),
+                                  Expanded(child: detailWidget),
+                                ],
                               ),
                             ),
-                            const SizedBox(width: 20),
-
-                            // Right: Detail Pane
-                            Expanded(
-                              child: selectedDoc != null
-                                  ? _AssignmentDetailPane(
-                                      orderId: selectedDoc.id,
-                                      initialOrderDoc: selectedDoc,
-                                      userScope: userScope,
-                                      branchFilter: branchFilter,
-                                      onClose: _clearSelection,
-                                      cardBg: cardBg,
-                                      glassBorder: glassBorder,
-                                      premiumShadow: premiumShadow,
-                                    )
-                                  : _buildEmptyDetail(
-                                      primaryColor,
-                                      cardBg,
-                                      glassBorder,
-                                      premiumShadow,
-                                    ),
-                            ),
-                          ],
-                        ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
-                ),
-              ),
-            ],
+                ],
+              );
+            },
           );
         },
       ),

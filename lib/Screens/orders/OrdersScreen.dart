@@ -10,6 +10,7 @@ import '../../services/orders/order_mutation_service.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/PrintingService.dart';
+import '../../services/print/printer_config_service.dart';
 import '../../Widgets/RiderAssignment.dart';
 import '../../Widgets/AutoAssignmentTracker.dart';
 import '../../Widgets/TimeUtils.dart';
@@ -213,20 +214,22 @@ class _OrdersScreenState extends State<OrdersScreen>
   Future<void> updateOrderStatus(String orderId, String newStatus,
       {String? reason}) async {
     if (!mounted) return;
+    if (_processingOrderIds.contains(orderId)) return;
+    _processingOrderIds.add(orderId);
+    if (mounted) setState(() {});
 
     // ✅ Network connectivity check
     if (!await NetworkUtils.hasConnectivity()) {
       if (mounted) {
         NetworkUtils.showNetworkError(context);
+        setState(() {
+          _processingOrderIds.remove(orderId);
+        });
       }
       return;
     }
 
     if (!mounted) return;
-
-    setState(() {
-      _processingOrderIds.add(orderId);
-    });
 
     try {
       final userScope = context.read<UserScopeService>();
@@ -1088,6 +1091,9 @@ class _OrderCardState extends State<_OrderCard> {
           onPressed: () async {
             await widget.onStatusChange(
                 widget.order.id, AppConstants.statusPreparing);
+            if (PrinterConfigService.instance.autoPrintKotOnAccept && context.mounted) {
+              unawaited(PrintingService.printKOT(context, widget.order));
+            }
           },
           style: ElevatedButton.styleFrom(
             backgroundColor: Colors.green,
@@ -1867,9 +1873,15 @@ class _OrderCardState extends State<_OrderCard> {
     IconData? bannerIcon;
     bool showBanner = false;
 
-    final bool hasPricingReview = data['pricingIntegrityFailed'] == true ||
-        data['requiresReview'] == true ||
-        data['fraudFlag'] == true;
+    final bool isCancelled = status == AppConstants.statusCancelled ||
+        status == 'cancelled' ||
+        orderModel.isCancelledLike;
+
+    final bool hasPricingReview = !isCancelled &&
+        !LiveOrderReadModel.isTerminalStatus(status) &&
+        (data['pricingIntegrityFailed'] == true ||
+            data['requiresReview'] == true ||
+            data['fraudFlag'] == true);
 
     // Priority 0: Pricing Review Required (highest priority)
     if (hasPricingReview) {
@@ -2322,6 +2334,23 @@ class _OrderCardState extends State<_OrderCard> {
                             'Address:',
                             OrderAddressFormatter.fromOrder(data,
                                 emptyFallback: 'N/A')),
+                        if ((data['specialInstructions']
+                                    ?.toString()
+                                    .trim()
+                                    .isNotEmpty ??
+                                false) ||
+                            (data['notes']?.toString().trim().isNotEmpty ??
+                                false))
+                          _buildDetailRow(
+                              Icons.note,
+                              'Instructions:',
+                              (data['specialInstructions']
+                                          ?.toString()
+                                          .trim()
+                                          .isNotEmpty ??
+                                      false)
+                                  ? data['specialInstructions']
+                                  : data['notes']),
                         if (aggregatorCharge.isAggregator ||
                             (OrderSourceUtils.sourceFromOrder(data)
                                     .isNotEmpty &&
@@ -2608,6 +2637,7 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
   // ✅ UPDATED: Now uses centralized OrderService for Atomic Updates
   Future<void> updateOrderStatus(String orderId, String newStatus,
       {String? cancellationReason}) async {
+    if (_isLoading) return;
     setState(() {
       _isLoading = true;
     });
@@ -2853,9 +2883,20 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
         ElevatedButton.icon(
           icon: const Icon(Icons.check, size: 16),
           label: const Text('Accept Order'),
-          onPressed: () async {
-            await updateOrderStatus(orderId, AppConstants.statusPreparing);
-          },
+          onPressed: _isLoading
+              ? null
+              : () async {
+                  await updateOrderStatus(orderId, AppConstants.statusPreparing);
+                  if (PrinterConfigService.instance.autoPrintKotOnAccept && mounted) {
+                    final doc = await FirebaseFirestore.instance
+                        .collection(AppConstants.collectionOrders)
+                        .doc(orderId)
+                        .get();
+                    if (doc.exists && mounted) {
+                      unawaited(PrintingService.printKOT(context, doc));
+                    }
+                  }
+                },
           style: ElevatedButton.styleFrom(
             backgroundColor: Colors.green,
             foregroundColor: Colors.white,
@@ -2876,8 +2917,10 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
           icon: Icon(isDineIn ? Icons.restaurant_menu : Icons.local_mall,
               size: 16),
           label: Text(AppConstants.getCompletionButtonText(orderType)),
-          onPressed: () =>
-              updateOrderStatus(orderId, AppConstants.statusDelivered),
+          onPressed: _isLoading
+              ? null
+              : () =>
+                  updateOrderStatus(orderId, AppConstants.statusDelivered),
           style: ElevatedButton.styleFrom(
             backgroundColor: Colors.green.shade700,
             foregroundColor: Colors.white,
@@ -2899,8 +2942,10 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
           ElevatedButton.icon(
             icon: const Icon(Icons.handshake_outlined, size: 16),
             label: Text('Handed to ${aggregatorCharge.displayName}'),
-            onPressed: () =>
-                updateOrderStatus(orderId, AppConstants.statusPrepared),
+            onPressed: _isLoading
+                ? null
+                : () =>
+                    updateOrderStatus(orderId, AppConstants.statusPrepared),
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.teal.shade700,
               foregroundColor: Colors.white,
@@ -2920,8 +2965,10 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
           ElevatedButton.icon(
             icon: const Icon(Icons.done_all, size: 16),
             label: const Text('Mark Delivered'),
-            onPressed: () =>
-                updateOrderStatus(orderId, AppConstants.statusDelivered),
+            onPressed: _isLoading
+                ? null
+                : () =>
+                    updateOrderStatus(orderId, AppConstants.statusDelivered),
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.green.shade700,
               foregroundColor: Colors.white,
@@ -2943,7 +2990,7 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
             label: Text(isAggregatorOrder
                 ? 'Assign Own Rider'
                 : (needsManualAssignment ? 'Assign Manually' : 'Assign Rider')),
-            onPressed: () => _assignRider(orderId),
+            onPressed: _isLoading ? null : () => _assignRider(orderId),
             style: ElevatedButton.styleFrom(
               backgroundColor:
                   needsManualAssignment ? Colors.orange : Colors.blue,
@@ -2963,8 +3010,10 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
           ElevatedButton.icon(
             icon: const Icon(Icons.local_shipping, size: 16),
             label: const Text('Mark as Picked Up'),
-            onPressed: () =>
-                updateOrderStatus(orderId, AppConstants.statusPickedUp),
+            onPressed: _isLoading
+                ? null
+                : () =>
+                    updateOrderStatus(orderId, AppConstants.statusPickedUp),
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.indigo,
               foregroundColor: Colors.white,
@@ -2986,8 +3035,10 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
           ElevatedButton.icon(
             icon: const Icon(Icons.task_alt, size: 16),
             label: const Text('Mark as Delivered'),
-            onPressed: () =>
-                updateOrderStatus(orderId, AppConstants.statusDelivered),
+            onPressed: _isLoading
+                ? null
+                : () =>
+                    updateOrderStatus(orderId, AppConstants.statusDelivered),
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.green.shade700,
               foregroundColor: Colors.white,
@@ -3105,16 +3156,18 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
         ElevatedButton.icon(
           icon: const Icon(Icons.cancel, size: 16),
           label: const Text('Cancel Order'),
-          onPressed: () async {
-            final reason = await showDialog<String>(
-              context: context,
-              builder: (context) => const CancellationReasonDialog(),
-            );
-            if (reason != null && reason.trim().isNotEmpty) {
-              updateOrderStatus(orderId, AppConstants.statusCancelled,
-                  cancellationReason: reason);
-            }
-          },
+          onPressed: _isLoading
+              ? null
+              : () async {
+                  final reason = await showDialog<String>(
+                    context: context,
+                    builder: (context) => const CancellationReasonDialog(),
+                  );
+                  if (reason != null && reason.trim().isNotEmpty) {
+                    updateOrderStatus(orderId, AppConstants.statusCancelled,
+                        cancellationReason: reason);
+                  }
+                },
           style: ElevatedButton.styleFrom(
             backgroundColor: Colors.red,
             foregroundColor: Colors.white,

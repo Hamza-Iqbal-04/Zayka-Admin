@@ -16,21 +16,73 @@ class TrendingSuggestionsPanel extends StatefulWidget {
 }
 
 class _TrendingSuggestionsPanelState extends State<TrendingSuggestionsPanel> {
+  BranchFilterService? _branchFilterService;
+  VoidCallback? _branchFilterListener;
+  String? _lastLoadedBranchKey;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _fetchTrending();
+      _loadSavedTrending();
     });
   }
 
-  void _fetchTrending({bool forceRefresh = false}) {
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final branchFilter = Provider.of<BranchFilterService>(context);
+    if (_branchFilterService != branchFilter) {
+      if (_branchFilterService != null && _branchFilterListener != null) {
+        _branchFilterService!.removeListener(_branchFilterListener!);
+      }
+      _branchFilterService = branchFilter;
+      _branchFilterListener = () {
+        if (mounted) {
+          _checkAndReloadOnBranchChange();
+        }
+      };
+      _branchFilterService!.addListener(_branchFilterListener!);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_branchFilterService != null && _branchFilterListener != null) {
+      _branchFilterService!.removeListener(_branchFilterListener!);
+    }
+    super.dispose();
+  }
+
+  List<String> _getBranchIds() {
     final userScope = Provider.of<UserScopeService>(context, listen: false);
     final branchFilter =
         Provider.of<BranchFilterService>(context, listen: false);
-    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    return branchFilter.getFilterBranchIds(userScope.branchIds);
+  }
+
+  void _loadSavedTrending() {
+    final branchIds = _getBranchIds();
+    final key = (branchIds.toSet().toList()..sort()).join(',');
+    _lastLoadedBranchKey = key;
     Provider.of<AIInsightsService>(context, listen: false)
-        .getTrendingFoodSuggestions(branchIds, forceRefresh: forceRefresh);
+        .loadSavedTrendingSuggestions(branchIds);
+  }
+
+  void _checkAndReloadOnBranchChange() {
+    final branchIds = _getBranchIds();
+    final key = (branchIds.toSet().toList()..sort()).join(',');
+    if (key != _lastLoadedBranchKey) {
+      _lastLoadedBranchKey = key;
+      Provider.of<AIInsightsService>(context, listen: false)
+          .loadSavedTrendingSuggestions(branchIds);
+    }
+  }
+
+  void _updateTrending() {
+    final branchIds = _getBranchIds();
+    Provider.of<AIInsightsService>(context, listen: false)
+        .generateAndSaveTrendingSuggestions(branchIds);
   }
 
   @override
@@ -38,7 +90,7 @@ class _TrendingSuggestionsPanelState extends State<TrendingSuggestionsPanel> {
     return Consumer<AIInsightsService>(
       builder: (context, aiService, child) {
         final colors = context.appColors;
-        if (aiService.isTrendingLoading) {
+        if (aiService.isTrendingLoading && aiService.trendingSuggestions.isEmpty) {
           return Center(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -72,22 +124,52 @@ class _TrendingSuggestionsPanelState extends State<TrendingSuggestionsPanel> {
         if (error != null && trends.isEmpty) {
           return _ErrorState(
             message: _messageForError(error),
-            onRetry: _fetchTrending,
+            onRetry: _updateTrending,
+            isLoading: aiService.isTrendingLoading,
           );
         }
 
         if (trends.isEmpty) {
-          return _EmptyState(onRefresh: _fetchTrending);
+          return _EmptyState(
+            onUpdate: _updateTrending,
+            isLoading: aiService.isTrendingLoading,
+          );
         }
 
         return Column(
           children: [
-            if (error != null && error.contains('Weekly Limit Reached'))
-              _QuotaLimitBanner(message: error),
-            if (aiService.trendingCacheExpiry != null)
-              _CacheBanner(
-                expiry: aiService.trendingCacheExpiry!,
-                onRefresh: () => _fetchTrending(forceRefresh: true),
+            _TrendingHeaderBanner(
+              lastUpdated: aiService.trendingLastUpdated,
+              isLoading: aiService.isTrendingLoading,
+              onUpdate: _updateTrending,
+            ),
+            if (error != null)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                decoration: BoxDecoration(
+                  color: colors.danger.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: colors.danger.withValues(alpha: 0.3)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.error_outline_rounded,
+                        size: 18, color: colors.danger),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _messageForError(error),
+                        style: GoogleFonts.outfit(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          color: colors.danger,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             Expanded(
               child: SingleChildScrollView(
@@ -128,83 +210,140 @@ class _TrendingSuggestionsPanelState extends State<TrendingSuggestionsPanel> {
   }
 }
 
-class _QuotaLimitBanner extends StatelessWidget {
-  final String message;
-  const _QuotaLimitBanner({required this.message});
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.appColors;
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(20, 12, 20, 4),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      decoration: BoxDecoration(
-        color: colors.warning.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: colors.warning.withValues(alpha: 0.30)),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.lock_clock_rounded, size: 20, color: colors.warning),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              message,
-              style: GoogleFonts.outfit(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: colors.textPrimary,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+String _formatLastUpdated(DateTime? dt) {
+  if (dt == null) return 'Never';
+  final diff = DateTime.now().difference(dt);
+  if (diff.inSeconds < 60) return 'Just now';
+  if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+  if (diff.inHours < 24) return '${diff.inHours}h ago';
+  if (diff.inDays < 7) return '${diff.inDays}d ago';
+  final day = dt.day.toString().padLeft(2, '0');
+  final monthNames = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+  ];
+  final month = monthNames[dt.month - 1];
+  final hour = dt.hour == 0 ? 12 : (dt.hour > 12 ? dt.hour - 12 : dt.hour);
+  final minute = dt.minute.toString().padLeft(2, '0');
+  final ampm = dt.hour >= 12 ? 'PM' : 'AM';
+  return '$day $month ${dt.year}, $hour:$minute $ampm';
 }
 
-class _CacheBanner extends StatelessWidget {
-  final DateTime expiry;
-  final VoidCallback onRefresh;
-  const _CacheBanner({required this.expiry, required this.onRefresh});
+class _TrendingHeaderBanner extends StatelessWidget {
+  final DateTime? lastUpdated;
+  final bool isLoading;
+  final VoidCallback onUpdate;
+
+  const _TrendingHeaderBanner({
+    required this.lastUpdated,
+    required this.isLoading,
+    required this.onUpdate,
+  });
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final lastUpdatedStr = _formatLastUpdated(lastUpdated);
+
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.fromLTRB(20, 12, 20, 8),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
       decoration: BoxDecoration(
-        color: colors.primary.withValues(alpha: 0.10),
+        color: colors.primary.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: colors.primary.withValues(alpha: 0.22)),
       ),
       child: Row(
         children: [
-          Icon(Icons.auto_awesome_rounded, size: 18, color: colors.primary),
-          const SizedBox(width: 12),
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: colors.primary.withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(Icons.auto_awesome_rounded, size: 20, color: colors.primary),
+          ),
+          const SizedBox(width: 14),
           Expanded(
-            child: Text(
-              'AI Trending ideas tailored for your inventory & Qatar culinary trends.',
-              style: GoogleFonts.outfit(
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                color: colors.textPrimary,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      'AI Trending in Stock',
+                      style: GoogleFonts.outfit(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: colors.success.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                            color: colors.success.withValues(alpha: 0.3)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.cloud_done_rounded,
+                              size: 12, color: colors.success),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Saved in DB',
+                            style: GoogleFonts.outfit(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: colors.success,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Tailored for your current inventory & Qatar culinary trends • Last updated: $lastUpdatedStr',
+                  style: GoogleFonts.outfit(
+                    fontSize: 12,
+                    color: colors.textMuted,
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 14),
           ElevatedButton.icon(
-            onPressed: onRefresh,
-            icon: const Icon(Icons.refresh_rounded, size: 16),
-            label: const Text('Generate New Trends'),
+            onPressed: isLoading ? null : onUpdate,
+            icon: isLoading
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.refresh_rounded, size: 16),
+            label: Text(
+              isLoading ? 'Updating...' : 'Update Trends',
+              style: GoogleFonts.outfit(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
             style: ElevatedButton.styleFrom(
               backgroundColor: colors.primary,
               foregroundColor: colors.onPrimary,
               elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(10),
               ),
@@ -243,14 +382,20 @@ class _LoadingAnimation extends StatelessWidget {
 class _ErrorState extends StatelessWidget {
   final String message;
   final VoidCallback onRetry;
+  final bool isLoading;
 
-  const _ErrorState({required this.message, required this.onRetry});
+  const _ErrorState({
+    required this.message,
+    required this.onRetry,
+    this.isLoading = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
     return Center(
       child: Container(
+        constraints: const BoxConstraints(maxWidth: 460),
         margin: const EdgeInsets.all(24),
         padding: const EdgeInsets.all(32),
         decoration: BoxDecoration(
@@ -262,10 +407,10 @@ class _ErrorState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.error_outline_rounded, size: 64, color: colors.danger),
+            Icon(Icons.error_outline_rounded, size: 56, color: colors.danger),
             const SizedBox(height: 20),
             Text(
-              'Something went wrong',
+              'Update Failed',
               style: GoogleFonts.outfit(
                 fontSize: 20,
                 fontWeight: FontWeight.bold,
@@ -282,19 +427,20 @@ class _ErrorState extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 24),
-            ElevatedButton(
-              onPressed: onRetry,
+            ElevatedButton.icon(
+              onPressed: isLoading ? null : onRetry,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: Text(isLoading ? 'Updating...' : 'Try Update Again'),
               style: ElevatedButton.styleFrom(
                 backgroundColor: colors.primary,
                 foregroundColor: colors.onPrimary,
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 32, vertical: 12),
+                    const EdgeInsets.symmetric(horizontal: 28, vertical: 12),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
                 ),
                 elevation: 0,
               ),
-              child: const Text('Try Again'),
             ),
           ],
         ),
@@ -304,40 +450,92 @@ class _ErrorState extends StatelessWidget {
 }
 
 class _EmptyState extends StatelessWidget {
-  final VoidCallback onRefresh;
-  const _EmptyState({required this.onRefresh});
+  final VoidCallback onUpdate;
+  final bool isLoading;
+
+  const _EmptyState({
+    required this.onUpdate,
+    this.isLoading = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.auto_awesome_rounded,
-              size: 64, color: colors.primary.withValues(alpha: 0.28)),
-          const SizedBox(height: 20),
-          Text(
-            'No Trends Found',
-            style: GoogleFonts.outfit(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-              color: colors.textPrimary,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 480),
+        margin: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(32),
+        decoration: BoxDecoration(
+          color: colors.surface,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: colors.border),
+          boxShadow: colors.panelShadow(blur: 20, y: 10),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: colors.primary.withValues(alpha: 0.10),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(Icons.auto_awesome_rounded,
+                  size: 48, color: colors.primary),
             ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Check back later for fresh trending ideas.',
-            style: GoogleFonts.outfit(fontSize: 14, color: colors.textMuted),
-          ),
-          const SizedBox(height: 24),
-          TextButton.icon(
-            onPressed: onRefresh,
-            icon: const Icon(Icons.refresh_rounded),
-            label: const Text('Refresh'),
-            style: TextButton.styleFrom(foregroundColor: colors.primary),
-          ),
-        ],
+            const SizedBox(height: 20),
+            Text(
+              'No Saved Trends Yet',
+              style: GoogleFonts.outfit(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: colors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Trending suggestions are saved in your database and update only when you tap the button. Tap below to analyze current stock and generate culinary trends.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.outfit(
+                fontSize: 14,
+                height: 1.5,
+                color: colors.textMuted,
+              ),
+            ),
+            const SizedBox(height: 26),
+            ElevatedButton.icon(
+              onPressed: isLoading ? null : onUpdate,
+              icon: isLoading
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.refresh_rounded, size: 18),
+              label: Text(
+                isLoading ? 'Generating & Saving...' : 'Update & Generate Trends',
+                style: GoogleFonts.outfit(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: colors.primary,
+                foregroundColor: colors.onPrimary,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                elevation: 0,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

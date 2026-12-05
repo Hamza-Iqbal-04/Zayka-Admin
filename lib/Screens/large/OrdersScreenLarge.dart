@@ -1,5 +1,8 @@
+import 'dart:async';
+import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import '../../services/print/printer_config_service.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../../Widgets/OrderService.dart';
@@ -91,6 +94,10 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
   final AggregatorService _aggregatorService = AggregatorService();
+  late final Stream<List<AggregatorConfig>> _aggregatorConfigsStream;
+  final Map<String, Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>>
+      _orderTableStreams = {};
+
   final _orderTypeMap = {
     'Delivery': 'delivery',
     'Takeaway': 'takeaway',
@@ -111,8 +118,14 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
     _tabController = TabController(length: _orderTypeMap.length, vsync: this);
     _tabController.addListener(() {
       if (!_tabController.indexIsChanging) return;
-      _clearSelectedOrderPostFrame();
+      if (_selectedOrderId != null || _selectedOrderDoc != null) {
+        setState(() {
+          _selectedOrderId = null;
+          _selectedOrderDoc = null;
+        });
+      }
     });
+    _aggregatorConfigsStream = _aggregatorService.streamConfigs();
     if (widget.initialOrderId != null) _selectedOrderId = widget.initialOrderId;
     if (widget.initialOrderType != null) {
       final idx =
@@ -122,6 +135,42 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
     if (widget.initialStatus != null && widget.initialStatus!.isNotEmpty) {
       _statusFilter = widget.initialStatus!;
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final branchFilter = context.read<BranchFilterService>();
+    if (_lastBranchFilterId == null) {
+      _lastBranchFilterId = branchFilter.selectedBranchId;
+    } else if (_lastBranchFilterId != branchFilter.selectedBranchId) {
+      _lastBranchFilterId = branchFilter.selectedBranchId;
+      _orderTableStreams.clear();
+      if (_selectedOrderId != null || _selectedOrderDoc != null) {
+        setState(() {
+          _selectedOrderId = null;
+          _selectedOrderDoc = null;
+        });
+      }
+    }
+  }
+
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _getOrderStream({
+    required String orderType,
+    required String status,
+    required UserScopeService userScope,
+    required List<String> filterBranchIds,
+  }) {
+    final key = '$orderType|$status|${filterBranchIds.join(',')}';
+    return _orderTableStreams.putIfAbsent(
+      key,
+      () => OrderService().getOrdersStreamMerged(
+        orderType: orderType,
+        status: status,
+        userScope: userScope,
+        filterBranchIds: filterBranchIds,
+      ),
+    );
   }
 
   @override
@@ -147,19 +196,9 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
         widget.initialStatus!.isNotEmpty) {
       setState(() {
         _statusFilter = widget.initialStatus!;
+        _orderTableStreams.clear();
       });
     }
-  }
-
-  void _clearSelectedOrderPostFrame() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (_selectedOrderDoc == null && _selectedOrderId == null) return;
-      setState(() {
-        _selectedOrderDoc = null;
-        _selectedOrderId = null;
-      });
-    });
   }
 
   @override
@@ -176,27 +215,20 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
     final searchService = context.watch<GlobalSearchService>();
     final currentSearchQuery = searchService.query;
 
-    // ✅ Bug #2: Clear selected order when branch filter changes
-    final currentBranchId = branchFilter.selectedBranchId;
-    if (_lastBranchFilterId != currentBranchId) {
-      _lastBranchFilterId = currentBranchId;
-      _clearSelectedOrderPostFrame();
-    }
-
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final colors = context.appColors;
 
-    // ✅ Premium Layout Box Config
+    // Premium Layout Box Config
     final Color cardBg = colors.surface;
     final Color glassBorder = colors.border;
     final List<BoxShadow> premiumShadow = colors.panelShadow(blur: 32, y: 12);
 
     return Scaffold(
       backgroundColor:
-          Colors.transparent, // ✅ Let MainScreen canvas show through
+          Colors.transparent, // Let MainScreen canvas show through
       body: StreamBuilder<List<AggregatorConfig>>(
-        stream: _aggregatorService.streamConfigs(),
+        stream: _aggregatorConfigsStream,
         builder: (context, aggregatorSnapshot) {
           if (aggregatorSnapshot.hasError) {
             LargeScreenErrorState.logTechnical(
@@ -217,10 +249,11 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                 child: Builder(builder: (context) {
                   final isCompactTablet =
                       ResponsiveHelper.isCompactWithinLarge(context);
-                  if (isCompactTablet && _selectedOrderDoc != null) {
+                  if (isCompactTablet && _selectedOrderId != null) {
                     return _OrderDetailPanel(
                       key: ValueKey(_selectedOrderId),
-                      order: _selectedOrderDoc!,
+                      orderId: _selectedOrderId!,
+                      initialOrder: _selectedOrderDoc,
                       userScope: userScope,
                       aggregatorConfigs: aggregatorConfigs,
                       onClose: () => setState(() {
@@ -237,7 +270,7 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                     children: [
                       // ── Left: Order Table ──
                       Expanded(
-                        flex: _selectedOrderDoc != null ? 6 : 10,
+                        flex: _selectedOrderId != null ? 6 : 10,
                         child: TabBarView(
                           controller: _tabController,
                           children: _orderTypeMap.values
@@ -255,12 +288,15 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                         ),
                       ),
                       // ── Right: Detail Panel ──
-                      if (_selectedOrderDoc != null && !isCompactTablet)
+                      if (_selectedOrderId != null && !isCompactTablet)
                         SizedBox(
-                          width: 420,
+                          width: MediaQuery.sizeOf(context).width < 1260
+                              ? 360
+                              : 420,
                           child: _OrderDetailPanel(
                             key: ValueKey(_selectedOrderId),
-                            order: _selectedOrderDoc!,
+                            orderId: _selectedOrderId!,
+                            initialOrder: _selectedOrderDoc,
                             userScope: userScope,
                             aggregatorConfigs: aggregatorConfigs,
                             onClose: () => setState(() {
@@ -287,8 +323,9 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
   // ─── Order Type Tabs (Premium Pill Style) ───
   Widget _buildOrderTypeTabs(Color primary, bool isDark) {
     final colors = context.appColors;
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 24),
+      margin: EdgeInsets.symmetric(horizontal: compact ? 14 : 24),
       decoration: BoxDecoration(
         color: colors.surfaceSubtle,
         borderRadius: BorderRadius.circular(12),
@@ -341,11 +378,12 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
       ('Refunded', 'refunded', Icons.assignment_return_outlined),
     ];
 
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 8),
+      padding: EdgeInsets.symmetric(vertical: compact ? 6 : 8),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 24),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 14 : 24),
         child: Row(
           children: statuses.map((s) {
             final isSelected = _statusFilter == s.$2;
@@ -370,6 +408,7 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                   _statusFilter = s.$2;
                   _selectedOrderDoc = null;
                   _selectedOrderId = null;
+                  _orderTableStreams.clear();
                 }),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(20),
@@ -401,13 +440,14 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
     final primary = Theme.of(context).colorScheme.primary;
 
     return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
-      stream: OrderService().getOrdersStreamMerged(
+      stream: _getOrderStream(
           orderType: orderType,
           status: _statusFilter,
           userScope: userScope,
           filterBranchIds: filterBranchIds),
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
           return Center(child: CircularProgressIndicator(color: primary));
         }
         if (snapshot.hasError) {
@@ -418,33 +458,13 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
             source: 'OrdersScreenLarge.orderTable.$orderType',
             error: snapshot.error,
             compact: true,
-            onRetry: () => setState(() {}),
+            onRetry: () {
+              _orderTableStreams.clear();
+              setState(() {});
+            },
           );
         }
-        var orders = snapshot.data!;
-
-        // Auto-select document if selectedOrderId is set but selectedOrderDoc is null
-        if (_selectedOrderId != null && _selectedOrderDoc == null) {
-          final matchIndex =
-              orders.indexWhere((order) => order.id == _selectedOrderId);
-          if (matchIndex != -1) {
-            final matchingDoc = orders[matchIndex];
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted &&
-                  _selectedOrderId != null &&
-                  _selectedOrderDoc == null) {
-                setState(() {
-                  _selectedOrderDoc = matchingDoc;
-                });
-              }
-            });
-          }
-        }
-
-        if (_selectedOrderId != null &&
-            !orders.any((order) => order.id == _selectedOrderId)) {
-          _clearSelectedOrderPostFrame();
-        }
+        var orders = snapshot.data ?? const [];
 
         // Apply normalized search filter
         final cleanQuery = currentSearchQuery.trim().toLowerCase();
@@ -487,11 +507,6 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
           }).toList();
         }
 
-        if (_selectedOrderId != null &&
-            !orders.any((order) => order.id == _selectedOrderId)) {
-          _clearSelectedOrderPostFrame();
-        }
-
         if (orders.isEmpty) {
           if (cleanQuery.isNotEmpty) {
             return Center(
@@ -527,56 +542,90 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
           );
         }
 
-        return Container(
-          margin: EdgeInsets.fromLTRB(
-              24, 16, _selectedOrderDoc != null ? 16 : 24, 24),
-          decoration: BoxDecoration(
-            color: cardBg,
-            borderRadius: BorderRadius.circular(24), // ✅ Premium Floating Card
-            border: Border.all(color: glassBorder),
-            boxShadow: premiumShadow,
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              // Table header
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-                decoration: BoxDecoration(
-                  color: context.appColors.surfaceSubtle,
-                  border: Border(bottom: BorderSide(color: glassBorder)),
-                ),
-                child: const Row(
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final compactTable = constraints.maxWidth < 900;
+            final outerHorizontal = compactTable ? 14.0 : 24.0;
+            final innerCardWidth = math.max(
+              0.0,
+              constraints.maxWidth - outerHorizontal - (_selectedOrderId != null ? 14.0 : outerHorizontal),
+            );
+            const double minTableRowWidth = 760.0;
+            final bool needsHorizontalScroll = innerCardWidth < minTableRowWidth;
+
+            Widget buildTableContent() => Column(
                   children: [
-                    Expanded(flex: 2, child: _ColHeader('ORDER ID')),
-                    Expanded(flex: 3, child: _ColHeader('CUSTOMER / TABLE')),
-                    Expanded(flex: 2, child: _ColHeader('ORDER TYPE')),
-                    Expanded(flex: 2, child: _ColHeader('TOTAL')),
-                    Expanded(flex: 2, child: _ColHeader('STATUS')),
-                    Expanded(flex: 2, child: _ColHeader('TIME')),
-                    SizedBox(width: 32),
+                    // Table header
+                    Container(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: compactTable ? 14 : 20,
+                        vertical: compactTable ? 12 : 16,
+                      ),
+                      decoration: BoxDecoration(
+                        color: context.appColors.surfaceSubtle,
+                        border: Border(bottom: BorderSide(color: glassBorder)),
+                      ),
+                      child: const Row(
+                        children: [
+                          Expanded(flex: 2, child: _ColHeader('ORDER ID')),
+                          Expanded(flex: 3, child: _ColHeader('CUSTOMER / TABLE')),
+                          Expanded(flex: 2, child: _ColHeader('ORDER TYPE')),
+                          Expanded(flex: 2, child: _ColHeader('TOTAL')),
+                          Expanded(flex: 2, child: _ColHeader('STATUS')),
+                          Expanded(flex: 2, child: _ColHeader('TIME')),
+                          SizedBox(width: 28),
+                        ],
+                      ),
+                    ),
+                    // Table body
+                    Expanded(
+                      child: ListView.separated(
+                        padding: EdgeInsets.all(compactTable ? 6 : 8),
+                        itemCount: orders.length,
+                        separatorBuilder: (_, __) => Divider(
+                            height: 1,
+                            color: glassBorder,
+                            indent: 12,
+                            endIndent: 12),
+                        itemBuilder: (context, index) {
+                          final order = orders[index];
+                          final data = order.data();
+                          final isSelected = _selectedOrderId == order.id;
+                          return _buildOrderRow(order, data, isSelected,
+                              orderType, primary, isDark, aggregatorConfigs);
+                        },
+                      ),
+                    ),
                   ],
-                ),
+                );
+
+            return Container(
+              margin: EdgeInsets.fromLTRB(
+                outerHorizontal,
+                14,
+                _selectedOrderId != null ? 14 : outerHorizontal,
+                outerHorizontal,
               ),
-              // Table body
-              Expanded(
-                child: ListView.separated(
-                  padding: const EdgeInsets.all(8),
-                  itemCount: orders.length,
-                  separatorBuilder: (_, __) => Divider(
-                      height: 1, color: glassBorder, indent: 12, endIndent: 12),
-                  itemBuilder: (context, index) {
-                    final order = orders[index];
-                    final data = order.data();
-                    final isSelected = _selectedOrderId == order.id;
-                    return _buildOrderRow(order, data, isSelected, orderType,
-                        primary, isDark, aggregatorConfigs);
-                  },
-                ),
+              decoration: BoxDecoration(
+                color: cardBg,
+                borderRadius:
+                    BorderRadius.circular(24), // ✅ Premium Floating Card
+                border: Border.all(color: glassBorder),
+                boxShadow: premiumShadow,
               ),
-            ],
-          ),
+              clipBehavior: Clip.antiAlias,
+              child: needsHorizontalScroll
+                  ? SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: SizedBox(
+                        width: minTableRowWidth,
+                        height: constraints.maxHeight,
+                        child: buildTableContent(),
+                      ),
+                    )
+                  : buildTableContent(),
+            );
+          },
         );
       },
     );
@@ -878,7 +927,8 @@ class _ColHeader extends StatelessWidget {
 // ORDER DETAIL PANEL (right side)
 // ═══════════════════════════════════════════════════════════════
 class _OrderDetailPanel extends StatefulWidget {
-  final DocumentSnapshot order;
+  final String orderId;
+  final DocumentSnapshot? initialOrder;
   final UserScopeService userScope;
   final List<AggregatorConfig> aggregatorConfigs;
   final VoidCallback onClose;
@@ -889,7 +939,8 @@ class _OrderDetailPanel extends StatefulWidget {
 
   const _OrderDetailPanel({
     super.key,
-    required this.order,
+    required this.orderId,
+    this.initialOrder,
     required this.userScope,
     required this.aggregatorConfigs,
     required this.onClose,
@@ -906,32 +957,48 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   String? _loadingActionKey;
   bool _isProcessingRefund = false;
   bool _isStartingAutoAssignment = false;
+  late Stream<DocumentSnapshot> _orderStream;
+  DocumentSnapshot? _currentDoc;
+
+  DocumentReference get _orderRef => FirebaseFirestore.instance
+      .collection(AppConstants.collectionOrders)
+      .doc(widget.orderId);
 
   bool get _hasPendingAction => _loadingActionKey != null;
 
   bool _isActionLoading(String key) => _loadingActionKey == key;
 
   @override
+  void initState() {
+    super.initState();
+    _currentDoc = widget.initialOrder;
+    _orderStream = _orderRef.snapshots();
+  }
+
+  @override
   void didUpdateWidget(covariant _OrderDetailPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     // ✅ Bug #6 fix: Only reset _isStartingAutoAssignment if the order ID
-    // actually changed (new order selected). Previously this ran on every
-    // widget rebuild (including stream updates), causing the spinner to
-    // disappear prematurely when Firestore data arrived mid-animation.
-    if (oldWidget.order.id != widget.order.id) {
+    // actually changed (new order selected).
+    if (oldWidget.orderId != widget.orderId) {
       _isStartingAutoAssignment = false;
+      _currentDoc = widget.initialOrder;
+      _orderStream = _orderRef.snapshots();
+    } else if (widget.initialOrder != null && _currentDoc == null) {
+      _currentDoc = widget.initialOrder;
     }
   }
 
   Future<void> _processPayment(
-      DocumentSnapshot order, Map<String, dynamic> data) async {
+      DocumentSnapshot? orderDoc, Map<String, dynamic> data) async {
     const actionKey = 'payment';
     if (_hasPendingAction) return;
     final userScope = Provider.of<UserScopeService>(context, listen: false);
     late LiveOrderReadModel latestOrder;
     late Map<String, dynamic> latestRawData;
+    final ref = orderDoc?.reference ?? _orderRef;
     try {
-      final fresh = await order.reference.get();
+      final fresh = await ref.get();
       if (!fresh.exists) {
         throw const LiveOrderSafetyException(
           'This order is no longer available. Refresh the order list.',
@@ -968,13 +1035,14 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         outstanding > 0 ? outstanding : latestOrder.totalAmount;
 
     if (!mounted) return;
+    final fallbackOrder = orderDoc ?? _currentDoc;
     final PosPayment? payment = await showDialog<PosPayment>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => PosPaymentDialog(
         totalAmount: 0,
         existingTableTotal: totalToCollect,
-        existingOrders: [order],
+        existingOrders: fallbackOrder != null ? [fallbackOrder] : const [],
         branchIds: branchIds,
         returnPaymentOnly: true,
         onPaymentComplete: (orderId) {},
@@ -995,7 +1063,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         );
 
         // Re-verify order validity before applying mutation
-        final fresh = await order.reference.get();
+        final fresh = await ref.get();
         if (!fresh.exists) {
           throw const LiveOrderSafetyException(
             'This order is no longer available.',
@@ -1012,7 +1080,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         // Atomic transaction payment finalization & ledger logging
         await OrderService().markOrderAsPaidWithPayment(
           context,
-          order.id,
+          widget.orderId,
           payment,
           currentUserEmail: userScope.userEmail,
         );
@@ -1022,13 +1090,13 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           WalletPosPaymentSettlement().capturePaymentEventually(
             payment: payment,
             branchId: branchId,
-            orderId: order.id,
+            orderId: widget.orderId,
             source: 'orders_screen',
           );
         }
 
         // Read fresh post-payment state for reliable lifecycle completion
-        final postPaymentSnap = await order.reference.get();
+        final postPaymentSnap = await ref.get();
         final postData = postPaymentSnap.data() as Map<String, dynamic>? ?? {};
         final postOrderType = PosOrderLifecycle.orderTypeFromData(postData);
         final postStatus = AppConstants.normalizeStatus(
@@ -1085,7 +1153,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         }
 
         if (updates.isNotEmpty) {
-          await order.reference.update(updates);
+          await ref.update(updates);
         }
 
         // If a Dine-In table visit finished, ensure table occupancy is released
@@ -1134,7 +1202,8 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       {String? reason, String? actionKey}) async {
     if (_hasPendingAction) return;
     final loadingKey = actionKey ?? 'status:$newStatus';
-    final data = _orderDataMap(widget.order.data());
+    final doc = _currentDoc;
+    final data = _orderDataMap(doc?.data());
     final orderType =
         (data['Order_type'] ?? data['orderType'] ?? '').toString();
     final isAlreadyPaid = data['isPaid'] == true ||
@@ -1145,14 +1214,14 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         !isAlreadyPaid &&
         (normalizedType == AppConstants.orderTypeTakeaway ||
             normalizedType == AppConstants.orderTypePickup)) {
-      await _processPayment(widget.order, data);
+      await _processPayment(doc, data);
       return;
     }
     final riderId = (data['riderId'] ?? '').toString();
     final aggregatorCharge = _safeOrderAggregatorCharge(
       data,
       configs: widget.aggregatorConfigs,
-      source: 'OrdersScreenLarge.status.precheck.${widget.order.id}',
+      source: 'OrdersScreenLarge.status.precheck.${widget.orderId}',
     );
     final shouldShowAutoAssignLoading =
         newStatus == AppConstants.statusPreparing &&
@@ -1168,7 +1237,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       }
     });
     try {
-      final fresh = await widget.order.reference.get();
+      final fresh = await _orderRef.get();
       if (!fresh.exists) {
         throw const LiveOrderSafetyException(
           'This order is no longer available. Refresh the order list.',
@@ -1197,7 +1266,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       if (!mounted) return;
       await OrderService().updateOrderStatus(
         context,
-        widget.order.id,
+        widget.orderId,
         newStatus,
         reason: reason,
         currentUserEmail: widget.userScope.userIdentifier,
@@ -1242,18 +1311,21 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       builder: (_) => const CancellationReasonDialog(),
     );
     if (reason != null && reason.isNotEmpty) {
-      _updateStatus(AppConstants.statusCancelled,
+      await _updateStatus(AppConstants.statusCancelled,
           reason: reason, actionKey: 'cancel');
+      if (mounted) {
+        widget.onClose();
+      }
     }
   }
 
   Future<void> _assignRiderManually() async {
     final scaffoldMessenger = ScaffoldMessenger.of(context);
-    final data = _orderDataMap(widget.order.data());
+    final data = _orderDataMap(_currentDoc?.data());
     final aggregatorCharge = _safeOrderAggregatorCharge(
       data,
       configs: widget.aggregatorConfigs,
-      source: 'OrdersScreenLarge.assign.precheck.${widget.order.id}',
+      source: 'OrdersScreenLarge.assign.precheck.${widget.orderId}',
     );
     if (aggregatorCharge.isThirdPartyRiderFlow) {
       scaffoldMessenger.showSnackBar(
@@ -1291,7 +1363,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       if (!mounted) return;
       setState(() => _loadingActionKey = 'assign_rider');
       try {
-        final fresh = await widget.order.reference.get();
+        final fresh = await _orderRef.get();
         if (!fresh.exists) {
           throw const LiveOrderSafetyException(
             'This order is no longer available. Refresh the order list.',
@@ -1301,7 +1373,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         final freshCharge = _safeOrderAggregatorCharge(
           freshOrder.data,
           configs: widget.aggregatorConfigs,
-          source: 'OrdersScreenLarge.assign.latest.${widget.order.id}',
+          source: 'OrdersScreenLarge.assign.latest.${widget.orderId}',
         );
         LiveOrderReadModel.ensureCanAssignRider(
           freshOrder,
@@ -1311,7 +1383,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           isThirdPartyRiderFlow: freshCharge.isThirdPartyRiderFlow,
         );
         final assignResult = await RiderAssignmentService.manualAssignRider(
-            orderId: widget.order.id,
+            orderId: widget.orderId,
             riderId: riderId,
             forceAssign: forceAssign);
         if (mounted) {
@@ -1339,7 +1411,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   Future<void> _handleRefundAction(bool approved, String? proofImageUrl) async {
     setState(() => _isProcessingRefund = true);
     try {
-      final fresh = await widget.order.reference.get();
+      final fresh = await _orderRef.get();
       if (!fresh.exists) {
         throw const LiveOrderSafetyException(
           'This order is no longer available. Refresh the order list.',
@@ -1353,7 +1425,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             widget.userScope.isSuperAdmin || widget.userScope.isDevAdmin,
       );
       await OrderMutationService().handleRefund(
-        orderId: widget.order.id,
+        orderId: widget.orderId,
         approved: approved,
       );
       if (mounted) {
@@ -1378,11 +1450,12 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<DocumentSnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection(AppConstants.collectionOrders)
-          .doc(widget.order.id)
-          .snapshots(),
+      stream: _orderStream,
+      initialData: _currentDoc,
       builder: (context, snapshot) {
+        if (snapshot.hasData && snapshot.data != null) {
+          _currentDoc = snapshot.data;
+        }
         if (snapshot.hasError) {
           return _buildDetailFallback(
             title: 'Order details unavailable',
@@ -1397,13 +1470,27 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             message: 'This order may have been moved, deleted, or hidden.',
           );
         }
-        final doc = snapshot.data ?? widget.order;
+        final doc = snapshot.data ?? _currentDoc;
+        if (doc == null || !doc.exists) {
+          return Container(
+            margin: const EdgeInsets.only(right: 24, bottom: 24, top: 16),
+            decoration: BoxDecoration(
+              color: widget.cardBg,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: widget.glassBorder),
+              boxShadow: widget.premiumShadow,
+            ),
+            child: const Center(
+              child: CircularProgressIndicator(),
+            ),
+          );
+        }
         final data = _orderDataMap(doc.data());
-        final orderModel = LiveOrderReadModel(id: widget.order.id, data: data);
+        final orderModel = LiveOrderReadModel(id: widget.orderId, data: data);
         final status = orderModel.status;
         final items = _orderMapList(data['items']);
         final orderNum =
-            OrderNumberHelper.getDisplayNumber(data, orderId: widget.order.id);
+            OrderNumberHelper.getDisplayNumber(data, orderId: widget.orderId);
         final rawTs = orderModel.timestamp;
         final ts = rawTs != null ? TimeUtils.getRestaurantTime(rawTs) : null;
         final total = orderModel.totalAmount;
@@ -1425,7 +1512,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         final aggregatorCharge = _safeOrderAggregatorCharge(
           data,
           configs: widget.aggregatorConfigs,
-          source: 'OrdersScreenLarge.detail.${widget.order.id}',
+          source: 'OrdersScreenLarge.detail.${widget.orderId}',
         );
         final bool isAutoAssigning = (data.containsKey('autoAssignStarted') ||
                 _isStartingAutoAssignment) &&
@@ -1522,13 +1609,13 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                       ]),
                       const SizedBox(height: 14),
                       // ── Action Buttons & Rider Assignment Banner (TOP) ──
-                      _buildActionHeader(context, data, status, orderType, isDelivery,
+                      _buildActionHeader(context, doc, data, status, orderType, isDelivery,
                           isDineIn, total, isAutoAssigning, riderId),
                       const SizedBox(height: 20),
                       // Refund Section
                       _buildRefundSection(data),
                       // Pricing Review Section
-                      _buildPricingReviewSection(data),
+                      _buildPricingReviewSection(data, status: status),
                       // Customer Info
                       _sectionTitle('Customer Details'),
                       const SizedBox(height: 12),
@@ -1540,7 +1627,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                         Padding(
                           padding: const EdgeInsets.only(bottom: 20),
                           child: AutoAssignmentTracker(
-                            orderId: widget.order.id,
+                            orderId: widget.orderId,
                             compact: false,
                             onManualAssign: _assignRiderManually,
                           ),
@@ -1550,7 +1637,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                         configs: widget.aggregatorConfigs,
                       )) ...[
                         RafeeqDeliveryStatusCard(
-                          orderId: widget.order.id,
+                          orderId: widget.orderId,
                           orderData: data,
                           aggregatorConfigs: widget.aggregatorConfigs,
                         ),
@@ -1643,7 +1730,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                           Expanded(
                             child: OutlinedButton.icon(
                               onPressed: () =>
-                                  PrintingService.printKOT(context, doc),
+                                  PrintingService.printKOT(context, doc, forceReprint: true),
                               icon: const Icon(Icons.print, size: 16),
                               label: const Text('Print KOT',
                                   style: TextStyle(
@@ -1727,10 +1814,12 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             child: LargeScreenErrorState(
               title: title,
               message: message,
-              source: 'OrdersScreenLarge.detail.${widget.order.id}',
+              source: 'OrdersScreenLarge.detail.${widget.orderId}',
               error: error,
               compact: true,
-              onRetry: () => setState(() {}),
+              onRetry: () => setState(() {
+                _orderStream = _orderRef.snapshots();
+              }),
             ),
           ),
         ],
@@ -1804,7 +1893,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     final aggregatorCharge = _safeOrderAggregatorCharge(
       data,
       configs: widget.aggregatorConfigs,
-      source: 'OrdersScreenLarge.customer.${widget.order.id}',
+      source: 'OrdersScreenLarge.customer.${widget.orderId}',
     );
     final sourceLabel = OrderSourceUtils.labelForOrder(
       data,
@@ -2105,11 +2194,22 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     );
   }
 
-  Widget _buildPricingReviewSection(Map<String, dynamic> data) {
+  Widget _buildPricingReviewSection(Map<String, dynamic> data, {String? status}) {
     final bool failed = data['pricingIntegrityFailed'] == true;
     final bool review = data['requiresReview'] == true;
     final bool fraud = data['fraudFlag'] == true;
     if (!failed && !review && !fraud) {
+      return const SizedBox.shrink();
+    }
+    final effectiveStatus = (status ?? data['status'] ?? '').toString();
+    final orderStatus = (data['orderStatus'] ?? '').toString();
+    final bool isCancelled = effectiveStatus.toLowerCase() == 'cancelled' ||
+        effectiveStatus.toLowerCase() == 'canceled' ||
+        orderStatus.toLowerCase() == 'cancelled' ||
+        orderStatus.toLowerCase() == 'canceled' ||
+        PosOrderLifecycle.isCancelled(data) ||
+        LiveOrderReadModel.isTerminalStatus(effectiveStatus);
+    if (isCancelled) {
       return const SizedBox.shrink();
     }
     final logText = data['pricingIntegrityLog']?.toString() ??
@@ -2152,7 +2252,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           SizedBox(
             width: double.infinity,
             child: ElevatedButton.icon(
-              onPressed: () => _approvePricingReview(widget.order.reference),
+              onPressed: () => _approvePricingReview(_orderRef),
               icon: const Icon(Icons.check_circle_outline, size: 18),
               label: const Text(
                 'Approve Pricing & Unblock KDS',
@@ -2180,6 +2280,19 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     if (!mounted) return;
     final userScope = context.read<UserScopeService>();
     try {
+      final fresh = await ref.get();
+      if (!fresh.exists) {
+        throw const LiveOrderSafetyException(
+          'This order is no longer available. Refresh the order list.',
+        );
+      }
+      final freshOrder = LiveOrderReadModel.fromSnapshot(fresh);
+      if (freshOrder.isCancelledLike ||
+          LiveOrderReadModel.isTerminalStatus(freshOrder.status)) {
+        throw const LiveOrderSafetyException(
+          'Cannot approve pricing for a cancelled or completed order.',
+        );
+      }
       await ref.update({
         'pricingIntegrityFailed': FieldValue.delete(),
         'requiresReview': FieldValue.delete(),
@@ -2208,6 +2321,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   // ─── Action Header (Top panel action buttons + rider assignment banner) ───
   Widget _buildActionHeader(
       BuildContext context,
+      DocumentSnapshot doc,
       Map<String, dynamic> data,
       String status,
       String orderType,
@@ -2223,7 +2337,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     final needsManualAssignment =
         status == AppConstants.statusNeedsAssignment && isDelivery;
 
-    final actionBtns = _buildActionButtons(data, status, isDelivery, isDineIn,
+    final actionBtns = _buildActionButtons(doc, data, status, isDelivery, isDineIn,
         isPickup, isTakeaway, riderId, isAutoAssigning, needsManualAssignment);
 
     final showAutoAssigningBanner = isAutoAssigning &&
@@ -2301,6 +2415,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   }
 
   List<Widget> _buildActionButtons(
+      DocumentSnapshot doc,
       Map<String, dynamic> data,
       String status,
       bool isDelivery,
@@ -2314,7 +2429,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     final aggregatorCharge = _safeOrderAggregatorCharge(
       data,
       configs: widget.aggregatorConfigs,
-      source: 'OrdersScreenLarge.actions.${widget.order.id}',
+      source: 'OrdersScreenLarge.actions.${widget.orderId}',
     );
     final String paymentMethod =
         (data['payment_method'] ?? data['paymentMethod'] ?? '')
@@ -2327,7 +2442,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         paymentMethod == 'google_pay';
     final bool isPaymentStatusPaid =
         (data['paymentStatus']?.toString().toLowerCase() == 'paid') ||
-            (data['status'] == AppConstants.statusPaid);
+        (data['status'] == AppConstants.statusPaid);
     final bool isAlreadyPaid = isPrepaid || isPaymentStatusPaid;
     final rafeeqExternalStatus = RafeeqDeliveryService.externalStatus(data);
     final bool isRafeeqApiActive = RafeeqDeliveryService.isRafeeqOrder(data,
@@ -2341,6 +2456,9 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       buttons.add(_actionBtn('Accept Order', Icons.check_circle,
           Theme.of(context).colorScheme.primary, () async {
         await _updateStatus(AppConstants.statusPreparing);
+        if (PrinterConfigService.instance.autoPrintKotOnAccept && mounted) {
+          unawaited(PrintingService.printKOT(context, doc));
+        }
       }, actionKey: 'status:${AppConstants.statusPreparing}'));
     }
 
@@ -2368,13 +2486,13 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
               Icons.shopping_bag_outlined,
               Colors.green.shade700,
               () => !isAlreadyPaid
-                  ? _processPayment(widget.order, data)
+                  ? _processPayment(doc, data)
                   : _updateStatus(AppConstants.statusCollected),
               actionKey: 'status:${AppConstants.statusCollected}'));
           if (!isAlreadyPaid) {
             buttons.add(_actionBtn(
                 'Mark Paid', Icons.payments, Colors.blue.shade700, () {
-              _processPayment(widget.order, data);
+              _processPayment(doc, data);
             }, actionKey: 'payment'));
           }
         }
@@ -2384,7 +2502,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         if (!isAlreadyPaid) {
           buttons.add(
               _actionBtn('Mark Paid', Icons.payments, Colors.blue.shade700, () {
-            _processPayment(widget.order, data);
+            _processPayment(doc, data);
           }, actionKey: 'payment'));
         }
       }
@@ -2398,9 +2516,9 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                 ? _updateStatus(AppConstants.statusServed)
                 : (isPickup
                     ? (!isAlreadyPaid
-                        ? _processPayment(widget.order, data)
+                        ? _processPayment(doc, data)
                         : _updateStatus(AppConstants.statusCollected))
-                    : _processPayment(widget.order, data)),
+                    : _processPayment(doc, data)),
             actionKey: isDineIn
                 ? 'status:${AppConstants.statusServed}'
                 : (isPickup
@@ -2500,7 +2618,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       if (!isAlreadyPaid && !const {'cancelled', 'refunded', 'voided'}.contains(status.toLowerCase())) {
         buttons.add(_actionBtn(
             'Record Payment', Icons.payments, Colors.teal.shade700, () {
-          _processPayment(widget.order, data);
+          _processPayment(doc, data);
         }, actionKey: 'payment'));
       }
     }
@@ -2699,11 +2817,14 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
         ]),
       ),
       content: Builder(builder: (dialogCtx) {
-        final screenHeight = MediaQuery.of(dialogCtx).size.height;
-        final dialogHeight = (screenHeight * 0.7).clamp(360.0, 540.0);
+        final bounds = ResponsiveHelper.dialogConstraints(
+          dialogCtx,
+          maxWidth: 580,
+          maxHeight: 540,
+        );
         return SizedBox(
-          width: 580,
-          height: dialogHeight,
+          width: bounds.maxWidth,
+          height: bounds.maxHeight.clamp(320.0, 540.0),
           child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
             stream: query.snapshots(),
             builder: (context, snapshot) {
@@ -3070,9 +3191,10 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
   }
 
   Widget _buildEmptyState(String message) {
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(32),
+        padding: EdgeInsets.all(compact ? 20 : 32),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Icon(Icons.person_off_outlined,
               size: 56, color: Colors.grey.shade400),
@@ -3087,9 +3209,10 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
   }
 
   Widget _buildErrorState(String error) {
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(32),
+        padding: EdgeInsets.all(compact ? 20 : 32),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Icon(Icons.error_outline, size: 48, color: Colors.red.shade300),
           const SizedBox(height: 16),

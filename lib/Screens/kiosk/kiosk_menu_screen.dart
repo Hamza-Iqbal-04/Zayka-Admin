@@ -310,7 +310,7 @@ class _KioskMenuScreenState extends State<KioskMenuScreen> {
 
           // Search Field
           SizedBox(
-            width: 260,
+            width: MediaQuery.sizeOf(context).width < 1100 ? 200 : 260,
             height: 44,
             child: TextField(
               controller: _searchController,
@@ -523,8 +523,9 @@ class _CategorySidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final compact = MediaQuery.sizeOf(context).width < 1100;
     return Container(
-      width: 140,
+      width: compact ? 116 : 140,
       color: Colors.white,
       child: Column(
         children: [
@@ -744,22 +745,29 @@ class _ProductGrid extends StatelessWidget {
           );
         }
 
-        return GridView.builder(
-          controller: scrollController,
-          padding: const EdgeInsets.fromLTRB(24, 24, 24, 110),
-          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-            maxCrossAxisExtent: 270,
-            mainAxisExtent: 340,
-            crossAxisSpacing: 20,
-            mainAxisSpacing: 20,
-          ),
-          itemCount: items.length,
-          itemBuilder: (context, index) {
-            final item = items[index];
-            return _ProductCard(
-              item: item,
-              settings: settings,
-              isAr: isAr,
+        return LayoutBuilder(
+          builder: (context, gridConstraints) {
+            final compactGrid = gridConstraints.maxWidth < 960;
+            return GridView.builder(
+              controller: scrollController,
+              padding: compactGrid
+                  ? const EdgeInsets.fromLTRB(16, 16, 16, 96)
+                  : const EdgeInsets.fromLTRB(24, 24, 24, 110),
+              gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: compactGrid ? 245 : 270,
+                mainAxisExtent: compactGrid ? 295 : 340,
+                crossAxisSpacing: compactGrid ? 14 : 20,
+                mainAxisSpacing: compactGrid ? 14 : 20,
+              ),
+              itemCount: items.length,
+              itemBuilder: (context, index) {
+                final item = items[index];
+                return _ProductCard(
+                  item: item,
+                  settings: settings,
+                  isAr: isAr,
+                );
+              },
             );
           },
         );

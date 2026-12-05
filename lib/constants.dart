@@ -13,6 +13,7 @@ class AppConstants {
   static const String collectionTimingTemplates = 'timingTemplates';
   static const String collectionAggregators = 'aggregators';
   static const String collectionAppNotifications = 'app_notifications';
+  static const String collectionAiTrendingStocks = 'ai_trending_stocks';
 
   // --- New Collections (System 1-4) ---
   static const String collectionIngredients = 'ingredients';
@@ -97,6 +98,9 @@ class AppConstants {
     if (lower == 'pickedup') return statusPickedUp;
     if (lower == 'ready') return statusPrepared;
     if (lower == 'placed') return statusPending;
+    if (lower == 'dismiss_cancelled' || lower == 'acknowledge_cancelled') {
+      return statusCancelled;
+    }
     return status;
   }
 
@@ -111,6 +115,37 @@ class AppConstants {
     return terminalStatuses.contains(normalized) ||
         normalized == statusPaid ||
         normalized == statusCollected;
+  }
+
+  /// Canonical set of terminal statuses where an order has fulfilled its obligation.
+  static const Set<String> terminalRevenueStatuses = {
+    'delivered',
+    'paid',
+    'completed',
+    'collected',
+    'done',
+    'served',
+    'settled',
+    'closed',
+    'pickedup',
+    'picked_up',
+    'pickedUp',
+  };
+
+  /// Single source of truth for revenue recognition across all financial and export layers.
+  static bool isRevenueOrder(Map<String, dynamic> data) {
+    final rawStatus = (data['status'] ?? data['orderStatus'] ?? '').toString();
+    final status = normalizeStatus(rawStatus)
+        .toLowerCase()
+        .trim()
+        .replaceAll('-', '_')
+        .replaceAll(' ', '_');
+    final rawStatusClean = rawStatus.toLowerCase().trim();
+    final isExchange = data['isExchange'] == true;
+
+    return terminalRevenueStatuses.contains(status) ||
+        terminalRevenueStatuses.contains(rawStatusClean) ||
+        (isExchange && status == statusPreparing);
   }
 
   // Order Types (Standardized)
@@ -402,6 +437,20 @@ class AppConstants {
       default:
         return paymentMethod.toUpperCase();
     }
+  }
+
+  /// Maps ISO 4217 currency codes to their standard decimal places
+  static const Map<String, int> currencyDecimalPlaces = {
+    'KWD': 3, 'BHD': 3, 'OMR': 3, 'JOD': 3, 'TND': 3, 'IQD': 3,
+    'QAR': 2, 'SAR': 2, 'AED': 2, 'USD': 2, 'EUR': 2, 'GBP': 2,
+    'INR': 2, 'PKR': 2, 'EGP': 2,
+    'JPY': 0, 'KRW': 0, 'VND': 0,
+  };
+
+  /// Returns decimal places for the given ISO currency code (defaults to 2).
+  static int decimalPlacesForCurrency(String? currencyCode) {
+    if (currencyCode == null || currencyCode.trim().isEmpty) return 2;
+    return currencyDecimalPlaces[currencyCode.trim().toUpperCase()] ?? 2;
   }
 }
 

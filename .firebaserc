@@ -1,15 +1,46 @@
 {
   "projects": {
-    "default": "mddprod-2954f"
+    "default": "mddprod-2954f",
+    "staging": "mddprod-staging"
   },
   "targets": {
     "mddprod-2954f": {
       "hosting": {
-        "qore-app": [
+        "qr": [
           "qr-mddprod-2954f"
         ],
-        "admin-panel": [
+        "admin": [
           "mddprod-admin"
+        ]
+      }
+    },
+    "mddprod-staging": {
+      "hosting": {
+        "qr": [
+          "qr-mddprod-staging"
+        ],
+        "admin": [
+          "mddprod-staging-admin"
+        ]
+      }
+    },
+    "chowming-6f158": {
+      "hosting": {
+        "admin": [
+          "chowming-6f158"
+        ],
+        "qr": [
+          "qr-chowming-6f158"
+        ]
+      }
+    },
+    "pizzakings-a8935": {
+      "hosting": {
+        "qr": [
+          "qr-pizzakings-a8935"
+        ],
+        "admin": [
+          "pizzakings-a8935"
         ]
       }
     }

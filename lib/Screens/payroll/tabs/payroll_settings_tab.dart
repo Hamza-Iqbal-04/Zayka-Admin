@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../../../Widgets/AppErrorDialog.dart';
+import '../../../Widgets/TimeUtils.dart';
 import '../../../services/staff/payroll_config_service.dart';
 import '../../../services/staff/hr_safety.dart';
 import '../../../Widgets/BranchFilterService.dart';
@@ -161,6 +162,39 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
         FirebaseFirestore.instance,
         action: 'save payroll settings',
       );
+
+      final now = TimeUtils.nowQatar();
+      final activeRunsQuery = await FirebaseFirestore.instance
+          .collection('payroll_runs')
+          .where('year', isEqualTo: now.year)
+          .where('month', isEqualTo: now.month)
+          .limit(1)
+          .get();
+      if (activeRunsQuery.docs.isNotEmpty && mounted) {
+        final proceed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.warning_amber_rounded, color: Colors.orange),
+                SizedBox(width: 8),
+                Text('Active Payroll Run Exists'),
+              ],
+            ),
+            content: const Text(
+              'A payroll run already exists for the current month. Changing payroll settings now will not automatically alter already approved runs, but may cause fingerprint discrepancies if you regenerate. Do you want to proceed?',
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Proceed')),
+            ],
+          ),
+        );
+        if (proceed != true) {
+          setState(() => _isSaving = false);
+          return;
+        }
+      }
       await configService.updateConfig(
         branchId: branchId,
         workingDaysPerMonth: _workingDays,
@@ -1500,7 +1534,7 @@ class _ToggleRow extends StatelessWidget {
         final switchControl = Switch(
           value: value,
           onChanged: onChanged,
-          activeThumbColor: color,
+          activeColor: color,
         );
 
         if (compact) {

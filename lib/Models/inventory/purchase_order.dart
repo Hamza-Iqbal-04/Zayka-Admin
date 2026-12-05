@@ -190,12 +190,13 @@ class PurchaseOrder {
           map['paymentDueDate'] ?? map['dueDate'] ?? map['nextDueDate']),
       linkedExpenseId: (map['linkedExpenseId'] ?? '').toString(),
       lineItems: (map['lineItems'] as List? ?? [])
+          .whereType<Map>()
           .map((item) =>
               PurchaseOrderLineItem.fromMap(Map<String, dynamic>.from(item)))
           .toList(),
       totalAmount: (map['totalAmount'] as num?)?.toDouble() ?? 0.0,
       notes: (map['notes'] ?? '').toString(),
-      branchIds: List<String>.from(map['branchIds'] ?? []),
+      branchIds: _stringList(map['branchIds']),
       createdBy: (map['createdBy'] ?? '').toString(),
       createdById: (map['createdById'] ?? '').toString(),
       requestedBy: (map['requestedBy'] ?? map['createdBy'] ?? '').toString(),
@@ -208,7 +209,10 @@ class PurchaseOrder {
       sourceRequestId: (map['sourceRequestId'] ?? '').toString(),
       sourceRequestNumber: (map['sourceRequestNumber'] ?? '').toString(),
       createdAt: (map['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
-      history: List<Map<String, dynamic>>.from(map['history'] ?? []),
+      history: (map['history'] as List? ?? [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList(),
     );
   }
 
@@ -295,5 +299,18 @@ class PurchaseOrder {
     if (value is num && value.isFinite) return value.toInt();
     if (value is String) return int.tryParse(value.trim()) ?? fallback;
     return fallback;
+  }
+
+  static List<String> _stringList(dynamic value) {
+    if (value is Iterable) {
+      return value
+          .map((entry) => entry?.toString().trim() ?? '')
+          .where((entry) => entry.isNotEmpty)
+          .toSet()
+          .toList()
+        ..sort();
+    }
+    final single = value?.toString().trim() ?? '';
+    return single.isEmpty ? <String>[] : <String>[single];
   }
 }

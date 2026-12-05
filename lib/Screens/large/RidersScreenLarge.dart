@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../../Widgets/Authorization.dart';
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -25,6 +26,7 @@ import '../../Widgets/TimeUtils.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../utils/responsive_helper.dart';
 
 Map<String, dynamic> _riderScreenMap(dynamic value) {
   if (value is Map<String, dynamic>) return value;
@@ -477,14 +479,162 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
 
     return Scaffold(
       backgroundColor: scaffoldBg,
-      body: Column(
-        children: [
-          Expanded(
-            child: SingleChildScrollView(
-              child: Column(
+      body: LayoutBuilder(
+        builder: (context, bodyConstraints) {
+          final innerWidth = bodyConstraints.maxWidth;
+          final double pagePadding =
+              ResponsiveHelper.contentPaddingValue(innerWidth);
+          final double sectionGap = innerWidth < 1050 ? 20.0 : 32.0;
+          final double viewportHeight =
+              ResponsiveHelper.viewportSizeOf(context).height;
+          final double splitHeight = innerWidth < 1050
+              ? (viewportHeight * 0.62).clamp(420.0, 580.0)
+              : math.min(800.0, math.max(540.0, viewportHeight - 190.0));
+
+          Widget buildRiderListPane() => _directoryStream == null
+              ? const Center(child: CircularProgressIndicator())
+              : _buildRiderList(
+                  _directoryStream!,
+                  theme.primaryColor,
+                  currentSearchQuery,
+                  cardBg,
+                  glassBorder,
+                  premiumShadow,
+                  isDark);
+
+          Widget buildMapTrackingColumn() => Column(
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.all(32),
+                  Expanded(
+                    flex: 3,
+                    child: _buildMapSection(
+                      theme,
+                      theme.primaryColor,
+                      cardBg,
+                      glassBorder,
+                      premiumShadow,
+                    ),
+                  ),
+                  SizedBox(height: innerWidth < 1050 ? 14 : 20),
+                  Expanded(
+                    flex: 2,
+                    child: _buildActiveTracking(
+                        theme,
+                        theme.primaryColor,
+                        cardBg,
+                        glassBorder,
+                        premiumShadow,
+                        isDark),
+                  ),
+                ],
+              );
+
+          Widget buildDetailsOrEmptyPane() => _selectedDriverId != null
+              ? _buildSelectedDriverPane(
+                  userScope,
+                  cardBg,
+                  glassBorder,
+                  premiumShadow,
+                )
+              : Container(
+                  decoration: BoxDecoration(
+                    color: cardBg,
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: glassBorder, width: 1),
+                    boxShadow: premiumShadow,
+                  ),
+                  child: Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.two_wheeler,
+                            size: 56, color: theme.dividerColor),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Select a rider to view details',
+                          style: TextStyle(
+                              color: theme.textTheme.bodyMedium?.color
+                                  ?.withOpacity(0.5),
+                              fontSize: 15),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+
+          final Widget workspaceSection;
+          if (innerWidth < 800) {
+            workspaceSection = Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(height: 340, child: buildRiderListPane()),
+                const SizedBox(height: 16),
+                SizedBox(height: 460, child: buildMapTrackingColumn()),
+                const SizedBox(height: 16),
+                SizedBox(
+                  height: _selectedDriverId != null ? 420 : 180,
+                  child: buildDetailsOrEmptyPane(),
+                ),
+              ],
+            );
+          } else if (innerWidth < 1050) {
+            workspaceSection = Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  height: splitHeight,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Container(
+                        width: 265,
+                        margin: const EdgeInsets.only(right: 16),
+                        child: buildRiderListPane(),
+                      ),
+                      Expanded(child: buildMapTrackingColumn()),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  height: _selectedDriverId != null ? 380 : 160,
+                  child: buildDetailsOrEmptyPane(),
+                ),
+              ],
+            );
+          } else {
+            workspaceSection = SizedBox(
+              height: splitHeight,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // LEFT COLUMN: Rider list
+                  Container(
+                    width: innerWidth < 1200 ? 280 : 320,
+                    margin: const EdgeInsets.only(right: 20),
+                    child: buildRiderListPane(),
+                  ),
+                  // MIDDLE COLUMN: Map + Active tracking
+                  Expanded(
+                    flex: 5,
+                    child: buildMapTrackingColumn(),
+                  ),
+                  const SizedBox(width: 20),
+                  // RIGHT COLUMN: Rider details
+                  Expanded(
+                    flex: 3,
+                    child: buildDetailsOrEmptyPane(),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          return Column(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  child: Padding(
+                    padding: EdgeInsets.all(pagePadding),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
@@ -494,9 +644,9 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                           style: TextStyle(
                               color: theme.textTheme.bodyMedium?.color
                                   ?.withOpacity(0.6),
-                              fontSize: 16),
+                              fontSize: innerWidth < 1050 ? 14 : 16),
                         ),
-                        const SizedBox(height: 24),
+                        SizedBox(height: innerWidth < 1050 ? 16 : 24),
 
                         // Performance Metrics Row
                         _buildMetricsRow(
@@ -505,114 +655,17 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                           glassBorder,
                           premiumShadow,
                         ),
-                        const SizedBox(height: 32),
+                        SizedBox(height: sectionGap),
 
-                        // Three‑column grid
-                        SizedBox(
-                          height: 800,
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              // LEFT COLUMN: Rider list
-                              Container(
-                                width: 320,
-                                margin: const EdgeInsets.only(right: 20),
-                                child: _directoryStream == null
-                                    ? const Center(
-                                        child: CircularProgressIndicator())
-                                    : _buildRiderList(
-                                        _directoryStream!,
-                                        theme.primaryColor,
-                                        currentSearchQuery,
-                                        cardBg,
-                                        glassBorder,
-                                        premiumShadow,
-                                        isDark),
-                              ),
-
-                              // MIDDLE COLUMN: Map + Active tracking
-                              Expanded(
-                                flex: 5,
-                                child: Column(
-                                  children: [
-                                    Expanded(
-                                      flex: 3,
-                                      child: _buildMapSection(
-                                        theme,
-                                        theme.primaryColor,
-                                        cardBg,
-                                        glassBorder,
-                                        premiumShadow,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 20),
-                                    Expanded(
-                                      flex: 2,
-                                      child: _buildActiveTracking(
-                                          theme,
-                                          theme.primaryColor,
-                                          cardBg,
-                                          glassBorder,
-                                          premiumShadow,
-                                          isDark),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 20),
-
-                              // RIGHT COLUMN: Rider details
-                              Expanded(
-                                flex: 3,
-                                child: _selectedDriverId != null
-                                    ? _buildSelectedDriverPane(
-                                        userScope,
-                                        cardBg,
-                                        glassBorder,
-                                        premiumShadow,
-                                      )
-                                    : Container(
-                                        decoration: BoxDecoration(
-                                          color: cardBg,
-                                          borderRadius:
-                                              BorderRadius.circular(24),
-                                          border: Border.all(
-                                              color: glassBorder, width: 1),
-                                          boxShadow: premiumShadow,
-                                        ),
-                                        child: Center(
-                                          child: Column(
-                                            mainAxisAlignment:
-                                                MainAxisAlignment.center,
-                                            children: [
-                                              Icon(Icons.two_wheeler,
-                                                  size: 64,
-                                                  color: theme.dividerColor),
-                                              const SizedBox(height: 16),
-                                              Text(
-                                                'Select a rider to view details',
-                                                style: TextStyle(
-                                                    color: theme.textTheme
-                                                        .bodyMedium?.color
-                                                        ?.withOpacity(0.5),
-                                                    fontSize: 16),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                              ),
-                            ],
-                          ),
-                        ),
+                        workspaceSection,
                       ],
                     ),
                   ),
-                ],
+                ),
               ),
-            ),
-          ),
-        ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -3097,7 +3150,11 @@ class _DriverDialogState extends State<_DriverDialog> {
         side: BorderSide(color: colors.border),
       ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520, maxHeight: 850),
+        constraints: ResponsiveHelper.dialogConstraints(
+          context,
+          maxWidth: 520,
+          maxHeight: 740,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [

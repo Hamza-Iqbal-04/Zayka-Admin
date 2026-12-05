@@ -12,8 +12,23 @@ import '../../Screens/core/ConnectionUtils.dart';
 import '../../constants.dart';
 import '../core/branch_query_snapshot_helper.dart';
 import '../../utils/unit_utils.dart';
+import '../../utils/excel_sanitizer.dart';
 import '../../utils/web_download_stub.dart'
     if (dart.library.js_interop) '../../utils/web_download_web.dart';
+
+class PriceVarianceAuditResult {
+  final bool hasContractPrice;
+  final bool isOverrun;
+  final double priceVariancePercent;
+  final double varianceAmount;
+
+  const PriceVarianceAuditResult({
+    required this.hasContractPrice,
+    required this.isOverrun,
+    required this.priceVariancePercent,
+    required this.varianceAmount,
+  });
+}
 
 class SupplierPriceImportResult {
   final int createdCount;
@@ -568,6 +583,33 @@ class SupplierPriceService {
     return requestedQty;
   }
 
+  /// Audits invoiced purchasing unit price against master contracted price.
+  /// Flags overrun if invoice price exceeds contract price beyond [tolerancePercent].
+  static PriceVarianceAuditResult auditPriceVariance({
+    required double invoicedUnitCost,
+    required double contractedMasterPrice,
+    double tolerancePercent = 2.0,
+  }) {
+    if (contractedMasterPrice <= 0 || invoicedUnitCost <= 0) {
+      return const PriceVarianceAuditResult(
+        hasContractPrice: false,
+        isOverrun: false,
+        priceVariancePercent: 0.0,
+        varianceAmount: 0.0,
+      );
+    }
+    final varianceAmount = invoicedUnitCost - contractedMasterPrice;
+    final variancePercent = (varianceAmount / contractedMasterPrice) * 100;
+    final isOverrun = variancePercent > tolerancePercent;
+
+    return PriceVarianceAuditResult(
+      hasContractPrice: true,
+      isOverrun: isOverrun,
+      priceVariancePercent: variancePercent,
+      varianceAmount: varianceAmount,
+    );
+  }
+
   static int _comparePriceRows(SupplierItemPrice a, SupplierItemPrice b) {
     final ingredient = a.ingredientName.toLowerCase().compareTo(
           b.ingredientName.toLowerCase(),
@@ -633,7 +675,7 @@ class SupplierPriceService {
           );
       return const CsvToListConverter(shouldParseNumbers: false).convert(text);
     }
-    final excel = Excel.decodeBytes(bytes);
+    final excel = ExcelSanitizer.decode(bytes);
     if (excel.tables.isEmpty) {
       throw const FormatException('The selected Excel file is empty.');
     }

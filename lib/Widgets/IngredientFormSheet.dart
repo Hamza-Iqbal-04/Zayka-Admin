@@ -1,4 +1,3 @@
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -77,6 +76,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
   }
   final _formKey = GlobalKey<FormState>();
   final _nameCtr = TextEditingController();
+  final _nameArCtr = TextEditingController();
   final _costCtr = TextEditingController();
   final _stockCtr = TextEditingController();
   final _minThresholdCtr = TextEditingController();
@@ -97,7 +97,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
   late bool _isPerishable;
   late bool _isActive;
   late bool _isGlobal; // ✅ Apply to All Branches
-  File? _pickedImage;
+  Uint8List? _pickedImageBytes;
   String _pickedImageExtension = 'jpg';
   String? _existingImageUrl;
   bool _isLoading = false;
@@ -114,6 +114,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
     super.initState();
     final e = widget.existing;
     _nameCtr.text = e?.name ?? '';
+    _nameArCtr.text = e?.nameAr ?? '';
     _costCtr.text = e != null ? e.costPerUnit.toStringAsFixed(2) : '';
     final targetBranch = _primaryBranchId();
     _stockCtr.text = e != null && targetBranch != null
@@ -206,6 +207,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
   void dispose() {
     _autoCompleteCtr?.removeListener(_onAutoCompleteChanged);
     _nameCtr.dispose();
+    _nameArCtr.dispose();
     _costCtr.dispose();
     _stockCtr.dispose();
     _minThresholdCtr.dispose();
@@ -242,7 +244,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
         return;
       }
       setState(() {
-        _pickedImage = File(xFile.path);
+        _pickedImageBytes = bytes;
         _pickedImageExtension = extension;
       });
     } catch (e) {
@@ -256,12 +258,12 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
   }
 
   Future<String?> _uploadImage(String ingredientId) async {
-    if (_pickedImage == null) return _existingImageUrl;
+    if (_pickedImageBytes == null) return _existingImageUrl;
     final ref = FirebaseStorage.instance
         .ref()
         .child('ingredients/$ingredientId.$_pickedImageExtension');
-    await ref.putFile(
-      _pickedImage!,
+    await ref.putData(
+      _pickedImageBytes!,
       SettableMetadata(contentType: _contentTypeFor(_pickedImageExtension)),
     );
     return await ref.getDownloadURL();
@@ -472,9 +474,11 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
         widget.branchIds.map((id) => id.trim()).where((id) => id.isNotEmpty),
       );
 
+      final nameArVal = _nameArCtr.text.trim();
       final i = IngredientModel(
         id: docId,
         name: _nameCtr.text.trim(),
+        nameAr: nameArVal.isNotEmpty ? nameArVal : null,
         category: _category,
         unit: _unit,
         costPerUnit: parsedCost,
@@ -555,10 +559,16 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
           }
         }
         if (mounted) {
+          final previousCost = widget.existing?.costPerUnit ?? 0.0;
+          final costChanged = (previousCost - i.costPerUnit).abs() > 0.0001;
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-                content: Text('Ingredient Updated'),
-                backgroundColor: Colors.green),
+            SnackBar(
+              content: Text(costChanged
+                  ? 'Ingredient updated. Recalculating recipe costs in the background...'
+                  : 'Ingredient Updated'),
+              backgroundColor: costChanged ? Colors.blue.shade700 : Colors.green,
+              duration: Duration(seconds: costChanged ? 4 : 2),
+            ),
           );
         }
       }
@@ -681,9 +691,9 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
           child: SizedBox(
             width: 80,
             height: 80,
-            child: _pickedImage != null
-                ? Image.file(
-                    _pickedImage!,
+            child: _pickedImageBytes != null
+                ? Image.memory(
+                    _pickedImageBytes!,
                     fit: BoxFit.cover,
                     errorBuilder: (_, __, ___) => _photoFallback(colors),
                   )
@@ -1008,6 +1018,22 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                       validator: (v) => v!.trim().isEmpty ? 'Required' : null,
                     );
                   },
+                ),
+                const SizedBox(height: 12),
+
+                // Arabic Name (Optional)
+                TextFormField(
+                  controller: _nameArCtr,
+                  textDirection: TextDirection.rtl,
+                  style: TextStyle(color: context.appColors.textPrimary),
+                  decoration: InputDecoration(
+                    labelText: 'Ingredient Name (Arabic - اختياري)',
+                    hintText: 'اسم المكوّن بالعربية',
+                    hintTextDirection: TextDirection.rtl,
+                    prefixIcon: const Icon(Icons.translate),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
                 ),
                 const SizedBox(height: 16),
 

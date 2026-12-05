@@ -84,6 +84,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     _historyStart = _historyEnd.subtract(const Duration(days: 6));
     _tabs = TabController(length: 4, vsync: this);
     _tabControllerActive = true;
+    _tabs.addListener(() {
+      if (!_tabs.indexIsChanging && _tabs.index != 1) {
+        // [PERF-01] Free up large history QuerySnapshot when switching away from history tab
+        _lastHistorySnapshot = null;
+      }
+    });
   }
 
   @override
@@ -148,7 +154,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     setState(() {
       _historyStart = start;
       _historyEnd = end;
-      _lastHistorySnapshot = null;
+      if (_tabs.index == 1) {
+        _lastHistorySnapshot = null;
+      }
     });
   }
 
@@ -207,7 +215,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
     if (historyChanged) {
       _historySub?.cancel();
-      _lastHistorySnapshot = null;
+      if (_tabs.index == 1) {
+        _lastHistorySnapshot = null;
+      }
       _historySub = svc
           .getAttendanceByDateRange(
             _historyStart,
@@ -266,8 +276,8 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         filterBranchIds, branchFilter.selectedBranchId, staffService);
 
     final colors = context.appColors;
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final isCompact = screenWidth < 720;
+    final screenWidth = ResponsiveHelper.viewportSizeOf(context).width;
+    final isCompact = screenWidth < 1100;
     final horizontalPadding = isCompact ? 16.0 : 32.0;
     final largeWorkspace = ResponsiveHelper.isLargeWorkspace(context);
 
@@ -287,6 +297,8 @@ class _AttendanceScreenState extends State<AttendanceScreen>
               horizontalPadding: horizontalPadding,
               pendingStream: _pendingCtrl.stream,
               initialPendingSnapshot: _lastPendingSnapshot,
+              staleStream: _staleCtrl.stream,
+              initialStaleSnapshot: _lastStaleSnapshot,
               filterBranchIds: filterBranchIds,
               primaryColor: primaryColor,
               onViewPending: () => _safeAnimateToTab(0),
@@ -380,8 +392,8 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   }
 
   Widget _buildAllBranchesAlert(BuildContext context) {
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final isCompact = screenWidth < 720;
+    final screenWidth = ResponsiveHelper.viewportSizeOf(context).width;
+    final isCompact = screenWidth < 1100;
     final horizontalPadding = isCompact ? 16.0 : 32.0;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor =

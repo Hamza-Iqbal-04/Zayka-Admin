@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import '../../Models/RecipeModel.dart';
 import '../../Screens/core/ConnectionUtils.dart';
@@ -15,8 +16,14 @@ class RecipeService {
   // ─── STREAMS ──────────────────────────────────────────────────────────────
 
   Stream<List<RecipeModel>> streamRecipes(List<String> branchIds) {
-    if (branchIds.isEmpty) return const Stream.empty();
     final q = _col.where('isActive', isEqualTo: true);
+    if (branchIds.isEmpty) {
+      return q.snapshots().map((snap) {
+        final recipes = snap.docs.map((d) => RecipeModel.fromFirestore(d)).toList();
+        recipes.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        return recipes;
+      });
+    }
     return InventoryBranchQueryHelper.streamBranchDocs(
       baseQuery: q,
       branchIds: branchIds,
@@ -80,15 +87,21 @@ class RecipeService {
       if (lineUnit.isNotEmpty && ingUnit.isNotEmpty && lineUnit != ingUnit) {
         final converted = IngredientService.convertUnit(qty, lineUnit, ingUnit);
         if (converted == null) {
-          // Do not silently cost an incompatible unit as if it matched the
-          // storage unit; save screens validate this, but old data may exist.
+          debugPrint(
+            '⚠️ [RecipeCost] Incompatible unit conversion: cannot convert "$lineUnit" to "$ingUnit" '
+            'for ingredient "${data['name']}" (ID: ${line.ingredientId}). Line cost bypassed.',
+          );
           continue;
         }
         qty = converted;
       }
 
       if (qty.isFinite && qty > 0) {
-        total += costPerUnit * qty;
+        // ✅ Yield-aware cost: adjusts for prep loss / trimming
+        final rawYield = (data['yieldPercent'] as num?)?.toDouble() ?? 100.0;
+        final effectiveYield =
+            (rawYield > 0 && rawYield <= 100) ? rawYield / 100.0 : 1.0;
+        total += (costPerUnit * qty) / effectiveYield;
       }
     }
     return double.parse(total.toStringAsFixed(4));
@@ -173,24 +186,28 @@ class RecipeService {
     final saved = recipe.copyWith(
       id: docRef.id,
       totalCost: cost,
+      costCalculatedAt: now,
       createdAt: now,
       updatedAt: now,
       allergenTags: combinedAllergens,
     );
-    final recipeData = saved.toFirestore();
-    await docRef.set(recipeData);
 
-    // Bidirectional: write recipeId + dishCost back to the linked menu item
+    // Atomic batch write for recipe and linked menu item
+    final batch = _db.batch();
+    batch.set(docRef, saved.toFirestore());
+
     if (saved.linkedMenuItemId?.isNotEmpty == true) {
-      await _db
-          .collection(AppConstants.collectionMenuItems)
-          .doc(saved.linkedMenuItemId)
-          .update({
-        'recipeId': docRef.id,
-        // ✅ FIX: propagate dishCost so dashboards & analytics have correct COGS
-        'dishCost': cost,
-      }).catchError((_) {});
+      batch.set(
+        _db.collection(AppConstants.collectionMenuItems).doc(saved.linkedMenuItemId!),
+        {
+          'recipeId': docRef.id,
+          'dishCost': cost,
+          'updatedAt': Timestamp.fromDate(now),
+        },
+        SetOptions(merge: true),
+      );
     }
+    await batch.commit();
   }
 
   Future<void> updateRecipe(
@@ -224,36 +241,50 @@ class RecipeService {
       ...recipe.allergenTags,
       ...inferredAllergens,
     }.toList();
+    final now = DateTime.now();
 
     final saved = recipe.copyWith(
       totalCost: cost,
+      costCalculatedAt: now,
+      updatedAt: now,
       allergenTags: combinedAllergens,
     );
-    await _col.doc(recipe.id).update({
+
+    // Atomic batch write
+    final batch = _db.batch();
+    final nowTimestamp = Timestamp.fromDate(now);
+
+    batch.update(_col.doc(recipe.id), {
       ...saved.toFirestore(),
-      'updatedAt': Timestamp.fromDate(DateTime.now()),
+      'updatedAt': nowTimestamp,
     });
 
     // Unlink old menu item if the linked item changed
     if (previousLinkedMenuItemId != null &&
         previousLinkedMenuItemId.isNotEmpty &&
         previousLinkedMenuItemId != recipe.linkedMenuItemId) {
-      await _db
-          .collection(AppConstants.collectionMenuItems)
-          .doc(previousLinkedMenuItemId)
-          .update({'recipeId': FieldValue.delete()}).catchError((_) {});
+      batch.update(
+        _db.collection(AppConstants.collectionMenuItems).doc(previousLinkedMenuItemId),
+        {
+          'recipeId': FieldValue.delete(),
+          'updatedAt': nowTimestamp,
+        },
+      );
     }
 
-    // ✅ FIX: write dishCost to the linked menu item so analytics reads correct COGS
+    // Write dishCost to the linked menu item atomically
     if (recipe.linkedMenuItemId?.isNotEmpty == true) {
-      await _db
-          .collection(AppConstants.collectionMenuItems)
-          .doc(recipe.linkedMenuItemId)
-          .update({
-        'recipeId': recipe.id,
-        'dishCost': cost,
-      }).catchError((_) {});
+      batch.set(
+        _db.collection(AppConstants.collectionMenuItems).doc(recipe.linkedMenuItemId!),
+        {
+          'recipeId': recipe.id,
+          'dishCost': cost,
+          'updatedAt': nowTimestamp,
+        },
+        SetOptions(merge: true),
+      );
     }
+    await batch.commit();
   }
 
   Future<void> deleteRecipe(String id) async {
@@ -271,104 +302,142 @@ class RecipeService {
       );
       return;
     }
-    await _col.doc(id).update({
+
+    final batch = _db.batch();
+    final now = Timestamp.fromDate(DateTime.now());
+
+    batch.update(_col.doc(id), {
       'isActive': false,
-      'updatedAt': Timestamp.fromDate(DateTime.now()),
+      'updatedAt': now,
     });
 
-    // Unlink recipe from menu item and zero out dishCost
+    // Unlink recipe from menu item and zero out dishCost atomically
     if (linkedMenuItemId.isNotEmpty) {
-      await _db
-          .collection(AppConstants.collectionMenuItems)
-          .doc(linkedMenuItemId)
-          .update({
-        'recipeId': FieldValue.delete(),
-        'dishCost': 0.0,
-      }).catchError((_) {});
+      batch.update(
+        _db.collection(AppConstants.collectionMenuItems).doc(linkedMenuItemId),
+        {
+          'recipeId': FieldValue.delete(),
+          'dishCost': 0.0,
+          'updatedAt': now,
+        },
+      );
     }
+
+    await batch.commit();
   }
 
-  // ─── RECALCULATE ALL COSTS ────────────────────────────────────────────────
+  // ─── RECALCULATE COSTS ───────────────────────────────────────────────────
 
-  /// Batch-recalculates totalCost for all active recipes in a branch using
-  /// ✅ unit-aware conversion (e.g. 2g ingredient priced per kg → 0.002 × price).
-  /// Also propagates dishCost to each recipe's linked menu_item.
-  /// Returns the count of recipes updated.
-  Future<int> recalculateAllCosts(List<String> branchIds) async {
-    if (branchIds.isEmpty) return 0;
+  /// Recalculates totalCost for all recipes affected by an ingredient or list of branches.
+  /// If [targetIngredientId] is specified, finds all active recipes across ALL branches
+  /// containing that ingredient.
+  /// If [branchIds] is empty and [targetIngredientId] is null, recalculates across all active recipes network-wide.
+  Future<int> recalculateCosts({
+    String? targetIngredientId,
+    List<String> branchIds = const [],
+  }) async {
+    Query<Map<String, dynamic>> baseQuery =
+        _col.where('isActive', isEqualTo: true);
+    List<RecipeModel> recipes;
 
-    // 1. Fetch all active recipes for these branches
-    final q = _col.where('isActive', isEqualTo: true);
-    final docs = await InventoryBranchQueryHelper.getBranchDocs(
-      baseQuery: q,
-      branchIds: branchIds,
-    );
-    final recipes = docs.map((d) => RecipeModel.fromFirestore(d)).toList();
+    if (targetIngredientId != null && targetIngredientId.isNotEmpty) {
+      // 1. Fetch all active recipes to check ingredient membership across all branches
+      final snap = await baseQuery.get();
+      recipes = snap.docs
+          .map((d) => RecipeModel.fromFirestore(d))
+          .where((r) => r.ingredients
+              .any((line) => line.ingredientId == targetIngredientId))
+          .toList();
+    } else if (branchIds.isEmpty) {
+      // 2. Network-wide recalculation (SuperAdmin or Global)
+      final snap = await baseQuery.get();
+      recipes = snap.docs.map((d) => RecipeModel.fromFirestore(d)).toList();
+    } else {
+      // 3. Scoped branch recalculation
+      final docs = await InventoryBranchQueryHelper.getBranchDocs(
+        baseQuery: baseQuery,
+        branchIds: branchIds,
+      );
+      recipes = docs.map((d) => RecipeModel.fromFirestore(d)).toList();
+    }
 
     if (recipes.isEmpty) return 0;
 
-    // 2. Collect all unique ingredient IDs across all recipes
-    final allIds = recipes
-        .expand((r) => r.ingredients.map((l) => l.ingredientId))
+    // Collect all unique ingredient IDs across matched recipes
+    final allIngredientIds = recipes
+        .expand((r) => r.ingredients.map((l) => l.ingredientId.trim()))
         .where((id) => id.isNotEmpty)
         .toSet()
         .toList();
 
-    // 3. ✅ FIX: Fetch FULL ingredient docs (unit + costPerUnit) for unit conversion
+    // Fetch all ingredient documents in chunks
     final Map<String, Map<String, dynamic>> ingredientData = {};
     const chunkSize = 30;
-    for (int i = 0; i < allIds.length; i += chunkSize) {
-      final chunk = allIds.sublist(
-          i, i + chunkSize > allIds.length ? allIds.length : i + chunkSize);
+    for (int i = 0; i < allIngredientIds.length; i += chunkSize) {
+      final chunk = allIngredientIds.sublist(
+        i,
+        i + chunkSize > allIngredientIds.length
+            ? allIngredientIds.length
+            : i + chunkSize,
+      );
       final snaps = await Future.wait(
         chunk.map((id) =>
             _db.collection(AppConstants.collectionIngredients).doc(id).get()),
       );
       for (final s in snaps) {
-        if (s.exists) ingredientData[s.id] = s.data()!;
+        if (s.exists && s.data() != null) ingredientData[s.id] = s.data()!;
       }
     }
 
-    // 4. Batch write: max 200 recipes × 2 ops (recipe + menu_item) = 400 ops < 500 limit
-    const batchSize = 200;
-    int updated = 0;
+    // Atomic batch execution with 490 op guard
+    const maxOpsPerBatch = 490;
+    WriteBatch batch = _db.batch();
+    int batchOpCount = 0;
+    int updatedCount = 0;
     final menuItemsCol = _db.collection(AppConstants.collectionMenuItems);
+    final now = Timestamp.fromDate(DateTime.now());
 
-    for (int i = 0; i < recipes.length; i += batchSize) {
-      final chunk = recipes.sublist(
-        i,
-        i + batchSize > recipes.length ? recipes.length : i + batchSize,
-      );
-      final batch = _db.batch();
-      for (final recipe in chunk) {
-        // ✅ FIX: unit-aware cost
-        final newCost =
-            _computeCostFromData(recipe.ingredients, ingredientData);
-        final now = Timestamp.fromDate(DateTime.now());
+    for (final recipe in recipes) {
+      final newCost = _computeCostFromData(recipe.ingredients, ingredientData);
 
-        batch.update(_col.doc(recipe.id), {
-          'totalCost': newCost,
-          'updatedAt': now,
-        });
+      batch.update(_col.doc(recipe.id), {
+        'totalCost': newCost,
+        'costCalculatedAt': now,
+        'updatedAt': now,
+      });
+      batchOpCount++;
 
-        // ✅ FIX: Propagate dishCost to linked menu_item
-        if (recipe.linkedMenuItemId?.isNotEmpty == true) {
-          batch.set(
-              menuItemsCol.doc(recipe.linkedMenuItemId!),
-              {
-                'dishCost': newCost,
-                'recipeId': recipe.id,
-              },
-              SetOptions(merge: true));
-        }
-
-        updated++;
+      if (recipe.linkedMenuItemId?.isNotEmpty == true) {
+        batch.set(
+          menuItemsCol.doc(recipe.linkedMenuItemId!),
+          {
+            'dishCost': newCost,
+            'recipeId': recipe.id,
+            'updatedAt': now,
+          },
+          SetOptions(merge: true),
+        );
+        batchOpCount++;
       }
+
+      if (batchOpCount >= maxOpsPerBatch) {
+        await batch.commit();
+        batch = _db.batch();
+        batchOpCount = 0;
+      }
+      updatedCount++;
+    }
+
+    if (batchOpCount > 0) {
       await batch.commit();
     }
 
-    return updated;
+    return updatedCount;
   }
+
+  /// Backward-compatible alias for recalculateCosts.
+  Future<int> recalculateAllCosts(List<String> branchIds) =>
+      recalculateCosts(branchIds: branchIds);
 
   // ─── ONE-TIME REPAIR ──────────────────────────────────────────────────────
 

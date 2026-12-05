@@ -1,6 +1,8 @@
 // lib/Screens/pos/PosProductTile.dart
 // Reusable product card for the POS grid
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme_tokens.dart';
@@ -43,12 +45,45 @@ class PosProductTile extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final dense = constraints.maxWidth < 170;
-        final radius = dense ? 14.0 : 16.0;
-        final labelMaxWidth =
-            (constraints.maxWidth.isFinite ? constraints.maxWidth - 24 : 120)
-                .clamp(76.0, 150.0)
-                .toDouble();
+        final maxCardWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 200.0;
+        final maxCardHeight = constraints.maxHeight.isFinite
+            ? constraints.maxHeight
+            : 120.0;
+        final dense = maxCardWidth < 160 || maxCardHeight < 100;
+        final radius = dense ? 12.0 : 14.0;
+        final labelMaxWidth = math.max(56.0, maxCardWidth - 16.0);
+
+        final bottomChinExtra = (chinColor != null) ? 4.0 : 0.0;
+        final textHorizontalPadding = dense ? 8.0 : 10.0;
+        final double textTopPadding =
+            sortOrder != null ? (dense ? 25.0 : 28.0) : (dense ? 8.0 : 10.0);
+        final double textBottomPadding = (dense ? 6.0 : 8.0) + bottomChinExtra;
+
+        final availableTextWidth =
+            math.max(40.0, maxCardWidth - textHorizontalPadding * 2);
+        final availableTextHeight =
+            math.max(24.0, maxCardHeight - textTopPadding - textBottomPadding);
+
+        const double lineHeight = 1.16;
+        const double minFontSize = 10.5;
+        final maxLines =
+            (availableTextHeight / (minFontSize * lineHeight)).floor().clamp(2, 4);
+        final textStyleBase = TextStyle(
+          fontWeight: FontWeight.w800,
+          color: isAvailable ? colors.textPrimary : theme.disabledColor,
+          height: lineHeight,
+        );
+        final targetFontSize = _fitDishNameFontSize(
+          context: context,
+          text: name.trim(),
+          baseStyle: textStyleBase,
+          maxWidth: availableTextWidth,
+          maxHeight: availableTextHeight,
+          maxLines: maxLines,
+          dense: dense,
+        );
 
         return Tooltip(
           message: !isAvailable && unavailableReason != null
@@ -75,37 +110,26 @@ class PosProductTile extends StatelessWidget {
                 clipBehavior: Clip.antiAlias,
                 child: Stack(
                   children: [
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        dense ? 10 : 16,
-                        dense ? 12 : 16,
-                        dense ? 10 : 16,
-                        dense ? 16 : 20,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Expanded(
-                            child: Container(
-                              alignment: Alignment.center,
-                              child: Text(
-                                name,
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  fontSize: dense ? 20 : 24,
-                                  fontWeight: FontWeight.w900,
-                                  color: isAvailable
-                                      ? colors.textPrimary
-                                      : theme.disabledColor,
-                                  height: 1.15,
-                                ),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
+                    Positioned.fill(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          textHorizontalPadding,
+                          textTopPadding,
+                          textHorizontalPadding,
+                          textBottomPadding,
+                        ),
+                        child: Center(
+                          child: Text(
+                            name,
+                            textAlign: TextAlign.center,
+                            style: textStyleBase.copyWith(
+                              fontSize: targetFontSize,
                             ),
+                            maxLines: maxLines,
+                            softWrap: true,
+                            overflow: TextOverflow.ellipsis,
                           ),
-                        ],
+                        ),
                       ),
                     ),
                     if (chinColor != null)
@@ -157,14 +181,14 @@ class PosProductTile extends StatelessWidget {
                       ),
                     if (sortOrder != null)
                       Positioned(
-                        top: dense ? 6 : 8,
-                        left: dense ? 6 : 8,
+                        top: dense ? 5 : 6,
+                        left: dense ? 5 : 6,
                         child: Container(
                           constraints:
-                              BoxConstraints(maxWidth: dense ? 48 : 56),
-                          padding: EdgeInsets.symmetric(
-                            horizontal: dense ? 6 : 7,
-                            vertical: 3,
+                              BoxConstraints(maxWidth: dense ? 44 : 52),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
                           ),
                           decoration: BoxDecoration(
                             color: colors.primary.withValues(alpha: 0.92),
@@ -180,7 +204,7 @@ class PosProductTile extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: AppThemeColors.readableOn(colors.primary),
-                              fontSize: dense ? 9 : 10,
+                              fontSize: dense ? 8.5 : 9.5,
                               fontWeight: FontWeight.w800,
                             ),
                           ),
@@ -194,5 +218,55 @@ class PosProductTile extends StatelessWidget {
         );
       },
     );
+  }
+
+  double _fitDishNameFontSize({
+    required BuildContext context,
+    required String text,
+    required TextStyle baseStyle,
+    required double maxWidth,
+    required double maxHeight,
+    required int maxLines,
+    required bool dense,
+  }) {
+    final safeText = text.isEmpty ? 'Item' : text;
+    final len = safeText.length;
+    double fontSize;
+    if (len <= 10) {
+      fontSize = dense ? 18.0 : 21.5;
+    } else if (len <= 20) {
+      fontSize = dense ? 15.5 : 19.0;
+    } else if (len <= 32) {
+      fontSize = dense ? 14.0 : 16.5;
+    } else {
+      fontSize = dense ? 12.5 : 14.5;
+    }
+
+    final double heightCap = math.max(11.0, maxHeight * (dense ? 0.36 : 0.42));
+    if (fontSize > heightCap) fontSize = heightCap;
+
+    final direction = Directionality.of(context);
+    final scaler = MediaQuery.textScalerOf(context);
+    final painter = TextPainter(
+      textDirection: direction,
+      textScaler: scaler,
+      textAlign: TextAlign.center,
+      maxLines: maxLines,
+    );
+
+    const double minFontSize = 10.5;
+    while (fontSize > minFontSize) {
+      painter.text = TextSpan(
+        text: safeText,
+        style: baseStyle.copyWith(fontSize: fontSize),
+      );
+      painter.layout(maxWidth: maxWidth);
+      if (!painter.didExceedMaxLines && painter.height <= maxHeight + 0.5) {
+        return fontSize;
+      }
+      fontSize = math.max(minFontSize, fontSize - 0.75);
+      if (fontSize == minFontSize) break;
+    }
+    return minFontSize;
   }
 }

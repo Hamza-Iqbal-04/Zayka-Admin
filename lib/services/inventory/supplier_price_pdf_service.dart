@@ -1,6 +1,5 @@
-import 'dart:typed_data';
-
 import 'package:file_saver/file_saver.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -25,6 +24,12 @@ class SupplierPricePdfService {
       ),
     );
     final now = DateTime.now();
+    Uint8List? logoBytes;
+    try {
+      final logoData = await rootBundle.load('assets/chowking.webp');
+      logoBytes = logoData.buffer.asUint8List();
+    } catch (_) {}
+
     final activeCount = prices.where((price) => price.isActive).length;
     final avgCost = prices.isEmpty
         ? 0.0
@@ -39,7 +44,7 @@ class SupplierPricePdfService {
         pageFormat: PdfPageFormat.a4.landscape,
         margin: const pw.EdgeInsets.all(28),
         build: (context) => [
-          _header(supplier, now),
+          _header(supplier, now, logoBytes),
           pw.SizedBox(height: 18),
           pw.Row(
             children: [
@@ -70,12 +75,18 @@ class SupplierPricePdfService {
             style: const pw.TextStyle(fontSize: 9, color: _muted),
           ),
         ],
-        footer: (context) => pw.Align(
-          alignment: pw.Alignment.centerRight,
-          child: pw.Text(
-            'Page ${context.pageNumber} of ${context.pagesCount}',
-            style: const pw.TextStyle(fontSize: 9, color: _muted),
-          ),
+        footer: (context) => pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+          children: [
+            pw.Text(
+              'Powered by QORE ERP',
+              style: const pw.TextStyle(fontSize: 9, color: _muted),
+            ),
+            pw.Text(
+              'Page ${context.pageNumber} of ${context.pagesCount}',
+              style: const pw.TextStyle(fontSize: 9, color: _muted),
+            ),
+          ],
         ),
       ),
     );
@@ -90,22 +101,36 @@ class SupplierPricePdfService {
     );
   }
 
-  static pw.Widget _header(Supplier supplier, DateTime now) {
+  static pw.Widget _header(Supplier supplier, DateTime now, Uint8List? logoBytes) {
     return pw.Row(
       crossAxisAlignment: pw.CrossAxisAlignment.start,
       mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
       children: [
-        pw.Column(
+        pw.Row(
           crossAxisAlignment: pw.CrossAxisAlignment.start,
           children: [
-            pw.Text(
-              'SUPPLIER PRICE LIST',
-              style: pw.TextStyle(
-                fontSize: 24,
-                color: _primary,
-                fontWeight: pw.FontWeight.bold,
+            if (logoBytes != null) ...[
+              pw.Container(
+                width: 48,
+                height: 48,
+                child: pw.Image(
+                  pw.MemoryImage(logoBytes),
+                  fit: pw.BoxFit.contain,
+                ),
               ),
-            ),
+              pw.SizedBox(width: 12),
+            ],
+            pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                pw.Text(
+                  'SUPPLIER PRICE LIST',
+                  style: pw.TextStyle(
+                    fontSize: 24,
+                    color: _primary,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
             pw.SizedBox(height: 6),
             pw.Text(
               supplier.companyName.isEmpty
@@ -127,7 +152,9 @@ class SupplierPricePdfService {
             ),
           ],
         ),
-        pw.Container(
+      ],
+    ),
+    pw.Container(
           padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: pw.BoxDecoration(
             color: _surface,

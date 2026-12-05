@@ -698,7 +698,6 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isWide = MediaQuery.of(context).size.width > 950;
     final isEdit = widget.docId != null;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
@@ -726,13 +725,15 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
       ),
       body: LayoutBuilder(
         builder: (context, constraints) {
+          final isWide = constraints.maxWidth > 950;
+          final compactForm = constraints.maxWidth < 960;
           if (isWide) {
             return Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(32),
+                    padding: EdgeInsets.all(compactForm ? 16 : 32),
                     child: Center(
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 800),
@@ -742,7 +743,7 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
                   ),
                 ),
                 Container(
-                  width: 380,
+                  width: constraints.maxWidth < 1100 ? 330 : 380,
                   height: double.infinity,
                   decoration: BoxDecoration(
                     color: colorScheme.surface,
@@ -755,7 +756,7 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
                     ],
                   ),
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(24),
+                    padding: const EdgeInsets.all(20),
                     child: _buildSidebar(),
                   ),
                 ),
@@ -764,12 +765,12 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
           }
 
           return SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
+            padding: EdgeInsets.all(compactForm ? 16 : 24),
             child: Form(
                 key: _formKey,
                 child: Column(children: [
                   _buildMainForm(),
-                  const SizedBox(height: 32),
+                  const SizedBox(height: 24),
                   _buildSidebar()
                 ])),
           );

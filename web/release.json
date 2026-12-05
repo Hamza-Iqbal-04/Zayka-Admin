@@ -1,0 +1,8 @@
+{
+  "buildId": "20261204130234",
+  "version": "1.2.1+1",
+  "publishedAt": "2026-12-04T13:02:34.964Z",
+  "minSupportedBuildId": "20261204130234",
+  "updateMode": "defer_until_safe_checkpoint",
+  "message": "Responsive 1024x768 POS 2-column cards and all Large/Admin screen layouts"
+}

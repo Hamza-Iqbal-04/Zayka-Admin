@@ -81,9 +81,11 @@ class ProfitLossSnapshot {
     this.realMoneyProfit = 0,
     this.pointsProfit = 0,
     this.labourCostFromSavedRun = false,
+    this.warnings = const [],
     this.errorMessage,
   });
 
+  final List<String> warnings;
   final String? errorMessage;
   bool get hasError => errorMessage != null;
 
@@ -110,6 +112,7 @@ class ProfitLossSnapshot {
         pointsRevenue: 0,
         realMoneyProfit: 0,
         pointsProfit: 0,
+        warnings: const [],
         errorMessage: errorMessage,
       );
 
@@ -137,6 +140,7 @@ class ProfitLossSnapshot {
         realMoneyProfit: (map['realMoneyProfit'] as num?)?.toDouble() ?? 0,
         pointsProfit: (map['pointsProfit'] as num?)?.toDouble() ?? 0,
         labourCostFromSavedRun: map['labourCostFromSavedRun'] == true,
+        warnings: (map['warnings'] as List?)?.map((e) => e.toString()).toList() ?? const [],
       );
 
   Map<String, dynamic> toMap() => {
@@ -163,6 +167,7 @@ class ProfitLossSnapshot {
         'realMoneyProfit': realMoneyProfit,
         'pointsProfit': pointsProfit,
         'labourCostFromSavedRun': labourCostFromSavedRun,
+        'warnings': warnings,
       };
 }
 
@@ -223,34 +228,13 @@ class ProfitLossService {
       final orders =
           await _fetchOrders(normalizedBranchIds, startOfDay, endOfDay);
 
-      const terminalStatuses = {
-        'delivered',
-        'paid',
-        'completed',
-        'collected',
-        'done',
-        'served',
-        'settled',
-        'closed',
-        'pickedup',
-        'picked_up',
-      };
       double totalRevenue = 0.0;
       double pointsRevenue = 0.0;
       double realMoneyRevenue = 0.0;
       final billableOrderData = <Map<String, dynamic>>[];
       for (final orderDoc in orders) {
         final orderData = orderDoc.data();
-        final status = (orderData['status'] ?? '').toString().toLowerCase();
-        final isExchange = orderData['isExchange'] == true;
-        // PNL-1 FIX (documented): Exchange orders in 'preparing' status are
-        // counted as billable because in the exchange workflow, the original
-        // order has already been fulfilled and the replacement is guaranteed.
-        // The revenue recognition matches the obligation already delivered.
-        // If this business rule changes, update _isRevenueOrder in
-        // FinancialStatementService as well to maintain consistency.
-        final isBillable = terminalStatuses.contains(status) ||
-            (isExchange && status == AppConstants.statusPreparing);
+        final isBillable = AppConstants.isRevenueOrder(orderData);
         if (isBillable) {
           final amt = _doubleFromValue(orderData['totalAmount'] ??
               orderData['grandTotal'] ??
@@ -309,10 +293,7 @@ class ProfitLossService {
       final Set<String> uniqueMenuItemIds = {};
       for (final orderDoc in orders) {
         final orderData = orderDoc.data();
-        final status = (orderData['status'] ?? '').toString().toLowerCase();
-        final isExchange = orderData['isExchange'] == true;
-        if (!terminalStatuses.contains(status) &&
-            !(isExchange && status == AppConstants.statusPreparing)) {
+        if (!AppConstants.isRevenueOrder(orderData)) {
           continue;
         }
         final rawItems = orderData['items'] ?? orderData['orderItems'] ?? [];
@@ -351,10 +332,7 @@ class ProfitLossService {
       double totalCogs = 0.0;
       for (final orderDoc in orders) {
         final orderData = orderDoc.data();
-        final status = (orderData['status'] ?? '').toString().toLowerCase();
-        final isExchange = orderData['isExchange'] == true;
-        if (!terminalStatuses.contains(status) &&
-            !(isExchange && status == AppConstants.statusPreparing)) {
+        if (!AppConstants.isRevenueOrder(orderData)) {
           continue;
         }
 
@@ -405,11 +383,13 @@ class ProfitLossService {
       // ── 2. Operating Expenses (accrual basis) ────────────────────────────
       final Map<String, double> expensesByCategory = {};
       double totalOperatingExpenses = 0.0;
+      final warnings = <String>[];
 
       final expenseRows = await _getExpenseAccrualRowsForScope(
         normalizedBranchIds,
         startOfDay,
         endOfDay,
+        warnings,
       );
 
       for (final row in expenseRows) {
@@ -686,9 +666,13 @@ class ProfitLossService {
       final netProfit = grossProfit - totalOperatingExpenses - totalLabourCost;
       final netMarginPct =
           totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0.0;
-          
-      final pointsProfit = pointsRevenue;
-      final realMoneyProfit = realMoneyRevenue - effectiveCogs - totalOperatingExpenses - totalLabourCost;
+
+      final totalCosts = effectiveCogs + totalOperatingExpenses + totalLabourCost;
+      final pointsFraction = totalRevenue > 0 ? (pointsRevenue / totalRevenue) : 0.0;
+      final realMoneyFraction = totalRevenue > 0 ? (realMoneyRevenue / totalRevenue) : 0.0;
+
+      final pointsProfit = _roundMoney(pointsRevenue - (totalCosts * pointsFraction));
+      final realMoneyProfit = _roundMoney(realMoneyRevenue - (totalCosts * realMoneyFraction));
 
       final snapshot = ProfitLossSnapshot(
         totalRevenue: totalRevenue,
@@ -696,6 +680,7 @@ class ProfitLossService {
         pointsRevenue: pointsRevenue,
         realMoneyProfit: realMoneyProfit,
         pointsProfit: pointsProfit,
+        warnings: warnings,
         totalCogs: effectiveCogs,
         wasteLoss: wasteLoss,
         interBranchTransferCredit: transferOutCredit,
@@ -741,11 +726,15 @@ class ProfitLossService {
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 
+  static double _roundMoney(double value) =>
+      (value * 100).roundToDouble() / 100;
+
   Future<List<Map<String, dynamic>>> _getExpenseAccrualRowsForScope(
     List<String> branchIds,
     DateTime start,
-    DateTime end,
-  ) async {
+    DateTime end, [
+    List<String>? warnings,
+  ]) async {
     final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
     final expenseDocs = await _fetchExpenseDocsForScope(normalizedBranchIds);
     final rows = <Map<String, dynamic>>[];
@@ -761,7 +750,7 @@ class ProfitLossService {
               normalizedBranchIds,
             );
       if (proration <= 0) continue;
-      final accruedAmount = _expenseAccrualForRange(expense, start, end);
+      final accruedAmount = _expenseAccrualForRange(expense, start, end, warnings);
       if (accruedAmount > 0) {
         rows.add({
           'expenseId': expense.id,
@@ -781,8 +770,9 @@ class ProfitLossService {
   double _expenseAccrualForRange(
     ExpenseModel expense,
     DateTime start,
-    DateTime end,
-  ) {
+    DateTime end, [
+    List<String>? warnings,
+  ]) {
     if (expense.amount <= 0) return 0.0;
     if (expense.startDate.isAfter(end)) return 0.0;
     if (expense.endDate != null && expense.endDate!.isBefore(start)) {
@@ -813,11 +803,9 @@ class ProfitLossService {
     // EXP-1 FIX: Log a warning when the iteration cap is reached so admins
     // can detect potential accrual truncation for very long recurring expenses.
     if (occurrences >= 2400) {
-      debugPrint(
-        '⚠️ [ProfitLossService] Expense accrual iteration cap (2400) reached '
-        'for expense "${expense.title}" (${expense.id}). '
-        'Accrual may be truncated for ranges exceeding ~6.5 years of daily recurrence.',
-      );
+      final msg = 'Expense "${expense.title}" reached 2,400 iteration safety limit; accrual may be truncated.';
+      debugPrint('⚠️ [ProfitLossService] $msg');
+      warnings?.add(msg);
     }
     return occurrences * expense.amount;
   }

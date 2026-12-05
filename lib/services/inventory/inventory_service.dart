@@ -25,6 +25,12 @@ class InventoryService {
       IngredientUsageHistoryService();
   final BulkOrderService _bulkOrderService = BulkOrderService();
 
+  /// Per-order mutex: prevents concurrent deduction calls for the same order
+  /// (e.g. rapid status events, tab switches, listener restarts).
+  /// Keys are removed in the finally block so retries are always possible
+  /// after the previous attempt completes or fails.
+  static final Set<String> _inFlightDeductions = {};
+
   CollectionReference<Map<String, dynamic>> get _ingredientsCol =>
       _db.collection(AppConstants.collectionIngredients);
 
@@ -435,8 +441,9 @@ class InventoryService {
       final delta = actual - current;
       final costPerUnit = _safeDouble(ingData['costPerUnit']);
       final varianceValue = (delta * costPerUnit).abs();
-      final variancePct =
-          current > 0 ? (delta / current).abs() : (actual > 0 ? 1.0 : 0.0);
+      final variancePct = current.abs() > 0.0001
+          ? (delta / current.abs()).abs()
+          : (delta.abs() > 0.0001 ? 1.0 : 0.0);
 
       if (variancePct > 0.05 || varianceValue > 50.0) {
         needsApproval = true;
@@ -924,8 +931,35 @@ class InventoryService {
     required List<String> branchIds,
     required String recordedBy,
   }) async {
+    final cleanOrderId = orderId.trim();
+    // ── Per-order in-flight guard ────────────────────────────────────
+    // Prevents duplicate deductions when status events fire multiple times
+    // (e.g. listener restarts, app resume, rapid tab switches).
+    if (_inFlightDeductions.contains(cleanOrderId)) {
+      debugPrint(
+          '⏭️ [INVENTORY DEDUCTION] Skipping: deduction already in-flight for orderId=$cleanOrderId');
+      return;
+    }
+    _inFlightDeductions.add(cleanOrderId);
     debugPrint(
-        '🔍 [INVENTORY DEDUCTION] deductForOrder initiated: orderId=$orderId, branchIds=$branchIds, recordedBy=$recordedBy');
+        '🔍 [INVENTORY DEDUCTION] deductForOrder initiated: orderId=$cleanOrderId, branchIds=$branchIds, recordedBy=$recordedBy');
+    try {
+      await _deductForOrderInternal(
+        orderId: cleanOrderId,
+        branchIds: branchIds,
+        recordedBy: recordedBy,
+      );
+    } finally {
+      _inFlightDeductions.remove(cleanOrderId);
+    }
+  }
+
+  /// Internal implementation called exclusively by [deductForOrder].
+  Future<void> _deductForOrderInternal({
+    required String orderId,
+    required List<String> branchIds,
+    required String recordedBy,
+  }) async {
     final allowsIntegration =
         await InventoryFeatureGuard.isRecipeStockControlEnabled(
       action: 'deducting order inventory',
@@ -1020,6 +1054,26 @@ class InventoryService {
           continue;
         }
         debugPrint('❌ InventoryService.deductForOrder error: $e\n$stack');
+        // Resilient failover under massive load: If Firestore transaction aborts,
+        // times out, or encounters lock contention from parallel orders,
+        // enqueue into OfflineInventoryQueue so deductions are processed sequentially without data loss.
+        try {
+          debugPrint('🔄 [INVENTORY DEDUCTION] Enqueuing resilient deduction for orderId=$orderId via OfflineInventoryQueue');
+          await OfflineInventoryQueue.queueOperation(
+            type: 'inventory.deduct_order',
+            branchIds: branchIds,
+            createdBy: recordedBy,
+            description: 'Resilient order inventory deduction $orderId',
+            idempotencyKey: 'deduct_order_$orderId',
+            payload: {
+              'orderId': orderId,
+              'branchIds': branchIds,
+              'recordedBy': recordedBy,
+            },
+          );
+        } catch (queueErr) {
+          debugPrint('⚠️ [INVENTORY DEDUCTION] Failed to queue deduction fallback: $queueErr');
+        }
         break;
       }
     }
@@ -1431,6 +1485,11 @@ class InventoryService {
       if (menuData != null && direction < 0) {
         if (bulkOrderId != null && bulkOrderId.isNotEmpty) {
           // Bulk Order logic: check purposeBulkOrder pool first
+          final resolvedKey = DishStockService.findBulkOrderStockKey(
+            menuData,
+            targetBranch,
+            bulkOrderId,
+          );
           final double bulkStock = DishStockService.getBulkOrderStockFromData(
             menuData,
             targetBranch,
@@ -1445,12 +1504,13 @@ class InventoryService {
               quantity: portionDeductQty,
               purpose: DishStockService.purposeBulkOrder,
               linkedBulkOrderId: bulkOrderId,
+              resolvedKey: resolvedKey,
             );
 
             operationPortionDeductions[menuItemId] = {
               'quantity': portionDeductQty,
               'purpose': DishStockService.purposeBulkOrder,
-              'linkedBulkOrderId': bulkOrderId,
+              'linkedBulkOrderId': resolvedKey ?? bulkOrderId,
             };
             
             // Log dish portion deduction in stock_movements
@@ -1466,15 +1526,52 @@ class InventoryService {
               'balanceBefore': bulkStock,
               'balanceAfter': max(0.0, bulkStock - portionDeductQty),
               'referenceId': orderId,
-              'reason': 'POS portion deduction (bulk order)',
+              'reason': 'POS portion deduction (bulk order $bulkOrderId)',
               'recordedBy': recordedBy,
               'createdAt': FieldValue.serverTimestamp(),
             });
 
             debugPrint('✅ [INVENTORY DEDUCTION] Deducted $portionDeductQty bulk portions for "$menuItemId" at branch $targetBranch');
             remainingItemQuantity -= portionDeductQty;
-            if (remainingItemQuantity <= 0) {
-              continue; // Portion stock fully covers item sale — skip raw ingredient deduction!
+          }
+
+          // Fallback: If bulk_order pool didn't fulfill entire line item, check pos_sale prepared portions before raw ingredients!
+          if (remainingItemQuantity > 0) {
+            final sellableStock = DishStockService.getSellableStockConsideringInTransit(menuData, targetBranch);
+            if (sellableStock > 0) {
+              final double portionDeductQty = remainingItemQuantity.clamp(0.0, sellableStock).toDouble();
+              DishStockService.decrementOnSale(
+                transaction,
+                menuItemId: menuItemId,
+                branchId: targetBranch,
+                quantity: portionDeductQty,
+                purpose: DishStockService.purposePosOrOnline,
+              );
+
+              operationPortionDeductions['${menuItemId}_pos'] = {
+                'quantity': portionDeductQty,
+                'purpose': DishStockService.purposePosOrOnline,
+              };
+
+              final dishMovRef = _movementsCol.doc();
+              transaction.set(dishMovRef, {
+                'branchIds': branchIds,
+                'menuItemId': menuItemId,
+                'ingredientName': (menuData['name'] ?? item['name'] ?? menuItemId).toString(),
+                'movementType': 'order_deduction',
+                'itemType': AppConstants.transferItemTypeDish,
+                'quantity': -portionDeductQty,
+                'unit': 'portions',
+                'balanceBefore': sellableStock,
+                'balanceAfter': max(0.0, sellableStock - portionDeductQty),
+                'referenceId': orderId,
+                'reason': 'POS prepared portion deduction (bulk order general fallback)',
+                'recordedBy': recordedBy,
+                'createdAt': FieldValue.serverTimestamp(),
+              });
+
+              debugPrint('✅ [INVENTORY DEDUCTION] Deducted $portionDeductQty general prepared portions for "$menuItemId" at branch $targetBranch for bulk order');
+              remainingItemQuantity -= portionDeductQty;
             }
           }
         } else {
@@ -1514,9 +1611,6 @@ class InventoryService {
 
             debugPrint('✅ [INVENTORY DEDUCTION] Deducted $portionDeductQty pre-made portions for "$menuItemId" at branch $targetBranch');
             remainingItemQuantity -= portionDeductQty;
-            if (remainingItemQuantity <= 0) {
-              continue; // Portion stock fully covers item sale — skip raw ingredient deduction!
-            }
           }
         }
       } else if (menuData != null && direction > 0) {
@@ -1566,9 +1660,6 @@ class InventoryService {
             debugPrint(
                 '✅ [INVENTORY RESTORATION] Restored $portionRestoreQty portions for "$menuItemId" at branch $targetBranch');
             remainingItemQuantity -= portionRestoreQty;
-            if (remainingItemQuantity <= 0) {
-              continue; // Portion stock fully restored — skip recipe raw ingredient restoration!
-            }
           }
         }
       }
@@ -1646,6 +1737,15 @@ class InventoryService {
             if (converted == null) continue;
             adjustedQty = converted;
           }
+
+          // Account for preparation/trim yield loss when deducting raw inventory
+          final rawYield = (ri['yieldPercent'] as num?)?.toDouble() ??
+              (ingData['yieldPercent'] as num?)?.toDouble() ??
+              100.0;
+          final effectiveYield =
+              (rawYield > 0 && rawYield <= 100) ? rawYield / 100.0 : 1.0;
+          adjustedQty = adjustedQty / effectiveYield;
+
           if (adjustedQty <= 0) continue;
 
           var effectiveQty = adjustedQty;
@@ -1766,7 +1866,7 @@ class InventoryService {
               .toString();
 
       // ── 1. Deduct Base Dish Recipe Ingredients ──
-      if (recipeSnap != null && recipeSnap.exists) {
+      if (remainingItemQuantity > 0 && recipeSnap != null && recipeSnap.exists) {
         final recipeData = recipeSnap.data()!;
         final recipeIngredientsRaw = recipeData['ingredients'] ?? [];
         final recipeIngredients = _mapList(List<dynamic>.from(
@@ -1780,6 +1880,9 @@ class InventoryService {
             linkedRecipeId: recipeSnap.id,
           );
         }
+      } else if (remainingItemQuantity <= 0) {
+        debugPrint(
+            'ℹ️ [INVENTORY DEDUCTION] Base dish "$itemName" fully covered by pre-made portions. Skipping base recipe raw ingredients.');
       } else {
         debugPrint(
             'ℹ️ [INVENTORY DEDUCTION] No active recipe found for base item "$itemName" (ID: $menuItemId).');
@@ -1803,7 +1906,7 @@ class InventoryService {
               ? rawCount.toDouble()
               : (double.tryParse(rawCount?.toString() ?? '') ?? 1.0);
           final addonMultiplier =
-              remainingItemQuantity * (addonQty > 0 ? addonQty : 1.0);
+              initialItemQuantity * (addonQty > 0 ? addonQty : 1.0);
 
           List<Map<String, dynamic>> addonIngredientLines = [];
           String? addonRecipeId = (addonMap['recipeId'] ?? '').toString().trim();

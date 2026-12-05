@@ -426,34 +426,47 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
           return !PosOrderLifecycle.isCancelled(data);
         }).toList(growable: false);
 
-        bool allServedAndPaid = orders.isNotEmpty;
-        if (orders.isNotEmpty && nonCancelledOrders.isEmpty) {
-          // If all orders on the table were cancelled, table can be completed/freed.
-          allServedAndPaid = true;
-        } else if (nonCancelledOrders.isEmpty) {
-          allServedAndPaid = false;
+        if (nonCancelledOrders.isEmpty) {
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.check_circle_outline,
+                    size: 48, color: Colors.green[300]),
+                const SizedBox(height: 12),
+                Text(
+                  'No active orders',
+                  style: TextStyle(fontSize: 15, color: Colors.grey[500]),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Table is clear',
+                  style: TextStyle(fontSize: 12, color: Colors.grey[400]),
+                ),
+              ],
+            ),
+          );
         }
 
-        for (final doc in orders) {
+        bool allServedAndPaid = nonCancelledOrders.isNotEmpty;
+
+        for (final doc in nonCancelledOrders) {
           final data = doc.data();
-          final isCancelled = PosOrderLifecycle.isCancelled(data);
-          final outstanding = isCancelled ? 0.0 : _safeOutstanding(data);
+          final outstanding = _safeOutstanding(data);
           outstandingTotal += outstanding;
           if (outstanding > 0.001) {
             payableOrders.add(doc);
           }
-          if (!isCancelled) {
-            final orderStatus = PosService.getOrderStatus(data);
-            final isServedOrCompleted =
-                orderStatus == AppConstants.statusServed ||
-                orderStatus == PosOrderLifecycle.stageCompleted ||
-                orderStatus == 'completed' ||
-                orderStatus == 'served';
-            final isPaid = PosService.getPaymentStatus(data) == 'paid' ||
-                outstanding <= 0.001;
-            if (!isServedOrCompleted || !isPaid) {
-              allServedAndPaid = false;
-            }
+          final orderStatus = PosService.getOrderStatus(data);
+          final isServedOrCompleted =
+              orderStatus == AppConstants.statusServed ||
+              orderStatus == PosOrderLifecycle.stageCompleted ||
+              orderStatus == 'completed' ||
+              orderStatus == 'served';
+          final isPaid = PosService.getPaymentStatus(data) == 'paid' ||
+              outstanding <= 0.001;
+          if (!isServedOrCompleted || !isPaid) {
+            allServedAndPaid = false;
           }
         }
         outstandingTotal = double.parse(outstandingTotal.toStringAsFixed(2));
@@ -465,10 +478,10 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
               child: ListView.separated(
                 shrinkWrap: true,
                 padding: const EdgeInsets.all(16),
-                itemCount: orders.length,
+                itemCount: nonCancelledOrders.length,
                 separatorBuilder: (_, __) => const SizedBox(height: 10),
                 itemBuilder: (context, index) {
-                  final doc = orders[index];
+                  final doc = nonCancelledOrders[index];
                   final data = doc.data();
                   return _OrderCard(
                     orderId: doc.id,
@@ -485,7 +498,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
             ),
             _buildFooter(
               context,
-              orders,
+              nonCancelledOrders,
               payableOrders,
               outstandingTotal,
               allServedAndPaid,
@@ -618,9 +631,9 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
               icon: _busyAction == 'complete'
                   ? const _MiniSpinner(color: Colors.white)
                   : const Icon(Icons.check_circle, size: 20),
-              label: const Text(
-                'Complete Table',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+              label: Text(
+                _busyAction == 'complete' ? 'Completing...' : 'Complete Table',
+                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
               ),
               style: ElevatedButton.styleFrom(
                 backgroundColor: colors.primary,
@@ -752,14 +765,56 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     final status = AppConstants.normalizeStatus(
         data['status']?.toString() ?? AppConstants.statusPending);
 
-    // Block if order is already prepared or served
-    if (status == AppConstants.statusPrepared ||
-        status == AppConstants.statusServed) {
-      _showBlockedAction(
-        context,
-        'Cannot cancel an order that is already ${status.toUpperCase()}.',
+    final isAdvancedStage = status == AppConstants.statusPrepared ||
+        status == AppConstants.statusServed;
+
+    // If order is already prepared or served, warn and require Manager Force Cancel
+    if (isAdvancedStage) {
+      final confirmForce = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Colors.red.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child:
+                    const Icon(Icons.warning_amber_rounded, color: Colors.red),
+              ),
+              const SizedBox(width: 12),
+              const Text('Force Cancel Order?'),
+            ],
+          ),
+          content: Text(
+            'This order is already ${status.toUpperCase()}.\n\n'
+            'Cancelling will write off prepared items and cancel the table ticket.\n'
+            'Manager authorization is strictly required.',
+            style: const TextStyle(fontSize: 14, height: 1.4),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Keep Order'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10)),
+              ),
+              child: const Text('Force Cancel'),
+            ),
+          ],
+        ),
       );
-      return;
+      if (confirmForce != true || !mounted) return;
     }
 
     final posService = context.read<PosService>();
@@ -767,11 +822,20 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
 
     final reason = await showDialog<String>(
       context: context,
-      builder: (ctx) => const CancellationReasonDialog(
-        title: 'Cancel Order?',
-        confirmText: 'Yes, Cancel',
+      builder: (ctx) => CancellationReasonDialog(
+        title: isAdvancedStage ? 'Force Cancel Reason' : 'Cancel Order?',
+        confirmText: isAdvancedStage ? 'Force Cancel' : 'Yes, Cancel',
         cancelText: 'Keep Order',
-        reasons: CancellationReasons.orderReasons,
+        reasons: isAdvancedStage
+            ? const [
+                'Food Quality / Spillage Issue',
+                'Customer Walked Out',
+                'Wrong Order Punched',
+                'Customer Dispute',
+                'Kitchen Waste Write-off',
+                'Other',
+              ]
+            : CancellationReasons.orderReasons,
       ),
     );
 
@@ -782,29 +846,36 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
       final pin = await showForceClearPinDialog(
         context,
         tableName: widget.tableName,
-        message: 'Manager authorization is required to cancel this active table order.',
+        message: isAdvancedStage
+            ? 'Manager authorization is strictly required to force cancel a ${status.toUpperCase()} order.'
+            : 'Manager authorization is required to cancel this active table order.',
       );
       if (pin == null || !mounted) return;
     }
 
     await _runGuarded('cancel_$orderId', () async {
+      final effectiveReason = isAdvancedStage
+          ? '[FORCE CANCEL] ${reason.trim()}'
+          : reason.trim();
+
       await posService.cancelOrder(
         orderId: orderId,
         userScope: userScope,
         tableId: widget.tableId,
         branchIds: widget.branchIds,
-        reason: reason.trim(),
+        reason: effectiveReason,
+        isManagerAuthorized: true,
       );
 
       // Audit Trail Logging
       try {
         await FirebaseFirestore.instance.collection('order_audit_logs').add({
           'orderId': orderId,
-          'action': 'order_cancelled',
+          'action': isAdvancedStage ? 'order_force_cancelled' : 'order_cancelled',
           'tableId': widget.tableId,
           'tableName': widget.tableName,
           'branchId': widget.branchIds.isNotEmpty ? widget.branchIds.first : '',
-          'reason': reason.trim(),
+          'reason': effectiveReason,
           'authorizedBy': userScope.userEmail,
           'timestamp': FieldValue.serverTimestamp(),
         });
@@ -812,7 +883,28 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         debugPrint('⚠️ Failed to write audit log: $e');
       }
 
-      if (mounted) _showSuccess('Order cancelled.');
+      if (mounted) {
+        _showSuccess(isAdvancedStage ? 'Order force-cancelled.' : 'Order cancelled.');
+        // If this table has no remaining active orders, automatically dismiss the dialog
+        try {
+          final branchId = widget.branchIds.isNotEmpty ? widget.branchIds.first : '';
+          final remaining = await FirebaseFirestore.instance
+              .collection(AppConstants.collectionOrders)
+              .where('tableId', isEqualTo: widget.tableId)
+              .where('branchIds', arrayContains: branchId)
+              .where('status', whereIn: PosOrderQueryService.activeOperationalStatuses.take(10).toList())
+              .get();
+          final otherActive = remaining.docs.where((d) =>
+              d.id != orderId && !PosOrderLifecycle.isCancelled(d.data()));
+          if (!mounted) return;
+          if (otherActive.isEmpty) {
+            Navigator.of(context).pop();
+          }
+        } catch (_) {
+          if (!mounted) return;
+          Navigator.of(context).pop();
+        }
+      }
     });
   }
 
@@ -952,9 +1044,12 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     final candidateTables = <Map<String, dynamic>>[];
     for (final entry in tables.entries) {
       if (entry.key == widget.tableId) continue;
-      final tData = entry.value is Map
-          ? Map<String, dynamic>.from(entry.value as Map)
-          : <String, dynamic>{};
+      final rawEntryVal = entry.value;
+      final tData = rawEntryVal is Map<String, dynamic>
+          ? Map<String, dynamic>.from(rawEntryVal)
+          : (rawEntryVal is Map
+              ? rawEntryVal.map((k, v) => MapEntry(k.toString(), v))
+              : <String, dynamic>{});
       final tName =
           tData['name']?.toString() ?? tData['tableName']?.toString() ?? entry.key;
       final tStatus = (tData['status'] ?? 'available').toString().toLowerCase();

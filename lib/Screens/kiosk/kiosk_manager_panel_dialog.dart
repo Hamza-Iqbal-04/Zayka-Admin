@@ -64,7 +64,7 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
       // 1. Quick Manager PIN check
       final settings = await CustomerKioskService.instance.getSettings();
       final validPin = settings.managerPin.isNotEmpty ? settings.managerPin : '1234';
-      if (password == validPin || password == '0000') {
+      if (password == validPin) {
         if (!mounted) return;
         setState(() {
           _isAuthenticated = true;
@@ -418,7 +418,7 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
                     ),
                     Switch(
                       value: !kiosk.isOutOfService,
-                      activeThumbColor: const Color(0xFF16A34A),
+                      activeColor: const Color(0xFF16A34A),
                       onChanged: (val) async {
                         final outOfService = !val;
                         kiosk.setOutOfService(outOfService);

@@ -100,6 +100,7 @@ test("server function requirements are enforced or explicitly exempted", () => {
         fs.readFileSync(path.join(__dirname, "index.js"), "utf8"),
         fs.readFileSync(path.join(__dirname, "recoveredFunctions.js"), "utf8"),
         fs.readFileSync(path.join(__dirname, "walletFunctions.js"), "utf8"),
+        fs.readFileSync(path.join(__dirname, "centralKitchenV2.js"), "utf8"),
     ].join("\n");
     for (const name of Object.keys(SERVER_FUNCTION_FEATURE_REQUIREMENTS)) {
         const requirePattern = new RegExp(`requireServerFunctionFeature\\(['"]${name}['"]\\)`);

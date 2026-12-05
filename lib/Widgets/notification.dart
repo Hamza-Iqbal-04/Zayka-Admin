@@ -13,7 +13,6 @@ import '../services/core/app_feature_service.dart';
 import '../services/core/critical_modal_service.dart';
 import '../services/core/feature_access_matrix.dart';
 import '../services/aggregators/aggregator_service.dart';
-import '../services/orders/order_mutation_service.dart';
 import '../constants.dart';
 import '../services/pos/pos_firestore_mutation_service.dart';
 import '../services/pos/pos_order_lifecycle.dart';
@@ -51,14 +50,15 @@ class OrderNotificationService with ChangeNotifier {
     'new',
   ];
 
-  final AudioPlayer _audioPlayer = AudioPlayer();
+  // Note: Audio playback is handled per-dialog in OrderAlertDialog._player.
+  // A service-level AudioPlayer is not needed here.
 
   // Queue to handle high volume of incoming orders
   final Queue<String> _orderQueue = Queue<String>();
 
   // ✅ Session-level guard: prevent re-queuing the same order ID across
   // listener restarts (scope changes, branch reassignments, etc.)
-  final Set<String> _seenOrderIds = {};
+  static final Set<String> _seenOrderIds = {};
 
   // Multiple subscriptions — one per chunk of branches (≤10 each) to
   // work around Firestore's arrayContainsAny hard limit of 10 items.
@@ -89,10 +89,29 @@ class OrderNotificationService with ChangeNotifier {
   VoidCallback? _featureListener;
   VoidCallback? _branchFilterListener;
   VoidCallback? _criticalUnlockCancel;
+  Timer? _backupRestartDebounceTimer;
+
+  /// Guards against redundant re-initialization when the same host widget
+  /// rebuilds or the app returns from background. Re-init is only allowed
+  /// when the navigator key or scope service has actually changed.
+  Object? _lastInitScopeId;
+  GlobalKey<NavigatorState>? _lastInitKey;
+
   // ✅ Deduplication guard for POS auto-accept timers.
-  // Prevents multiple timers for the same orderId when stream rebuilds fire
-  // (e.g. self-healing, connectivity recovery, lifecycle resume).
-  final Set<String> _activePosTimerOrderIds = {};
+  // Stores running Timer references mapped by orderId to prevent multiple
+  // concurrent timers from running for the same order across restarts.
+  static final Map<String, Timer> _activePosTimers = {};
+
+  /// Cancels an in-flight auto-accept timer for the given orderId
+  static void cancelPosAutoAcceptTimer(String orderId) {
+    final cleanId = orderId.trim();
+    if (cleanId.isEmpty) return;
+    final timer = _activePosTimers.remove(cleanId);
+    if (timer != null) {
+      timer.cancel();
+      debugPrint("🛑 Cancelled auto-accept timer for POS order $cleanId");
+    }
+  }
 
   bool? _lastOrderAlertsEnabled;
 
@@ -134,6 +153,21 @@ class OrderNotificationService with ChangeNotifier {
     CriticalModalService? criticalModalService,
     BranchFilterService? branchFilterService,
   }) {
+    // ── Init guard ────────────────────────────────────────────────
+    // Prevents listener multiplication when the host widget rebuilds or the
+    // app resumes from background. A full re-init only happens when the
+    // navigator key or the scope service identity actually changes.
+    final scopeId = identityHashCode(scopeService);
+    if (identical(_lastInitKey, key) &&
+        _lastInitScopeId == scopeId &&
+        _featureService == featureService &&
+        _branchFilterService == branchFilterService &&
+        _backupSubscriptions.isNotEmpty) {
+      debugPrint('ℹ️ OrderNotificationService: Same init args — skipping re-init.');
+      return;
+    }
+    _lastInitKey = key;
+    _lastInitScopeId = scopeId;
     _navigatorKey = key;
     _scopeService = scopeService;
     _criticalUnlockCancel?.call();
@@ -156,7 +190,7 @@ class OrderNotificationService with ChangeNotifier {
       previousBranchFilterService.removeListener(_branchFilterListener!);
     }
 
-    // ✅ NEW: Listen for branch changes
+    // ── NEW: Listen for branch changes
     _scopeListener = () => _onScopeChanged(scopeService);
     scopeService.addListener(_scopeListener!);
     if (featureService != null) {
@@ -173,17 +207,27 @@ class OrderNotificationService with ChangeNotifier {
       _branchFilterListener = null;
     }
 
-    // START FIX: Ensure listener starts immediately on init
-    debugPrint("🚀 OrderNotificationService: Initializing listeners...");
-    _startBackupListener(scopeService);
+    // START FIX: Ensure listener starts smoothly on init
+    debugPrint('🚀 OrderNotificationService: Initializing listeners...');
+    _scheduleBackupListenerRestart(scopeService);
 
-    debugPrint("✅ OrderNotificationService initialized with navigator key");
+    debugPrint('✅ OrderNotificationService initialized with navigator key');
+  }
+
+  void _scheduleBackupListenerRestart(UserScopeService scopeService) {
+    _backupRestartDebounceTimer?.cancel();
+    _backupRestartDebounceTimer =
+        Timer(const Duration(milliseconds: 150), () {
+      if (!_isDisposed) {
+        _startBackupListener(scopeService);
+      }
+    });
   }
 
   void _onBranchFilterChanged(UserScopeService scopeService) {
     if (!scopeService.isLoaded) return;
     debugPrint("🔄 Branch filter changed, restarting listener...");
-    _startBackupListener(scopeService);
+    _scheduleBackupListenerRestart(scopeService);
   }
 
   /// ✅ NEW: Handle scope changes (e.g., branch reassignment)
@@ -200,7 +244,7 @@ class OrderNotificationService with ChangeNotifier {
       _lastKnownBranchIds = List.from(currentBranchIds);
 
       // Restart the backup listener with new branches
-      _startBackupListener(scopeService);
+      _scheduleBackupListenerRestart(scopeService);
     }
   }
 
@@ -208,7 +252,7 @@ class OrderNotificationService with ChangeNotifier {
     if (!scopeService.isLoaded) return;
     final enabled = _orderAlertsEnabled(scopeService);
     if (_lastOrderAlertsEnabled == enabled) return;
-    _startBackupListener(scopeService);
+    _scheduleBackupListenerRestart(scopeService);
   }
 
   bool _orderAlertsEnabled(UserScopeService scopeService) {
@@ -276,11 +320,18 @@ class OrderNotificationService with ChangeNotifier {
     _lastKnownBranchIds = [];
     _lastOrderAlertsEnabled = null;
     _orderQueue.clear();
-    _seenOrderIds.clear();
-    _activePosTimerOrderIds.clear();
+    for (final timer in _activePosTimers.values) {
+      timer.cancel();
+    }
+    _activePosTimers.clear();
+    _backupRestartDebounceTimer?.cancel();
+    _backupRestartDebounceTimer = null;
     _currentOrderId = null;
     _isDialogOpen = false;
     _isProcessingQueue = false; // ✅ reset mutex
+    // Clear init-guard so post-reset re-init is never blocked
+    _lastInitKey = null;
+    _lastInitScopeId = null;
     notifyListeners();
   }
 
@@ -497,11 +548,12 @@ class OrderNotificationService with ChangeNotifier {
 
     try {
       // ✅ Check if order is still pending before showing popup (skip if already handled)
+      // Web connections can be slower — use a generous timeout to avoid false skips.
       final orderSnap = await FirebaseFirestore.instance
           .collection('Orders')
           .doc(nextOrderId)
           .get()
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 15));
 
       if (orderSnap.exists) {
         final data = orderSnap.data() as Map<String, dynamic>;
@@ -578,21 +630,23 @@ class OrderNotificationService with ChangeNotifier {
 
   void _startPosAutoAcceptTimer(String orderId) {
     if (_isDisposed) return;
+    final cleanId = orderId.trim();
+    if (cleanId.isEmpty) return;
+
     // Guard: never start a second timer for the same order (stream rebuilds
     // can call this method multiple times for the same orderId).
-    if (_activePosTimerOrderIds.contains(orderId)) {
-      debugPrint("⏭️ Auto-accept timer already running for POS order $orderId — skipping duplicate");
+    if (_activePosTimers.containsKey(cleanId)) {
+      debugPrint("⏭️ Auto-accept timer already running for POS order $cleanId — skipping duplicate");
       return;
     }
-    _activePosTimerOrderIds.add(orderId);
-    debugPrint("⏳ Starting 15s auto-accept timer for POS order $orderId");
-    Timer(const Duration(seconds: 15), () async {
+    debugPrint("⏳ Starting 15s auto-accept timer for POS order $cleanId");
+    final timer = Timer(const Duration(seconds: 15), () async {
+      _activePosTimers.remove(cleanId);
       if (_isDisposed) return;
-      _activePosTimerOrderIds.remove(orderId);
       try {
         final doc = await FirebaseFirestore.instance
             .collection('Orders')
-            .doc(orderId)
+            .doc(cleanId)
             .get();
         if (!doc.exists) return;
         final data = doc.data();
@@ -612,24 +666,25 @@ class OrderNotificationService with ChangeNotifier {
                 )
               : PosMutationActor.current(fallbackId: 'system');
 
-          final operationId = 'kds_auto_accept_${orderId}_${DateTime.now().microsecondsSinceEpoch}';
+          final operationId = 'kds_auto_accept_${cleanId}_${DateTime.now().microsecondsSinceEpoch}';
 
           await PosFirestoreMutationService.instance.transitionOrder(
-            orderId: orderId,
+            orderId: cleanId,
             action: AppConstants.statusPreparing,
             operationId: operationId,
             actor: actor,
             isAutoAccepted: true,
           );
-          debugPrint("✅ Auto-accepted POS order $orderId after 15s");
-          unawaited(_printAcceptedOrderSafely(orderId));
+          debugPrint("✅ Auto-accepted POS order $cleanId after 15s");
+          unawaited(_printAcceptedOrderSafely(cleanId));
         } else {
-          debugPrint("ℹ️ POS order $orderId was already handled (status: $status, decision: $decision)");
+          debugPrint("ℹ️ POS order $cleanId was already handled (status: $status, decision: $decision)");
         }
       } catch (e) {
-        debugPrint("❌ Failed to auto-accept POS order $orderId: $e");
+        debugPrint("❌ Failed to auto-accept POS order $cleanId: $e");
       }
     });
+    _activePosTimers[cleanId] = timer;
   }
 
   Future<void> _printAcceptedOrderSafely(String orderId) async {
@@ -657,16 +712,28 @@ class OrderNotificationService with ChangeNotifier {
       final config = PrinterConfigService.instance;
       // 1. Auto-print KOT to Kitchen Printer (defaults to true)
       if (config.autoPrintKotOnAccept) {
-        debugPrint("🖨️ [OrderNotificationService] Auto-printing KOT for accepted order $orderId");
-        await PrintingService.printKOT(printContext, orderDoc)
-            .timeout(const Duration(seconds: 25));
-        debugPrint("✅ Auto-printed KOT for accepted order $orderId");
+        final round = (orderDoc.data()?['addOnRound'] as num?)?.toInt() ?? 1;
+        if (PrintingService.hasRecentlyPrintedKot(orderId, round: round)) {
+          debugPrint("🖨️ [OrderNotificationService] Skipping duplicate auto-print KOT for $orderId (already printed recently)");
+        } else {
+          debugPrint("🖨️ [OrderNotificationService] Auto-printing KOT for accepted order $orderId");
+          await PrintingService.printKOT(printContext, orderDoc, targetRound: round)
+              .timeout(const Duration(seconds: 25));
+          debugPrint("✅ Auto-printed KOT for accepted order $orderId");
+        }
       }
 
       // 2. Auto-print Receipt to Receipt Printer (defaults to false on accept, only if explicitly enabled)
       if (config.autoPrintReceiptOnAccept) {
+        // Re-check context after the KOT print await — it may have become
+        // unmounted while we were waiting (BuildContext async-gap safety).
+        final receiptContext = _navigatorKey?.currentContext;
+        if (receiptContext == null || !receiptContext.mounted) {
+          debugPrint("⚠️ [OrderNotificationService] Cannot auto-print Receipt: navigator context not mounted after KOT print");
+          return;
+        }
         debugPrint("🖨️ [OrderNotificationService] Auto-printing Receipt for accepted order $orderId");
-        await PrintingService.printReceipt(printContext, orderDoc)
+        await PrintingService.printReceipt(receiptContext, orderDoc)
             .timeout(const Duration(seconds: 25));
         debugPrint("✅ Auto-printed Receipt for accepted order $orderId");
       }

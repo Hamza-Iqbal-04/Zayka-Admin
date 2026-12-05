@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../constants.dart';
 import '../inventory/inventory_service.dart';
+import 'offline_pos_storage_queue.dart';
+import 'pos_deduplication_service.dart';
 import 'pos_firestore_mutation_service.dart';
 import 'pos_order_lifecycle.dart';
 import 'pos_register_service.dart';
@@ -49,13 +51,14 @@ class OfflinePosSyncService extends ChangeNotifier {
     notifyListeners();
 
     var synced = 0;
+    final branchesToRecompute = <String>{};
     try {
       final allowedBranches = branchIds.toSet();
 
       final operationSnap = await _db
           .collection(PosFirestoreMutationService.operationsCollection)
           .where('syncStatus', isEqualTo: 'pending')
-          .limit(100)
+          .limit(500)
           .get();
       final operations = operationSnap.docs.where((doc) {
         final opBranches = _stringList(doc.data()['branchIds']);
@@ -67,6 +70,10 @@ class OfflinePosSyncService extends ChangeNotifier {
 
       for (final operation in operations) {
         try {
+          final opBranches = _stringList(operation.data()['branchIds'])
+              .where(allowedBranches.contains);
+          branchesToRecompute.addAll(opBranches);
+
           await _reconcileOperation(
             operationRef: operation.reference,
             operationData: operation.data(),
@@ -74,6 +81,8 @@ class OfflinePosSyncService extends ChangeNotifier {
             performedBy: performedBy,
           );
           synced++;
+          // Rate-limiting throttle: 150ms delay protects against Firestore write contention
+          await Future.delayed(const Duration(milliseconds: 150));
         } catch (error) {
           await _markOperationFailed(operation.reference, error);
           debugPrint(
@@ -85,6 +94,18 @@ class OfflinePosSyncService extends ChangeNotifier {
         allowedBranches: allowedBranches,
         performedBy: performedBy,
       );
+
+      // Reconcile disk-persisted vault orders with duplicate detection
+      synced += await _reconcileVaultOrders(
+        allowedBranches: allowedBranches,
+        performedBy: performedBy,
+      );
+
+      // QUOTA SHIELD: Recompute register totals ONLY ONCE after the entire queue drains,
+      // avoiding up to 500,000 redundant order queries in large offline batches.
+      if (branchesToRecompute.isNotEmpty) {
+        await _recomputeRegisterTotals(branchesToRecompute);
+      }
     } catch (error) {
       debugPrint('Offline POS reconcile failed: $error');
     } finally {
@@ -95,6 +116,36 @@ class OfflinePosSyncService extends ChangeNotifier {
     }
   }
 
+  Future<int> _reconcileVaultOrders({
+    required Set<String> allowedBranches,
+    required String performedBy,
+  }) async {
+    var cleaned = 0;
+    try {
+      final vaultOrders = await OfflinePosStorageQueue.getPendingOrders();
+      for (final queued in vaultOrders) {
+        if (!allowedBranches.contains(queued.branchId)) continue;
+
+        final check =
+            await PosDeduplicationService.instance.checkOrderCollision(queued);
+        if (check.isAlreadyUploaded) {
+          // Idempotent duplicate: already on server, safe to prune from disk
+          await OfflinePosStorageQueue.removeOrder(queued.localVaultId);
+          cleaned++;
+          continue;
+        }
+
+        // Cashier manual verification: orders are held in the vault so the cashier
+        // explicitly verifies and confirms each ticket via the recovery popup.
+        debugPrint(
+            '📋 [OfflinePosSyncService] Holding vault order ${queued.localVaultId} for cashier manual verification.');
+      }
+    } catch (e) {
+      debugPrint('⚠️ [OfflinePosSyncService] Error in vault reconcile: $e');
+    }
+    return cleaned;
+  }
+
   Future<int> _reconcileLegacyPendingOrders({
     required Set<String> allowedBranches,
     required String performedBy,
@@ -103,7 +154,7 @@ class OfflinePosSyncService extends ChangeNotifier {
     final needsNumberSnap = await _db
         .collection(AppConstants.collectionOrders)
         .where('requiresOrderNumberReconciliation', isEqualTo: true)
-        .limit(50)
+        .limit(200)
         .get();
 
     for (final doc in needsNumberSnap.docs) {
@@ -210,7 +261,6 @@ class OfflinePosSyncService extends ChangeNotifier {
       });
     }
 
-    await _recomputeRegisterTotals(branchIds);
     await operationRef.set({
       'syncStatus': 'synced',
       'status': 'synced',

@@ -48,7 +48,7 @@ function registerWalletFunctions(exports, deps) {
 
     const walletRuntimeOptions = Object.freeze({
         region: GCP_LOCATION,
-        maxInstances: 1,
+        maxInstances: 2,
         cpu: "gcf_gen1",
         concurrency: 1,
     });
@@ -323,9 +323,9 @@ function registerWalletFunctions(exports, deps) {
         requireManager(actor, "wallet_admin_adjust");
         const operationId = requiredOperationId(payload.operationId);
         const pointsDelta = signedInt(payload.pointsDelta, "Point adjustment");
-        if (pointsDelta <= 0) {
-            throw new HttpsError("invalid-argument", "Add points must be a positive whole number.", {
-                reason: "wallet_credit_points_required",
+        if (pointsDelta === 0) {
+            throw new HttpsError("invalid-argument", "Point adjustment cannot be zero.", {
+                reason: "wallet_adjustment_zero",
             });
         }
         const reason = cleanText(payload.reason, 500);
@@ -351,8 +351,21 @@ function registerWalletFunctions(exports, deps) {
                 });
             }
             const available = availablePoints(account.data);
+            if (pointsDelta < 0 && available < Math.abs(pointsDelta)) {
+                throw new HttpsError("failed-precondition", "Cannot debit more points than available in the wallet.", {
+                    reason: "wallet_insufficient_points",
+                    availablePoints: available,
+                    requestedDebit: Math.abs(pointsDelta),
+                });
+            }
             const nextBalance = account.data.balancePoints + pointsDelta;
-            const lots = addExpiryLot(account.data.expiryLots, operationId, pointsDelta, settings);
+            let lots = account.data.expiryLots;
+            if (pointsDelta > 0) {
+                lots = addExpiryLot(account.data.expiryLots, operationId, pointsDelta, settings);
+            } else {
+                const consumed = consumeExpiryLots(account.data.expiryLots, Math.abs(pointsDelta));
+                lots = consumed.lots;
+            }
             const nextExpiryAt = nextExpiryDate(lots);
             const transaction = transactionPayload({
                 operationId,
@@ -996,7 +1009,7 @@ function registerWalletFunctions(exports, deps) {
     );
 
     exports.walletPendingCaptureSweep = onSchedule(
-        walletScheduleOptions("every 5 minutes"),
+        walletScheduleOptions("every 15 minutes"),
         async () => {
             if (!(await safeFeatureEnabled("walletPendingCaptureSweep"))) return null;
             const snapshots = await Promise.all([

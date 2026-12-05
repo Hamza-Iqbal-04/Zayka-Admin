@@ -1,8 +1,7 @@
-import 'dart:typed_data';
-
 import 'package:excel/excel.dart' as excel_lib;
 import 'package:file_saver/file_saver.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -174,6 +173,12 @@ class PurchaseOrderExportService {
   }
 
   static Future<List<int>> _buildPdf(List<PurchaseOrder> orders) async {
+    Uint8List? logoBytes;
+    try {
+      final logoData = await rootBundle.load('assets/chowking.webp');
+      logoBytes = logoData.buffer.asUint8List();
+    } catch (_) {}
+
     final pdf = pw.Document();
     final totalAmount = orders.fold<double>(
       0,
@@ -184,18 +189,61 @@ class PurchaseOrderExportService {
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4.landscape,
         margin: const pw.EdgeInsets.all(24),
+        footer: (context) => pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+          children: [
+            pw.Text('Powered by QORE ERP',
+                style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
+            pw.Text('Page ${context.pageNumber} of ${context.pagesCount}',
+                style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600)),
+          ],
+        ),
         build: (context) => [
-          pw.Text(
-            'Purchase Orders Export',
-            style: pw.TextStyle(
-              fontSize: 20,
-              fontWeight: pw.FontWeight.bold,
-            ),
-          ),
-          pw.SizedBox(height: 6),
-          pw.Text(
-            'Generated ${DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now())}',
-            style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700),
+          pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: pw.CrossAxisAlignment.center,
+            children: [
+              pw.Row(
+                crossAxisAlignment: pw.CrossAxisAlignment.center,
+                children: [
+                  if (logoBytes != null) ...[
+                    pw.Container(
+                      width: 44,
+                      height: 44,
+                      child: pw.Image(
+                        pw.MemoryImage(logoBytes),
+                        fit: pw.BoxFit.contain,
+                      ),
+                    ),
+                    pw.SizedBox(width: 12),
+                  ],
+                  pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Text(
+                        'Purchase Orders Export',
+                        style: pw.TextStyle(
+                          fontSize: 20,
+                          fontWeight: pw.FontWeight.bold,
+                        ),
+                      ),
+                      pw.SizedBox(height: 2),
+                      pw.Text(
+                        'Chowking Restaurant Management',
+                        style: const pw.TextStyle(
+                          fontSize: 10,
+                          color: PdfColors.deepPurple,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              pw.Text(
+                'Generated ${DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now())}',
+                style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700),
+              ),
+            ],
           ),
           pw.SizedBox(height: 12),
           pw.Row(

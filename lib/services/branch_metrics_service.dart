@@ -61,7 +61,15 @@ class BranchMetricsService {
       for (var doc in snap.docs) {
         final data = doc.data();
         if (branchIds.isEmpty || branchIds.contains(doc.id)) {
-          total += (data['estimatedTime'] as num? ?? 25).toDouble();
+          final rawEst = data['estimatedTime'];
+          double estVal = 25.0;
+          if (rawEst is num) {
+            estVal = rawEst.toDouble();
+          } else if (rawEst is String) {
+            final part = rawEst.split(RegExp(r'[-–\s]')).first.trim();
+            estVal = double.tryParse(part) ?? 25.0;
+          }
+          total += estVal;
           count++;
         }
       }

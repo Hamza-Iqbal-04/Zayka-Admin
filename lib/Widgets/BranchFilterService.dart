@@ -103,8 +103,8 @@ class BranchFilterService with ChangeNotifier {
           final data = snap.data();
           _branchNames[snap.id] = data?['name']?.toString() ?? snap.id;
         } else {
-          // Document does not exist: cache the ID to prevent infinite reloading loops
-          _branchNames[snap.id] = snap.id;
+          // Document does not exist: remove from cached branch names
+          _branchNames.remove(snap.id);
         }
       }
 

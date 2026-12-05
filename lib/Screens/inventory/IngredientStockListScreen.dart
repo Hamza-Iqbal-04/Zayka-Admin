@@ -506,22 +506,15 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         );
 
         if (constraints.maxWidth < 850) {
-          return SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: SizedBox(
-              width: 860,
-              child: Row(
-                children: [
-                  Expanded(child: card1),
-                  const SizedBox(width: 12),
-                  Expanded(child: card2),
-                  const SizedBox(width: 12),
-                  Expanded(child: card3),
-                  const SizedBox(width: 12),
-                  Expanded(child: card4),
-                ],
-              ),
-            ),
+          final double cardWidth = constraints.maxWidth >= 500
+              ? (constraints.maxWidth - 12.0) / 2.0
+              : constraints.maxWidth;
+          return Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: [card1, card2, card3, card4]
+                .map((c) => SizedBox(width: cardWidth, child: c))
+                .toList(),
           );
         }
 
@@ -1840,6 +1833,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         return Icons.inventory_2_outlined;
       case 'beverages':
         return Icons.local_drink_outlined;
+      case 'sub_recipe':
+        return Icons.blender_outlined;
       default:
         return Icons.category_outlined;
     }
@@ -1859,6 +1854,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         return Colors.brown.shade500;
       case 'beverages':
         return Colors.cyan.shade600;
+      case 'sub_recipe':
+        return Colors.teal.shade600;
       default:
         return Colors.deepPurple.shade500;
     }
@@ -1870,12 +1867,13 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     UserScopeService userScope,
     List<String> branchIds,
   ) {
+    final compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
     return SliverGrid(
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 350,
-        mainAxisSpacing: 24,
-        crossAxisSpacing: 24,
-        childAspectRatio: 0.95,
+      gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: compactLarge ? 295 : 350,
+        mainAxisSpacing: compactLarge ? 16 : 24,
+        crossAxisSpacing: compactLarge ? 16 : 24,
+        childAspectRatio: compactLarge ? 0.90 : 0.95,
       ),
       delegate: SliverChildBuilderDelegate(
         (context, index) {

@@ -1,0 +1,155 @@
+[
+  {
+    "file": "lib/Screens/large/BranchManagementScreenLarge.dart",
+    "collection": "Branch",
+    "reason": "Existing branch admin destructive CRUD; migrate to admin callable before rules restoration.",
+    "owner": "platform",
+    "featureGate": "settings.branch_management",
+    "guard": "Branch management role and settings gate",
+    "expires": "2026-07-01"
+  },
+  {
+    "file": "lib/Screens/large/staff_management_screen_large.dart",
+    "collection": "attendance",
+    "reason": "Large staff attendance correction path; guarded by UI tier checks, scheduled for server callable migration.",
+    "owner": "hr",
+    "featureGate": "human_resources.attendance",
+    "guard": "Staff management attendance permission checks",
+    "expires": "2026-07-01"
+  },
+  {
+    "file": "lib/services/pos/pos_register_service.dart",
+    "collection": "pos_registers",
+    "reason": "POS register session writes remain client-side with app tier guards; migrate to callable for final rules phase.",
+    "owner": "pos",
+    "featureGate": "pos.cash_register",
+    "guard": "PosRegisterService role/branch checks",
+    "expires": "2026-07-01"
+  },
+  {
+    "file": "lib/services/pos/pos_firestore_mutation_service.dart",
+    "collection": "Orders",
+    "reason": "Intentional restored direct POS order/payment/KDS mutation path; guarded client-side and kept direct by owner decision.",
+    "owner": "pos",
+    "featureGate": "pos",
+    "guard": "PosDirectWriteGuard",
+    "expires": "2026-07-01"
+  },
+  {
+    "file": "lib/services/pos/pos_firestore_mutation_service.dart",
+    "collection": "Branch",
+    "reason": "Intentional restored direct POS table lifecycle path; guarded client-side and reconciled from active order metadata.",
+    "owner": "pos",
+    "featureGate": "pos",
+    "guard": "PosDirectWriteGuard",
+    "expires": "2026-07-01"
+  },
+  {
+    "file": "lib/services/pos/pos_firestore_mutation_service.dart",
+    "collection": "pos_registers",
+    "reason": "Intentional restored direct POS register ledger path; guarded client-side while rules phase remains pending.",
+    "owner": "pos",
+    "featureGate": "pos.cash_register",
+    "guard": "PosDirectWriteGuard",
+    "expires": "2026-07-01"
+  },
+  {
+    "file": "lib/services/pos/offline_pos_sync_service.dart",
+    "collection": "Orders",
+    "reason": "Intentional restored offline POS replay path; must remain direct until offline server replay exists.",
+    "owner": "pos",
+    "featureGate": "pos",
+    "guard": "offline POS operation ledger",
+    "expires": "2026-07-01"
+  },
+  {
+    "file": "lib/services/pos/offline_pos_sync_service.dart",
+    "collection": "Branch",
+    "reason": "Intentional restored offline POS table replay path; must remain direct until offline server replay exists.",
+    "owner": "pos",
+    "featureGate": "pos",
+    "guard": "offline POS operation ledger",
+    "expires": "2026-07-01"
+  },
+  {
+    "file": "lib/services/pos/pos_service.dart",
+    "collection": "Branch",
+    "reason": "Legacy POS service direct table cleanup compatibility path; reviewed while direct POS flow remains owner-approved.",
+    "owner": "pos",
+    "featureGate": "pos",
+    "guard": "PosService branch/table context checks",
+    "expires": "2026-07-01"
+  },
+  {
+    "file": "lib/Screens/large/ManualAssignmentScreenLarge.dart",
+    "collection": "Orders",
+    "reason": "Existing manual assignment direct order update path; do not migrate during direct-flow launch stabilization.",
+    "owner": "operations",
+    "featureGate": "orders.manual_assignment + delivery.manual_assignment",
+    "guard": "FeatureAccessMatrix.manualAssignment + staff permission checks",
+    "expires": "2026-07-01"
+  },
+  {
+    "file": "lib/Screens/orders/ManualAssignmentScreen.dart",
+    "collection": "Orders",
+    "reason": "Existing manual assignment direct order update path; do not migrate during direct-flow launch stabilization.",
+    "owner": "operations",
+    "featureGate": "orders.manual_assignment + delivery.manual_assignment",
+    "guard": "FeatureAccessMatrix.manualAssignment + staff permission checks",
+    "expires": "2026-07-01"
+  },
+  {
+    "file": "lib/Widgets/OrderService.dart",
+    "collection": "Orders",
+    "reason": "Existing order service direct status/cancellation path; reviewed for launch and scheduled for final rules/callable phase.",
+    "owner": "orders",
+    "featureGate": "orders.order_history",
+    "guard": "OrderService permission and branch context checks",
+    "expires": "2026-07-01"
+  },
+  {
+    "file": "lib/services/staff/offline_attendance_sync_service.dart",
+    "collection": "attendance",
+    "reason": "Offline attendance replay path; only starts when Attendance is enabled and must become server replay before offline launch.",
+    "owner": "hr",
+    "featureGate": "human_resources.attendance",
+    "guard": "Offline attendance queue feature gate",
+    "expires": "2026-07-01"
+  },
+  {
+    "file": "lib/services/staff/payroll_service.dart",
+    "collection": "payroll_runs",
+    "reason": "Payroll maintenance/delete path; operational payroll is tier-gated and this needs callable migration.",
+    "owner": "finance",
+    "featureGate": "finance.payroll + human_resources.attendance",
+    "guard": "Payroll feature and staff permission checks",
+    "expires": "2026-07-01"
+  },
+  {
+    "file": "lib/services/staff/staff_service.dart",
+    "collection": "attendance",
+    "reason": "Attendance clock/regularization writes; UI and service guards exist, migrate to attendance callable.",
+    "owner": "hr",
+    "featureGate": "human_resources.attendance",
+    "guard": "Staff attendance feature and branch checks",
+    "expires": "2026-07-01"
+  },
+  {
+    "file": "lib/services/ingredients/ingredient_service.dart",
+    "collection": "ingredients",
+    "reason": "Ingredient stock metadata update with audit movement path; keep reviewed until inventory CRUD callable exists.",
+    "owner": "inventory",
+    "featureGate": "inventory.stock_management",
+    "guard": "Ingredient service inventory gate",
+    "expires": "2026-08-01"
+  },
+  {
+    "file": "lib/services/inventory/excel_import_service.dart",
+    "collection": "ingredients",
+    "reason": "Inventory import update path; admin-only operational import, scheduled for callable/import job migration.",
+    "owner": "inventory",
+    "featureGate": "supply_chain.ingredients",
+    "guard": "Inventory import admin workflow",
+    "expires": "2026-08-01"
+  }
+]

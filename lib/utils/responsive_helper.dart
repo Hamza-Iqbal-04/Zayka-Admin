@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -87,13 +89,16 @@ class AppDisplayScaler extends StatelessWidget {
       }
     } else if (width < 1600) {
       uiScale = _lerpDouble(1.0, 1.04, (width - 1280) / 320);
-    } else {
+    } else if (width < 2240) {
       uiScale = _lerpDouble(1.04, 1.10, (width - 1600) / 640);
+    } else {
+      // 4K and ultra-wide monitors (> 2240px): scale up smoothly
+      uiScale = _lerpDouble(1.10, 1.30, (width - 2240) / 1600);
     }
 
-    uiScale = uiScale.clamp(0.96, 1.12).toDouble();
+    uiScale = uiScale.clamp(0.96, 1.30).toDouble();
     var textScale = 1.0 + ((uiScale - 1.0) * 0.45);
-    textScale = textScale.clamp(0.98, 1.06).toDouble();
+    textScale = textScale.clamp(0.98, 1.15).toDouble();
 
     return DisplayScaleValues(
       uiScale: _roundScale(uiScale),
@@ -257,6 +262,41 @@ class ResponsiveHelper {
     if (isTablet(context)) return tablet;
     return mobile;
   }
+
+  /// Bounds dialog dimensions within the active viewport so modals never clip
+  /// vertically or horizontally on 1024x768 displays.
+  static BoxConstraints dialogConstraints(
+    BuildContext context, {
+    required double maxWidth,
+    required double maxHeight,
+    double minWidth = 280,
+    double minHeight = 200,
+    EdgeInsets insetPadding =
+        const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
+  }) {
+    final size = viewportSizeOf(context);
+    final availableWidth =
+        math.max(minWidth, size.width - insetPadding.horizontal);
+    final availableHeight =
+        math.max(minHeight, size.height - insetPadding.vertical);
+    return BoxConstraints(
+      maxWidth: math.min(maxWidth, availableWidth),
+      maxHeight: math.min(maxHeight, availableHeight),
+    );
+  }
+
+  /// Scales content padding smoothly for compact-large inner containers.
+  static double contentPaddingValue(double availableWidth) {
+    if (availableWidth < 680) return 14.0;
+    if (availableWidth < 960) return 16.0;
+    if (availableWidth < 1180) return 24.0;
+    return 32.0;
+  }
+
+  static EdgeInsets contentPadding(double availableWidth) =>
+      EdgeInsets.all(contentPaddingValue(availableWidth));
+
+  static bool isTightInnerWidth(double availableWidth) => availableWidth < 900;
 }
 
 class ResponsiveLayout extends StatelessWidget {
@@ -273,9 +313,45 @@ class ResponsiveLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (ResponsiveHelper.isLargeWorkspace(context)) {
+    final size = ResponsiveHelper.viewportSizeOf(context);
+    if (ResponsiveHelper.isDesktopForSize(size)) {
       return desktop ?? tablet ?? mobile;
+    }
+    if (ResponsiveHelper.isTabletForSize(size)) {
+      return tablet ?? mobile; // Clean tablet fallback without jumping to desktop
     }
     return mobile;
   }
 }
+
+/// Centered max-width container wrapper for large/ultra-wide screens (Issue 3.3).
+/// Prevents forms, dashboards, and tables from stretching edge-to-edge on 4K/5K displays.
+class ConstrainedContentWrapper extends StatelessWidget {
+  final Widget child;
+  final double maxWidth;
+  final AlignmentGeometry alignment;
+  final EdgeInsetsGeometry padding;
+
+  const ConstrainedContentWrapper({
+    super.key,
+    required this.child,
+    this.maxWidth = 1600.0,
+    this.alignment = Alignment.topCenter,
+    this.padding = EdgeInsets.zero,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: alignment,
+      child: Padding(
+        padding: padding,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+

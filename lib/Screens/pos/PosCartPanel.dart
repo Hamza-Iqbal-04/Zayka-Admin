@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../constants.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../utils/responsive_helper.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/CancellationDialog.dart';
@@ -27,18 +28,39 @@ import '../../Models/industry_model.dart';
 import '../../services/pos/reservation_model.dart';
 import '../../services/pos/reservation_service.dart';
 import 'components/reserved_table_action_dialog.dart';
+import '../management/table_data_utils.dart';
 
 class _CartQuantityFlushRegistry {
-  static final Set<VoidCallback> _flushers = <VoidCallback>{};
+  // EC-CART-1 FIX: Instance/scope isolated flush registry
+  static final Map<String, Set<VoidCallback>> _scopedFlushers = <String, Set<VoidCallback>>{};
 
-  static void register(VoidCallback flusher) => _flushers.add(flusher);
+  static void register(VoidCallback flusher, {String scope = 'default'}) {
+    _scopedFlushers.putIfAbsent(scope, () => <VoidCallback>{}).add(flusher);
+  }
 
-  static void unregister(VoidCallback flusher) => _flushers.remove(flusher);
+  static void unregister(VoidCallback flusher, {String scope = 'default'}) {
+    _scopedFlushers[scope]?.remove(flusher);
+  }
 
-  static void flushAll() {
-    for (final flusher in List<VoidCallback>.from(_flushers)) {
-      flusher();
+  static void flushAll({String? scope}) {
+    if (scope != null) {
+      final flushers = _scopedFlushers[scope];
+      if (flushers != null) {
+        for (final flusher in List<VoidCallback>.from(flushers)) {
+          flusher();
+        }
+      }
+    } else {
+      for (final set in _scopedFlushers.values) {
+        for (final flusher in List<VoidCallback>.from(set)) {
+          flusher();
+        }
+      }
     }
+  }
+
+  static void clearScope(String scope) {
+    _scopedFlushers.remove(scope);
   }
 }
 
@@ -60,6 +82,12 @@ class PosCartPanel extends StatefulWidget {
 
 class _PosCartPanelState extends State<PosCartPanel> {
   bool _isProcessingDeletion = false;
+
+  @override
+  void dispose() {
+    _CartQuantityFlushRegistry.clearScope('default');
+    super.dispose();
+  }
 
   void _setLoading(bool loading) {
     if (mounted) setState(() => _isProcessingDeletion = loading);
@@ -181,6 +209,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
       case IndustryType.pharmacy:
         orderTypes = [PosOrderType.walkIn, PosOrderType.prescription, PosOrderType.delivery];
         break;
+      // EC-CART-2 FIX: Safe fallback default case for industry enum
+      // ignore: unreachable_switch_default
+      default:
+        orderTypes = [PosOrderType.dineIn, PosOrderType.takeaway, PosOrderType.delivery];
+        break;
     }
 
     return Container(
@@ -229,7 +262,26 @@ class _PosCartPanelState extends State<PosCartPanel> {
                 icon: icon,
                 isSelected: isSelected,
                 enabled: !widget.isSubmittingOrder && !pos.isBusy,
-                onTap: () => pos.setOrderType(type),
+                onTap: () {
+                  pos.setOrderType(type);
+                  // EC-CART-4 FIX: Immediate feedback when switching to dineIn without a table
+                  if (type == PosOrderType.dineIn && pos.selectedTableId == null) {
+                    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Row(
+                          children: [
+                            Icon(Icons.table_restaurant_outlined, color: Colors.white, size: 16),
+                            SizedBox(width: 8),
+                            Text('Please select a table from the Table selector'),
+                          ],
+                        ),
+                        duration: Duration(seconds: 2),
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                  }
+                },
               ),
             );
           }).toList(),
@@ -418,10 +470,13 @@ class _PosCartPanelState extends State<PosCartPanel> {
     final bool isDeliveryComplete = hasDeliveryAddress && hasDeliveryPhone;
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      child: Row(
-        children: [
-          if (pos.orderType != PosOrderType.delivery) ...[
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final stackDineInControls =
+              pos.orderType == PosOrderType.dineIn && constraints.maxWidth < 400;
+
+          final nonDeliveryCustomerRow = <Widget>[
             Icon(Icons.person_outline, size: 18, color: Colors.grey[600]),
             const SizedBox(width: 8),
             Expanded(
@@ -440,11 +495,14 @@ class _PosCartPanelState extends State<PosCartPanel> {
                       ),
                       overflow: TextOverflow.ellipsis,
                     ),
-                    if ((pos.customerPhone ?? '').isNotEmpty || (pos.customerEmail ?? '').isNotEmpty)
+                    if ((pos.customerPhone ?? '').isNotEmpty ||
+                        (pos.customerEmail ?? '').isNotEmpty)
                       Text(
                         [
-                          if ((pos.customerPhone ?? '').isNotEmpty) pos.customerPhone!,
-                          if ((pos.customerEmail ?? '').isNotEmpty) pos.customerEmail!,
+                          if ((pos.customerPhone ?? '').isNotEmpty)
+                            pos.customerPhone!,
+                          if ((pos.customerEmail ?? '').isNotEmpty)
+                            pos.customerEmail!,
                         ].join(' · '),
                         style: TextStyle(
                           fontSize: 11,
@@ -457,185 +515,208 @@ class _PosCartPanelState extends State<PosCartPanel> {
               ),
             ),
             IconButton(
-              icon: Icon(Icons.edit_note_rounded, size: 18, color: Colors.blue[400]),
+              icon: Icon(Icons.edit_note_rounded,
+                  size: 18, color: Colors.blue[400]),
               onPressed: () => _showCustomerDialog(context, pos),
               tooltip: 'Edit Customer & Discount',
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
             ),
-          ],
-          if (pos.orderType == PosOrderType.delivery) ...[
-            Expanded(
-              child: InkWell(
-                onTap: () => _showDeliveryDetailsDialog(context, pos),
+          ];
+
+          final tableSelectorButton = InkWell(
+            onTap: () => _showTableSelector(context, pos),
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: pos.selectedTableId != null
+                    ? Colors.red.withValues(alpha: 0.1)
+                    : Colors.orange.withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(8),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: isDeliveryComplete
-                        ? Colors.blue.withValues(alpha: 0.1)
-                        : Colors.orange.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: isDeliveryComplete
-                          ? Colors.blue.withValues(alpha: 0.3)
-                          : Colors.orange.withValues(alpha: 0.3),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.delivery_dining,
-                        size: 20,
-                        color: isDeliveryComplete ? Colors.blue : Colors.orange,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              hasDeliveryPhone
-                                  ? '${pos.customerName} (${pos.customerPhone})'
-                                  : pos.customerName,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.bold,
-                                color: isDeliveryComplete
-                                    ? Colors.blue[900]
-                                    : Colors.orange[900],
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            Text(
-                              isDeliveryComplete
-                                  ? '${pos.deliveryAddress}${pos.deliveryBuildingSuite != null && pos.deliveryBuildingSuite!.isNotEmpty ? " · ${pos.deliveryBuildingSuite}" : ""}'
-                                  : (!hasDeliveryPhone && !hasDeliveryAddress)
-                                      ? 'Tap to enter address & phone (Required)'
-                                      : !hasDeliveryPhone
-                                          ? 'Tap to enter phone number (Required)'
-                                          : 'Tap to enter street address (Required)',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: isDeliveryComplete
-                                    ? FontWeight.normal
-                                    : FontWeight.w600,
-                                color: isDeliveryComplete
-                                    ? Colors.blue[700]
-                                    : Colors.orange[800],
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Icon(Icons.edit_note_rounded,
-                          size: 18, color: Colors.blue[400]),
-                    ],
-                  ),
+                border: Border.all(
+                  color: pos.selectedTableId != null
+                      ? Colors.red.withValues(alpha: 0.3)
+                      : Colors.orange.withValues(alpha: 0.3),
                 ),
               ),
-            ),
-          ],
-          if (pos.orderType == PosOrderType.dineIn) ...[
-            const SizedBox(width: 8),
-            Flexible(
-              child: InkWell(
-                onTap: () => _showTableSelector(context, pos),
-                borderRadius: BorderRadius.circular(8),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: pos.selectedTableId != null
-                        ? Colors.red.withValues(alpha: 0.1)
-                        : Colors.orange.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: pos.selectedTableId != null
-                          ? Colors.red.withValues(alpha: 0.3)
-                          : Colors.orange.withValues(alpha: 0.3),
-                    ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.table_bar,
+                    size: pos.selectedTableId != null ? 16 : 14,
+                    color:
+                        pos.selectedTableId != null ? Colors.red : Colors.orange,
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.table_bar,
-                        size: pos.selectedTableId != null ? 18 : 14,
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      pos.selectedTableName != null
+                          ? 'Taking Order for ${pos.selectedTableName}${pos.guestCount != null && pos.guestCount! > 0 ? ' (${pos.guestCount} Guests)' : ''}'
+                          : 'Select Table',
+                      style: TextStyle(
+                        fontSize: pos.selectedTableId != null ? 13 : 12,
+                        fontWeight: FontWeight.bold,
                         color: pos.selectedTableId != null
                             ? Colors.red
                             : Colors.orange,
                       ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Flexible(
-                              child: Text(
-                                pos.selectedTableName != null
-                                    ? 'Taking Order for ${pos.selectedTableName}${pos.guestCount != null && pos.guestCount! > 0 ? ' (${pos.guestCount} Guests)' : ''}'
-                                    : 'Select Table',
-                                style: TextStyle(
-                                  fontSize:
-                                      pos.selectedTableId != null ? 14 : 12,
-                                  fontWeight: FontWeight.bold,
-                                  color: pos.selectedTableId != null
-                                      ? Colors.red
-                                      : Colors.orange,
-                                ),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                ),
+                ],
               ),
             ),
-            // ── Table Change Button (only when table is active) ──
-            if (pos.selectedTableId != null) ...[
-              const SizedBox(width: 8),
-              Tooltip(
-                message: 'Change Table',
-                child: InkWell(
-                  onTap: () => _showTableChangeDialog(context, pos),
-                  borderRadius: BorderRadius.circular(8),
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: Colors.blueGrey.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                          color: Colors.blueGrey.withValues(alpha: 0.3)),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.swap_horiz,
-                            size: 18, color: Colors.blueGrey),
-                        SizedBox(width: 4),
-                        Text(
-                          'Table Change',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.blueGrey,
+          );
+
+          final tableChangeButton = pos.selectedTableId != null
+              ? Tooltip(
+                  message: 'Change Table',
+                  child: InkWell(
+                    onTap: () => _showTableChangeDialog(context, pos),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: Colors.blueGrey.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                            color: Colors.blueGrey.withValues(alpha: 0.3)),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.swap_horiz,
+                              size: 16, color: Colors.blueGrey),
+                          SizedBox(width: 4),
+                          Text(
+                            'Table Change',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.blueGrey,
+                            ),
                           ),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              : null;
+
+          if (stackDineInControls) {
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(children: nonDeliveryCustomerRow),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(child: tableSelectorButton),
+                    if (tableChangeButton != null) ...[
+                      const SizedBox(width: 8),
+                      tableChangeButton,
+                    ],
+                  ],
+                ),
+              ],
+            );
+          }
+
+          return Row(
+            children: [
+              if (pos.orderType != PosOrderType.delivery)
+                ...nonDeliveryCustomerRow,
+              if (pos.orderType == PosOrderType.delivery) ...[
+                Expanded(
+                  child: InkWell(
+                    onTap: () => _showDeliveryDetailsDialog(context, pos),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: isDeliveryComplete
+                            ? Colors.blue.withValues(alpha: 0.1)
+                            : Colors.orange.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: isDeliveryComplete
+                              ? Colors.blue.withValues(alpha: 0.3)
+                              : Colors.orange.withValues(alpha: 0.3),
                         ),
-                      ],
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.delivery_dining,
+                            size: 20,
+                            color:
+                                isDeliveryComplete ? Colors.blue : Colors.orange,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  hasDeliveryPhone
+                                      ? '${pos.customerName} (${pos.customerPhone})'
+                                      : pos.customerName,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.bold,
+                                    color: isDeliveryComplete
+                                        ? Colors.blue[900]
+                                        : Colors.orange[900],
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  isDeliveryComplete
+                                      ? '${pos.deliveryAddress}${pos.deliveryBuildingSuite != null && pos.deliveryBuildingSuite!.isNotEmpty ? " · ${pos.deliveryBuildingSuite}" : ""}'
+                                      : (!hasDeliveryPhone && !hasDeliveryAddress)
+                                          ? 'Tap to enter address & phone (Required)'
+                                          : !hasDeliveryPhone
+                                              ? 'Tap to enter phone number (Required)'
+                                              : 'Tap to enter street address (Required)',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: isDeliveryComplete
+                                        ? FontWeight.normal
+                                        : FontWeight.w600,
+                                    color: isDeliveryComplete
+                                        ? Colors.blue[700]
+                                        : Colors.orange[800],
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(Icons.edit_note_rounded,
+                              size: 18, color: Colors.blue[400]),
+                        ],
+                      ),
                     ),
                   ),
                 ),
-              ),
+              ],
+              if (pos.orderType == PosOrderType.dineIn) ...[
+                const SizedBox(width: 8),
+                Flexible(child: tableSelectorButton),
+                if (tableChangeButton != null) ...[
+                  const SizedBox(width: 8),
+                  tableChangeButton,
+                ],
+              ],
             ],
-          ],
-        ],
+          );
+        },
       ),
     );
   }
@@ -1032,6 +1113,12 @@ class _PosCartPanelState extends State<PosCartPanel> {
               -pos.discountAmount,
               color: Colors.red,
             ),
+          if (!pos.isEmpty && pos.totalTaxAmount > 0)
+            _buildSummaryRow(
+              'Tax / VAT',
+              pos.totalTaxAmount,
+              color: Colors.teal[700],
+            ),
           if (pos.orderType == PosOrderType.delivery)
             _buildSummaryRow(
               'Delivery Fee',
@@ -1121,8 +1208,8 @@ class _PosCartPanelState extends State<PosCartPanel> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Warning banner when dine-in but no table
-          if (needsTable && !pos.isEmpty)
+          // Warning banner when dine-in but no table (EC-CART-4 FIX: show immediately on dine-in selection)
+          if (needsTable)
             Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -1266,7 +1353,8 @@ class _PosCartPanelState extends State<PosCartPanel> {
                     onPressed: (isActionBusy ||
                             needsTable ||
                             needsDeliveryDetails ||
-                            (pos.isEmpty && !pos.isAppendMode) ||
+                            // EC-CART-3 FIX: Guard Pay button when cart has no items
+                            (pos.isEmpty && pos.cartItems.isEmpty) ||
                             pos.grandTotal <= 0)
                         ? null
                         : () {
@@ -1636,9 +1724,12 @@ class _PosCartPanelState extends State<PosCartPanel> {
 
       // Get available tables (exclude current)
       final availableTables = tablesMap.entries.where((e) {
-        final data = e.value is Map
-            ? Map<String, dynamic>.from(e.value as Map)
-            : <String, dynamic>{};
+        final rawVal = e.value;
+        final data = rawVal is Map<String, dynamic>
+            ? Map<String, dynamic>.from(rawVal)
+            : (rawVal is Map
+                ? rawVal.map((k, v) => MapEntry(k.toString(), v))
+                : <String, dynamic>{});
         final status = (data['status'] ?? 'available').toString().toLowerCase();
         return status == 'available' && e.key != currentTableId;
       }).toList();
@@ -1697,9 +1788,12 @@ class _PosCartPanelState extends State<PosCartPanel> {
                   Divider(height: 1, color: Theme.of(context).dividerColor),
               itemBuilder: (ctx, i) {
                 final t = availableTables[i];
-                final data = t.value is Map
-                    ? Map<String, dynamic>.from(t.value as Map)
-                    : <String, dynamic>{};
+                final rawT = t.value;
+                final data = rawT is Map<String, dynamic>
+                    ? Map<String, dynamic>.from(rawT)
+                    : (rawT is Map
+                        ? rawT.map((k, v) => MapEntry(k.toString(), v))
+                        : <String, dynamic>{});
                 final tName = data['name']?.toString() ?? 'Table ${t.key}';
                 final seats = data['seats']?.toString();
                 return ListTile(
@@ -2434,9 +2528,9 @@ class _CartItemTileState extends State<_CartItemTile> {
           final textSecondary = colors.textSecondary;
           final accent = colors.primary;
           final item = widget.item;
-          final perUnitSubtotal =
-              item.quantity > 0 ? item.subtotal / item.quantity : item.price;
-          final displaySubtotal = perUnitSubtotal * _displayQuantity;
+          final displaySubtotal = _displayQuantity == item.quantity
+              ? item.subtotal
+              : item.copyWith(quantity: _displayQuantity).subtotal;
 
           Widget itemDetails() => Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -2800,15 +2894,26 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
 
   @override
   Widget build(BuildContext context) {
+    const dialogInset = EdgeInsets.symmetric(horizontal: 24, vertical: 20);
+    final dialogBounds = ResponsiveHelper.dialogConstraints(
+      context,
+      maxWidth: 700,
+      maxHeight: 560,
+      insetPadding: dialogInset,
+    );
     return Dialog(
+      insetPadding: dialogInset,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      child: Container(
-        width: 700,
-        height: 520,
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+      child: ConstrainedBox(
+        constraints: dialogBounds,
+        child: SizedBox(
+          width: dialogBounds.maxWidth,
+          height: dialogBounds.maxHeight,
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
             // ── Header ──
             Row(
               children: [
@@ -2932,16 +3037,8 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                           : rawBranchData is Map
                               ? Map<String, dynamic>.from(rawBranchData)
                               : <String, dynamic>{};
-                      final rawTables =
-                          branchData['Tables'] ?? branchData['tables'];
-                      final tables = rawTables is Map
-                          ? rawTables.map(
-                              (key, value) => MapEntry(
-                                key.toString(),
-                                value,
-                              ),
-                            )
-                          : <String, dynamic>{};
+                      final tables =
+                          TableDataUtils.tablesFromBranch(branchData);
 
                       if (tables.isEmpty) {
                         return Center(
@@ -2960,33 +3057,31 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                       }
 
                       final tableEntries = tables.entries.toList()
-                        ..sort((a, b) => (a.value['name'] ?? a.key)
-                            .toString()
-                            .compareTo((b.value['name'] ?? b.key).toString()));
+                        ..sort((a, b) {
+                          final dataA = TableDataUtils.tableMap(a.value);
+                          final dataB = TableDataUtils.tableMap(b.value);
+                          return TableDataUtils.name(a.key, dataA)
+                              .compareTo(TableDataUtils.name(b.key, dataB));
+                        });
 
                       // Extract unique zones/floors
                       final zones = <String>{'All'};
                       for (final entry in tableEntries) {
-                        final data = entry.value is Map
-                            ? Map<String, dynamic>.from(entry.value as Map)
-                            : <String, dynamic>{};
-                        final zone = data['zone']?.toString() ??
-                            data['floor']?.toString() ??
-                            '';
-                        if (zone.isNotEmpty) zones.add(zone);
+                        final data = TableDataUtils.tableMap(entry.value);
+                        final zone = TableDataUtils.zone(data);
+                        if (zone.isNotEmpty && zone.toLowerCase() != 'all') {
+                          zones.add(zone);
+                        }
                       }
 
                       // Filter by selected floor/zone
                       final filtered = _selectedFloor == 'All'
                           ? tableEntries
                           : tableEntries.where((e) {
-                              final data = e.value is Map
-                                  ? Map<String, dynamic>.from(e.value as Map)
-                                  : <String, dynamic>{};
-                              final zone = data['zone']?.toString() ??
-                                  data['floor']?.toString() ??
-                                  '';
-                              return zone == _selectedFloor;
+                              final data = TableDataUtils.tableMap(e.value);
+                              final zone = TableDataUtils.zone(data);
+                              return zone.toLowerCase().trim() ==
+                                  _selectedFloor.toLowerCase().trim();
                             }).toList();
 
                       return Column(
@@ -2998,7 +3093,9 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                               child: ListView(
                                 scrollDirection: Axis.horizontal,
                                 children: zones.map((zone) {
-                                  final isSelected = _selectedFloor == zone;
+                                  final isSelected =
+                                      _selectedFloor.toLowerCase().trim() ==
+                                          zone.toLowerCase().trim();
                                   return Padding(
                                     padding: const EdgeInsets.only(right: 8),
                                     child: FilterChip(
@@ -3026,48 +3123,90 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                               ),
                             ),
                           if (zones.length > 1) const SizedBox(height: 12),
-                          // Tables grid
-                          Expanded(
-                            child: GridView.builder(
-                              gridDelegate:
-                                  const SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: 4,
-                                crossAxisSpacing: 14,
-                                mainAxisSpacing: 14,
-                                childAspectRatio: 1.1,
+                          // Tables grid or empty floor state
+                          if (filtered.isEmpty)
+                            Expanded(
+                              child: Center(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(Icons.deck_outlined,
+                                        size: 48, color: Colors.grey[400]),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      'No tables on "$_selectedFloor"',
+                                      style: TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.grey[700]),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    OutlinedButton(
+                                      onPressed: () =>
+                                          setState(() => _selectedFloor = 'All'),
+                                      child: const Text('View All Tables'),
+                                    ),
+                                  ],
+                                ),
                               ),
-                              itemCount: filtered.length,
-                              itemBuilder: (context, index) {
-                                final entry = filtered[index];
-                                final tableData = entry.value is Map
-                                    ? Map<String, dynamic>.from(
-                                        entry.value as Map,
-                                      )
-                                    : <String, dynamic>{};
-                                return _FloorPlanTable(
-                                  tableId: entry.key,
-                                  tableData: tableData,
-                                  occupiedTableIds: occupiedTableIds,
-                                  branchId: widget.branchId,
-                                  onSeatReservation: widget.onSeatReservation,
-                                  onSelect: widget.onSelect,
-                                  onOccupiedTap: widget.onOccupiedTableTap,
-                                  onLongPress: (tableId, tableName) {
-                                    final pos = context.read<PosService>();
-                                    final branchId = pos.activeBranchId ?? '';
-                                    if (branchId.isNotEmpty) {
-                                      _showForceClearDialog(
-                                        context,
-                                        tableId,
-                                        tableName,
-                                        branchId,
+                            )
+                          else
+                            Expanded(
+                              child: LayoutBuilder(
+                                builder: (context, gridConstraints) {
+                                  final cols =
+                                      gridConstraints.maxWidth < 520 ? 3 : 4;
+                                  return GridView.builder(
+                                    gridDelegate:
+                                        SliverGridDelegateWithFixedCrossAxisCount(
+                                      crossAxisCount: cols,
+                                      crossAxisSpacing: 12,
+                                      mainAxisSpacing: 12,
+                                      childAspectRatio: cols == 3 ? 1.05 : 1.1,
+                                    ),
+                                    itemCount: filtered.length,
+                                    itemBuilder: (context, index) {
+                                      final entry = filtered[index];
+                                      final rawEntry = entry.value;
+                                      final tableData =
+                                          rawEntry is Map<String, dynamic>
+                                              ? Map<String, dynamic>.from(
+                                                  rawEntry)
+                                              : (rawEntry is Map
+                                                  ? rawEntry.map((k, v) =>
+                                                      MapEntry(
+                                                          k.toString(), v))
+                                                  : <String, dynamic>{});
+                                      return _FloorPlanTable(
+                                        tableId: entry.key,
+                                        tableData: tableData,
+                                        occupiedTableIds: occupiedTableIds,
+                                        branchId: widget.branchId,
+                                        onSeatReservation:
+                                            widget.onSeatReservation,
+                                        onSelect: widget.onSelect,
+                                        onOccupiedTap:
+                                            widget.onOccupiedTableTap,
+                                        onLongPress: (tableId, tableName) {
+                                          final pos =
+                                              context.read<PosService>();
+                                          final branchId =
+                                              pos.activeBranchId ?? '';
+                                          if (branchId.isNotEmpty) {
+                                            _showForceClearDialog(
+                                              context,
+                                              tableId,
+                                              tableName,
+                                              branchId,
+                                            );
+                                          }
+                                        },
                                       );
-                                    }
-                                  },
-                                );
-                              },
+                                    },
+                                  );
+                                },
+                              ),
                             ),
-                          ),
                         ],
                       );
                     },
@@ -3075,7 +3214,9 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                 },
               ),
             ),
-          ],
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -3246,9 +3387,25 @@ class _FloorPlanTable extends StatelessWidget {
     final shape = (tableData['shape'] ?? 'rectangle').toString().toLowerCase();
 
     final pos = context.watch<PosService>();
-    final optimisticStatus = pos.getOptimisticTableStatus(tableId);
-    final tableStatus =
-        (optimisticStatus ?? tableData['status'] ?? 'available').toString().toLowerCase();
+    final rawFirestoreStatus =
+        (tableData['status'] ?? 'available').toString().trim().toLowerCase();
+    final optimisticStatus =
+        pos.getOptimisticTableStatus(tableId)?.trim().toLowerCase();
+    final String tableStatus;
+    if (optimisticStatus != null && optimisticStatus.isNotEmpty) {
+      if ((rawFirestoreStatus == 'dirty' || rawFirestoreStatus == 'available') &&
+          optimisticStatus == 'occupied') {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          pos.clearOptimisticTableStatus(tableId);
+        });
+        tableStatus = rawFirestoreStatus;
+      } else {
+        tableStatus = optimisticStatus;
+      }
+    } else {
+      tableStatus = rawFirestoreStatus;
+    }
+
     final bool isOccupiedByOrder = occupiedTableIds.contains(tableId);
     final bool isReserved = tableStatus == 'reserved';
     final bool isDirty = tableStatus == 'dirty';
@@ -3291,10 +3448,11 @@ class _FloorPlanTable extends StatelessWidget {
         occupiedSource != 'pos' &&
         occupiedSource != 'walkin';
 
-    final bool isAvailable = !isOccupiedByOrder &&
+    final bool isOccupied = (isOccupiedByOrder ||
+            (isReservationSeated && !isStaleOccupied)) &&
         !isReserved &&
-        !isDirty &&
-        tableStatus != 'occupied';
+        !isDirty;
+    final bool isAvailable = !isOccupied && !isReserved && !isDirty;
 
     // Color coding
     Color borderColor;
@@ -3305,18 +3463,18 @@ class _FloorPlanTable extends StatelessWidget {
       borderColor = Colors.brown;
       bgColor = Colors.brown.withValues(alpha: 0.08);
       textColor = Colors.brown[800]!;
-    } else if (isAvailable) {
-      borderColor = Colors.green;
-      bgColor = Colors.green.withValues(alpha: 0.08);
-      textColor = Colors.green[800]!;
+    } else if (isOccupied) {
+      borderColor = Colors.red;
+      bgColor = Colors.red.withValues(alpha: 0.08);
+      textColor = Colors.red[800]!;
     } else if (isReserved) {
       borderColor = Colors.orange;
       bgColor = Colors.orange.withValues(alpha: 0.08);
       textColor = Colors.orange[800]!;
     } else {
-      borderColor = Colors.red;
-      bgColor = Colors.red.withValues(alpha: 0.08);
-      textColor = Colors.red[800]!;
+      borderColor = Colors.green;
+      bgColor = Colors.green.withValues(alpha: 0.08);
+      textColor = Colors.green[800]!;
     }
 
     final isRound = shape == 'circle' || shape == 'round';
@@ -3779,80 +3937,88 @@ class _FloorPlanTable extends StatelessWidget {
                   ),
                 ],
                 Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      // Table icon
-                      Icon(
-                        isRound ? Icons.circle_outlined : Icons.table_bar,
-                        color: borderColor,
-                        size: 30,
-                      ),
-                      const SizedBox(height: 6),
-                      // Table name
-                      Text(
-                        tableName,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
-                          color: textColor,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      // Seat count
-                      if (seats != null) ...[
-                        const SizedBox(height: 2),
-                        Wrap(
-                          alignment: WrapAlignment.center,
-                          spacing: 1,
-                          runSpacing: 1,
-                          children: [
-                            for (int i = 0; i < (seats > 6 ? 6 : seats); i++)
-                              Icon(Icons.chair, size: 12, color: textColor),
-                            if (seats > 6)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 2, vertical: 1),
-                                decoration: BoxDecoration(
-                                  color: textColor.withValues(alpha: 0.1),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  '+${seats - 6}',
-                                  style: TextStyle(
-                                      fontSize: 9,
-                                      color: textColor,
-                                      fontWeight: FontWeight.bold),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                      const SizedBox(height: 2),
-                      // Status label
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: borderColor.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          isAvailable
-                              ? 'Available'
-                              : isReserved
-                                  ? 'Reserved'
-                                  : 'Occupied',
-                          style: TextStyle(
-                            fontSize: 9,
-                            fontWeight: FontWeight.w600,
-                            color: textColor,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 4),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          // Table icon
+                          Icon(
+                            isRound ? Icons.circle_outlined : Icons.table_bar,
+                            color: borderColor,
+                            size: 30,
                           ),
-                        ),
+                          const SizedBox(height: 6),
+                          // Table name
+                          Text(
+                            tableName,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold,
+                              color: textColor,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          // Seat count
+                          if (seats != null) ...[
+                            const SizedBox(height: 2),
+                            Wrap(
+                              alignment: WrapAlignment.center,
+                              spacing: 1,
+                              runSpacing: 1,
+                              children: [
+                                for (int i = 0; i < (seats > 6 ? 6 : seats); i++)
+                                  Icon(Icons.chair, size: 12, color: textColor),
+                                if (seats > 6)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 2, vertical: 1),
+                                    decoration: BoxDecoration(
+                                      color: textColor.withValues(alpha: 0.1),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      '+${seats - 6}',
+                                      style: TextStyle(
+                                          fontSize: 9,
+                                          color: textColor,
+                                          fontWeight: FontWeight.bold),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                          const SizedBox(height: 2),
+                          // Status label
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: borderColor.withValues(alpha: 0.15),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              isAvailable
+                                  ? 'Available'
+                                  : isReserved
+                                      ? 'Reserved'
+                                      : 'Occupied',
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w600,
+                                color: textColor,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
                 ),
               ],

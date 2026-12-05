@@ -1,18 +1,21 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:csv/csv.dart';
 import 'package:excel/excel.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:file_saver/file_saver.dart';
+import 'package:flutter/foundation.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/inventory/supplier.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../constants.dart';
 import '../../utils/perishable_batch_utils.dart';
+import '../../utils/excel_sanitizer.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../Widgets/inventory_barcode_scanner.dart';
+import '../ingredients/recipe_service.dart';
 import 'inventory_feature_guard.dart';
 
 enum IngredientImportIssueSeverity { warning, error }
@@ -477,6 +480,17 @@ class ExcelImportService {
 
     await commitBatch();
 
+    if (createdCount > 0 || updatedCount > 0) {
+      unawaited(
+        RecipeService()
+            .recalculateCosts(branchIds: [preview.branchId])
+            .catchError((e) {
+          debugPrint('⚠️ [ExcelImport] Recipe cost recalculation failed: $e');
+          return 0;
+        }),
+      );
+    }
+
     skippedCount = preview.rows.length - committableRows.length;
     return IngredientImportCommitResult(
       createdCount: createdCount,
@@ -796,7 +810,7 @@ class ExcelImportService {
       );
     }
 
-    final excel = Excel.decodeBytes(bytes);
+    final excel = ExcelSanitizer.decode(bytes);
     if (excel.tables.isEmpty) {
       throw const FormatException('The selected spreadsheet is empty.');
     }

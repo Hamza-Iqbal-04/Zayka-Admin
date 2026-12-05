@@ -47,8 +47,8 @@ class KioskImageCacheManager {
         width: width,
         height: height,
         fit: fit,
-        memCacheWidth: (width != null && width.isFinite) ? (width * 2).round() : null,
-        memCacheHeight: (height != null && height.isFinite) ? (height * 2).round() : null,
+        memCacheWidth: (width != null && width.isFinite) ? (width * 2).round() : 600,
+        memCacheHeight: (height != null && height.isFinite) ? (height * 2).round() : 600,
         fadeInDuration: const Duration(milliseconds: 180),
         fadeOutDuration: const Duration(milliseconds: 80),
         placeholder: (_, __) =>

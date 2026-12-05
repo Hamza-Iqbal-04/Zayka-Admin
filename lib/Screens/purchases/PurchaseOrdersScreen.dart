@@ -24,6 +24,7 @@ import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../services/core/industry_context_service.dart';
+import '../../utils/responsive_helper.dart';
 
 class PurchaseOrdersScreen extends StatefulWidget {
   const PurchaseOrdersScreen({super.key});
@@ -769,11 +770,17 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
             : (request.createdBy.isEmpty ? 'Staff' : request.createdBy);
         return Dialog(
           insetPadding:
-              const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+              const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 900, maxHeight: 760),
+            constraints: ResponsiveHelper.dialogConstraints(
+              dialogContext,
+              maxWidth: 900,
+              maxHeight: 740,
+              insetPadding:
+                  const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+            ),
             child: Column(
               children: [
                 Padding(

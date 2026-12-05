@@ -23,7 +23,7 @@ class ExpenseExportService {
 
     Uint8List? logoBytes;
     try {
-      final logoData = await rootBundle.load('assets/Qore.JPG');
+      final logoData = await rootBundle.load('assets/chowking.webp');
       logoBytes = logoData.buffer.asUint8List();
     } catch (_) {
       logoBytes = null;
@@ -68,7 +68,7 @@ class ExpenseExportService {
                     pw.Image(pw.MemoryImage(logoBytes), width: 66, height: 66)
                   else
                     pw.Text(
-                      'QORE',
+                      'CHOWKING',
                       style: pw.TextStyle(
                         fontSize: 24,
                         fontWeight: pw.FontWeight.bold,
@@ -198,10 +198,18 @@ class ExpenseExportService {
               ],
               pw.Spacer(),
               pw.Divider(color: PdfColors.grey300),
-              pw.Text(
-                'This document was generated from the expense payment history. Verify against attached vendor receipts where required.',
-                style:
-                    const pw.TextStyle(fontSize: 8, color: PdfColors.grey600),
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Text(
+                    'Powered by QORE ERP',
+                    style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700),
+                  ),
+                  pw.Text(
+                    'Generated from expense payment history. Verify against attached vendor receipts where required.',
+                    style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600),
+                  ),
+                ],
               ),
             ],
           );
@@ -387,7 +395,7 @@ class ExpenseExportService {
     // Load Branding
     Uint8List? logoBytes;
     try {
-      final logoData = await rootBundle.load('assets/Qore.JPG');
+      final logoData = await rootBundle.load('assets/chowking.webp');
       logoBytes = logoData.buffer.asUint8List();
     } catch (e) {
       // Fallback if logo not found
@@ -488,7 +496,7 @@ class ExpenseExportService {
             if (logo != null)
               pw.Image(pw.MemoryImage(logo), width: 70, height: 70)
             else
-              pw.Text('QORE',
+              pw.Text('CHOWKING',
                   style: pw.TextStyle(
                       fontSize: 24,
                       fontWeight: pw.FontWeight.bold,
@@ -687,7 +695,7 @@ class ExpenseExportService {
 
   static Future<Uint8List?> _loadLogoBytes() async {
     try {
-      final logoData = await rootBundle.load('assets/Qore.JPG');
+      final logoData = await rootBundle.load('assets/chowking.webp');
       return logoData.buffer.asUint8List();
     } catch (_) {
       return null;
@@ -729,7 +737,7 @@ class ExpenseExportService {
               pw.Image(pw.MemoryImage(logoBytes), width: 66, height: 66)
             else
               pw.Text(
-                'QORE',
+                'CHOWKING',
                 style: pw.TextStyle(
                   fontSize: 24,
                   fontWeight: pw.FontWeight.bold,
@@ -776,13 +784,19 @@ class ExpenseExportService {
         children: [
           pw.Divider(color: PdfColors.grey300),
           pw.SizedBox(height: 4),
-          pw.Text(
-            'Page ${context.pageNumber} of ${context.pagesCount} | Generated on ${DateFormat('MMM dd, yyyy HH:mm').format(DateTime.now())}',
-            style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600),
+          pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Text(
+                'Powered by QORE ERP',
+                style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700),
+              ),
+              pw.Text(
+                'Page ${context.pageNumber} of ${context.pagesCount} | Generated on ${DateFormat('MMM dd, yyyy HH:mm').format(DateTime.now())}',
+                style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600),
+              ),
+            ],
           ),
-          pw.SizedBox(height: 2),
-          pw.Text('Qore Operations Intelligence Report',
-              style: const pw.TextStyle(fontSize: 7, color: PdfColors.grey400)),
         ],
       ),
     );

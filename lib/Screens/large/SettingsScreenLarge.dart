@@ -27,8 +27,10 @@ import '../settings/AggregatorSettingsScreen.dart';
 import '../settings/PrinterSettingsDialog.dart';
 import '../../Widgets/ExportReportDialog.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../utils/responsive_helper.dart';
 import '../kiosk/kiosk_launch_dialog.dart'; // âœ… Customer Kiosk
 import '../settings/BackupRestoreScreen.dart'; // ✅ Backup & Restore
+import '../settings/DataMaintenanceScreen.dart'; // ✅ Data Maintenance
 import '../settings/RiderAssignmentSettingsScreen.dart'; // ✅ Rider Assignment Settings
 import '../settings/KioskSettingsScreen.dart'; // ✅ Kiosk Settings
 
@@ -41,11 +43,12 @@ class SettingsScreenLarge extends StatefulWidget {
 
 class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
   static const double _desktopSidebarWidth = 280;
-  static const double _tabletSidebarWidth = 236;
-  static const double _collapsedSidebarWidth = 88;
+  static const double _tabletSidebarWidth = 204;
+  static const double _collapsedSidebarWidth = 76;
 
   String _selectedSection = 'timings';
   bool _isSidebarCollapsed = false;
+  bool _didInitCompactSidebar = false;
 
   // Instance-level keys to prevent static duplicate GlobalKey collisions in AnimatedSwitcher
   final GlobalKey<OrderHistoryScreenState> _orderHistoryKey =
@@ -57,7 +60,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
   bool get _settingsSidebarCollapsed => _isSidebarCollapsed;
 
   double get _settingsSidebarExpandedWidth =>
-      MediaQuery.sizeOf(context).width < 1200
+      ResponsiveHelper.viewportSizeOf(context).width < 1200
           ? _tabletSidebarWidth
           : _desktopSidebarWidth;
 
@@ -86,6 +89,14 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
 
   @override
   Widget build(BuildContext context) {
+    if (!_didInitCompactSidebar) {
+      _didInitCompactSidebar = true;
+      if (ResponsiveHelper.isCompactWithinLarge(context)) {
+        _isSidebarCollapsed = true;
+      }
+    }
+    final bool compactShell = ResponsiveHelper.isCompactWithinLarge(context);
+    final double outerPad = compactShell ? 10 : 16;
     final userScope = context.watch<UserScopeService>();
     final featureDependency = context.select<AppFeatureService, String>(
       (service) => service.accessSignature,
@@ -115,13 +126,13 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
             _buildModernSettingsSidebar(context, userScope, authService),
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.only(
-                    top: 16, right: 16, bottom: 16, left: 0),
+                padding: EdgeInsets.only(
+                    top: outerPad, right: outerPad, bottom: outerPad, left: 0),
                 child: Column(
                   children: [
                     _buildContentHeader(
                         effectiveSelectedSection, cardBg, glassBorder),
-                    const SizedBox(height: 16),
+                    SizedBox(height: compactShell ? 10 : 16),
                     Expanded(
                       // âœ… Added the premium elevated container wrapper around the inner pages
                       child: Container(
@@ -207,6 +218,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     if (isAdmin) {
       sections.add('rider_assignment');
       sections.add('backup_restore');
+      sections.add('data_maintenance');
       sections.add('kiosk_settings');
     }
 
@@ -258,6 +270,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return 'Rider Assignment';
       case 'backup_restore':
         return 'Backup & Restore';
+      case 'data_maintenance':
+        return 'Data Maintenance & Sync';
       case 'kiosk_settings':
         return 'Kiosk Settings';
       case 'terms_conditions':
@@ -287,6 +301,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return 'Configure auto-dispatching, timeout limits, and rider workflow rules.';
       case 'backup_restore':
         return 'Create encrypted local backups and restore your data.';
+      case 'data_maintenance':
+        return 'Repair dish branch associations, recalculate recipe costs, and sync inventory.';
       case 'kiosk_settings':
         return 'Manage self-service kiosks, timeouts, pricing rules, and fleet telemetry.';
       case 'terms_conditions':
@@ -316,6 +332,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return 'DISPATCH';
       case 'backup_restore':
         return 'DATA';
+      case 'data_maintenance':
+        return 'MAINTENANCE';
       case 'kiosk_settings':
         return 'KIOSK';
       case 'terms_conditions':
@@ -638,6 +656,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return const RiderAssignmentSettingsScreen();
       case 'backup_restore':
         return const BackupRestoreScreen();
+      case 'data_maintenance':
+        return const DataMaintenanceScreen();
       case 'kiosk_settings':
         return const KioskSettingsScreen();
       case 'terms_conditions':
@@ -660,13 +680,15 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     final Color sidebarBg = colors.surface;
     final Color glassBorder = colors.border;
 
+    final double sidebarMargin =
+        ResponsiveHelper.isCompactWithinLarge(context) ? 10 : 16;
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),
       curve: Curves.easeInOut,
       width: _settingsSidebarCollapsed
           ? _collapsedSidebarWidth
           : _settingsSidebarExpandedWidth,
-      margin: const EdgeInsets.all(16),
+      margin: EdgeInsets.all(sidebarMargin),
       decoration: BoxDecoration(
         color: sidebarBg,
         borderRadius: BorderRadius.circular(24),
@@ -826,6 +848,16 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                       onTap: () =>
                           setState(() => _selectedSection = 'backup_restore'),
                     ),
+                    _buildSettingsNavItem(
+                      icon: Icons.build_circle_outlined,
+                      label: 'Data Maintenance',
+                      id: 'data_maintenance',
+                      isSelected: _selectedSection == 'data_maintenance',
+                      isDark: isDark,
+                      iconColor: const Color(0xFF10B981),
+                      onTap: () =>
+                          setState(() => _selectedSection = 'data_maintenance'),
+                    ),
                     const SizedBox(height: 24),
                   ],
                   _buildSidebarSectionHeader('Preferences', isDark),
@@ -922,7 +954,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(12),
                     child: Image.asset(
-                      'assets/Qore.JPG',
+                      'assets/chowking.webp',
                       fit: BoxFit.cover,
                     ),
                   ),
@@ -973,7 +1005,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(10),
                       child: Image.asset(
-                        'assets/Qore.JPG',
+                        'assets/chowking.webp',
                         fit: BoxFit.cover,
                       ),
                     ),
@@ -1487,12 +1519,13 @@ class _TermsConditionsDisplayWidget extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(32),
+        padding: EdgeInsets.all(compact ? 16 : 32),
         child: Container(
-          padding: const EdgeInsets.all(32),
+          padding: EdgeInsets.all(compact ? 18 : 32),
           decoration: BoxDecoration(
             color: colors.surface,
             borderRadius: BorderRadius.circular(16),

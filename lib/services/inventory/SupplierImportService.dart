@@ -7,6 +7,7 @@ import 'package:file_picker/file_picker.dart';
 
 import '../../constants.dart';
 import '../core/branch_query_snapshot_helper.dart';
+import '../../utils/excel_sanitizer.dart';
 
 class SupplierImportResult {
   final int createdCount;
@@ -246,7 +247,7 @@ class SupplierImportService {
       ).convert(text);
     }
 
-    final excel = Excel.decodeBytes(bytes);
+    final excel = ExcelSanitizer.decode(bytes);
     if (excel.tables.isEmpty) {
       throw const FormatException('The selected Excel file is empty.');
     }

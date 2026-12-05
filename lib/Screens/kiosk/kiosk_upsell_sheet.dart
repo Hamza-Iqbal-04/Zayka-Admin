@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../../providers/customer_kiosk_provider.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
 import '../../services/kiosk/kiosk_image_cache_manager.dart';
+import 'kiosk_product_detail_sheet.dart';
 
 class KioskUpsellSheet extends StatelessWidget {
   final List<KioskMenuItem> suggestedItems;
@@ -149,6 +150,21 @@ class KioskUpsellSheet extends StatelessWidget {
                     currency: currency,
                     isAr: isAr,
                     onAdd: () {
+                      if (item.hasAddons || item.comboAvailable) {
+                        Navigator.of(context).pop();
+                        showModalBottomSheet(
+                          context: context,
+                          isScrollControlled: true,
+                          backgroundColor: Colors.transparent,
+                          builder: (_) => KioskProductDetailSheet(
+                            item: item,
+                            settings: settings,
+                            isAr: isAr,
+                          ),
+                        );
+                        return;
+                      }
+
                       final cartItem = KioskCartItem(
                         productId: item.id,
                         name: item.name,

@@ -8,6 +8,7 @@ import '../../utils/perishable_batch_utils.dart';
 import '../../utils/safe_firestore_value.dart';
 import 'offline_inventory_queue.dart';
 import 'dish_stock_service.dart';
+import '../ingredients/recipe_service.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
 /// PRODUCTION SERVICE
@@ -174,6 +175,9 @@ class ProductionService {
       );
       return;
     }
+
+    final costChangedItemIds = <String>{};
+
     await _db.runTransaction<void>((transaction) async {
       final batchRef = _batchesCol.doc(batchId);
       final batchSnap = await transaction.get(batchRef);
@@ -196,6 +200,7 @@ class ProductionService {
       }
       final branchId = branchIds.first;
       final batchNumber = batchData['batchNumber'] as String? ?? '';
+      final expectedYield = (batchData['expectedYield'] as num?)?.toDouble() ?? 0.0;
 
       // ── READ all ingredient and dish docs first (Firestore transaction rule) ──
       final ingredientSnaps =
@@ -229,7 +234,10 @@ class ProductionService {
         }
       }
 
-      // ── DEDUCT raw materials (inputs) ──
+      // ── DEDUCT raw materials (inputs) with HACCP Expiry & Cost Aggregation ──
+      double totalBatchInputCost = 0.0;
+      DateTime? earliestInputExpiry;
+
       for (final input in actualInputs) {
         final ingId = (input['ingredientId'] ?? '').toString();
         if (ingId.isEmpty) continue;
@@ -243,6 +251,9 @@ class ProductionService {
         final branchStocks =
             ingData['branchStocks'] as Map<String, dynamic>? ?? {};
         final currentStock = (branchStocks[branchId] as num?)?.toDouble() ?? 0;
+        final unitCost = (ingData['costPerUnit'] as num?)?.toDouble() ??
+            (input['costPerUnit'] as num?)?.toDouble() ??
+            0.0;
 
         double effectiveDeduction = qty;
         var batchAllocations = <Map<String, dynamic>>[];
@@ -266,7 +277,19 @@ class ProductionService {
           effectiveDeduction = mutation.appliedQuantity;
           updateData['branchExpiryBatches.$branchId'] = mutation.batches;
           batchAllocations = mutation.allocations;
+
+          // Track earliest expiry date among all consumed batches (HACCP food safety rule)
+          for (final alloc in mutation.allocations) {
+            final exp = SafeFirestoreValue.timestamp(alloc['expiryDate']);
+            if (exp != null) {
+              if (earliestInputExpiry == null || exp.isBefore(earliestInputExpiry!)) {
+                earliestInputExpiry = exp;
+              }
+            }
+          }
         }
+
+        totalBatchInputCost += (effectiveDeduction * unitCost);
 
         final newStock = max(0.0, currentStock - effectiveDeduction);
         updateData['branchStocks.$branchId'] = newStock;
@@ -280,6 +303,8 @@ class ProductionService {
           'ingredientName': (ingData['name'] ?? '').toString(),
           'movementType': 'production_consumption',
           'quantity': -effectiveDeduction,
+          'unitCost': unitCost,
+          'totalCost': effectiveDeduction * unitCost,
           'balanceBefore': currentStock,
           'balanceAfter': newStock,
           'referenceId': batchId,
@@ -291,13 +316,27 @@ class ProductionService {
         });
       }
 
-      // ── CREDIT finished goods (outputs: ingredients or dishes) ──
+      // ── CREDIT finished goods: Absorb yield shrinkage & calculate true cost ──
+      double totalActualOutputWeight = 0.0;
+      for (final o in actualOutputs) {
+        totalActualOutputWeight += (o['actualQuantity'] as num?)?.toDouble() ?? 0.0;
+      }
+
+      double resolvedOutputUnitCost = 0.0;
+
       for (final output in actualOutputs) {
         final itemType = (output['itemType'] ?? 'ingredient').toString();
         final itemId = (output['itemId'] ?? '').toString().trim();
         if (itemId.isEmpty) continue;
         final qty = (output['actualQuantity'] as num?)?.toDouble() ?? 0;
         if (qty <= 0) continue;
+
+        // TRUE COST PER UNIT: Distribute total consumed input cost over actual usable output quantity
+        // e.g., 50kg chicken (QAR 1000) butchered into 42kg skewers -> QAR 1000 / 42 = QAR 23.81/kg
+        final double trueOutputUnitCost = totalActualOutputWeight > 0 && totalBatchInputCost > 0
+            ? double.parse((totalBatchInputCost / totalActualOutputWeight).toStringAsFixed(4))
+            : ((output['valuePerUnit'] as num?)?.toDouble() ?? 0.0);
+        resolvedOutputUnitCost = trueOutputUnitCost;
 
         if (itemType == 'ingredient') {
           final ingSnap = ingredientSnaps[itemId];
@@ -312,23 +351,37 @@ class ProductionService {
 
           final updateData = <String, dynamic>{
             'branchStocks.$branchId': newStock,
+            if (trueOutputUnitCost > 0) 'costPerUnit': trueOutputUnitCost,
             'updatedAt': FieldValue.serverTimestamp(),
           };
+          if (trueOutputUnitCost > 0) {
+            costChangedItemIds.add(itemId);
+          }
+
           var batchAllocations = <Map<String, dynamic>>[];
           if (ingData['isPerishable'] == true) {
             final shelfLife =
                 (ingData['shelfLifeDays'] as num?)?.toInt() ?? 3;
-            final expiryDate = DateTime.now().add(Duration(days: shelfLife));
+            final theoreticalExpiry = DateTime.now().add(Duration(days: shelfLife));
+
+            // HACCP Rule: Finished batch expiry CANNOT exceed earliest input ingredient expiry
+            final DateTime resolvedExpiry = earliestInputExpiry != null &&
+                    earliestInputExpiry!.isBefore(theoreticalExpiry)
+                ? earliestInputExpiry!
+                : theoreticalExpiry;
+
             final mutation = PerishableBatchUtils.addBatch(
               PerishableBatchUtils.batchesForBranch(ingData, branchId),
               quantity: qty,
               branchId: branchId,
               unit: (ingData['unit'] ?? '').toString(),
-              costPerUnit: (ingData['costPerUnit'] as num?)?.toDouble() ?? 0.0,
+              costPerUnit: trueOutputUnitCost > 0
+                  ? trueOutputUnitCost
+                  : ((ingData['costPerUnit'] as num?)?.toDouble() ?? 0.0),
               receivedAt: TimeUtils.nowQatar(),
               sourceType: 'production_output',
               sourceId: batchId,
-              expiryDate: expiryDate,
+              expiryDate: resolvedExpiry,
               shelfLifeDaysSnapshot: shelfLife,
             );
             updateData['branchExpiryBatches.$branchId'] = mutation.batches;
@@ -345,11 +398,13 @@ class ProductionService {
             'ingredientName': (ingData['name'] ?? '').toString(),
             'movementType': 'production_output',
             'quantity': qty,
+            'unitCost': trueOutputUnitCost,
+            'totalValue': qty * trueOutputUnitCost,
             'balanceBefore': currentStock,
             'balanceAfter': newStock,
             'referenceId': batchId,
             'reason':
-                'Production batch $batchNumber — finished goods produced',
+                'Production batch $batchNumber — finished goods produced (shrinkage absorbed)',
             if (batchAllocations.isNotEmpty)
               'batchAllocations': batchAllocations,
             'recordedBy': completedBy,
@@ -365,6 +420,7 @@ class ProductionService {
           transaction.update(_menuItemsCol.doc(itemId), {
             'branchPortionStocks.$branchId.${DishStockService.purposePosOrOnline}':
                 FieldValue.increment(qty),
+            if (trueOutputUnitCost > 0) 'dishCost': trueOutputUnitCost,
             'updatedAt': FieldValue.serverTimestamp(),
           });
 
@@ -377,12 +433,13 @@ class ProductionService {
             'movementType': 'production_output',
             'itemType': AppConstants.transferItemTypeDish,
             'quantity': qty,
+            'unitCost': trueOutputUnitCost,
             'unit': (output['unit'] ?? 'portions').toString(),
             'balanceBefore': currentStock,
             'balanceAfter': newStock,
             'referenceId': batchId,
             'reason':
-                'Production batch $batchNumber — finished dish portions produced',
+                'Production batch $batchNumber — finished dish portions produced (shrinkage absorbed)',
             'recordedBy': completedBy,
             'createdAt': FieldValue.serverTimestamp(),
           });
@@ -396,11 +453,25 @@ class ProductionService {
         'completedAt': FieldValue.serverTimestamp(),
         'inputs': actualInputs,
         'outputs': actualOutputs,
-        'actualYield': actualYield,
+        'actualYield': actualYield > 0 ? actualYield : totalActualOutputWeight,
+        'totalInputCost': totalBatchInputCost,
+        'unitOutputCost': resolvedOutputUnitCost,
+        'yieldLossPercent': expectedYield > 0 && actualYield > 0
+            ? max(0.0, ((expectedYield - actualYield) / expectedYield) * 100)
+            : 0.0,
       });
     }).timeout(const Duration(seconds: 30));
 
-    debugPrint('✅ Production batch $batchId completed');
+    // Recalculate downstream recipes if ingredient valuation changed
+    for (final itemId in costChangedItemIds) {
+      try {
+        await RecipeService().recalculateCosts(targetIngredientId: itemId);
+      } catch (e) {
+        debugPrint('⚠️ Error recalculating downstream recipes for $itemId: $e');
+      }
+    }
+
+    debugPrint('✅ Production batch $batchId completed with shrinkage absorbed');
   }
 
   /// Cancel a production batch.

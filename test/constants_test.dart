@@ -53,9 +53,9 @@ void main() {
       expect(AppConstants.isTerminalStatus('prepared'), false);
     });
 
-    test('isTerminalStatus handles legacy pickedUp', () {
-      expect(AppConstants.isTerminalStatus('pickedup'), true);
-      expect(AppConstants.isTerminalStatus('pickedUp'), true);
+    test('isTerminalStatus treats pickedUp as active delivery handoff', () {
+      expect(AppConstants.isTerminalStatus('pickedup'), false);
+      expect(AppConstants.isTerminalStatus('pickedUp'), false);
     });
   });
 
@@ -167,6 +167,39 @@ void main() {
       expect(AppConstants.getPaymentDisplayText('online'), 'PREPAID');
       expect(AppConstants.getPaymentDisplayText('apple_pay'), 'APPLE PAY');
       expect(AppConstants.getPaymentDisplayText(null), 'CASH');
+    });
+  });
+
+  group('AppConstants - Status Display Text', () {
+    test('getStatusDisplayText respects orderType for needs_rider_assignment', () {
+      expect(
+        AppConstants.getStatusDisplayText('needs_rider_assignment', orderType: 'delivery'),
+        'NEEDS RIDER',
+      );
+      expect(
+        AppConstants.getStatusDisplayText('needs_rider_assignment', orderType: 'takeaway'),
+        'PREPARED',
+      );
+      expect(
+        AppConstants.getStatusDisplayText('needs_rider_assignment', orderType: 'pickup'),
+        'PREPARED',
+      );
+      expect(
+        AppConstants.getStatusDisplayText('needs_rider_assignment', orderType: 'dine_in'),
+        'PREPARED',
+      );
+      expect(
+        AppConstants.getStatusDisplayText('needs_rider_assignment'),
+        'NEEDS RIDER',
+      );
+    });
+
+    test('getStatusDisplayText returns standard text for other statuses', () {
+      expect(AppConstants.getStatusDisplayText('pending'), 'PENDING');
+      expect(AppConstants.getStatusDisplayText('preparing'), 'PREPARING');
+      expect(AppConstants.getStatusDisplayText('prepared'), 'PREPARED');
+      expect(AppConstants.getStatusDisplayText('delivered'), 'DELIVERED');
+      expect(AppConstants.getStatusDisplayText(null), '');
     });
   });
 }

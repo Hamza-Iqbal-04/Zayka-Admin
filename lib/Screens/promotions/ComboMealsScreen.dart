@@ -1067,12 +1067,13 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
                 }
 
                 if (isWide) {
+                  final compactRow = constraints.maxWidth < 1100;
                   return Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Expanded(
                         child: SingleChildScrollView(
-                          padding: const EdgeInsets.all(32),
+                          padding: EdgeInsets.all(compactRow ? 18 : 32),
                           child: Center(
                             child: ConstrainedBox(
                               constraints: const BoxConstraints(maxWidth: 800),
@@ -1083,7 +1084,7 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
                         ),
                       ),
                       Container(
-                        width: 380,
+                        width: compactRow ? 330 : 380,
                         height: double.infinity,
                         decoration: BoxDecoration(
                           color: colorScheme.surface,

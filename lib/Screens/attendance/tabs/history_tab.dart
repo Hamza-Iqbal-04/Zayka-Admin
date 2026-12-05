@@ -7,6 +7,7 @@ import 'package:file_saver/file_saver.dart';
 import 'package:flutter/material.dart';
 
 import '../../../Widgets/TimeUtils.dart';
+import '../../../Widgets/large_kpi_card.dart';
 import '../../../services/staff/hr_safety.dart';
 import '../../../services/staff/staff_service.dart';
 import '../components/attendance_state_view.dart';
@@ -53,9 +54,10 @@ class HistoryTab extends StatefulWidget {
 
 class _HistoryTabState extends State<HistoryTab>
     with AutomaticKeepAliveClientMixin {
-  static const int _kHistoryPageSize = 200;
+  static const int _kHistoryPageSize = 50;
   bool _exportingCsv = false;
-  bool _showingAll = false;
+  int _loadedCount = _kHistoryPageSize;
+  List<Map<String, dynamic>>? _latestFilteredRecords;
 
   @override
   bool get wantKeepAlive => true;
@@ -65,8 +67,9 @@ class _HistoryTabState extends State<HistoryTab>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.startDate != widget.startDate ||
         oldWidget.endDate != widget.endDate ||
-        oldWidget.statusFilter != widget.statusFilter) {
-      _showingAll = false;
+        oldWidget.statusFilter != widget.statusFilter ||
+        oldWidget.branchIds != widget.branchIds) {
+      _loadedCount = _kHistoryPageSize;
     }
   }
 
@@ -94,14 +97,17 @@ class _HistoryTabState extends State<HistoryTab>
                   start: widget.startDate,
                   end: widget.endDate,
                   primaryColor: widget.primaryColor,
-                  onChanged: widget.onDatesChanged,
+                  onChanged: (s, e) {
+                    setState(() => _loadedCount = _kHistoryPageSize);
+                    widget.onDatesChanged(s, e);
+                  },
                 ),
                 const SizedBox(width: 12),
                 StatusFilterChip(
                   selected: widget.statusFilter,
                   primaryColor: widget.primaryColor,
                   onChanged: (s) {
-                    setState(() => _showingAll = false);
+                    setState(() => _loadedCount = _kHistoryPageSize);
                     widget.onStatusFilterChanged(s);
                   },
                 ),
@@ -213,12 +219,12 @@ class _HistoryTabState extends State<HistoryTab>
                     .toList();
               }
 
-              final displayedRecords =
-                  _showingAll || records.length <= _kHistoryPageSize
-                      ? records
-                      : records.sublist(0, _kHistoryPageSize);
-              final truncated =
-                  !_showingAll && records.length > _kHistoryPageSize;
+              _latestFilteredRecords = records;
+
+              final displayedRecords = records.length <= _loadedCount
+                  ? records
+                  : records.sublist(0, _loadedCount);
+              final hasMore = records.length > _loadedCount;
 
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -234,52 +240,82 @@ class _HistoryTabState extends State<HistoryTab>
                     child: HistoryKpiRow(
                       records: records,
                       primaryColor: widget.primaryColor,
+                      statusFilter: widget.statusFilter,
+                      onStatusFilterChanged: (status) {
+                        setState(() => _loadedCount = _kHistoryPageSize);
+                        widget.onStatusFilterChanged(status);
+                      },
                     ),
                   ),
                   Expanded(
-                    child: SingleChildScrollView(
-                      padding: EdgeInsets.fromLTRB(
-                        widget.horizontalPadding,
-                        0,
-                        widget.horizontalPadding,
-                        32,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          AttendanceTable(
-                            records: displayedRecords,
-                            primaryColor: widget.primaryColor,
-                            staffService: widget.staffService,
-                            managerEmail: widget.userEmail,
-                            allowedBranchIds: _effectiveFilterBranchIds,
-                            showDate: true,
-                          ),
-                          if (truncated)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 16),
-                              child: Center(
-                                child: OutlinedButton.icon(
-                                  icon: const Icon(Icons.expand_more_rounded),
-                                  label: Text('Show all ${records.length} records'),
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: widget.primaryColor,
-                                    side: BorderSide(
-                                      color: widget.primaryColor.withValues(alpha: 0.4),
-                                    ),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 20,
-                                      vertical: 12,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
+                    child: RefreshIndicator(
+                      color: widget.primaryColor,
+                      onRefresh: () async {
+                        setState(() {
+                          _loadedCount = _kHistoryPageSize;
+                        });
+                        await Future.delayed(const Duration(milliseconds: 300));
+                      },
+                      child: SingleChildScrollView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: EdgeInsets.fromLTRB(
+                          widget.horizontalPadding,
+                          0,
+                          widget.horizontalPadding,
+                          32,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            AttendanceTable(
+                              records: displayedRecords,
+                              primaryColor: widget.primaryColor,
+                              staffService: widget.staffService,
+                              managerEmail: widget.userEmail,
+                              allowedBranchIds: _effectiveFilterBranchIds,
+                              showDate: true,
+                            ),
+                            if (hasMore)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 16),
+                                child: Center(
+                                  child: Wrap(
+                                    spacing: 12,
+                                    runSpacing: 8,
+                                    alignment: WrapAlignment.center,
+                                    children: [
+                                      OutlinedButton.icon(
+                                        icon: const Icon(Icons.expand_more_rounded),
+                                        label: Text('Load next 50 records (showing ${displayedRecords.length} of ${records.length})'),
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor: widget.primaryColor,
+                                          side: BorderSide(
+                                            color: widget.primaryColor.withValues(alpha: 0.4),
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 20,
+                                            vertical: 12,
+                                          ),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(10),
+                                          ),
+                                        ),
+                                        onPressed: () => setState(() => _loadedCount += _kHistoryPageSize),
+                                      ),
+                                      if (records.length - _loadedCount > _kHistoryPageSize)
+                                        TextButton(
+                                          onPressed: () => setState(() => _loadedCount = records.length),
+                                          style: TextButton.styleFrom(
+                                            foregroundColor: widget.primaryColor,
+                                          ),
+                                          child: Text('Load all (${records.length})'),
+                                        ),
+                                    ],
                                   ),
-                                  onPressed: () => setState(() => _showingAll = true),
                                 ),
                               ),
-                            ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -296,21 +332,26 @@ class _HistoryTabState extends State<HistoryTab>
     if (_exportingCsv) return;
     setState(() => _exportingCsv = true);
     try {
-      final snap = await widget.historyStream.first.timeout(
-        const Duration(seconds: 15),
-      );
-      if (snap.docs.isEmpty) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('No attendance records to export.')),
-          );
+      List<Map<String, dynamic>> records;
+      if (_latestFilteredRecords != null && _latestFilteredRecords!.isNotEmpty) {
+        records = List.from(_latestFilteredRecords!);
+      } else {
+        final snap = await widget.historyStream.first.timeout(
+          const Duration(seconds: 15),
+        );
+        if (snap.docs.isEmpty) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('No attendance records to export.')),
+            );
+          }
+          return;
         }
-        return;
-      }
 
-      final records = recordsFromAttendanceSnapshot(snap, _effectiveFilterBranchIds);
-      if (widget.statusFilter != null) {
-        records.removeWhere((r) => r['status'] != widget.statusFilter);
+        records = recordsFromAttendanceSnapshot(snap, _effectiveFilterBranchIds);
+        if (widget.statusFilter != null) {
+          records.removeWhere((r) => r['status'] != widget.statusFilter);
+        }
       }
 
       if (records.isEmpty) {
@@ -325,14 +366,15 @@ class _HistoryTabState extends State<HistoryTab>
       }
 
       final rows = <List<dynamic>>[
+        ['# All times in Qatar Standard Time (UTC+3) - Generated by Chowking Admin (Powered by QORE ERP)'],
         [
           'Staff Name',
           'Email',
           'Date',
           'Scheduled Start',
           'Scheduled End',
-          'Clock In',
-          'Clock Out',
+          'Clock In (QST)',
+          'Clock Out (QST)',
           'Status',
           'Total Hours',
           'Break Minutes',
@@ -444,7 +486,7 @@ class DateRangeButton extends StatelessWidget {
 
         final range = await showDateRangePicker(
           context: context,
-          firstDate: DateTime(2024),
+          firstDate: DateTime(2020),
           lastDate: yesterday,
           initialDateRange: DateTimeRange(start: initialStart, end: initialEnd),
           builder: (ctx, child) => Theme(
@@ -602,11 +644,15 @@ class StatusFilterChip extends StatelessWidget {
 class HistoryKpiRow extends StatelessWidget {
   final List<Map<String, dynamic>> records;
   final Color primaryColor;
+  final String? statusFilter;
+  final ValueChanged<String?>? onStatusFilterChanged;
 
   const HistoryKpiRow({
     super.key,
     required this.records,
     required this.primaryColor,
+    this.statusFilter,
+    this.onStatusFilterChanged,
   });
 
   @override
@@ -639,129 +685,72 @@ class HistoryKpiRow extends StatelessWidget {
       totalBreakMinutes += extractAttendanceBreakMinutes(r);
     }
 
-    final items = [
-      _kpi(
-        context,
-        'Records in Scope',
-        records.length.toString(),
-        Icons.list_alt_rounded,
-        primaryColor,
+    final colors = context.appColors;
+
+    final metrics = [
+      LargeKpiMetric(
+        label: 'Records in Scope',
+        value: records.length.toString(),
+        trend: statusFilter != null ? 'Filtered subset' : 'All logs',
+        icon: Icons.list_alt_rounded,
+        color: primaryColor,
+        progress: 1.0,
+        isSelected: statusFilter == null,
+        onTap: onStatusFilterChanged != null ? () => onStatusFilterChanged!(null) : null,
+        tooltip: 'Total attendance records in selected scope',
       ),
-      _kpi(
-        context,
-        'Total Hours Worked',
-        totalHours > 0 ? '${totalHours.toStringAsFixed(1)} hrs' : '0 hrs',
-        Icons.access_time_filled_rounded,
-        const Color(0xFF22C55E),
+      LargeKpiMetric(
+        label: 'Total Hours Worked',
+        value: totalHours > 0 ? '${totalHours.toStringAsFixed(1)} hrs' : '0 hrs',
+        trend: records.isNotEmpty ? 'Avg ${(totalHours / records.length).toStringAsFixed(1)}h/shift' : '0h/shift',
+        icon: Icons.access_time_filled_rounded,
+        color: const Color(0xFF22C55E),
+        progress: 1.0,
+        tooltip: 'Total payroll-aligned working hours',
       ),
-      _kpi(
-        context,
-        'Total Breaks',
-        totalBreakMinutes > 0 ? formatBreakDuration(totalBreakMinutes) : '0m',
-        Icons.coffee_rounded,
-        const Color(0xFFF97316),
+      LargeKpiMetric(
+        label: 'Total Breaks',
+        value: totalBreakMinutes > 0 ? formatBreakDuration(totalBreakMinutes) : '0m',
+        trend: 'Logged break time',
+        icon: Icons.coffee_rounded,
+        color: const Color(0xFFF97316),
+        tooltip: 'Cumulative staff rest durations',
       ),
-      _kpi(
-        context,
-        'Late Occurrences',
-        lateCount.toString(),
-        Icons.timer_off_rounded,
-        const Color(0xFFF59E0B),
+      LargeKpiMetric(
+        label: 'Late Occurrences',
+        value: lateCount.toString(),
+        trend: lateCount == 0 ? 'Punctual' : 'Late arrivals',
+        icon: Icons.timer_off_rounded,
+        color: const Color(0xFFF59E0B),
+        progress: records.isNotEmpty ? (lateCount / records.length).clamp(0.0, 1.0) : 0.0,
+        isSelected: statusFilter == 'late',
+        onTap: onStatusFilterChanged != null
+            ? () => onStatusFilterChanged!(statusFilter == 'late' ? null : 'late')
+            : null,
+        tooltip: 'Arrivals flagged past rostered start',
       ),
-      _kpi(
-        context,
-        'Overtime Logged',
-        overtimeHours > 0 ? '${overtimeHours.toStringAsFixed(1)} hrs' : '0 hrs',
-        Icons.more_time_rounded,
-        const Color(0xFF8B5CF6),
+      LargeKpiMetric(
+        label: 'Overtime Logged',
+        value: overtimeHours > 0 ? '${overtimeHours.toStringAsFixed(1)} hrs' : '0 hrs',
+        trend: overtimeHours > 0 ? 'Extra duty' : 'Standard roster',
+        icon: Icons.more_time_rounded,
+        color: const Color(0xFF8B5CF6),
+        progress: records.isNotEmpty ? (overtimeHours > 0 ? 1.0 : 0.0) : 0.0,
+        isSelected: statusFilter == 'overtime',
+        onTap: onStatusFilterChanged != null
+            ? () => onStatusFilterChanged!(statusFilter == 'overtime' ? null : 'overtime')
+            : null,
+        tooltip: 'Total recorded overtime hours',
       ),
     ];
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth < 760) {
-          final tileWidth = constraints.maxWidth < 420
-              ? constraints.maxWidth
-              : (constraints.maxWidth - 16) / 2;
-          return Wrap(
-            spacing: 16,
-            runSpacing: 16,
-            children: items
-                .map((item) => SizedBox(width: tileWidth, child: item))
-                .toList(),
-          );
-        }
-
-        return Row(
-          children: [
-            for (int i = 0; i < items.length; i++) ...[
-              Expanded(child: items[i]),
-              if (i != items.length - 1) const SizedBox(width: 16),
-            ],
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _kpi(
-    BuildContext context,
-    String label,
-    String value,
-    IconData icon,
-    Color color,
-  ) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final colors = context.appColors;
-
-    return Semantics(
-      label: '$label: $value',
-      container: true,
-      child: Container(
-        padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(
-          color: colors.surface,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: colors.border),
-        ),
-        child: Stack(
-          children: [
-            Positioned(
-              top: 0,
-              right: 0,
-              child: Icon(
-                icon,
-                color: color.withValues(alpha: isDark ? 0.15 : 0.06),
-                size: 40,
-              ),
-            ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label.toUpperCase(),
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 0.5,
-                    color: colors.textMuted,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  value,
-                  style: TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.w900,
-                    color: color,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
+    return LargeKpiGrid(
+      cardBg: colors.surface,
+      glassBorder: colors.border,
+      premiumShadow: colors.panelShadow(blur: 32, y: 12),
+      appTextVariant: colors.textMuted,
+      appText: colors.textPrimary,
+      metrics: metrics,
     );
   }
 }

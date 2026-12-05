@@ -50,6 +50,7 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
   void dispose() {
     _inactivityTimer?.cancel();
     _warningCountdownTimer?.cancel();
+    _universalManagerTapTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     CustomerKioskService.instance.stopTelemetryHeartbeat();
     _exitImmersiveMode();
@@ -120,9 +121,12 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
       });
       _resetInactivityTimer();
       final branchId = context.read<CustomerKioskProvider>().activeBranchId;
+      final deviceId =
+          await CustomerKioskService.instance.getOrCreateDeviceId(branchId);
       CustomerKioskService.instance.startTelemetryHeartbeat(
         branchId: branchId,
         settings: settings,
+        deviceId: deviceId,
       );
     }
   }
@@ -198,9 +202,27 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
     });
   }
 
+  int _universalManagerTapCount = 0;
+  Timer? _universalManagerTapTimer;
+
+  void _handleUniversalManagerTap() {
+    _universalManagerTapCount++;
+    _universalManagerTapTimer?.cancel();
+    _universalManagerTapTimer = Timer(const Duration(milliseconds: 2200), () {
+      _universalManagerTapCount = 0;
+    });
+    if (_universalManagerTapCount >= 5) {
+      _universalManagerTapCount = 0;
+      _showManagerPanel();
+    }
+  }
+
   void _handleCompleteSessionExpiry() {
     if (!mounted) return;
-    Navigator.of(context).popUntil((route) => route.isFirst); // Dismiss open bottom sheets or dialogs
+    final currentRoute = ModalRoute.of(context);
+    if (currentRoute != null) {
+      Navigator.of(context).popUntil((route) => route == currentRoute);
+    }
     final kiosk = context.read<CustomerKioskProvider>();
     kiosk.hideInactivityWarning();
     kiosk.clearCart();
@@ -260,6 +282,19 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
                       isAr: kiosk.isArabic,
                       onStillHere: _resetInactivityTimer,
                     ),
+
+                  // Universal Manager Emergency Secret Gesture Area (5 taps in top-left)
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    width: 70,
+                    height: 70,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: _handleUniversalManagerTap,
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
                 ],
               );
             },

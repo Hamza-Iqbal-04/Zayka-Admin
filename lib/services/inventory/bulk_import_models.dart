@@ -125,6 +125,7 @@ class BulkImportEntityPreview {
   int get createCount => rows.where((row) => row.canCommit && row.action == 'create').length;
   int get updateCount => rows.where((row) => row.canCommit && row.action == 'update').length;
   bool get canCommit => errorRows == 0 && validRows > 0;
+  bool get canCommitAny => validRows > 0;
 }
 
 class BulkImportSessionPreview {
@@ -146,8 +147,17 @@ class BulkImportSessionPreview {
       entityPreviews.values.any((e) => e.validRows > 0) &&
       !entityPreviews.values.any((e) => e.errorRows > 0);
 
+  bool get canCommitAny =>
+      entityPreviews.values.any((e) => e.validRows > 0);
+
+  bool get hasErrors => totalErrorRows > 0;
+
   int get totalValidRows =>
       entityPreviews.values.fold(0, (sum, e) => sum + e.validRows);
+  int get totalCreateRows =>
+      entityPreviews.values.fold(0, (sum, e) => sum + e.createCount);
+  int get totalUpdateRows =>
+      entityPreviews.values.fold(0, (sum, e) => sum + e.updateCount);
   int get totalErrorRows =>
       entityPreviews.values.fold(0, (sum, e) => sum + e.errorRows);
   int get totalWarningRows =>
@@ -166,6 +176,7 @@ class BulkImportCommitResult {
   final int menuItemsUpdated;
   final int categoriesCreated;
   final int imagesUploaded;
+  final int stockMovementsCreated;
   final int totalSkipped;
   final int totalFailed;
   final List<String> warnings;
@@ -182,6 +193,7 @@ class BulkImportCommitResult {
     required this.menuItemsUpdated,
     required this.categoriesCreated,
     required this.imagesUploaded,
+    this.stockMovementsCreated = 0,
     required this.totalSkipped,
     required this.totalFailed,
     this.warnings = const [],

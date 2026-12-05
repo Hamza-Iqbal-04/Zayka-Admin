@@ -2277,9 +2277,11 @@ class CategoryDropdown extends StatelessWidget {
 
         final items = SafeDropdown.uniqueItems(snapshot.data!.docs.map((doc) {
           final data = doc.data();
+          final name = (data['name'] ?? '...').toString();
+          final nameAr = (data['name_ar'] ?? data['nameAr'] ?? '').toString().trim();
           return DropdownMenuItem<String>(
             value: doc.id,
-            child: Text(data['name'] ?? '...'),
+            child: Text(nameAr.isNotEmpty ? '$name ($nameAr)' : name),
           );
         }));
         final dropdownItems = [
@@ -2291,6 +2293,7 @@ class CategoryDropdown extends StatelessWidget {
         return DropdownButtonFormField<String>(
           value: SafeDropdown.value(selectedId, dropdownItems),
           items: dropdownItems,
+          dropdownColor: context.appColors.surface,
           onChanged: onChanged,
           decoration: InputDecoration(
             labelText: 'Category',
@@ -2363,6 +2366,8 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
   ];
 
   final List<Map<String, dynamic>> _variants = [];
+  final Map<String, TextEditingController> _variantNameControllers = {};
+  final Map<String, TextEditingController> _variantPriceControllers = {};
   final Map<String, bool> _tags = {
     'Vegan': false,
     'Gluten-Free': false,
@@ -2386,10 +2391,12 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
     final data = widget.doc?.data() as Map<String, dynamic>? ?? {};
 
     _nameController = TextEditingController(text: data['name'] ?? '');
-    _nameArController = TextEditingController(text: data['name_ar'] ?? '');
+    _nameArController = TextEditingController(
+        text: (data['name_ar'] ?? data['nameAr'] ?? '').toString());
     _descController = TextEditingController(text: data['description'] ?? '');
-    _descArController =
-        TextEditingController(text: data['description_ar'] ?? '');
+    _descArController = TextEditingController(
+        text: (data['description_ar'] ?? data['descriptionAr'] ?? '')
+            .toString());
     _priceController =
         TextEditingController(text: (data['price'] as num?)?.toString() ?? '');
     _imageUrlController = TextEditingController(text: data['imageUrl'] ?? '');
@@ -2500,6 +2507,14 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
     _sortOrderController.dispose();
     _discountedPriceController.dispose();
     _caloriesController.dispose();
+    for (final ctrl in _variantNameControllers.values) {
+      ctrl.dispose();
+    }
+    _variantNameControllers.clear();
+    for (final ctrl in _variantPriceControllers.values) {
+      ctrl.dispose();
+    }
+    _variantPriceControllers.clear();
     super.dispose();
   }
 
@@ -2566,8 +2581,10 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
     final data = {
       'name': _nameController.text.trim(),
       'name_ar': _nameArController.text.trim(),
+      'nameAr': _nameArController.text.trim(),
       'description': _descController.text.trim(),
       'description_ar': _descArController.text.trim(),
+      'descriptionAr': _descArController.text.trim(),
       'price': double.tryParse(_priceController.text) ?? 0.0,
       'discountedPrice': (discountedPrice != null && discountedPrice > 0)
           ? discountedPrice
@@ -2778,43 +2795,56 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
     });
   }
 
-  void _updateVariant(int index, Map<String, dynamic> updatedVariant) {
-    if (!mounted) return;
-    setState(() {
-      _variants[index] = updatedVariant;
-    });
-  }
 
   void _removeVariant(int index) {
     if (!mounted) return;
+    final vId = _variants[index]['id']?.toString() ?? '$index';
+    _variantNameControllers[vId]?.dispose();
+    _variantNameControllers.remove(vId);
+    _variantPriceControllers[vId]?.dispose();
+    _variantPriceControllers.remove(vId);
     setState(() {
       _variants.removeAt(index);
     });
   }
 
   Widget _buildVariantField(Map<String, dynamic> variant, int index) {
-    final nameController = TextEditingController(text: variant['name'] ?? '');
-    final priceController = TextEditingController(
-        text: (variant['variantprice'] as num?)?.toStringAsFixed(2) ?? '0.00');
+    final colors = context.appColors;
+    final String vId = variant['id']?.toString() ?? '$index';
+    if (!_variantNameControllers.containsKey(vId)) {
+      _variantNameControllers[vId] =
+          TextEditingController(text: variant['name'] ?? '');
+    }
+    final nameController = _variantNameControllers[vId]!;
+
+    if (!_variantPriceControllers.containsKey(vId)) {
+      _variantPriceControllers[vId] = TextEditingController(
+          text: (variant['variantprice'] as num?)?.toStringAsFixed(2) ?? '0.00');
+    }
+    final priceController = _variantPriceControllers[vId]!;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
-      elevation: 1,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      elevation: 0,
+      color: colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: colors.border),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
             Row(
               children: [
-                const Icon(Icons.label_outline,
-                    size: 20, color: Color(0xFF8AB4F8)),
+                Icon(Icons.label_outline,
+                    size: 20, color: colors.primary),
                 const SizedBox(width: 8),
                 Text(
                   'Variant ${index + 1}',
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
-                    color: const Color(0xFF8AB4F8),
+                    color: colors.primary,
                   ),
                 ),
                 const Spacer(),
@@ -2833,7 +2863,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                 labelText: 'Variant Name *',
                 border: OutlineInputBorder(),
                 filled: true,
-                fillColor: context.appColors.surfaceSubtle,
+                fillColor: colors.surfaceSubtle,
               ),
               validator: (value) {
                 if (value == null || value.isEmpty) {
@@ -2843,7 +2873,6 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
               },
               onChanged: (value) {
                 variant['name'] = value;
-                _updateVariant(index, variant);
               },
             ),
             const SizedBox(height: 12),
@@ -2853,7 +2882,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                 labelText: 'Additional Price *',
                 border: OutlineInputBorder(),
                 filled: true,
-                fillColor: context.appColors.surfaceSubtle,
+                fillColor: colors.surfaceSubtle,
                 prefixText: AppConstants.currencySymbol,
               ),
               keyboardType: TextInputType.numberWithOptions(decimal: true),
@@ -2868,7 +2897,6 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
               },
               onChanged: (value) {
                 variant['variantprice'] = double.tryParse(value) ?? 0.0;
-                _updateVariant(index, variant);
               },
             ),
           ],
@@ -3158,6 +3186,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                         Expanded(
                           child: DropdownButtonFormField<int>(
                             value: _preparationTime,
+                            dropdownColor: context.appColors.surface,
                             decoration: InputDecoration(
                               labelText: 'Prep Time *',
                               border: OutlineInputBorder(),
@@ -3678,7 +3707,8 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                       onPressed:
                           _isLoading ? null : () => Navigator.of(context).pop(),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.grey[700],
+                        foregroundColor: colors.textSecondary,
+                        side: BorderSide(color: colors.border),
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(8),
@@ -3692,21 +3722,21 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                     child: ElevatedButton(
                       onPressed: _isLoading ? null : _saveMenuItem,
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF8AB4F8),
-                        foregroundColor: Colors.white,
+                        backgroundColor: colors.primary,
+                        foregroundColor: colors.buttonText,
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(8),
                         ),
                       ),
                       child: _isLoading
-                          ? const SizedBox(
+                          ? SizedBox(
                               width: 20,
                               height: 20,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2,
                                 valueColor:
-                                    AlwaysStoppedAnimation(Colors.white),
+                                    AlwaysStoppedAnimation(colors.buttonText),
                               ),
                             )
                           : Text(_isEdit ? 'Update Item' : 'Add Item'),

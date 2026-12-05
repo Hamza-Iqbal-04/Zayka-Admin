@@ -1155,19 +1155,7 @@ class AggregatorService {
   }
 
   static bool isBillableOrder(Map<String, dynamic> order) {
-    const billable = {
-      'delivered',
-      'paid',
-      'completed',
-      'collected',
-      'done',
-      'served',
-      'settled',
-      'closed',
-    };
-    final status = normalizedOrderStatus(order);
-    return billable.contains(status) ||
-        (order['isExchange'] == true && status == AppConstants.statusPreparing);
+    return AppConstants.isRevenueOrder(order);
   }
 
   static Map<String, dynamic> buildOrderSnapshotFields({

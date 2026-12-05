@@ -829,6 +829,72 @@ class ExportReportService {
     return 0.0;
   }
 
+  static String get _currency => AppConstants.currencySymbol.trim();
+
+  /// Canonical single source of truth for resolving total billable order revenue across all schemas.
+  static double resolveOrderAmount(Map<String, dynamic> order) {
+    return _firstPositiveDouble([
+      order['totalAmount'],
+      order['grandTotal'],
+      order['finalTotal'],
+      order['netTotal'],
+      order['amount'],
+      order['total'],
+    ]);
+  }
+
+  /// Canonical single source of truth for resolving customer name/contact across all order schemas.
+  static String resolveCustomerName(Map<String, dynamic> order) {
+    var name = _firstNonEmptyString(order, const [
+      'customerName',
+      'customer_name',
+      'name',
+      'clientName',
+      'userName',
+      'displayName',
+    ]);
+    if (name.isEmpty || name.toLowerCase() == 'guest') {
+      final customerObj = order['customer'];
+      if (customerObj is Map) {
+        final nested = Map<String, dynamic>.from(customerObj);
+        final nestedName = _firstNonEmptyString(nested, const [
+          'name',
+          'customerName',
+          'customer_name',
+          'displayName',
+        ]);
+        if (nestedName.isNotEmpty && nestedName.toLowerCase() != 'guest') {
+          name = nestedName;
+        }
+      } else if (customerObj is String &&
+          customerObj.trim().isNotEmpty &&
+          customerObj.trim().toLowerCase() != 'guest') {
+        name = customerObj.trim();
+      }
+    }
+    if (name.isNotEmpty && name.toLowerCase() != 'guest') {
+      return _cleanCustomerName(name);
+    }
+    var phone = _firstNonEmptyString(order, const [
+      'customerPhone',
+      'phone',
+      'mobile',
+      'contactNumber',
+      'customerMobile',
+    ]);
+    if (phone.isEmpty && order['customer'] is Map) {
+      phone = _firstNonEmptyString(
+          Map<String, dynamic>.from(order['customer'] as Map), const [
+        'phone',
+        'customerPhone',
+        'mobile',
+        'contactNumber',
+      ]);
+    }
+    if (phone.isNotEmpty) return phone;
+    return 'Guest';
+  }
+
   static int _safeInt(dynamic value, {int fallback = 0}) {
     if (value is num) return value.toInt();
     if (value is String) return int.tryParse(value.trim()) ?? fallback;
@@ -903,7 +969,7 @@ class ExportReportService {
   }
 
   static bool _isBillableOrder(Map<String, dynamic> order) {
-    return AggregatorService.isBillableOrder(order);
+    return AppConstants.isRevenueOrder(order);
   }
 
   static bool _isProblemOrder(Map<String, dynamic> order) {
@@ -1361,13 +1427,14 @@ class ExportReportService {
       }
       row['orders'] = _safeInt(row['orders']) + 1;
       if (_isBillableOrder(order)) {
-        row['revenue'] = _safeDouble(row['revenue']) +
-            _safeDouble(
-                order['totalAmount'] ?? order['grandTotal'] ?? order['amount']);
+        row['revenue'] = _safeDouble(row['revenue']) + resolveOrderAmount(order);
         row['discount'] = _safeDouble(row['discount']) +
-            _safeDouble(order['couponDiscount'] ??
-                order['discountAmount'] ??
-                order['discount']);
+            _firstNonZeroDouble([
+              order['couponDiscount'],
+              order['discountAmount'],
+              order['promoDiscount'],
+              order['discount'],
+            ]);
       }
       final ts = _safeDate(order['timestamp']);
       if (ts != null &&
@@ -1464,14 +1531,7 @@ class ExportReportService {
     final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
 
     for (final order in orders) {
-      final amount = _firstPositiveDouble([
-        order['totalAmount'],
-        order['grandTotal'],
-        order['finalTotal'],
-        order['netTotal'],
-        order['amount'],
-        order['total'],
-      ]);
+      final amount = resolveOrderAmount(order);
       final isBillable = _isBillableOrder(order);
       final isProblem = _isProblemOrder(order);
       final source = _sourceLabel(order, aggregatorConfigs);
@@ -1522,6 +1582,7 @@ class ExportReportService {
         order['discountAmount'],
         order['promoDiscount'],
         order['discount'],
+        order['couponDiscount'],
       ]);
 
       revenueBySource[sourceLabel] =
@@ -1694,7 +1755,7 @@ class ExportReportService {
     // Load logo
     Uint8List? logoBytes;
     try {
-      final data = await rootBundle.load('assets/Qore.JPG');
+      final data = await rootBundle.load('assets/chowking.webp');
       logoBytes = data.buffer.asUint8List();
     } catch (_) {}
 
@@ -1720,7 +1781,7 @@ class ExportReportService {
                 pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.end,
                   children: [
-                    pw.Text('Qore Operations Intelligence',
+                    pw.Text('Chowking',
                         style: pw.TextStyle(
                             fontSize: 18,
                             fontWeight: pw.FontWeight.bold,
@@ -1745,11 +1806,19 @@ class ExportReportService {
         );
 
     pw.Widget buildFooter(pw.Context ctx) => pw.Container(
-          alignment: pw.Alignment.centerRight,
           margin: const pw.EdgeInsets.only(top: 10),
-          child: pw.Text(
-            'Page ${ctx.pageNumber}/${ctx.pagesCount} | Generated: ${DateFormat('MMM dd, yyyy HH:mm').format(TimeUtils.nowQatar())}',
-            style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey),
+          child: pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Text(
+                'Powered by QORE ERP',
+                style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700),
+              ),
+              pw.Text(
+                'Page ${ctx.pageNumber}/${ctx.pagesCount} | Generated: ${DateFormat('MMM dd, yyyy HH:mm').format(TimeUtils.nowQatar())}',
+                style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey),
+              ),
+            ],
           ),
         );
 
@@ -2008,8 +2077,27 @@ class ExportReportService {
             fontSize: 9),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(6),
-        cellStyle: const pw.TextStyle(fontSize: 9),
-        cellAlignment: pw.Alignment.center,
+        cellStyle: const pw.TextStyle(fontSize: 8.5),
+        cellAlignments: const {
+          0: pw.Alignment.center,
+          1: pw.Alignment.center,
+          2: pw.Alignment.centerLeft,
+          3: pw.Alignment.center,
+          4: pw.Alignment.center,
+          5: pw.Alignment.centerRight,
+          6: pw.Alignment.centerRight,
+          7: pw.Alignment.center,
+        },
+        columnWidths: const {
+          0: pw.FixedColumnWidth(22),
+          1: pw.FixedColumnWidth(64),
+          2: pw.FlexColumnWidth(2.0),
+          3: pw.FlexColumnWidth(1.2),
+          4: pw.FixedColumnWidth(32),
+          5: pw.FlexColumnWidth(1.4),
+          6: pw.FlexColumnWidth(1.4),
+          7: pw.FlexColumnWidth(1.2),
+        },
         headers: [
           '#',
           'Date',
@@ -2026,19 +2114,12 @@ class ExportReportService {
           final date = ts != null ? dateFmt.format(ts) : '-';
           final rawItems = o['items'] ?? o['orderItems'] ?? [];
           final items = rawItems is List ? rawItems.length : 0;
-          final amount =
-              _safeDouble(o['totalAmount'] ?? o['grandTotal'] ?? o['amount']);
+          final amount = resolveOrderAmount(o);
           final aggregatorCharge = AggregatorService.calculateOrderCharge(
             o,
             configs: aggregatorConfigs,
           );
-          // ✅ FIX: customer name fallback chain
-          final customer =
-              o['customerName']?.toString().trim().isNotEmpty == true
-                  ? o['customerName'].toString()
-                  : o['customerPhone']?.toString().trim().isNotEmpty == true
-                      ? o['customerPhone'].toString()
-                      : 'Guest';
+          final customer = resolveCustomerName(o);
           return [
             '${e.key + 1}',
             date,
@@ -2049,9 +2130,9 @@ class ExportReportService {
                     .toString()
                     .toUpperCase(),
             '$items',
-            'QAR ${amount.toStringAsFixed(2)}',
+            '$_currency ${amount.toStringAsFixed(2)}',
             aggregatorCharge.isAggregator
-                ? 'QAR ${aggregatorCharge.totalAggregatorDeduction.toStringAsFixed(2)}'
+                ? '$_currency ${aggregatorCharge.totalAggregatorDeduction.toStringAsFixed(2)}'
                 : '-',
             (o['status'] ?? '-').toString(),
           ];
@@ -2516,6 +2597,17 @@ class ExportReportService {
           ];
         }).toList(),
       ),
+      if (inventoryData.length > 50) ...[
+        pw.SizedBox(height: 6),
+        pw.Text(
+          'Showing top 50 of ${inventoryData.length} inventory items. For full data, please export as Excel.',
+          style: pw.TextStyle(
+            fontSize: 8,
+            fontStyle: pw.FontStyle.italic,
+            color: PdfColors.grey700,
+          ),
+        ),
+      ],
     ];
   }
 
@@ -3629,6 +3721,12 @@ class ExportReportService {
     return widgets;
   }
 
+  static void _applyColumnWidths(xl.Sheet sheet, List<double> widths) {
+    for (var i = 0; i < widths.length; i++) {
+      sheet.setColumnWidth(i, widths[i]);
+    }
+  }
+
   // ─── Excel Generation ───────────────────────────────────────
   static Future<Uint8List> _generateExcel(
     List<Map<String, dynamic>> orders,
@@ -3658,6 +3756,7 @@ class ExportReportService {
 
     // ─── Summary Sheet (always) ─────────────────────────────
     final summarySheet = excel['Summary'];
+    _applyColumnWidths(summarySheet, [38.0, 26.0]);
     summarySheet.appendRow([xl.TextCellValue('Business Report')]);
     summarySheet.appendRow([xl.TextCellValue('Date Range: $dateStr')]);
     summarySheet.appendRow([xl.TextCellValue('')]);
@@ -3681,15 +3780,15 @@ class ExportReportService {
           '${(stats['cancellationRate'] as double).toStringAsFixed(3)}%')
     ]);
     summarySheet.appendRow([
-      xl.TextCellValue('Total Revenue (QAR)'),
+      xl.TextCellValue('Total Revenue ($_currency)'),
       xl.DoubleCellValue(stats['totalRevenue'] as double)
     ]);
     summarySheet.appendRow([
-      xl.TextCellValue('Avg Order Value (QAR)'),
+      xl.TextCellValue('Avg Order Value ($_currency)'),
       xl.DoubleCellValue(stats['avgOrderValue'] as double)
     ]);
     summarySheet.appendRow([
-      xl.TextCellValue('Total Discounts (QAR)'),
+      xl.TextCellValue('Total Discounts ($_currency)'),
       xl.DoubleCellValue(stats['totalDiscount'] as double)
     ]);
     summarySheet.appendRow([
@@ -3697,15 +3796,15 @@ class ExportReportService {
       xl.IntCellValue((stats['aggregatorOrders'] as int?) ?? 0)
     ]);
     summarySheet.appendRow([
-      xl.TextCellValue('Aggregator Gross Sales (QAR)'),
+      xl.TextCellValue('Aggregator Gross Sales ($_currency)'),
       xl.DoubleCellValue((stats['aggregatorGrossSales'] as double?) ?? 0)
     ]);
     summarySheet.appendRow([
-      xl.TextCellValue('Aggregator Deductions (QAR)'),
+      xl.TextCellValue('Aggregator Deductions ($_currency)'),
       xl.DoubleCellValue((stats['aggregatorDeductions'] as double?) ?? 0)
     ]);
     summarySheet.appendRow([
-      xl.TextCellValue('Own Rider Cost for Aggregators (QAR)'),
+      xl.TextCellValue('Own Rider Cost for Aggregators ($_currency)'),
       xl.DoubleCellValue((stats['aggregatorOwnRiderCost'] as double?) ?? 0)
     ]);
     summarySheet.appendRow([
@@ -3733,7 +3832,7 @@ class ExportReportService {
       pnlSheet.appendRow([
         xl.TextCellValue('Description'),
         xl.TextCellValue('Type'),
-        xl.TextCellValue('Amount (QAR)'),
+        xl.TextCellValue('Amount ($_currency)'),
         xl.TextCellValue('% Revenue')
       ]);
 
@@ -3789,11 +3888,12 @@ class ExportReportService {
 
       // Net
       _addPnlRow('NET PROFIT', pnl.netProfit, 'Total');
+      _applyColumnWidths(pnlSheet, const [44.0, 16.0, 18.0, 16.0]);
 
       final cf = financialSnapshot.cashFlow;
       final cfSheet = excel['Cash Flow Statement'];
       cfSheet.appendRow(
-          [xl.TextCellValue('Line'), xl.TextCellValue('Amount (QAR)')]);
+          [xl.TextCellValue('Line'), xl.TextCellValue('Amount ($_currency)')]);
       void addCf(String label, double amount) {
         cfSheet
             .appendRow([xl.TextCellValue(label), xl.DoubleCellValue(amount)]);
@@ -3819,6 +3919,7 @@ class ExportReportService {
       addCf('Closed-register cash variance', cf.registerVariance);
       addCf('Aggregator deductions withheld', cf.aggregatorDeductionsWithheld);
       addCf('Aggregator receivable created', cf.aggregatorReceivableCreated);
+      _applyColumnWidths(cfSheet, const [44.0, 18.0]);
     }
 
     // ─── Balance Sheet Sheet ──────────────────────
@@ -3834,7 +3935,7 @@ class ExportReportService {
       sheet.appendRow([
         xl.TextCellValue('Section'),
         xl.TextCellValue('Line'),
-        xl.TextCellValue('Amount (QAR)')
+        xl.TextCellValue('Amount ($_currency)')
       ]);
 
       void addBs(String section, String line, double amount) {
@@ -3873,6 +3974,7 @@ class ExportReportService {
         xl.TextCellValue('Open supplier documents'),
         xl.IntCellValue(bs.openSupplierDocumentCount),
       ]);
+      _applyColumnWidths(sheet, const [22.0, 42.0, 18.0]);
     }
 
     // ─── Aggregator Reports ──────────────────────
@@ -3901,25 +4003,26 @@ class ExportReportService {
           xl.IntCellValue((stats['aggregatorOrders'] as int?) ?? 0),
         ]);
         sheet.appendRow([
-          xl.TextCellValue('Total Aggregator Sales (QAR)'),
+          xl.TextCellValue('Total Aggregator Sales ($_currency)'),
           xl.DoubleCellValue((stats['aggregatorGrossSales'] as double?) ?? 0),
         ]);
         sheet.appendRow([
-          xl.TextCellValue('Total Aggregator Commission / Fees (QAR)'),
+          xl.TextCellValue('Total Aggregator Commission / Fees ($_currency)'),
           xl.DoubleCellValue((stats['aggregatorDeductions'] as double?) ?? 0),
         ]);
         sheet.appendRow([
-          xl.TextCellValue('Own Rider Cost (QAR)'),
+          xl.TextCellValue('Own Rider Cost ($_currency)'),
           xl.DoubleCellValue((stats['aggregatorOwnRiderCost'] as double?) ?? 0),
         ]);
         sheet.appendRow([
-          xl.TextCellValue('Net Receivable From Aggregators (QAR)'),
+          xl.TextCellValue('Net Receivable From Aggregators ($_currency)'),
           xl.DoubleCellValue(netReceivable),
         ]);
         sheet.appendRow([
-          xl.TextCellValue('Net After Aggregator & Rider (QAR)'),
+          xl.TextCellValue('Net After Aggregator & Rider ($_currency)'),
           xl.DoubleCellValue(netAfterRider),
         ]);
+        _applyColumnWidths(sheet, const [44.0, 22.0]);
       }
 
       if (selectedSections.contains('aggregator_commission')) {
@@ -3927,11 +4030,11 @@ class ExportReportService {
         sheet.appendRow([
           xl.TextCellValue('Aggregator'),
           xl.TextCellValue('Orders'),
-          xl.TextCellValue('Gross Sales (QAR)'),
-          xl.TextCellValue('Commission / Fees (QAR)'),
-          xl.TextCellValue('Own Rider Cost (QAR)'),
-          xl.TextCellValue('Net Receivable (QAR)'),
-          xl.TextCellValue('Net After Aggregator & Rider (QAR)'),
+          xl.TextCellValue('Gross Sales ($_currency)'),
+          xl.TextCellValue('Commission / Fees ($_currency)'),
+          xl.TextCellValue('Own Rider Cost ($_currency)'),
+          xl.TextCellValue('Net Receivable ($_currency)'),
+          xl.TextCellValue('Net After Aggregator & Rider ($_currency)'),
         ]);
         for (final entry in ordersBySource.entries) {
           final source = entry.key;
@@ -3948,6 +4051,8 @@ class ExportReportService {
             xl.DoubleCellValue(gross - fees - rider),
           ]);
         }
+        _applyColumnWidths(
+            sheet, const [20.0, 12.0, 18.0, 22.0, 18.0, 20.0, 24.0]);
       }
 
       if (selectedSections.contains('aggregator_sales_history')) {
@@ -3956,15 +4061,15 @@ class ExportReportService {
           xl.TextCellValue('Date'),
           xl.TextCellValue('Order ID'),
           xl.TextCellValue('Aggregator'),
-          xl.TextCellValue('Gross Sales (QAR)'),
+          xl.TextCellValue('Gross Sales ($_currency)'),
           xl.TextCellValue('Commission %'),
-          xl.TextCellValue('Commission % Amount (QAR)'),
-          xl.TextCellValue('Commission Per Order (QAR)'),
-          xl.TextCellValue('Aggregator Rider Fee (QAR)'),
-          xl.TextCellValue('Own Rider Cost (QAR)'),
-          xl.TextCellValue('Total Aggregator Deduction (QAR)'),
-          xl.TextCellValue('Net Receivable (QAR)'),
-          xl.TextCellValue('Net After Own Rider (QAR)'),
+          xl.TextCellValue('Commission % Amount ($_currency)'),
+          xl.TextCellValue('Commission Per Order ($_currency)'),
+          xl.TextCellValue('Aggregator Rider Fee ($_currency)'),
+          xl.TextCellValue('Own Rider Cost ($_currency)'),
+          xl.TextCellValue('Total Aggregator Deduction ($_currency)'),
+          xl.TextCellValue('Net Receivable ($_currency)'),
+          xl.TextCellValue('Net After Own Rider ($_currency)'),
           xl.TextCellValue('Rider Mode'),
           xl.TextCellValue('Status'),
           xl.TextCellValue('Branch IDs'),
@@ -4000,6 +4105,23 @@ class ExportReportService {
             xl.TextCellValue(_branchIdsFromData(order).join(', ')),
           ]);
         }
+        _applyColumnWidths(sheet, const [
+          18.0,
+          24.0,
+          18.0,
+          18.0,
+          14.0,
+          20.0,
+          20.0,
+          20.0,
+          18.0,
+          24.0,
+          20.0,
+          20.0,
+          16.0,
+          14.0,
+          22.0
+        ]);
       }
     }
 
@@ -4013,10 +4135,11 @@ class ExportReportService {
         xl.TextCellValue('Source'),
         xl.TextCellValue('Type'),
         xl.TextCellValue('Items'),
-        xl.TextCellValue('Total (QAR)'),
-        xl.TextCellValue('Aggregator Deduction (QAR)'),
-        xl.TextCellValue('Own Rider Cost (QAR)'),
-        xl.TextCellValue('Net After Aggregator (QAR)'),
+        xl.TextCellValue('Total ($_currency)'),
+        xl.TextCellValue('Aggregator Deduction ($_currency)'),
+        xl.TextCellValue('Own Rider Cost ($_currency)'),
+        xl.TextCellValue('Net Receivable ($_currency)'),
+        xl.TextCellValue('Net After Own Rider ($_currency)'),
         xl.TextCellValue('Status'),
         xl.TextCellValue('Branch'),
       ]);
@@ -4031,11 +4154,18 @@ class ExportReportService {
           order,
           configs: aggregatorConfigs,
         );
-        final total = _safeDouble(
-            order['totalAmount'] ?? order['grandTotal'] ?? order['amount']);
+        final total = resolveOrderAmount(order);
+        final customer = resolveCustomerName(order);
+        final netReceivable = aggregatorCharge.isAggregator
+            ? aggregatorCharge.netReceivableFromAggregator
+            : total;
+        final netAfterRider = aggregatorCharge.isAggregator
+            ? aggregatorCharge.netAfterOwnRiderCost
+            : total;
+
         ordersSheet.appendRow([
           xl.TextCellValue(date),
-          xl.TextCellValue(order['customerName']?.toString() ?? 'Guest'),
+          xl.TextCellValue(customer),
           xl.TextCellValue(aggregatorCharge.isAggregator
               ? aggregatorCharge.displayName
               : (order['source'] ?? order['Order_source'] ?? 'App').toString()),
@@ -4044,13 +4174,26 @@ class ExportReportService {
           xl.DoubleCellValue(total),
           xl.DoubleCellValue(aggregatorCharge.totalAggregatorDeduction),
           xl.DoubleCellValue(aggregatorCharge.ownRiderCost),
-          xl.DoubleCellValue(aggregatorCharge.isAggregator
-              ? aggregatorCharge.netAfterOwnRiderCost
-              : total),
+          xl.DoubleCellValue(netReceivable),
+          xl.DoubleCellValue(netAfterRider),
           xl.TextCellValue(order['status']?.toString() ?? ''),
           xl.TextCellValue(branch),
         ]);
       }
+      _applyColumnWidths(ordersSheet, const [
+        18.0,
+        24.0,
+        18.0,
+        14.0,
+        10.0,
+        16.0,
+        22.0,
+        18.0,
+        20.0,
+        22.0,
+        14.0,
+        20.0
+      ]);
     }
 
     // Revenue by Source
@@ -4060,9 +4203,9 @@ class ExportReportService {
       sourceSheet.appendRow([
         xl.TextCellValue('Source'),
         xl.TextCellValue('Orders'),
-        xl.TextCellValue('Revenue (QAR)'),
-        xl.TextCellValue('Aggregator Deductions (QAR)'),
-        xl.TextCellValue('Net After Deductions (QAR)')
+        xl.TextCellValue('Revenue ($_currency)'),
+        xl.TextCellValue('Aggregator Deductions ($_currency)'),
+        xl.TextCellValue('Net After Deductions ($_currency)')
       ]);
       final revBySource = stats['revenueBySource'] as Map<String, double>;
       final countBySource = stats['countBySource'] as Map<String, int>;
@@ -4078,6 +4221,7 @@ class ExportReportService {
           xl.DoubleCellValue(entry.value - deductions)
         ]);
       }
+      _applyColumnWidths(sourceSheet, const [20.0, 12.0, 18.0, 22.0, 20.0]);
     }
 
     // Revenue by Branch
@@ -4087,7 +4231,7 @@ class ExportReportService {
       branchSheet.appendRow([
         xl.TextCellValue('Branch'),
         xl.TextCellValue('Orders'),
-        xl.TextCellValue('Revenue (QAR)')
+        xl.TextCellValue('Revenue ($_currency)')
       ]);
       final revByBranch = stats['revenueByBranch'] as Map<String, double>;
       final countByBranch = stats['countByBranch'] as Map<String, int>;
@@ -4098,6 +4242,7 @@ class ExportReportService {
           xl.DoubleCellValue(entry.value)
         ]);
       }
+      _applyColumnWidths(branchSheet, const [28.0, 12.0, 18.0]);
     }
 
     // Item Sales
@@ -4107,7 +4252,7 @@ class ExportReportService {
       itemSheet.appendRow([
         xl.TextCellValue('Item'),
         xl.TextCellValue('Qty Sold'),
-        xl.TextCellValue('Revenue (QAR)')
+        xl.TextCellValue('Revenue ($_currency)')
       ]);
       final items = stats['itemSales'] as List<Map<String, dynamic>>;
       for (final item in items) {
@@ -4117,6 +4262,7 @@ class ExportReportService {
           xl.DoubleCellValue(_safeDouble(item['revenue']))
         ]);
       }
+      _applyColumnWidths(itemSheet, const [30.0, 12.0, 18.0]);
     }
 
     // Profit & Margin — ✅ FIX: split into with-cost / without-cost, use correct headers
@@ -4125,9 +4271,9 @@ class ExportReportService {
       marginSheet.appendRow([
         xl.TextCellValue('Item'),
         xl.TextCellValue('Category'),
-        xl.TextCellValue('Selling Price (QAR)'),
-        xl.TextCellValue('Dish Cost (QAR)'),
-        xl.TextCellValue('Gross Profit (QAR)'),
+        xl.TextCellValue('Selling Price ($_currency)'),
+        xl.TextCellValue('Dish Cost ($_currency)'),
+        xl.TextCellValue('Gross Profit ($_currency)'),
         xl.TextCellValue('Margin %'),
         xl.TextCellValue('Has Recipe Cost'),
       ]);
@@ -4149,6 +4295,8 @@ class ExportReportService {
           xl.TextCellValue(hasCost ? 'Yes' : 'No — assign recipe'),
         ]);
       }
+      _applyColumnWidths(
+          marginSheet, const [30.0, 20.0, 18.0, 16.0, 18.0, 14.0, 20.0]);
     }
 
     // Inventory
@@ -4159,8 +4307,8 @@ class ExportReportService {
         xl.TextCellValue('Ingredient'),
         xl.TextCellValue('Stock'),
         xl.TextCellValue('Unit'),
-        xl.TextCellValue('Cost/Unit'),
-        xl.TextCellValue('Value'),
+        xl.TextCellValue('Cost/Unit ($_currency)'),
+        xl.TextCellValue('Value ($_currency)'),
         xl.TextCellValue('Status')
       ]);
       for (final i in inventoryData) {
@@ -4173,6 +4321,8 @@ class ExportReportService {
           xl.TextCellValue(i['status']?.toString() ?? ''),
         ]);
       }
+      _applyColumnWidths(
+          invSheet, const [28.0, 12.0, 12.0, 16.0, 16.0, 16.0]);
     }
 
     // Staff
@@ -4182,7 +4332,7 @@ class ExportReportService {
         xl.TextCellValue('Name'),
         xl.TextCellValue('Role'),
         xl.TextCellValue('Email'),
-        xl.TextCellValue('Salary (QAR)'),
+        xl.TextCellValue('Salary ($_currency)'),
         xl.TextCellValue('Status')
       ]);
       for (final s in staffData) {
@@ -4194,6 +4344,7 @@ class ExportReportService {
           xl.TextCellValue(s['isActive'] == true ? 'Active' : 'Inactive'),
         ]);
       }
+      _applyColumnWidths(staffSheet, const [24.0, 18.0, 28.0, 16.0, 14.0]);
     }
 
     // Promotions
@@ -4208,7 +4359,7 @@ class ExportReportService {
         promoSheet.appendRow([
           xl.TextCellValue('Combo'),
           xl.TextCellValue(c['name']?.toString() ?? ''),
-          xl.TextCellValue('QAR ${c['price']}, ${c['orders']} orders')
+          xl.TextCellValue('$_currency ${c['price']}, ${c['orders']} orders')
         ]);
       }
       for (final s in (promoData['sales'] as List? ?? [])) {
@@ -4225,6 +4376,7 @@ class ExportReportService {
           xl.TextCellValue('${c['value']} OFF, ${c['uses']} uses')
         ]);
       }
+      _applyColumnWidths(promoSheet, const [14.0, 26.0, 32.0]);
     }
 
     if (selectedSections.contains('customer_summary')) {
@@ -4234,8 +4386,8 @@ class ExportReportService {
         xl.TextCellValue('Phone'),
         xl.TextCellValue('Email'),
         xl.TextCellValue('Orders'),
-        xl.TextCellValue('Total Spend (QAR)'),
-        xl.TextCellValue('Discounts Used (QAR)'),
+        xl.TextCellValue('Total Spend ($_currency)'),
+        xl.TextCellValue('Discounts Used ($_currency)'),
         xl.TextCellValue('Last Order'),
         xl.TextCellValue('Coupons Used'),
         xl.TextCellValue('Branches'),
@@ -4264,6 +4416,8 @@ class ExportReportService {
           xl.TextCellValue(hasContact ? 'Yes' : 'No'),
         ]);
       }
+      _applyColumnWidths(customerSheet,
+          const [24.0, 18.0, 28.0, 10.0, 18.0, 18.0, 18.0, 24.0, 20.0, 12.0]);
     }
 
     // Expenses
@@ -4275,7 +4429,7 @@ class ExportReportService {
         xl.TextCellValue('Title'),
         xl.TextCellValue('Category'),
         xl.TextCellValue('Vendor'),
-        xl.TextCellValue('Amount (QAR)')
+        xl.TextCellValue('Amount ($_currency)')
       ]);
       for (final e in expenseData) {
         final date = _safeDate(e['date']);
@@ -4288,6 +4442,7 @@ class ExportReportService {
           xl.DoubleCellValue(_safeDouble(e['amount'])),
         ]);
       }
+      _applyColumnWidths(expSheet, const [14.0, 30.0, 22.0, 22.0, 18.0]);
     }
 
     if (selectedSections.contains('supplier_summary') &&
@@ -4307,9 +4462,9 @@ class ExportReportService {
         xl.TextCellValue('Ordered Qty'),
         xl.TextCellValue('Received Qty'),
         xl.TextCellValue('Unit'),
-        xl.TextCellValue('Unit Cost (QAR)'),
-        xl.TextCellValue('Ordered Total (QAR)'),
-        xl.TextCellValue('Received Total (QAR)'),
+        xl.TextCellValue('Unit Cost ($_currency)'),
+        xl.TextCellValue('Ordered Total ($_currency)'),
+        xl.TextCellValue('Received Total ($_currency)'),
         xl.TextCellValue('Status'),
         xl.TextCellValue('Branches'),
         xl.TextCellValue('Discrepancy Flags'),
@@ -4345,6 +4500,28 @@ class ExportReportService {
           xl.TextCellValue(row['discrepancyNote']?.toString() ?? ''),
         ]);
       }
+      _applyColumnWidths(supplierSheet, const [
+        16.0,
+        14.0,
+        14.0,
+        14.0,
+        24.0,
+        20.0,
+        16.0,
+        24.0,
+        16.0,
+        24.0,
+        14.0,
+        14.0,
+        10.0,
+        16.0,
+        18.0,
+        18.0,
+        14.0,
+        18.0,
+        20.0,
+        26.0
+      ]);
     }
 
     // CK Transfers
@@ -4356,7 +4533,7 @@ class ExportReportService {
         xl.TextCellValue('From Branch'),
         xl.TextCellValue('To Branch'),
         xl.TextCellValue('Items'),
-        xl.TextCellValue('Value (QAR)'),
+        xl.TextCellValue('Value ($_currency)'),
         xl.TextCellValue('Status'),
       ]);
       final dateFmt = DateFormat('yyyy-MM-dd HH:mm');
@@ -4374,6 +4551,8 @@ class ExportReportService {
           xl.TextCellValue(t['status']?.toString() ?? ''),
         ]);
       }
+      _applyColumnWidths(
+          tSheet, const [16.0, 18.0, 22.0, 22.0, 36.0, 16.0, 14.0]);
     }
 
     // ✅ Component 7 UPGRADE: Payroll Excel sheet with gross/deductions breakdown
@@ -4389,11 +4568,11 @@ class ExportReportService {
         xl.TextCellValue('Period'),
         xl.TextCellValue('Run Date'),
         xl.TextCellValue('Staff Count'),
-        xl.TextCellValue('Total Gross (QAR)'),
-        xl.TextCellValue('Allowances (QAR)'),
-        xl.TextCellValue('Overtime (QAR)'),
-        xl.TextCellValue('Total Deductions (QAR)'),
-        xl.TextCellValue('Total Net (QAR)'),
+        xl.TextCellValue('Total Gross ($_currency)'),
+        xl.TextCellValue('Allowances ($_currency)'),
+        xl.TextCellValue('Overtime ($_currency)'),
+        xl.TextCellValue('Total Deductions ($_currency)'),
+        xl.TextCellValue('Total Net ($_currency)'),
         xl.TextCellValue('Run By'),
       ]);
       for (final run in payrollData) {
@@ -4433,6 +4612,8 @@ class ExportReportService {
         xl.DoubleCellValue(xlTotalNet),
         xl.TextCellValue(''),
       ]);
+      _applyColumnWidths(pSheet,
+          const [14.0, 14.0, 12.0, 18.0, 18.0, 16.0, 20.0, 18.0, 20.0]);
     }
 
     if (selectedSections.contains('payroll_summary') && leaveData.isNotEmpty) {
@@ -4459,6 +4640,8 @@ class ExportReportService {
           xl.TextCellValue((req['status'] as String? ?? '').toUpperCase()),
         ]);
       }
+      _applyColumnWidths(
+          lSheet, const [24.0, 18.0, 14.0, 14.0, 12.0, 14.0, 14.0]);
     }
 
     // Remove default sheet

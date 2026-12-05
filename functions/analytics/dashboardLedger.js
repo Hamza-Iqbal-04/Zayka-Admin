@@ -4,6 +4,10 @@ const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { logger } = require("firebase-functions");
 const { DateTime } = require("luxon");
 
+const admin = require("firebase-admin");
+if (!admin.apps.length) {
+    admin.initializeApp();
+}
 const db = getFirestore();
 const FIRESTORE_TRIGGER_REGION = process.env.FIRESTORE_REGION || 'me-central1';
 
@@ -254,20 +258,78 @@ function calculateStatsFromOrders(orders, nowQatarMs) {
     };
 }
 
-async function recalculateDashboardStatsForBranchAndDate(branchId, dateStr) {
-    const { start, end } = getQatarWindowForDateStr(dateStr);
-    const nowQatarMs = DateTime.now().setZone('Asia/Qatar').toMillis();
+function hasRelevantDashboardOrderChanges(beforeData, afterData) {
+    if (!beforeData || !afterData) return true; // Creation or deletion always recalculates
 
-    let query = db.collection('Orders')
-        .where('timestamp', '>=', start)
-        .where('timestamp', '<', end);
+    const beforeStatus = normalizeStatus(beforeData.status || beforeData.orderStatus);
+    const afterStatus = normalizeStatus(afterData.status || afterData.orderStatus);
+    if (beforeStatus !== afterStatus) return true;
 
-    if (branchId !== 'all') {
-        query = query.where('branchIds', 'array-contains', branchId);
+    const beforeAmount = Number(beforeData.totalAmount || beforeData.grandTotal || beforeData.finalTotal || beforeData.amount || beforeData.total) || 0;
+    const afterAmount = Number(afterData.totalAmount || afterData.grandTotal || afterData.finalTotal || afterData.amount || afterData.total) || 0;
+    if (Math.abs(beforeAmount - afterAmount) > 0.001) return true;
+
+    const beforeType = normalizeOrderType(beforeData.Order_type || beforeData.orderType || beforeData.type);
+    const afterType = normalizeOrderType(afterData.Order_type || afterData.orderType || afterData.type);
+    if (beforeType !== afterType) return true;
+
+    const beforeDate = getQatarOperatingDayStr(parseOrderDate(beforeData));
+    const afterDate = getQatarOperatingDayStr(parseOrderDate(afterData));
+    if (beforeDate !== afterDate) return true;
+
+    const beforeBranches = (Array.isArray(beforeData.branchIds) ? beforeData.branchIds : [beforeData.branchId]).filter(Boolean).map(String).sort().join(',');
+    const afterBranches = (Array.isArray(afterData.branchIds) ? afterData.branchIds : [afterData.branchId]).filter(Boolean).map(String).sort().join(',');
+    if (beforeBranches !== afterBranches) return true;
+
+    if (isBillable(beforeData) !== isBillable(afterData)) return true;
+
+    // Check items (names & quantities) for best seller calculation
+    const beforeItems = beforeData.items || beforeData.orderItems || beforeData.cartItems || [];
+    const afterItems = afterData.items || afterData.orderItems || afterData.cartItems || [];
+    if (beforeItems.length !== afterItems.length) return true;
+    for (let i = 0; i < beforeItems.length; i++) {
+        const bi = beforeItems[i] || {};
+        const ai = afterItems[i] || {};
+        const bName = (bi.name || bi.itemName || bi.menuItemName || bi.dishName || bi.title || '').toString().trim();
+        const aName = (ai.name || ai.itemName || ai.menuItemName || ai.dishName || ai.title || '').toString().trim();
+        const bQty = Number(bi.quantity || bi.qty) || 1;
+        const aQty = Number(ai.quantity || ai.qty) || 1;
+        if (bName !== aName || Math.abs(bQty - aQty) > 0.0001) return true;
     }
 
-    const snap = await query.get();
-    const orders = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    // Check aggregator changes
+    if (isAggregatorOrder(beforeData) !== isAggregatorOrder(afterData)) return true;
+    const beforeDeduction = Number(beforeData.commissionAmount || 0) + Number(beforeData.deliveryFeePaidByMerchant || 0);
+    const afterDeduction = Number(afterData.commissionAmount || 0) + Number(afterData.deliveryFeePaidByMerchant || 0);
+    if (Math.abs(beforeDeduction - afterDeduction) > 0.001) return true;
+
+    return false;
+}
+
+async function recalculateDashboardStatsForBranchAndDate(branchId, dateStr, preloadedOrders = null) {
+    const nowQatarMs = DateTime.now().setZone('Asia/Qatar').toMillis();
+    let orders = preloadedOrders;
+
+    if (!orders) {
+        const { start, end } = getQatarWindowForDateStr(dateStr);
+        let query = db.collection('Orders')
+            .where('timestamp', '>=', start)
+            .where('timestamp', '<', end);
+
+        if (branchId !== 'all') {
+            query = query.where('branchIds', 'array-contains', branchId);
+        }
+
+        const snap = await query.get();
+        orders = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    } else if (branchId !== 'all') {
+        // Filter the preloaded day's orders in-memory without extra Firestore reads
+        orders = orders.filter(o => {
+            if (o.branchId && String(o.branchId) === String(branchId)) return true;
+            if (Array.isArray(o.branchIds) && o.branchIds.map(String).includes(String(branchId))) return true;
+            return false;
+        });
+    }
 
     const stats = calculateStatsFromOrders(orders, nowQatarMs);
     const cacheKey = branchId === 'all' ? `all_${dateStr}` : `branch_${branchId}_${dateStr}`;
@@ -292,6 +354,11 @@ exports.onOrderWritten = onDocumentWritten({
     const data = afterData || beforeData;
     if (!data) return;
 
+    // Guard: Skip execution if none of the revenue/status/item fields changed
+    if (!hasRelevantDashboardOrderChanges(beforeData, afterData)) {
+        return;
+    }
+
     const dateObj = parseOrderDate(data);
     const dateStr = getQatarOperatingDayStr(dateObj);
 
@@ -304,12 +371,20 @@ exports.onOrderWritten = onDocumentWritten({
     addBranches(beforeData);
     addBranches(afterData);
 
+    // Fetch all orders for this day ONCE to avoid duplicate reads across branch queries
+    const { start, end } = getQatarWindowForDateStr(dateStr);
+    const snap = await db.collection('Orders')
+        .where('timestamp', '>=', start)
+        .where('timestamp', '<', end)
+        .get();
+    const allDayOrders = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+
     const promises = [];
     for (const bId of branchIds) {
-        promises.push(recalculateDashboardStatsForBranchAndDate(bId, dateStr));
+        promises.push(recalculateDashboardStatsForBranchAndDate(bId, dateStr, allDayOrders));
     }
-    // Also update overall stats for all branches
-    promises.push(recalculateDashboardStatsForBranchAndDate('all', dateStr));
+    // Also update overall stats for all branches using the exact same preloaded array
+    promises.push(recalculateDashboardStatsForBranchAndDate('all', dateStr, allDayOrders));
 
     try {
         await Promise.all(promises);
@@ -412,3 +487,6 @@ exports.getDashboardStats = onCall(async (request) => {
     // Fallback recalculate
     return await recalculateDashboardStatsForBranchAndDate(branchId, dateStr);
 });
+
+exports.hasRelevantDashboardOrderChanges = hasRelevantDashboardOrderChanges;
+exports.calculateStatsFromOrders = calculateStatsFromOrders;

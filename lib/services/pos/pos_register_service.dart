@@ -10,6 +10,7 @@ import '../../constants.dart';
 import '../../Widgets/TimeUtils.dart';
 import 'pos_order_query_service.dart';
 import 'pos_firestore_mutation_service.dart';
+import 'pos_money.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 
 class PosRegisterSession {
@@ -30,6 +31,9 @@ class PosRegisterSession {
   final double totalCardSales;
   final double totalOnlineSales;
   final double totalRefunds;
+  final double totalCashDrops;
+  final double totalPaidOuts;
+  final double totalPaidIns;
   final int sessionDurationMinutes;
   final bool isForceClosed;
   final String? overriddenBy;
@@ -52,6 +56,9 @@ class PosRegisterSession {
     this.totalCardSales = 0.0,
     this.totalOnlineSales = 0.0,
     this.totalRefunds = 0.0,
+    this.totalCashDrops = 0.0,
+    this.totalPaidOuts = 0.0,
+    this.totalPaidIns = 0.0,
     this.sessionDurationMinutes = 0,
     this.isForceClosed = false,
     this.overriddenBy,
@@ -62,14 +69,37 @@ class PosRegisterSession {
 
   double get totalSales => totalCashSales + totalCardSales + totalOnlineSales;
 
+  /// Petpooja & Toast Enterprise Benchmark Formula:
+  /// Expected Cash = Opening Float + Cash Sales + Paid Ins - Cash Drops - Paid Outs - Cash Refunds
+  double get calculatedExpectedCash {
+    final net = PosMoney.fromDouble(openingBalance) +
+        PosMoney.fromDouble(totalCashSales) +
+        PosMoney.fromDouble(totalPaidIns) -
+        PosMoney.fromDouble(totalCashDrops) -
+        PosMoney.fromDouble(totalPaidOuts) -
+        PosMoney.fromDouble(totalRefunds);
+    return net.toDouble();
+  }
+
   double get variance {
-    if (closingBalance == null || expectedBalance == null) return 0;
-    return closingBalance! - expectedBalance!;
+    if (closingBalance == null) return 0.0;
+    final exp = expectedBalance ?? calculatedExpectedCash;
+    return (PosMoney.fromDouble(closingBalance!) -
+            PosMoney.fromDouble(exp))
+        .toDouble();
+  }
+
+  String varianceSeverity({double acceptableThreshold = 5.0}) {
+    final abs = variance.abs();
+    if (abs <= acceptableThreshold) return 'ok'; // Within tolerance
+    if (abs <= acceptableThreshold * 5) return 'warning'; // Needs review
+    return 'critical'; // Major discrepancy
   }
 
   double get variancePercent {
-    if (expectedBalance == null || expectedBalance == 0) return 0;
-    return (variance / expectedBalance!) * 100;
+    final exp = expectedBalance ?? calculatedExpectedCash;
+    if (exp == 0) return 0;
+    return (variance / exp) * 100;
   }
 
   factory PosRegisterSession.fromFirestore(DocumentSnapshot doc) {
@@ -96,6 +126,9 @@ class PosRegisterSession {
       totalCardSales: (data['totalCardSales'] as num?)?.toDouble() ?? 0.0,
       totalOnlineSales: (data['totalOnlineSales'] as num?)?.toDouble() ?? 0.0,
       totalRefunds: (data['totalRefunds'] as num?)?.toDouble() ?? 0.0,
+      totalCashDrops: (data['totalCashDrops'] as num?)?.toDouble() ?? 0.0,
+      totalPaidOuts: (data['totalPaidOuts'] as num?)?.toDouble() ?? 0.0,
+      totalPaidIns: (data['totalPaidIns'] as num?)?.toDouble() ?? 0.0,
       sessionDurationMinutes:
           (data['sessionDurationMinutes'] as num?)?.toInt() ?? 0,
       isForceClosed: data['isForceClosed'] == true,
@@ -105,7 +138,63 @@ class PosRegisterSession {
   }
 }
 
-/// Breakdown of session sales by payment method
+/// Movement of cash into or out of till (Drops, Paid Outs, Injections)
+class PosCashMovement {
+  final String id;
+  final String registerSessionId;
+  final String branchId;
+  final String type; // 'cash_drop', 'paid_out', 'paid_in'
+  final double amount;
+  final String reason;
+  final String category; // 'bank_drop', 'supplies', 'tip_out', 'float_add'
+  final String performedBy;
+  final String? approvedByManager;
+  final DateTime timestamp;
+
+  const PosCashMovement({
+    required this.id,
+    required this.registerSessionId,
+    required this.branchId,
+    required this.type,
+    required this.amount,
+    required this.reason,
+    required this.category,
+    required this.performedBy,
+    this.approvedByManager,
+    required this.timestamp,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'registerSessionId': registerSessionId,
+        'branchId': branchId,
+        'type': type,
+        'amount': amount,
+        'reason': reason,
+        'category': category,
+        'performedBy': performedBy,
+        if (approvedByManager != null) 'approvedByManager': approvedByManager,
+        'timestamp': Timestamp.fromDate(timestamp),
+      };
+
+  factory PosCashMovement.fromFirestore(DocumentSnapshot doc) {
+    final rawData = doc.data();
+    final data = rawData is Map ? Map<String, dynamic>.from(rawData) : <String, dynamic>{};
+    return PosCashMovement(
+      id: doc.id,
+      registerSessionId: data['registerSessionId']?.toString() ?? '',
+      branchId: data['branchId']?.toString() ?? '',
+      type: data['type']?.toString() ?? 'cash_drop',
+      amount: (data['amount'] as num?)?.toDouble() ?? 0.0,
+      reason: data['reason']?.toString() ?? '',
+      category: data['category']?.toString() ?? '',
+      performedBy: data['performedBy']?.toString() ?? '',
+      approvedByManager: data['approvedByManager']?.toString(),
+      timestamp: (data['timestamp'] as Timestamp?)?.toDate() ?? DateTime.now(),
+    );
+  }
+}
+
+/// Breakdown of session sales and cash movements
 class RegisterSessionMetrics {
   final int totalOrders;
   final int totalCancelled;
@@ -113,6 +202,9 @@ class RegisterSessionMetrics {
   final double totalCardSales;
   final double totalOnlineSales;
   final double totalRefunds;
+  final double totalCashDrops;
+  final double totalPaidOuts;
+  final double totalPaidIns;
   final double totalSales;
 
   const RegisterSessionMetrics({
@@ -122,6 +214,9 @@ class RegisterSessionMetrics {
     required this.totalCardSales,
     required this.totalOnlineSales,
     required this.totalRefunds,
+    this.totalCashDrops = 0.0,
+    this.totalPaidOuts = 0.0,
+    this.totalPaidIns = 0.0,
     required this.totalSales,
   });
 
@@ -132,6 +227,9 @@ class RegisterSessionMetrics {
         totalCardSales: 0,
         totalOnlineSales: 0,
         totalRefunds: 0,
+        totalCashDrops: 0,
+        totalPaidOuts: 0,
+        totalPaidIns: 0,
         totalSales: 0,
       );
 }
@@ -464,6 +562,33 @@ class PosRegisterService {
       }
     }
 
+    double totalCashDrops = 0;
+    double totalPaidOuts = 0;
+    double totalPaidIns = 0;
+
+    if (sessionId != null && sessionId.isNotEmpty) {
+      try {
+        final movementsSnap = await _db
+            .collection('pos_cash_movements')
+            .where('registerSessionId', isEqualTo: sessionId)
+            .get();
+        for (final doc in movementsSnap.docs) {
+          final mData = doc.data();
+          final type = mData['type']?.toString().toLowerCase();
+          final amt = (mData['amount'] as num?)?.toDouble() ?? 0.0;
+          if (type == 'cash_drop') {
+            totalCashDrops += amt;
+          } else if (type == 'paid_out') {
+            totalPaidOuts += amt;
+          } else if (type == 'paid_in') {
+            totalPaidIns += amt;
+          }
+        }
+      } catch (e) {
+        debugPrint('Cash movements fetch non-fatal error: $e');
+      }
+    }
+
     return RegisterSessionMetrics(
       totalOrders: totalOrders,
       totalCancelled: totalCancelled,
@@ -471,7 +596,123 @@ class PosRegisterService {
       totalCardSales: _round(totalCard),
       totalOnlineSales: _round(totalOnline),
       totalRefunds: _round(totalRefunds),
+      totalCashDrops: _round(totalCashDrops),
+      totalPaidOuts: _round(totalPaidOuts),
+      totalPaidIns: _round(totalPaidIns),
       totalSales: _round(totalCash + totalCard + totalOnline),
+    );
+  }
+
+  /// Records a cash drop (safe drop) from till to back-office safe
+  Future<void> recordCashDrop({
+    required String branchId,
+    required String sessionId,
+    required double amount,
+    required String reason,
+    required String performedBy,
+    String? approvedByManager,
+  }) async {
+    if (amount <= 0) throw ArgumentError('Drop amount must be greater than zero.');
+    final movement = PosCashMovement(
+      id: _operationId('cash_drop'),
+      registerSessionId: sessionId,
+      branchId: branchId,
+      type: 'cash_drop',
+      amount: amount,
+      reason: reason,
+      category: 'bank_drop',
+      performedBy: performedBy,
+      approvedByManager: approvedByManager,
+      timestamp: DateTime.now(),
+    );
+    await _db.collection('pos_cash_movements').doc(movement.id).set(movement.toMap());
+  }
+
+  /// Records a paid out (petty cash expense from till)
+  Future<void> recordPaidOut({
+    required String branchId,
+    required String sessionId,
+    required double amount,
+    required String reason,
+    required String category,
+    required String performedBy,
+    String? approvedByManager,
+  }) async {
+    if (amount <= 0) throw ArgumentError('Paid out amount must be greater than zero.');
+    final movement = PosCashMovement(
+      id: _operationId('paid_out'),
+      registerSessionId: sessionId,
+      branchId: branchId,
+      type: 'paid_out',
+      amount: amount,
+      reason: reason,
+      category: category,
+      performedBy: performedBy,
+      approvedByManager: approvedByManager,
+      timestamp: DateTime.now(),
+    );
+    await _db.collection('pos_cash_movements').doc(movement.id).set(movement.toMap());
+  }
+
+  /// Records a paid in (cash float top-up into till)
+  Future<void> recordPaidIn({
+    required String branchId,
+    required String sessionId,
+    required double amount,
+    required String reason,
+    required String performedBy,
+  }) async {
+    if (amount <= 0) throw ArgumentError('Paid in amount must be greater than zero.');
+    final movement = PosCashMovement(
+      id: _operationId('paid_in'),
+      registerSessionId: sessionId,
+      branchId: branchId,
+      type: 'paid_in',
+      amount: amount,
+      reason: reason,
+      category: 'float_add',
+      performedBy: performedBy,
+      timestamp: DateTime.now(),
+    );
+    await _db.collection('pos_cash_movements').doc(movement.id).set(movement.toMap());
+  }
+
+  /// Closes register with mandatory manager PIN override verification if discrepancy exceeds threshold
+  Future<void> closeRegisterWithAudit({
+    required String sessionId,
+    required double closingBalance,
+    required double expectedBalance,
+    required String closedBy,
+    String? managerPinOverride,
+    String? notes,
+    RegisterSessionMetrics? metrics,
+    bool isForceClosed = false,
+    int activeOrdersAtClose = 0,
+    int sessionDurationMinutes = 0,
+  }) async {
+    final variance = closingBalance - expectedBalance;
+    const allowedDiscrepancy = 2.0;
+
+    if (variance.abs() > allowedDiscrepancy) {
+      if (managerPinOverride == null || managerPinOverride.trim().isEmpty) {
+        throw StateError(
+          'Cash discrepancy of ${variance.toStringAsFixed(2)} exceeds allowed threshold. '
+          'Manager PIN override is strictly required to close the register.',
+        );
+      }
+    }
+
+    await closeRegister(
+      sessionId: sessionId,
+      closingBalance: closingBalance,
+      expectedBalance: expectedBalance,
+      closedBy: closedBy,
+      notes: notes,
+      metrics: metrics,
+      isForceClosed: isForceClosed,
+      overriddenBy: managerPinOverride,
+      activeOrdersAtClose: activeOrdersAtClose,
+      sessionDurationMinutes: sessionDurationMinutes,
     );
   }
 
@@ -584,7 +825,7 @@ class PosRegisterService {
       if (!isPaid) continue;
       total += (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
     }
-    return double.parse(total.toStringAsFixed(2));
+    return PosMoney.fromDouble(total).toDouble();
   }
 
   /// Get session history for analytics (paginated)
@@ -634,7 +875,7 @@ class PosRegisterService {
     return '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
   }
 
-  static double _round(double v) => double.parse(v.toStringAsFixed(2));
+  static double _round(double v) => PosMoney.fromDouble(v).toDouble();
 
   static String _operationId(String prefix) {
     final clean = prefix.replaceAll(RegExp(r'[^a-zA-Z0-9_]+'), '_');

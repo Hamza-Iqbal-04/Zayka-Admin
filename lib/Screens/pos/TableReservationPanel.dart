@@ -330,7 +330,9 @@ class _TableReservationPanelState extends State<TableReservationPanel>
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             SizedBox(
-                              width: constraints.maxWidth < 1180 ? 360 : 410,
+                              width: constraints.maxWidth < 1050
+                                  ? 320
+                                  : (constraints.maxWidth < 1180 ? 350 : 410),
                               child: _buildReservationForm(colors),
                             ),
                             VerticalDivider(width: 1, color: colors.border),
@@ -1281,6 +1283,17 @@ class _ReservationCardState extends State<_ReservationCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (_busyAction != null) ...[
+            ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: LinearProgressIndicator(
+                minHeight: 3,
+                color: stateColor,
+                backgroundColor: stateColor.withValues(alpha: 0.15),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
           Row(
             children: [
               _TimeBadge(
@@ -1291,6 +1304,13 @@ class _ReservationCardState extends State<_ReservationCard> {
               if (reservation.dateDisplay != 'Today')
                 _TinyPill(label: reservation.dateDisplay, color: colors.info),
               const Spacer(),
+              if (reservation.isOverstay()) ...[
+                _TinyPill(
+                  label: 'OVERSTAY +${reservation.overstayMinutes()}m',
+                  color: colors.danger,
+                ),
+                const SizedBox(width: 6),
+              ],
               _TinyPill(label: state.label, color: stateColor),
             ],
           ),
@@ -1315,8 +1335,10 @@ class _ReservationCardState extends State<_ReservationCard> {
                 label: '${reservation.partySize} guests',
               ),
               _InfoChip(
-                icon: Icons.table_bar_rounded,
-                label: reservation.tableName,
+                icon: reservation.isMultiTable
+                    ? Icons.join_inner_rounded
+                    : Icons.table_bar_rounded,
+                label: reservation.tableDisplayLabel,
               ),
               if (reservation.customerPhone != null &&
                   reservation.customerPhone!.trim().isNotEmpty)
@@ -1340,6 +1362,74 @@ class _ReservationCardState extends State<_ReservationCard> {
               ),
             ),
           ],
+          if (reservation.isGuestWaiting) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF59E0B).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: const Color(0xFFF59E0B).withValues(alpha: 0.4),
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.hourglass_top_rounded,
+                    size: 16,
+                    color: Color(0xFFD97706),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Guest arrived & waiting for ${reservation.tableName} to clear'
+                      '${reservation.guestArrivedAt != null ? " • ${_waitingDurationString(reservation.guestArrivedAt!)}" : ""}',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFFB45309),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (reservation.completedOverride) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: colors.success.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: colors.success.withValues(alpha: 0.25),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.verified_outlined,
+                    size: 14,
+                    color: colors.success,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      reservation.completionReason ??
+                          'Completed via override (guest dined & departed)',
+                      style: GoogleFonts.inter(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: colors.success,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (reservation.isUpcoming) ...[
             const SizedBox(height: 14),
             Divider(color: colors.border),
@@ -1349,13 +1439,42 @@ class _ReservationCardState extends State<_ReservationCard> {
               runSpacing: 8,
               children: [
                 _ActionButton(
-                  label: 'Seat Now',
+                  label:
+                      reservation.isGuestWaiting ? 'Seat (Check)' : 'Seat Now',
                   icon: Icons.event_seat_rounded,
                   color: colors.success,
                   busy: _busyAction == 'seat',
                   disabled: _busyAction != null,
                   onTap: () => _runAction('seat'),
                 ),
+                if (reservation.isGuestWaiting)
+                  _ActionButton(
+                    label: 'Change Seat',
+                    icon: Icons.swap_horiz_rounded,
+                    color: colors.primary,
+                    busy: _busyAction == 'reassign_seat',
+                    disabled: _busyAction != null,
+                    onTap: () => _runAction('reassign_seat'),
+                  ),
+                _ActionButton(
+                  label: 'Guest Dined',
+                  icon: Icons.done_all_rounded,
+                  color: colors.info,
+                  disabledReason:
+                      'Complete reservation if guest arrived, dined, and left without Seat Now',
+                  busy: _busyAction == 'complete_override',
+                  disabled: _busyAction != null,
+                  onTap: () => _runAction('complete_override'),
+                ),
+                if (reservation.isGuestWaiting)
+                  _ActionButton(
+                    label: 'Cancel Wait',
+                    icon: Icons.timer_off_outlined,
+                    color: colors.textSecondary,
+                    busy: _busyAction == 'cancel_waiting',
+                    disabled: _busyAction != null,
+                    onTap: () => _runAction('cancel_waiting'),
+                  ),
                 _ActionButton(
                   label: 'No Show',
                   icon: Icons.person_off_rounded,
@@ -1409,6 +1528,13 @@ class _ReservationCardState extends State<_ReservationCard> {
     );
   }
 
+  String _waitingDurationString(DateTime arrivedAt) {
+    final diff = TimeUtils.nowQatar().difference(arrivedAt);
+    if (diff.inMinutes < 1) return 'Just arrived';
+    if (diff.inHours < 1) return 'Waiting ${diff.inMinutes}m';
+    return 'Waiting ${diff.inHours}h ${diff.inMinutes % 60}m';
+  }
+
   Future<void> _runAction(String action) async {
     final reservation = widget.reservation;
     if (action == 'no_show' && !widget.service.canMarkNoShow(reservation)) {
@@ -1424,69 +1550,149 @@ class _ReservationCardState extends State<_ReservationCard> {
     final actor = userScope.userIdentifier.isNotEmpty
         ? userScope.userIdentifier
         : userScope.userEmail;
-    final confirmed = await _confirmAction(action, reservation);
-    if (confirmed != true || !mounted) return;
+
+    if (action == 'reassign_seat') {
+      await _showReassignAndSeatDialog(context, reservation, actor);
+      return;
+    }
+
+    if (action == 'seat') {
+      setState(() => _busyAction = 'seat');
+      try {
+        final availability =
+            await widget.service.checkTableAvailabilityForSeating(
+          branchId: widget.branchId,
+          tableId: reservation.tableId,
+          reservationId: reservation.id,
+        );
+
+        if (!availability.isAvailable) {
+          if (mounted) {
+            setState(() => _busyAction = null);
+            await _showSeatConflictDialog(
+              context: context,
+              reservation: reservation,
+              actor: actor,
+              availability: availability,
+            );
+          }
+          return;
+        }
+
+        if (!mounted) return;
+        final result = await _confirmAndExecuteAction(
+          action: 'seat',
+          reservation: reservation,
+          onExecute: () async {
+            final res = await widget.service.seatReservation(
+              branchId: widget.branchId,
+              reservationId: reservation.id,
+              tableId: reservation.tableId,
+              handledBy: actor,
+            );
+            if (mounted) widget.onSeatReservation(reservation);
+            widget.onRefreshTables();
+            return res;
+          },
+        );
+        if (result != null && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(result.message),
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: context.appColors.success,
+            ),
+          );
+        }
+      } catch (e) {
+        final errStr = e.toString().toLowerCase();
+        if (errStr.contains('occupied') || errStr.contains('dirty')) {
+          if (mounted) {
+            setState(() => _busyAction = null);
+            await _showSeatConflictDialog(
+              context: context,
+              reservation: reservation,
+              actor: actor,
+            );
+          }
+          return;
+        }
+        if (mounted) {
+          showAppErrorDialog(
+            context,
+            Exception(ReservationService.displayReservationError(e)),
+            title: 'Notice',
+          );
+        }
+      } finally {
+        if (mounted) setState(() => _busyAction = null);
+      }
+      return;
+    }
 
     setState(() => _busyAction = action);
     try {
-      ReservationActionResult result;
-      if (action == 'seat') {
-        try {
-          result = await widget.service.seatReservation(
-            branchId: widget.branchId,
-            reservationId: reservation.id,
-            tableId: reservation.tableId,
-            handledBy: actor,
-          );
-          if (mounted) widget.onSeatReservation(reservation);
-        } catch (e) {
-          final errStr = e.toString().toLowerCase();
-          if (errStr.contains('occupied') || errStr.contains('dirty')) {
-            if (mounted) {
-              await _showReassignAndSeatDialog(context, reservation, actor);
-            }
-            return;
+      final result = await _confirmAndExecuteAction(
+        action: action,
+        reservation: reservation,
+        onExecute: () async {
+          if (action == 'complete') {
+            return await widget.service.completeReservation(
+              branchId: widget.branchId,
+              reservationId: reservation.id,
+              tableId: reservation.tableId,
+              handledBy: actor,
+            );
+          } else if (action == 'complete_override') {
+            return await widget.service.completeReservationOverride(
+              branchId: widget.branchId,
+              reservationId: reservation.id,
+              tableId: reservation.tableId,
+              handledBy: actor,
+              reason: 'Guest arrived, dined, and left (staff missed Seat Now)',
+            );
+          } else if (action == 'cancel_waiting') {
+            return await widget.service.cancelGuestWaiting(
+              branchId: widget.branchId,
+              reservationId: reservation.id,
+              handledBy: actor,
+            );
+          } else if (action == 'no_show') {
+            return await widget.service.markNoShow(
+              branchId: widget.branchId,
+              reservationId: reservation.id,
+              tableId: reservation.tableId,
+              handledBy: actor,
+            );
+          } else if (action == 'cancel_seating') {
+            return await widget.service.cancelSeatedReservation(
+              branchId: widget.branchId,
+              reservationId: reservation.id,
+              tableId: reservation.tableId,
+              handledBy: actor,
+            );
+          } else {
+            return await widget.service.cancelReservation(
+              branchId: widget.branchId,
+              reservationId: reservation.id,
+              tableId: reservation.tableId,
+              handledBy: actor,
+            );
           }
-          rethrow;
+        },
+      );
+
+      if (result != null) {
+        widget.onRefreshTables();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(result.message),
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: context.appColors.success,
+            ),
+          );
         }
-      } else if (action == 'complete') {
-        result = await widget.service.completeReservation(
-          branchId: widget.branchId,
-          reservationId: reservation.id,
-          tableId: reservation.tableId,
-          handledBy: actor,
-        );
-      } else if (action == 'no_show') {
-        result = await widget.service.markNoShow(
-          branchId: widget.branchId,
-          reservationId: reservation.id,
-          tableId: reservation.tableId,
-          handledBy: actor,
-        );
-      } else if (action == 'cancel_seating') {
-        result = await widget.service.cancelSeatedReservation(
-          branchId: widget.branchId,
-          reservationId: reservation.id,
-          tableId: reservation.tableId,
-          handledBy: actor,
-        );
-      } else {
-        result = await widget.service.cancelReservation(
-          branchId: widget.branchId,
-          reservationId: reservation.id,
-          tableId: reservation.tableId,
-          handledBy: actor,
-        );
-      }
-      widget.onRefreshTables();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(result.message),
-            behavior: SnackBarBehavior.floating,
-            backgroundColor: context.appColors.success,
-          ),
-        );
       }
     } catch (e) {
       debugPrint('TableReservationPanel: reservation action failed: $e');
@@ -1499,6 +1705,279 @@ class _ReservationCardState extends State<_ReservationCard> {
       }
     } finally {
       if (mounted) setState(() => _busyAction = null);
+    }
+  }
+
+  Future<void> _showSeatConflictDialog({
+    required BuildContext context,
+    required TableReservation reservation,
+    required String actor,
+    TableSeatingAvailability? availability,
+  }) async {
+    final colors = context.appColors;
+    final isDirty = availability?.isDirty == true;
+    final reasonText = availability?.reason ??
+        (isDirty
+            ? 'Table needs cleaning before seating.'
+            : 'Table is currently occupied by active diners.');
+
+    final choice = await showDialog<String>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogCtx) {
+        return AlertDialog(
+          backgroundColor: colors.surfaceRaised,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          titlePadding: const EdgeInsets.fromLTRB(24, 24, 24, 12),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+          actionsPadding: const EdgeInsets.fromLTRB(24, 16, 24, 20),
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: (isDirty ? const Color(0xFF8B5E34) : colors.warning)
+                      .withValues(alpha: 0.15),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  isDirty
+                      ? Icons.cleaning_services_rounded
+                      : Icons.table_bar_rounded,
+                  color: isDirty ? const Color(0xFF8B5E34) : colors.warning,
+                  size: 24,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '${reservation.tableName} is ${isDirty ? "Awaiting Cleaning" : "Occupied"}',
+                      style: GoogleFonts.outfit(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      '${reservation.customerName} (${reservation.partySize} guests) has arrived',
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        color: colors.textSecondary,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 480,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: colors.surface,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: colors.border),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.info_outline_rounded,
+                          size: 18, color: colors.textMuted),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          reasonText,
+                          style: GoogleFonts.inter(
+                            fontSize: 13,
+                            color: colors.textPrimary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  'Choose how you want to handle this arrival:',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: colors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // Option 1: Change Seat for Reservation
+                InkWell(
+                  onTap: () => Navigator.pop(dialogCtx, 'change_seat'),
+                  borderRadius: BorderRadius.circular(14),
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: colors.primary.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                          color: colors.primary.withValues(alpha: 0.35)),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: colors.primary.withValues(alpha: 0.15),
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(Icons.swap_horiz_rounded,
+                              color: colors.primary, size: 20),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Change Seat for Reservation',
+                                style: GoogleFonts.inter(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w800,
+                                  color: colors.primary,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                'Reassign ${reservation.customerName} to another free table that fits ${reservation.partySize} guests and seat immediately.',
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  color: colors.textSecondary,
+                                  height: 1.3,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Icon(Icons.chevron_right_rounded,
+                            color: colors.primary, size: 20),
+                      ],
+                    ),
+                  ),
+                ),
+
+                const SizedBox(height: 10),
+
+                // Option 2: Wait for Seat to be Vacant
+                InkWell(
+                  onTap: () => Navigator.pop(dialogCtx, 'wait'),
+                  borderRadius: BorderRadius.circular(14),
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: colors.warning.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                          color: colors.warning.withValues(alpha: 0.35)),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: colors.warning.withValues(alpha: 0.15),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.hourglass_top_rounded,
+                              color: Color(0xFFD97706), size: 20),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Wait for Seat to be Vacant',
+                                style: GoogleFonts.inter(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w800,
+                                  color: colors.warning,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                'Mark guest as arrived and waiting in lobby. Table reservation hold is kept on ${reservation.tableName}, and staff can tap "Seat Now" as soon as it clears.',
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  color: colors.textSecondary,
+                                  height: 1.3,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Icon(Icons.chevron_right_rounded,
+                            color: colors.warning, size: 20),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogCtx, null),
+              child:
+                  Text('Close', style: TextStyle(color: colors.textSecondary)),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (choice == 'change_seat' && mounted) {
+      await _showReassignAndSeatDialog(context, reservation, actor);
+    } else if (choice == 'wait' && mounted) {
+      setState(() => _busyAction = 'wait');
+      try {
+        final result = await widget.service.markGuestWaiting(
+          branchId: widget.branchId,
+          reservationId: reservation.id,
+          tableId: reservation.tableId,
+          handledBy: actor,
+        );
+        widget.onRefreshTables();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(result.message),
+              backgroundColor: Colors.orange[800],
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          showAppErrorDialog(
+            context,
+            Exception(ReservationService.displayReservationError(e)),
+            title: 'Notice',
+          );
+        }
+      } finally {
+        if (mounted) setState(() => _busyAction = null);
+      }
     }
   }
 
@@ -1605,7 +2084,8 @@ class _ReservationCardState extends State<_ReservationCard> {
                               const SizedBox(height: 10),
                               TextButton(
                                 onPressed: () {
-                                  setDialogState(() => showAllCapacities = true);
+                                  setDialogState(
+                                      () => showAllCapacities = true);
                                 },
                                 child: const Text('Show all available tables'),
                               ),
@@ -1660,6 +2140,11 @@ class _ReservationCardState extends State<_ReservationCard> {
                 ),
               ),
               actions: [
+                TextButton.icon(
+                  icon: const Icon(Icons.hourglass_top_rounded, size: 16),
+                  label: Text('Wait for ${reservation.tableName}'),
+                  onPressed: () => Navigator.pop(ctx, {'_action': 'wait'}),
+                ),
                 TextButton(
                   onPressed: () => Navigator.pop(ctx, null),
                   child: const Text('Cancel'),
@@ -1672,6 +2157,39 @@ class _ReservationCardState extends State<_ReservationCard> {
     );
 
     if (selectedTable != null && mounted) {
+      if (selectedTable['_action'] == 'wait') {
+        setState(() => _busyAction = 'wait');
+        try {
+          final result = await widget.service.markGuestWaiting(
+            branchId: widget.branchId,
+            reservationId: reservation.id,
+            tableId: reservation.tableId,
+            handledBy: actor,
+          );
+          widget.onRefreshTables();
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(result.message),
+                backgroundColor: Colors.orange[800],
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
+        } catch (e) {
+          if (mounted) {
+            showAppErrorDialog(
+              context,
+              Exception(ReservationService.displayReservationError(e)),
+              title: 'Notice',
+            );
+          }
+        } finally {
+          if (mounted) setState(() => _busyAction = null);
+        }
+        return;
+      }
+
       setState(() => _busyAction = 'seat');
       try {
         final overrideId = selectedTable['id'] as String;
@@ -1723,7 +2241,11 @@ class _ReservationCardState extends State<_ReservationCard> {
     }
   }
 
-  Future<bool?> _confirmAction(String action, TableReservation reservation) {
+  Future<ReservationActionResult?> _confirmAndExecuteAction({
+    required String action,
+    required TableReservation reservation,
+    required Future<ReservationActionResult> Function() onExecute,
+  }) {
     final colors = context.appColors;
     final config = switch (action) {
       'seat' => (
@@ -1731,6 +2253,7 @@ class _ReservationCardState extends State<_ReservationCard> {
           message:
               'This will mark the reservation as seated and open ${reservation.tableName} for order taking.',
           label: 'Seat Now',
+          busyLabel: 'Seating...',
           color: colors.success,
         ),
       'complete' => (
@@ -1738,13 +2261,23 @@ class _ReservationCardState extends State<_ReservationCard> {
           message:
               'This will mark the reservation for ${reservation.customerName} as completed and clear table reservation metadata.',
           label: 'Complete',
+          busyLabel: 'Completing...',
           color: colors.success,
+        ),
+      'complete_override' => (
+          title: 'Guest Dined & Left? (Override)',
+          message:
+              'Confirm that ${reservation.customerName} arrived, dined, and completed their visit without staff tapping "Seat Now".\n\nThis will mark the reservation as COMPLETED, record an override audit note, and clear any table reservation holds without affecting live table orders.',
+          label: 'Confirm Complete (Override)',
+          busyLabel: 'Completing...',
+          color: colors.info,
         ),
       'no_show' => (
           title: 'Mark as No Show?',
           message:
               'This will mark ${reservation.customerName} as a no-show without freeing an occupied table.',
           label: 'Mark No Show',
+          busyLabel: 'Updating...',
           color: colors.warning,
         ),
       'cancel_seating' => (
@@ -1752,6 +2285,7 @@ class _ReservationCardState extends State<_ReservationCard> {
           message:
               'This will cancel the reservation and free the table. Do not proceed if the guests have already placed an order.',
           label: 'Cancel Seating',
+          busyLabel: 'Cancelling...',
           color: colors.danger,
         ),
       _ => (
@@ -1759,41 +2293,93 @@ class _ReservationCardState extends State<_ReservationCard> {
           message:
               'This will cancel the reservation for ${reservation.customerName}. If the table is already occupied, it will not be freed.',
           label: 'Cancel Reservation',
+          busyLabel: 'Cancelling...',
           color: colors.danger,
         ),
     };
 
-    return showDialog<bool>(
+    bool isExecuting = false;
+
+    return showDialog<ReservationActionResult?>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: colors.surfaceRaised,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: Text(
-          config.title,
-          style: GoogleFonts.outfit(
-            fontWeight: FontWeight.w800,
-            color: colors.textPrimary,
-          ),
-        ),
-        content: Text(
-          config.message,
-          style: GoogleFonts.inter(color: colors.textSecondary, height: 1.35),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child:
-                Text('Cancel', style: TextStyle(color: colors.textSecondary)),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: config.color,
-              foregroundColor: AppThemeColors.readableOn(config.color),
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          backgroundColor: colors.surfaceRaised,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Text(
+            config.title,
+            style: GoogleFonts.outfit(
+              fontWeight: FontWeight.w800,
+              color: colors.textPrimary,
             ),
-            child: Text(config.label),
           ),
-        ],
+          content: Text(
+            config.message,
+            style: GoogleFonts.inter(color: colors.textSecondary, height: 1.35),
+          ),
+          actions: [
+            TextButton(
+              onPressed: isExecuting ? null : () => Navigator.pop(dialogContext, null),
+              child: Text(
+                'Cancel',
+                style: TextStyle(
+                  color: isExecuting
+                      ? colors.textSecondary.withValues(alpha: 0.4)
+                      : colors.textSecondary,
+                ),
+              ),
+            ),
+            FilledButton(
+              onPressed: isExecuting
+                  ? null
+                  : () async {
+                      setDialogState(() => isExecuting = true);
+                      try {
+                        final result = await onExecute();
+                        if (dialogContext.mounted) {
+                          Navigator.pop(dialogContext, result);
+                        }
+                      } catch (e) {
+                        if (dialogContext.mounted) {
+                          Navigator.pop(dialogContext, null);
+                        }
+                        rethrow;
+                      }
+                    },
+              style: FilledButton.styleFrom(
+                backgroundColor: config.color,
+                foregroundColor: AppThemeColors.readableOn(config.color),
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+              ),
+              child: isExecuting
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.2,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              AppThemeColors.readableOn(config.color),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          config.busyLabel,
+                          style: GoogleFonts.inter(fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    )
+                  : Text(
+                      config.label,
+                      style: GoogleFonts.inter(fontWeight: FontWeight.w700),
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1803,6 +2389,7 @@ class _ReservationCardState extends State<_ReservationCard> {
     if (reservation.isSeated) return _ArrivalState.seated;
     if (reservation.isCancelled) return _ArrivalState.cancelled;
     if (reservation.isNoShow) return _ArrivalState.noShow;
+    if (reservation.isGuestWaiting) return _ArrivalState.guestWaiting;
     final minutes =
         reservation.dateTime.difference(TimeUtils.nowQatar()).inMinutes;
     if (minutes < -15) return _ArrivalState.late;
@@ -1815,6 +2402,8 @@ class _ReservationCardState extends State<_ReservationCard> {
     switch (state) {
       case _ArrivalState.completed:
         return colors.success;
+      case _ArrivalState.guestWaiting:
+        return const Color(0xFFF59E0B);
       case _ArrivalState.arrivingSoon:
       case _ArrivalState.dueNow:
         return colors.warning;
@@ -1832,6 +2421,7 @@ class _ReservationCardState extends State<_ReservationCard> {
 }
 
 enum _ArrivalState {
+  guestWaiting('GUEST WAITING'),
   upcoming('UPCOMING'),
   arrivingSoon('ARRIVING SOON'),
   dueNow('DUE NOW'),
@@ -2138,6 +2728,22 @@ class _ActionButton extends StatelessWidget {
     required this.onTap,
   });
 
+  String get _effectiveLabel {
+    if (!busy) return label;
+    return switch (label) {
+      'Complete' => 'Completing...',
+      'Seat Now' => 'Seating...',
+      'Seat (Check)' => 'Seating...',
+      'Change Seat' => 'Moving...',
+      'Guest Dined' => 'Completing...',
+      'Cancel' => 'Cancelling...',
+      'Cancel Seating' => 'Cancelling...',
+      'Cancel Wait' => 'Cancelling...',
+      'No Show' => 'Updating...',
+      _ => '$label...',
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final button = InkWell(
@@ -2149,9 +2755,12 @@ class _ActionButton extends StatelessWidget {
           constraints: const BoxConstraints(minWidth: 92),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.1),
+            color: color.withValues(alpha: busy ? 0.2 : 0.1),
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: color.withValues(alpha: 0.28)),
+            border: Border.all(
+              color: color.withValues(alpha: busy ? 0.6 : 0.28),
+              width: busy ? 1.5 : 1,
+            ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -2162,15 +2771,15 @@ class _ActionButton extends StatelessWidget {
                   width: 14,
                   height: 14,
                   child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: color,
+                    strokeWidth: 2.2,
+                    valueColor: AlwaysStoppedAnimation<Color>(color),
                   ),
                 )
               else
                 Icon(icon, color: color, size: 16),
-              const SizedBox(width: 6),
+              const SizedBox(width: 8),
               Text(
-                label,
+                _effectiveLabel,
                 style: GoogleFonts.inter(
                   color: color,
                   fontSize: 12,

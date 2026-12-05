@@ -11,7 +11,8 @@ class BulkImportImageUploader {
     return name
         .toLowerCase()
         .replaceAll(RegExp(r'\.[a-z0-9]+$', caseSensitive: false), '')
-        .replaceAll(RegExp(r'[^a-z0-9]'), '');
+        .replaceAll(RegExp(r'[\u064B-\u065F\u0670\u0640]'), '')
+        .replaceAll(RegExp(r'[^a-z0-9\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]'), '');
   }
 
   Future<String?> uploadImageBytes({
@@ -24,7 +25,8 @@ class BulkImportImageUploader {
       final cleanName = entityName
           .trim()
           .toLowerCase()
-          .replaceAll(RegExp(r'[^a-z0-9_]'), '_');
+          .replaceAll(RegExp(r'[\u064B-\u065F\u0670\u0640]'), '')
+          .replaceAll(RegExp(r'[^a-z0-9_\u0600-\u06FF]'), '_');
       final fileName = '${DateTime.now().millisecondsSinceEpoch}_$cleanName.jpg';
       final storagePath = '$folder/$fileName';
 

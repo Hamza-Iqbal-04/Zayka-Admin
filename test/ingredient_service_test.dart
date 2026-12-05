@@ -70,10 +70,18 @@ void main() {
   group('IngredientModel — Static Helpers', () {
     test('categoryLabel returns correct label for known categories', () {
       // Using the static model import via the package
-      expect('Produce', 'Produce');  // Baseline
-      final categories = ['produce', 'dairy', 'meat', 'spices', 'dry_goods', 'beverages', 'other'];
+      expect('Produce', 'Produce'); // Baseline
+      final categories = [
+        'produce',
+        'dairy',
+        'meat',
+        'spices',
+        'dry_goods',
+        'beverages',
+        'other'
+      ];
       for (final cat in categories) {
-        // Categories list contains all expected values  
+        // Categories list contains all expected values
         expect(categories.contains(cat), true);
       }
     });
@@ -89,7 +97,15 @@ void main() {
     });
 
     test('allergens list contains expected allergens', () {
-      const allergens = ['gluten', 'dairy', 'nuts', 'shellfish', 'soy', 'eggs', 'sesame'];
+      const allergens = [
+        'gluten',
+        'dairy',
+        'nuts',
+        'shellfish',
+        'soy',
+        'eggs',
+        'sesame'
+      ];
       expect(allergens.contains('gluten'), true);
       expect(allergens.contains('nuts'), true);
       expect(allergens.contains('shellfish'), true);

@@ -11,6 +11,8 @@ import '../../Widgets/IngredientFormSheet.dart';
 import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../services/inventory/inventory_branch_query_helper.dart';
+import '../../services/inventory/bulk_import_service.dart';
+import '../inventory/bulk_upload_studio.dart';
 import '../../utils/currency_formatter.dart';
 import '../../utils/responsive_helper.dart';
 import '../../theme/app_theme_tokens.dart';
@@ -154,9 +156,10 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
   Widget _buildTopHeader(BuildContext context, UserScopeService userScope,
       List<String> branchIds) {
     final colors = context.appColors;
+    final isCompact = MediaQuery.sizeOf(context).width < 1100;
     return Container(
-      height: 72,
-      padding: const EdgeInsets.symmetric(horizontal: 32),
+      height: isCompact ? 62 : 72,
+      padding: EdgeInsets.symmetric(horizontal: isCompact ? 16 : 32),
       decoration: BoxDecoration(
         color: colors.surface,
         border: Border(bottom: BorderSide(color: colors.border)),
@@ -167,10 +170,10 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
             'Inventory Management',
             style: TextStyle(
                 color: colors.textPrimary,
-                fontSize: 20,
+                fontSize: isCompact ? 17 : 20,
                 fontWeight: FontWeight.bold),
           ),
-          const SizedBox(width: 48),
+          SizedBox(width: isCompact ? 16 : 48),
 
           // Search Bar
           Expanded(
@@ -202,6 +205,43 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
           // Actions
           Row(
             children: [
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final branchFilter = context.read<BranchFilterService>();
+                  final branchNames = <String, String>{};
+                  for (final id in userScope.branchIds) {
+                    branchNames[id] = branchFilter.getBranchName(id);
+                  }
+                  final result = await showBulkUploadStudio(
+                    context,
+                    service: BulkImportService(),
+                    availableBranchIds: userScope.branchIds,
+                    branchNames: branchNames,
+                  );
+                  if (result != null && mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                            'Bulk import complete: ${result.ingredientsCreated + result.ingredientsUpdated} ingredients updated!'),
+                        backgroundColor: Colors.green,
+                      ),
+                    );
+                  }
+                },
+                icon: Icon(Icons.cloud_upload_outlined,
+                    size: 18, color: colors.primary),
+                label: Text('Bulk Upload',
+                    style: TextStyle(
+                        color: colors.primary, fontWeight: FontWeight.bold)),
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(color: colors.primary.withValues(alpha: 0.5)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+              const SizedBox(width: 12),
               ElevatedButton.icon(
                 onPressed: () => _openForm(context, userScope, branchIds),
                 icon: Icon(Icons.add, size: 18, color: colors.onPrimary),
@@ -430,14 +470,15 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
     UserScopeService userScope,
     List<String> branchIds,
   ) {
+    final colors = context.appColors;
     return Container(
       decoration: BoxDecoration(
-          color: Colors.white,
-          border: Border.all(color: Colors.grey.shade200),
+          color: colors.surface,
+          border: Border.all(color: colors.border),
           borderRadius: BorderRadius.circular(16),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(0.02),
+              color: colors.shadow.withValues(alpha: 0.05),
               blurRadius: 10,
               offset: const Offset(0, 4),
             )
@@ -597,12 +638,15 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: Colors.grey.shade100)),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+      padding: EdgeInsets.symmetric(
+        horizontal: MediaQuery.sizeOf(context).width < 1100 ? 14 : 24,
+        vertical: MediaQuery.sizeOf(context).width < 1100 ? 12 : 16,
+      ),
       child: Row(
         children: [
           // 1. Ingredient / SKU
           SizedBox(
-            width: 300,
+            width: MediaQuery.sizeOf(context).width < 1100 ? 220 : 300,
             child: Row(
               children: [
                 _buildAvatarPC(i, catColor, catIcon),
@@ -620,6 +664,19 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
+                      if (i.nameAr != null && i.nameAr!.trim().isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          i.nameAr!.trim(),
+                          style: TextStyle(
+                              color: Colors.grey.shade600,
+                              fontSize: 13,
+                              fontFamily: 'NotoSansArabic'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textDirection: TextDirection.rtl,
+                        ),
+                      ],
                       const SizedBox(height: 4),
                       Row(
                         children: [
@@ -981,8 +1038,9 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
 
   List<IngredientModel> _filter(List<IngredientModel> all) {
     return all.where((i) {
-      final matchSearch =
-          _searchQuery.isEmpty || i.name.toLowerCase().contains(_searchQuery);
+      final matchSearch = _searchQuery.isEmpty ||
+          i.name.toLowerCase().contains(_searchQuery) ||
+          (i.nameAr != null && i.nameAr!.toLowerCase().contains(_searchQuery));
       final matchCat =
           _selectedCategory == 'all' || i.category == _selectedCategory;
       return matchSearch && matchCat;
@@ -1031,23 +1089,34 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
 
   Future<void> _confirmDelete(
       BuildContext ctx, IngredientModel ingredient) async {
+    final colors = ctx.appColors;
     final confirm = await showDialog<bool>(
       context: ctx,
       builder: (_) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Delete Ingredient?'),
+        backgroundColor: colors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: colors.border),
+        ),
+        title: Text('Delete Ingredient?',
+            style: TextStyle(
+                color: colors.textPrimary, fontWeight: FontWeight.bold)),
         content: Text(
           '"${ingredient.name}" will be deactivated and hidden from all screens.',
+          style: TextStyle(color: colors.textSecondary),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
+            child: Text('Cancel', style: TextStyle(color: colors.textSecondary)),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete', style: TextStyle(color: Colors.white)),
+            child: const Text('Delete'),
           ),
         ],
       ),
@@ -1195,6 +1264,20 @@ class _IngredientCard extends StatelessWidget {
                           _stockBadge(i, branchIds),
                         ],
                       ),
+                      if (i.nameAr != null && i.nameAr!.trim().isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          i.nameAr!.trim(),
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: colors.textSecondary,
+                            fontFamily: 'NotoSansArabic',
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textDirection: TextDirection.rtl,
+                        ),
+                      ],
                       const SizedBox(height: 4),
                       Row(
                         children: [

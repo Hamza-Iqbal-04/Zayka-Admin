@@ -73,7 +73,10 @@ class AppConfigService extends ChangeNotifier {
         _timeZoneLocation = (data['timeZoneLocation'] ?? data['timezone'] ?? 'Asia/Qatar').toString().trim();
         _timeZoneOffsetHours = (data['timeZoneOffsetHours'] as num?)?.toInt() ?? 3;
 
-        CurrencyFormatter.setCurrencySymbol(_currencySymbol);
+        final int? decimals = (data['decimalPlaces'] ?? data['currencyDecimals']) is num
+            ? ((data['decimalPlaces'] ?? data['currencyDecimals']) as num).toInt()
+            : null;
+        CurrencyFormatter.setCurrencySymbol(_currencyCode.isNotEmpty ? _currencyCode : _currencySymbol, decimals);
         TimeUtils.setTimeZoneLocation(_timeZoneLocation);
 
         _isLoaded = true;

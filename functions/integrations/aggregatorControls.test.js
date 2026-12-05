@@ -2,6 +2,11 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const admin = require("firebase-admin");
+
+if (!admin.apps.length) {
+    admin.initializeApp({ projectId: "test-project" });
+}
 
 const {
     buildTalabatCatalogPayload,
@@ -193,3 +198,93 @@ test("Snoonu and Rafeeq status and item 86 stubs return manualActionRequired and
     assert.equal(rafeeqItem.success, true);
     assert.equal(rafeeqItem.manualActionRequired, false);
 });
+
+test("handleSyncMenuItemToAggregators is exported and callable", () => {
+    const { handleSyncMenuItemToAggregators, validateChannelPrice, _enqueueSyncRetry } = require("../aggregatorControls");
+    assert.equal(typeof handleSyncMenuItemToAggregators, "function");
+    assert.equal(typeof validateChannelPrice, "function");
+    assert.equal(typeof _enqueueSyncRetry, "function");
+});
+
+test("validateChannelPrice validates floor, ceiling, and decimal quantization correctly", () => {
+    const { validateChannelPrice } = require("../aggregatorControls");
+
+    // Valid price with standard 2 decimal quantization
+    const p1 = validateChannelPrice(24.555, 20.0, 10.0, "QAR");
+    assert.equal(p1, 24.56);
+
+    // Valid price with 3 decimal quantization for KWD
+    const p2 = validateChannelPrice(5.1234, 4.0, 2.0, "KWD");
+    assert.equal(p2, 5.123);
+
+    // Floor check: below food cost throws
+    assert.throws(() => {
+        validateChannelPrice(8.0, 15.0, 12.0, "QAR");
+    }, /Margin Protection/);
+
+    // Ceiling check: over 150% markup throws
+    assert.throws(() => {
+        validateChannelPrice(60.0, 20.0, 5.0, "QAR");
+    }, /Aggregator Price Ceiling/);
+
+    // Absolute ceiling: over 9999 throws
+    assert.throws(() => {
+        validateChannelPrice(10000.0, 8000.0, 500.0, "QAR");
+    }, /limit of 9,999/);
+
+    // Invalid non-positive price throws
+    assert.throws(() => {
+        validateChannelPrice(0, 10.0, 5.0, "QAR");
+    }, /positive number/);
+});
+
+test("evaluateKitchenThrottlingDecision activates busy mode when active tickets >= threshold", () => {
+    const { evaluateKitchenThrottlingDecision } = require("../aggregatorControls");
+
+    // 40 orders hit the kitchen (>= 25): must activate busy mode with +15m buffer
+    const d1 = evaluateKitchenThrottlingDecision({
+        activeCount: 40,
+        isCurrentlyThrottled: false,
+        maxThreshold: 25,
+        recoveryThreshold: 12,
+        prepBufferMinutes: 15,
+    });
+    assert.equal(d1.shouldThrottle, true);
+    assert.equal(d1.action, "activate_busy_mode");
+    assert.equal(d1.prep_time_buffer, 15);
+
+    // Active tickets drop to 8 (<= 12): must restore normal mode
+    const d2 = evaluateKitchenThrottlingDecision({
+        activeCount: 8,
+        isCurrentlyThrottled: true,
+        maxThreshold: 25,
+        recoveryThreshold: 12,
+        prepBufferMinutes: 15,
+    });
+    assert.equal(d2.shouldThrottle, false);
+    assert.equal(d2.action, "restore_normal_mode");
+    assert.equal(d2.prep_time_buffer, 0);
+
+    // Active tickets at 18 (in-between): should preserve current state
+    const d3 = evaluateKitchenThrottlingDecision({
+        activeCount: 18,
+        isCurrentlyThrottled: true,
+        maxThreshold: 25,
+        recoveryThreshold: 12,
+        prepBufferMinutes: 15,
+    });
+    assert.equal(d3.shouldThrottle, true);
+    assert.equal(d3.action, "no_change");
+
+    const d4 = evaluateKitchenThrottlingDecision({
+        activeCount: 18,
+        isCurrentlyThrottled: false,
+        maxThreshold: 25,
+        recoveryThreshold: 12,
+        prepBufferMinutes: 15,
+    });
+    assert.equal(d4.shouldThrottle, false);
+    assert.equal(d4.action, "no_change");
+});
+
+

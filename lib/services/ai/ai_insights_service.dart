@@ -82,6 +82,7 @@ class AIInsightsService extends ChangeNotifier {
   // Last-updated timestamps for daily caching UI
   DateTime? briefingLastUpdated;
   DateTime? reorderLastUpdated;
+  DateTime? trendingLastUpdated;
 
   // Internal flags to track if a force refresh was requested
   bool _forceRefreshBriefing = false;
@@ -1481,106 +1482,143 @@ Tone: Confident, direct, executive persona. Max 3-4 sentences.
   // =========================================================================
 
   // -------------------------------------------------------------------------
-  // Public entry point
+  // Helper: Firestore Document ID for Trending
   // -------------------------------------------------------------------------
-  Future<List<TrendingSuggestion>> getTrendingFoodSuggestions(
-      List<String> branchIds, {bool forceRefresh = false, bool bypassQuota = false}) async {
-    // 1. Normalize branch IDs
+  String _trendingDocId(List<String> branchIds) {
+    final normalized = branchIds.toSet().toList()..sort();
+    if (normalized.isEmpty) return 'all_branches';
+    return normalized.join('__').replaceAll('/', '_');
+  }
+
+  // -------------------------------------------------------------------------
+  // Load saved trending suggestions from database (NEVER triggers Gemini)
+  // -------------------------------------------------------------------------
+  Future<List<TrendingSuggestion>> loadSavedTrendingSuggestions(
+      List<String> branchIds) async {
+    final docId = _trendingDocId(branchIds);
     final normalizedIds = branchIds.toSet().toList()..sort();
-    final cacheKey = 'trending_v3|trend_first|${normalizedIds.join(",")}';
 
-    if (forceRefresh) {
-      if (!bypassQuota) {
-        final lastGen = await cacheService.getLastTrendingGenerationTime(cacheKey);
-        if (lastGen != null && DateTime.now().difference(lastGen) < const Duration(hours: 6)) {
-          final remaining = const Duration(hours: 6) - DateTime.now().difference(lastGen);
-          final hours = remaining.inHours;
-          final mins = remaining.inMinutes % 60;
-          final timeStr = hours > 0 ? '$hours hrs and $mins mins' : '$mins mins';
-          trendingError = 'Refresh Cooldown: New trends can be refreshed every 6 hours (next available in $timeStr).';
+    // Fast in-memory check
+    if (_trendingLoadedForBranchKey == docId &&
+        trendingSuggestions.isNotEmpty &&
+        !isTrendingLoading) {
+      return trendingSuggestions;
+    }
 
-          // If in-memory is empty (e.g. after an app restart), try to reload from
-          // the persistent cache so the panel shows cached cards + quota banner
-          // instead of a blank error screen.
-          if (trendingSuggestions.isEmpty) {
-            final cacheEntry = await cacheService.getCacheWithExpiry(cacheKey);
-            final cachedData = cacheEntry?['data'];
-            if (cachedData is List && cachedData.isNotEmpty) {
-              try {
-                final parsed = cachedData
-                    .whereType<Map<String, dynamic>>()
-                    .map(TrendingSuggestion.fromJson)
-                    .toList();
-                if (parsed.isNotEmpty) {
-                  trendingSuggestions = parsed;
-                  trendingCacheExpiry = cacheEntry?['expiry'];
-                }
-              } catch (_) {}
-            }
+    isTrendingLoading = true;
+    trendingError = null;
+    notifyListeners();
+
+    try {
+      final db = FirebaseFirestore.instance;
+      final doc = await db
+          .collection(AppConstants.collectionAiTrendingStocks)
+          .doc(docId)
+          .get();
+
+      if (doc.exists && doc.data() != null) {
+        final data = doc.data()!;
+        final rawList = data['suggestions'];
+        if (rawList is List && rawList.isNotEmpty) {
+          final parsed = rawList
+              .whereType<Map<String, dynamic>>()
+              .map(TrendingSuggestion.fromJson)
+              .toList();
+
+          trendingSuggestions = parsed;
+
+          if (data['updatedAt'] is Timestamp) {
+            trendingLastUpdated = (data['updatedAt'] as Timestamp).toDate();
+          } else if (data['updatedAtIso'] != null) {
+            trendingLastUpdated =
+                DateTime.tryParse(data['updatedAtIso'].toString());
+          } else {
+            trendingLastUpdated = null;
           }
 
-          notifyListeners();
-          return trendingSuggestions;
-        }
-      }
-      _trendingLoadedForBranchKey = null;
-      await cacheService.invalidate(cacheKey);
-    } else {
-      // 2. FAST in-memory guard — if we already have data for this branch scope
-      //    and it hasn't expired, return immediately without any async work.
-      if (_trendingLoadedForBranchKey == cacheKey &&
-          trendingSuggestions.isNotEmpty &&
-          !isTrendingLoading) {
-        final expiry = trendingCacheExpiry;
-        if (expiry == null || DateTime.now().isBefore(expiry)) {
+          _trendingLoadedForBranchKey = docId;
+          isFromCache = true;
+          trendingError = null;
           return trendingSuggestions;
         }
       }
 
-      // 3. Check persistent SharedPreferences cache (cold start / after restart)
-      final cacheEntry = await cacheService.getCacheWithExpiry(cacheKey);
-      final cachedData = cacheEntry?['data'];
-      final cachedExpiry = cacheEntry?['expiry'];
-
-      if (cachedData is List && cachedData.isNotEmpty) {
+      // Check legacy cache if exists to migrate seamlessly
+      final legacyCacheKey =
+          'trending_v3|trend_first|${normalizedIds.join(",")}';
+      final legacyEntry = await cacheService.getCacheWithExpiry(legacyCacheKey);
+      final legacyData = legacyEntry?['data'];
+      if (legacyData is List && legacyData.isNotEmpty) {
         try {
-          final parsed = cachedData
+          final parsed = legacyData
               .whereType<Map<String, dynamic>>()
               .map(TrendingSuggestion.fromJson)
               .toList();
           if (parsed.isNotEmpty) {
+            final now = DateTime.now();
+            await db
+                .collection(AppConstants.collectionAiTrendingStocks)
+                .doc(docId)
+                .set({
+              'branchIds': normalizedIds,
+              'docId': docId,
+              'suggestions': parsed.map((e) => e.toJson()).toList(),
+              'count': parsed.length,
+              'updatedAt': FieldValue.serverTimestamp(),
+              'updatedAtIso': now.toIso8601String(),
+            });
             trendingSuggestions = parsed;
-            trendingCacheExpiry = cachedExpiry;
-            _trendingLoadedForBranchKey = cacheKey; // Mark as loaded in memory
+            trendingLastUpdated = now;
+            _trendingLoadedForBranchKey = docId;
             isFromCache = true;
             trendingError = null;
-            isTrendingLoading = false;
-            notifyListeners();
             return trendingSuggestions;
           }
         } catch (_) {}
       }
-    }
 
-    // Cache miss - proceed with background load/loading state
+      // No saved suggestions in database — NEVER call Gemini automatically!
+      trendingSuggestions = [];
+      trendingLastUpdated = null;
+      _trendingLoadedForBranchKey = docId;
+      trendingError = null;
+      return trendingSuggestions;
+    } catch (e) {
+      if (kDebugMode) print('Trending loadSaved error: $e');
+      trendingError = 'Failed to load saved trends: $e';
+      return trendingSuggestions;
+    } finally {
+      isTrendingLoading = false;
+      notifyListeners();
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Generate & Save Trending Suggestions (Updates ONLY when tapped)
+  // -------------------------------------------------------------------------
+  Future<List<TrendingSuggestion>> generateAndSaveTrendingSuggestions(
+      List<String> branchIds) async {
+    final docId = _trendingDocId(branchIds);
+    final normalizedIds = branchIds.toSet().toList()..sort();
+
     trendingError = null;
     isTrendingLoading = true;
     isFromCache = false;
     notifyListeners();
 
     try {
-      if (kDebugMode) print('=== Trending v3 (trend-first) ===');
+      if (kDebugMode) print('=== Trending v3 Updating from AI ===');
 
-      // 3. PRE-LOAD ALL INVENTORY ONCE
+      // 1. PRE-LOAD ALL INVENTORY ONCE
       final allInventory = await _fetchNormalizedIngredients(normalizedIds);
       if (kDebugMode) {
         print('Trending: loaded ${allInventory.length} active ingredients');
       }
 
-      // 4. Build compact prompt (no inventory list — saves ~500-1500 tokens)
+      // 2. Build compact prompt
       final prompt = _buildTrendPrompt();
 
-      // 5. Call Gemini with tool-calling loop and variety temperature
+      // 3. Call Gemini with tool-calling loop and variety temperature
       final tools = _getTrendingTools();
       final response = await geminiService.callGeminiWithTools(
         prompt: prompt,
@@ -1595,52 +1633,84 @@ Tone: Confident, direct, executive persona. Max 3-4 sentences.
         print('Trending: response length=${response.length}');
       }
 
-      // 6. Handle throttle
+      // 4. Handle throttle
       if (response == 'THROTTLED') {
         isThrottled = true;
-        trendingError = 'Service busy';
+        trendingError = 'Service is busy. Please try updating again shortly.';
         if (kDebugMode) print('Trending: throttled');
         return trendingSuggestions;
       }
 
       if (response.trim().isEmpty) {
-        trendingError = 'Empty response from AI.';
+        trendingError = 'Empty response from AI. Please try again.';
         return trendingSuggestions;
       }
 
-      // 7. Parse structured JSON
+      // 5. Parse structured JSON
       final parsed = _parseTrendingStructured(response);
       if (kDebugMode) print('Trending: parsed ${parsed.length} suggestions');
 
-      // 8. Validate — run strict programmatic anti-hallucination and completeness checks
+      // 6. Validate — strict programmatic anti-hallucination and completeness checks
       final valid = _validateTrendingSuggestions(parsed, allInventory);
 
       if (valid.isEmpty) {
         trendingError =
-            'No valid trending suggestions found. Please try again.';
+            'No valid trending suggestions found matching current inventory. Please try again.';
         if (kDebugMode) {
           print('Trending: no valid suggestions after validation');
         }
         return trendingSuggestions;
       }
 
-      // 9. Cache and publish
+      // 7. Save results permanently into Firestore database
+      final now = DateTime.now();
+      final db = FirebaseFirestore.instance;
+      await db
+          .collection(AppConstants.collectionAiTrendingStocks)
+          .doc(docId)
+          .set({
+        'branchIds': normalizedIds,
+        'docId': docId,
+        'suggestions': valid.map((e) => e.toJson()).toList(),
+        'count': valid.length,
+        'updatedAt': FieldValue.serverTimestamp(),
+        'updatedAtIso': now.toIso8601String(),
+      });
+
+      // 8. Update in-memory state
       trendingSuggestions = valid;
+      trendingLastUpdated = now;
+      trendingCacheExpiry = now.add(const Duration(days: 30));
+      _trendingLoadedForBranchKey = docId;
       trendingError = null;
-      trendingCacheExpiry = DateTime.now().add(AICacheService.trendingTtl);
-      _trendingLoadedForBranchKey = cacheKey; // Mark as loaded in memory
-      await cacheService.setCache(cacheKey,
-          valid.map((e) => e.toJson()).toList(), AICacheService.trendingTtl);
-      await cacheService.setLastTrendingGenerationTime(cacheKey);
+
+      if (kDebugMode) {
+        print(
+            'Trending: saved ${valid.length} items to database collection ${AppConstants.collectionAiTrendingStocks} ($docId)');
+      }
 
       return valid;
     } catch (e) {
       trendingError = 'Processing error: $e';
-      if (kDebugMode) print('Trending error: $e');
+      if (kDebugMode) print('Trending update error: $e');
       return trendingSuggestions;
     } finally {
       isTrendingLoading = false;
       notifyListeners();
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Public entry point
+  // -------------------------------------------------------------------------
+  Future<List<TrendingSuggestion>> getTrendingFoodSuggestions(
+      List<String> branchIds,
+      {bool forceRefresh = false,
+      bool bypassQuota = false}) async {
+    if (forceRefresh) {
+      return generateAndSaveTrendingSuggestions(branchIds);
+    } else {
+      return loadSavedTrendingSuggestions(branchIds);
     }
   }
 

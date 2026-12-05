@@ -376,10 +376,10 @@ class PayrollPdfService {
         // ── Footer ──
         pw.Divider(),
         pw.Row(mainAxisAlignment: pw.MainAxisAlignment.spaceBetween, children: [
+          pw.Text('Powered by QORE ERP',
+              style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
           pw.Text(
               'Generated: ${DateFormat('MMM dd, yyyy HH:mm').format(DateTime.now())}',
-              style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey)),
-          pw.Text('This is a system-generated payslip',
               style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey)),
         ]),
       ],
@@ -465,10 +465,16 @@ class PayrollPdfService {
         ]);
 
     pw.Widget footer(pw.Context ctx) => pw.Container(
-          alignment: pw.Alignment.centerRight,
           margin: const pw.EdgeInsets.only(top: 8),
-          child: pw.Text('Page ${ctx.pageNumber}/${ctx.pagesCount}',
-              style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey)),
+          child: pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Text('Powered by QORE ERP',
+                  style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700)),
+              pw.Text('Page ${ctx.pageNumber}/${ctx.pagesCount}',
+                  style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey)),
+            ],
+          ),
         );
 
     // EC-7: Chunked formatting with cooperative yields for large runs
@@ -679,7 +685,7 @@ class PayrollPdfService {
   static Future<Uint8List?> _loadFallbackLogo() async {
     if (_fallbackLogoCache != null) return _fallbackLogoCache;
     try {
-      final data = await rootBundle.load('assets/Qore.JPG');
+      final data = await rootBundle.load('assets/chowking.webp');
       _fallbackLogoCache = data.buffer.asUint8List();
       return _fallbackLogoCache;
     } catch (_) {

@@ -14,13 +14,41 @@ class TableDialogHelper {
     bool isEdit = false,
     String? existingTableId,
     Map<String, dynamic>? existingTableData,
+    String? initialZone,
+    List<String>? availableZones,
+    void Function(String tableId, String zone)? onTableSaved,
   }) {
     final nameController = TextEditingController(
         text: !isEdit || existingTableData == null
             ? ''
             : TableDataUtils.name(existingTableId ?? '', existingTableData));
-    final zoneController = TextEditingController(
-        text: TableDataUtils.zone(existingTableData ?? const {}));
+
+    final String defaultZone = (initialZone != null &&
+            initialZone.trim().isNotEmpty &&
+            initialZone.trim().toLowerCase() != 'all')
+        ? initialZone.trim()
+        : (isEdit && existingTableData != null
+            ? TableDataUtils.zone(existingTableData)
+            : 'Main');
+
+    final Set<String> knownZonesSet = {'Main'};
+    if (availableZones != null) {
+      for (final z in availableZones) {
+        final clean = z.trim();
+        if (clean.isNotEmpty && clean.toLowerCase() != 'all') {
+          knownZonesSet.add(clean);
+        }
+      }
+    }
+    if (defaultZone.isNotEmpty && defaultZone.toLowerCase() != 'all') {
+      knownZonesSet.add(defaultZone);
+    }
+    final List<String> knownZonesList = knownZonesSet.toList()..sort();
+
+    bool isCreatingNewZone = false;
+    String selectedZone = defaultZone;
+    final zoneController = TextEditingController(text: defaultZone);
+
     final seatsController = TextEditingController(
         text: TableDataUtils.seats(existingTableData ?? const {}).toString());
 
@@ -41,6 +69,8 @@ class TableDialogHelper {
             final bool isNameValid = nameController.text.trim().isNotEmpty;
             final parsedSeats = TableDataUtils.parseSeats(seatsController.text);
             final bool isSeatValid = parsedSeats != null;
+            final bool isZoneValid = !isCreatingNewZone ||
+                zoneController.text.trim().isNotEmpty;
 
             return AlertDialog(
               shape: RoundedRectangleBorder(
@@ -101,6 +131,7 @@ class TableDialogHelper {
                       ),
                       const SizedBox(height: 16),
                       Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Expanded(
                             child: _buildModernInput(
@@ -114,16 +145,73 @@ class TableDialogHelper {
                           ),
                           const SizedBox(width: 16),
                           Expanded(
-                            child: _buildModernInput(
-                              label: 'Zone / Area',
-                              controller: zoneController,
+                            child: _buildModernDropdown(
+                              label: 'Floor / Area',
+                              value: isCreatingNewZone ? '__NEW__' : selectedZone,
                               icon: Icons.layers_outlined,
-                              hint: 'Main, Roof...',
+                              items: [
+                                ...knownZonesList.map((z) => {
+                                      'value': z,
+                                      'label': z,
+                                      'icon': Icons.layers_outlined,
+                                    }),
+                                {
+                                  'value': '__NEW__',
+                                  'label': '+ Add New Floor...',
+                                  'icon': Icons.add_circle_outline,
+                                },
+                              ],
+                              onChanged: (val) {
+                                if (val == null) return;
+                                setDialogState(() {
+                                  if (val == '__NEW__') {
+                                    isCreatingNewZone = true;
+                                    zoneController.clear();
+                                  } else {
+                                    isCreatingNewZone = false;
+                                    selectedZone = val;
+                                    zoneController.text = val;
+                                  }
+                                });
+                              },
                               context: context,
                             ),
                           ),
                         ],
                       ),
+                      if (isCreatingNewZone) ...[
+                        const SizedBox(height: 14),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _buildModernInput(
+                                label: 'New Floor / Area Name',
+                                controller: zoneController,
+                                icon: Icons.create_new_folder_outlined,
+                                hint: 'e.g. 2nd Floor, Rooftop, Terrace',
+                                onChanged: (v) => setDialogState(() {}),
+                                context: context,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Padding(
+                              padding: const EdgeInsets.only(top: 24),
+                              child: IconButton(
+                                tooltip: 'Cancel new floor and pick existing',
+                                icon: const Icon(Icons.close_rounded,
+                                    color: Colors.grey),
+                                onPressed: () {
+                                  setDialogState(() {
+                                    isCreatingNewZone = false;
+                                    selectedZone = knownZonesList.first;
+                                    zoneController.text = selectedZone;
+                                  });
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                       if (!isSeatValid) ...[
                         const SizedBox(height: 8),
                         Text(
@@ -180,8 +268,9 @@ class TableDialogHelper {
                           },
                         ],
                         onChanged: (val) {
-                          if (val != null)
+                          if (val != null) {
                             setDialogState(() => selectedShape = val);
+                          }
                         },
                         context: context,
                       ),
@@ -237,7 +326,7 @@ class TableDialogHelper {
                               .textTheme
                               .bodySmall
                               ?.color
-                              ?.withOpacity(0.6),
+                              ?.withValues(alpha: 0.6),
                           fontWeight: FontWeight.w600)),
                 ),
                 const SizedBox(width: 8),
@@ -251,14 +340,16 @@ class TableDialogHelper {
                         borderRadius: BorderRadius.circular(12)),
                     elevation: 0,
                   ),
-                  onPressed: (!isNameValid || !isSeatValid || isSavingLocal)
+                  onPressed: (!isNameValid || !isSeatValid || !isZoneValid || isSavingLocal)
                       ? null
                       : () async {
                           setDialogState(() => isSavingLocal = true);
                           final name = nameController.text.trim();
-                          final zone = zoneController.text.trim().isEmpty
-                              ? 'Main'
-                              : zoneController.text.trim();
+                          final rawZone = (isCreatingNewZone
+                                  ? zoneController.text.trim()
+                                  : selectedZone)
+                              .trim();
+                          final zone = rawZone.isEmpty ? 'Main' : rawZone;
                           final seats = parsedSeats;
 
                           try {
@@ -305,7 +396,7 @@ class TableDialogHelper {
                               });
                               if (duplicateName) {
                                 throw Exception(
-                                    'Another table already uses this name in this branch.');
+                                    'A table with name "$name" already exists in this branch. Please choose a unique name.');
                               }
 
                               final normalizedStatus =
@@ -342,25 +433,22 @@ class TableDialogHelper {
                               final updates = <String, dynamic>{
                                 'Tables': nextTables,
                               };
-                              final legacyLowercaseTables =
-                                  branchData['tables'];
-                              if (legacyLowercaseTables is Map) {
-                                final cleanedLegacy = legacyLowercaseTables.map(
-                                    (key, value) =>
-                                        MapEntry(key.toString(), value));
-                                cleanedLegacy.remove(cleanTargetId);
-                                updates['tables'] = cleanedLegacy;
+                              // Keep lowercase tables in sync if present to prevent split-brain state
+                              if (branchData.containsKey('tables') ||
+                                  branchData['tables'] is Map) {
+                                updates['tables'] = nextTables;
                               }
                               transaction.update(branchRef, updates);
                             });
 
                             if (context.mounted) {
                               Navigator.pop(dialogContext);
+                              onTableSaved?.call(targetId, zone);
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
                                   content: Text(isEdit
                                       ? 'Table parameters updated'
-                                      : 'New table registered successfully'),
+                                      : 'Table "$name" on floor "$zone" registered successfully'),
                                   backgroundColor: Colors.green,
                                   behavior: SnackBarBehavior.floating,
                                   shape: RoundedRectangleBorder(
@@ -439,7 +527,7 @@ class TableDialogHelper {
             style: GoogleFonts.inter(
                 fontSize: 12,
                 fontWeight: FontWeight.bold,
-                color: theme.textTheme.bodySmall?.color?.withOpacity(0.7))),
+                color: theme.textTheme.bodySmall?.color?.withValues(alpha: 0.7))),
         const SizedBox(height: 8),
         TextField(
           controller: controller,
@@ -450,11 +538,11 @@ class TableDialogHelper {
           decoration: InputDecoration(
             hintText: hint,
             hintStyle: TextStyle(
-                color: theme.textTheme.bodySmall?.color?.withOpacity(0.5)),
+                color: theme.textTheme.bodySmall?.color?.withValues(alpha: 0.5)),
             prefixIcon: Icon(icon, size: 18, color: const Color(0xFF8AB4F8)),
             filled: true,
             fillColor: theme.brightness == Brightness.dark
-                ? Colors.white.withOpacity(0.02)
+                ? Colors.white.withValues(alpha: 0.02)
                 : Colors.grey[50],
             contentPadding:
                 const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -490,13 +578,13 @@ class TableDialogHelper {
             style: GoogleFonts.inter(
                 fontSize: 12,
                 fontWeight: FontWeight.bold,
-                color: theme.textTheme.bodySmall?.color?.withOpacity(0.7))),
+                color: theme.textTheme.bodySmall?.color?.withValues(alpha: 0.7))),
         const SizedBox(height: 8),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
             color: theme.brightness == Brightness.dark
-                ? Colors.white.withOpacity(0.02)
+                ? Colors.white.withValues(alpha: 0.02)
                 : Colors.grey[50],
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: theme.dividerColor),
@@ -508,11 +596,11 @@ class TableDialogHelper {
                   return DropdownMenuItem<String>(
                     value: item['value'],
                     child: Row(
-                      children: [
+                       children: [
                         Icon(item['icon'],
                             size: 18,
                             color: theme.textTheme.bodySmall?.color
-                                ?.withOpacity(0.6)),
+                                ?.withValues(alpha: 0.6)),
                         const SizedBox(width: 12),
                         Text(item['label'],
                             style: TextStyle(

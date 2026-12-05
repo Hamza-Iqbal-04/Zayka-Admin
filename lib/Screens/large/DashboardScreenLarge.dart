@@ -1028,48 +1028,41 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     try {
       switch (tab) {
         case _DashboardLargeTab.overview:
+          final aiService =
+              access.aiInsights ? context.watch<AIInsightsService>() : null;
+          final alerts = aiService?.anomalyAlerts
+                  .where((a) => !a.isResolved)
+                  .toList() ??
+              const [];
+          final showAlerts = access.aiInsights &&
+              (alerts.isNotEmpty || (aiService?.isThrottled ?? false));
+
           return _buildDashboardSectionStack(
             sectionGap,
             [
-              if (access.dailyBriefing || access.aiInsights)
+              if (showAlerts)
                 _buildSafeDashboardSection(
                   context: context,
-                  source: 'DashboardScreenLarge.overview.ai_insights',
-                  title: 'AI insights could not refresh',
-                  builder: () {
-                    final aiService = context.watch<AIInsightsService>();
-                    final alerts = aiService.anomalyAlerts
-                        .where((a) => !a.isResolved)
-                        .toList();
-                    final showBriefing = access.dailyBriefing;
-                    final showAlerts = access.aiInsights &&
-                        (alerts.isNotEmpty || aiService.isThrottled);
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (showBriefing)
-                          _buildPremiumWrapper(
-                            MorningBriefingCard(
-                              branchIds: branchIds,
-                              margin: EdgeInsets.zero,
-                            ),
-                            premiumShadow,
-                            24,
-                          ),
-                        if (showBriefing && showAlerts)
-                          const SizedBox(height: 16),
-                        if (showAlerts)
-                          _buildPremiumWrapper(
-                            AnomalyAlertsBanner(
-                              branchIds: branchIds,
-                              margin: EdgeInsets.zero,
-                            ),
-                            premiumShadow,
-                            24,
-                          ),
-                      ],
-                    );
-                  },
+                  source: 'DashboardScreenLarge.overview.alerts',
+                  title: 'Alerts could not refresh',
+                  builder: () => AnomalyAlertsBanner(
+                    branchIds: branchIds,
+                    margin: EdgeInsets.zero,
+                  ),
+                ),
+              if (access.dailyBriefing)
+                _buildSafeDashboardSection(
+                  context: context,
+                  source: 'DashboardScreenLarge.overview.daily_briefing',
+                  title: 'Daily briefing could not refresh',
+                  builder: () => _buildPremiumWrapper(
+                    MorningBriefingCard(
+                      branchIds: branchIds,
+                      margin: EdgeInsets.zero,
+                    ),
+                    premiumShadow,
+                    24,
+                  ),
                 ),
               if (access.hasKpis)
                 _buildPerformanceIndicatorsSection(
@@ -1344,9 +1337,10 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     Color glassBorder,
     List<BoxShadow> premiumShadow,
   ) {
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(40),
+      padding: EdgeInsets.all(compact ? 24 : 40),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
@@ -1391,8 +1385,9 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
   }
 
   TextStyle _sectionTitleStyle(BuildContext context) {
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
     return TextStyle(
-      fontSize: 20,
+      fontSize: compact ? 17.5 : 20,
       fontWeight: FontWeight.w900,
       letterSpacing: -0.5,
       color: context.appColors.textPrimary,
@@ -2279,7 +2274,9 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         border: Border.all(color: glassBorder),
         boxShadow: premiumShadow,
       ),
-      padding: const EdgeInsets.all(32),
+      padding: EdgeInsets.all(
+        ResponsiveHelper.isCompactWithinLarge(context) ? 18 : 32,
+      ),
       child: Builder(
         builder: (context) {
           final docs = orderState.docs;
@@ -2300,11 +2297,15 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
               hourlyCount[hourInt] = h.orderCount;
             }
           } else if (!orderState.hasError && !orderState.isLoading) {
-            totalOrders = docs.length;
+            final revenueDocs = docs
+                .where((doc) => AppConstants.isRevenueOrder(doc.data()))
+                .toList();
+            totalOrders = revenueDocs.length;
             totalRevenue = _safeRevenue(docs);
-            for (final doc in docs) {
+            for (final doc in revenueDocs) {
               final data = doc.data();
-              final timestamp = _dateValue(data['timestamp'] ?? data['createdAt']);
+              final timestamp =
+                  _dateValue(data['timestamp'] ?? data['createdAt']);
               if (timestamp != null) {
                 final qatarTime = TimeUtils.getRestaurantTime(timestamp);
                 final hour = qatarTime.hour;
@@ -2335,6 +2336,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
           final peakPercentage =
               totalOrders > 0 ? (peakHourCount / totalOrders) * 100 : 0;
 
+          final compactChart = ResponsiveHelper.isCompactWithinLarge(context);
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2348,7 +2350,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                         Text(
                           'Live Order Flow',
                           style: TextStyle(
-                            fontSize: 20,
+                            fontSize: compactChart ? 17.5 : 20,
                             fontWeight: FontWeight.w900,
                             letterSpacing: -0.5,
                             color: Theme.of(context).textTheme.bodyLarge?.color,
@@ -2358,7 +2360,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                         Text(
                           'Revenue flow for ${_dateWindow(_selectedDateRange).label}.',
                           style: TextStyle(
-                            fontSize: 14,
+                            fontSize: compactChart ? 13 : 14,
                             color: Theme.of(context)
                                 .textTheme
                                 .bodyMedium
@@ -2369,88 +2371,94 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                       ],
                     ),
                   ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text(
-                        orderState.hasError
-                            ? '--'
-                            : (orderState.isLoading
-                                ? '...'
-                                : CurrencyFormatter.format(totalRevenue)),
-                        style: TextStyle(
-                          fontSize: 28,
-                          fontWeight: FontWeight.w900,
-                          color: Theme.of(context).textTheme.bodyLarge?.color,
-                          letterSpacing: -0.5,
-                        ),
-                      ),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            totalOrders > 0
-                                ? Icons.trending_up_rounded
-                                : Icons.trending_flat_rounded,
-                            size: 16,
-                            color: totalOrders > 0 ? primary : Colors.grey,
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          orderState.hasError
+                              ? '--'
+                              : (orderState.isLoading
+                                  ? '...'
+                                  : CurrencyFormatter.format(totalRevenue)),
+                          style: TextStyle(
+                            fontSize: compactChart ? 22 : 28,
+                            fontWeight: FontWeight.w900,
+                            color: Theme.of(context).textTheme.bodyLarge?.color,
+                            letterSpacing: -0.5,
                           ),
-                          const SizedBox(width: 4),
-                          Text(
-                            orderState.hasError
-                                ? 'Orders unavailable'
-                                : '$totalOrders orders (${dateWindow.shortLabel})',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.bold,
+                        ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              totalOrders > 0
+                                  ? Icons.trending_up_rounded
+                                  : Icons.trending_flat_rounded,
+                              size: 16,
                               color: totalOrders > 0 ? primary : Colors.grey,
+                            ),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                orderState.hasError
+                                    ? 'Orders unavailable'
+                                    : '$totalOrders orders (${dateWindow.shortLabel})',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: compactChart ? 12 : 13,
+                                  fontWeight: FontWeight.bold,
+                                  color: totalOrders > 0 ? primary : Colors.grey,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (orderState.hasError) ...[
+                          const SizedBox(height: 8),
+                          _DashboardInlineNotice(
+                            text: 'Order flow could not refresh.',
+                            color: Colors.orange,
+                          ),
+                        ],
+                        if (totalOrders > 0 && peakHourCount > 0) ...[
+                          SizedBox(height: compactChart ? 8 : 12),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: Colors.orange.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                  color: Colors.orange.withValues(alpha: 0.3)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.local_fire_department_rounded,
+                                    size: 14, color: Colors.orange[800]),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'Peak: ${peakHour.toString().padLeft(2, '0')}:00 - ${(peakHour + 1).toString().padLeft(2, '0')}:00 (${peakPercentage.toStringAsFixed(1)}%)',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.orange[800],
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
-                      ),
-                      if (orderState.hasError) ...[
-                        const SizedBox(height: 10),
-                        _DashboardInlineNotice(
-                          text: 'Order flow could not refresh.',
-                          color: Colors.orange,
-                        ),
                       ],
-                      if (totalOrders > 0 && peakHourCount > 0) ...[
-                        const SizedBox(height: 12),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: Colors.orange.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                                color: Colors.orange.withValues(alpha: 0.3)),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.local_fire_department_rounded,
-                                  size: 14, color: Colors.orange[800]),
-                              const SizedBox(width: 6),
-                              Text(
-                                'Peak: ${peakHour.toString().padLeft(2, '0')}:00 - ${(peakHour + 1).toString().padLeft(2, '0')}:00 (${peakPercentage.toStringAsFixed(1)}%)',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.orange[800],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ],
+                    ),
                   ),
                 ],
               ),
-              const SizedBox(height: 32),
+              SizedBox(height: compactChart ? 18 : 32),
               SizedBox(
-                height: 240,
+                height: compactChart ? 190 : 240,
                 child: SfCartesianChart(
                   plotAreaBorderWidth: 0,
                   margin: EdgeInsets.zero,
@@ -2727,6 +2735,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     final quantities = <String, double>{};
     for (final doc in docs) {
       final data = doc.data();
+      if (!AppConstants.isRevenueOrder(data)) continue;
       final rawItems = data['items'] ?? data['orderItems'] ?? data['cartItems'];
       if (rawItems is! Iterable) continue;
       for (final rawItem in rawItems) {
@@ -2763,14 +2772,14 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       try {
         final expense = ExpenseModel.fromFirestore(doc);
         if (ExpenseService.isCancelledOrVoided(expense)) continue;
-        var paymentTotal = 0.0;
-        for (final payment in expense.paymentHistory) {
-          if (_isWithin(payment.paidAt, window)) {
-            paymentTotal += payment.amount;
+        final payments = expense.paymentHistory;
+        final hasPaymentHistory = payments.isNotEmpty;
+        if (hasPaymentHistory) {
+          for (final payment in payments) {
+            if (_isWithin(payment.paidAt, window)) {
+              total += payment.amount;
+            }
           }
-        }
-        if (paymentTotal > 0) {
-          total += paymentTotal;
         } else if (_isWithin(expense.startDate, window)) {
           total += expense.amount;
         }
@@ -3003,9 +3012,9 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         else
           LayoutBuilder(
             builder: (context, constraints) {
-              final compact = constraints.maxWidth < 980;
+              final compact = constraints.maxWidth < 860;
               final columns = compact ? 1 : 2;
-              final gap = 16.0;
+              final gap = compact ? 14.0 : 16.0;
               final cardWidth =
                   (constraints.maxWidth - (gap * (columns - 1))) / columns;
               return Wrap(
@@ -3044,6 +3053,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     List<BoxShadow> premiumShadow,
   ) {
     final color = _aggregatorColor(company.sourceKey, primary);
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
@@ -3051,22 +3061,23 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         border: Border.all(color: glassBorder),
         boxShadow: premiumShadow,
       ),
-      padding: const EdgeInsets.all(22),
+      padding: EdgeInsets.all(compact ? 16 : 22),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
               Container(
-                height: 44,
-                width: 44,
+                height: compact ? 38 : 44,
+                width: compact ? 38 : 44,
                 decoration: BoxDecoration(
                   color: color.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: Icon(Icons.storefront_rounded, color: color, size: 22),
+                child: Icon(Icons.storefront_rounded,
+                    color: color, size: compact ? 20 : 22),
               ),
-              const SizedBox(width: 14),
+              SizedBox(width: compact ? 10 : 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -3077,7 +3088,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: Theme.of(context).textTheme.bodyLarge?.color,
-                        fontSize: 18,
+                        fontSize: compact ? 16 : 18,
                         fontWeight: FontWeight.w900,
                       ),
                     ),
@@ -3119,7 +3130,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
               ),
             ],
           ),
-          const SizedBox(height: 20),
+          SizedBox(height: compact ? 14 : 20),
           Wrap(
             spacing: 12,
             runSpacing: 12,
@@ -3356,9 +3367,12 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
   }) {
     final total = group.orders.fold<double>(
       0,
-      (amount, doc) => amount + _doubleValue(doc.data()['totalAmount']),
+      (amount, doc) => AppConstants.isRevenueOrder(doc.data())
+          ? amount + _doubleValue(doc.data()['totalAmount'])
+          : amount,
     );
     final visibleRows = group.orders.take(5).toList();
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
     return Container(
       decoration: BoxDecoration(
         border:
@@ -3367,7 +3381,10 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       child: Column(
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 16 : 22,
+              vertical: compact ? 12 : 16,
+            ),
             color: group.color.withValues(alpha: isDark ? 0.12 : 0.06),
             child: Row(
               children: [
@@ -3576,8 +3593,9 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     required List<BoxShadow> premiumShadow,
     bool innerOnly = false,
   }) {
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
     final content = Padding(
-      padding: const EdgeInsets.all(48),
+      padding: EdgeInsets.all(compact ? 24 : 48),
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -3645,6 +3663,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     final statusColor = _getStatusColor(status, orderType: orderType);
     final typeIcon = _getOrderTypeIcon(orderType);
 
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
     return Container(
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: glassBorder, width: 1)),
@@ -3655,7 +3674,10 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
           onTap: () => _openDashboardTarget(context, AppTab.orders),
           hoverColor: primary.withValues(alpha: 0.05),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 16 : 24,
+              vertical: compact ? 12 : 16,
+            ),
             child: Row(
               children: [
                 Expanded(

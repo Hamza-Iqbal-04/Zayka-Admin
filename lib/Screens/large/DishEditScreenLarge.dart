@@ -27,6 +27,43 @@ import '../../services/upload/image_upload_service.dart';
 import '../../utils/currency_formatter.dart';
 import '../../services/aggregators/aggregator_controls_service.dart';
 
+// ─── Desktop Numpad & Keyboard Intents ──────────────────────────────────────
+class SaveDishIntent extends Intent {
+  const SaveDishIntent();
+}
+
+class PushAggregatorsIntent extends Intent {
+  const PushAggregatorsIntent();
+}
+
+class CancelOrPopIntent extends Intent {
+  const CancelOrPopIntent();
+}
+
+class Toggle86AllIntent extends Intent {
+  const Toggle86AllIntent();
+}
+
+/// Seamlessly converts decimal commas (common on European/regional physical numpads)
+/// to standard decimal dots, preventing unparsed or dropped numbers on counter terminals.
+class UsbNumpadDecimalFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final converted = newValue.text.replaceAll(',', '.');
+    if (converted.isEmpty) return newValue.copyWith(text: '');
+    final parts = converted.split('.');
+    if (parts.length > 2) return oldValue;
+    if (!RegExp(r'^\d*\.?\d*$').hasMatch(converted)) return oldValue;
+    return newValue.copyWith(
+      text: converted,
+      selection: TextSelection.collapsed(offset: converted.length),
+    );
+  }
+}
+
 class DishEditScreenLarge extends StatefulWidget {
   final DocumentSnapshot? doc;
   final String? categoryId;
@@ -82,8 +119,30 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   late TextEditingController _posPriceController;
   late TextEditingController _aggregatorMarkupPercentController;
 
+  // ─── Desktop Numpad & Keyboard Focus Nodes ───────────────────────────────
+  late FocusNode _nameFocusNode;
+  late FocusNode _nameArFocusNode;
+  late FocusNode _priceFocusNode;
+  late FocusNode _prepTimeFocusNode;
+  late FocusNode _discountPriceFocusNode;
+  late FocusNode _talabatPriceFocusNode;
+  late FocusNode _keetaPriceFocusNode;
+  late FocusNode _snoonuPriceFocusNode;
+  late FocusNode _webPriceFocusNode;
+  late FocusNode _posPriceFocusNode;
+
+  // ─── 2-Step Destructive Interaction States (48px Touch Safety) ───────────
+  int? _pendingDeleteVariantIndex;
+  Timer? _variantDeleteTimer;
+  int? _pendingDeleteIngredientIndex;
+  Timer? _ingredientDeleteTimer;
+  int _confirm86Stage = 0; // 0: Idle, 1: Confirm 86 All, 2: Confirm Enable All
+  Timer? _confirm86Timer;
+
   late Map<String, bool> _channelAvailability;
   bool _isLiveSyncingChannels = false;
+  bool _isSyncingPrices = false;
+  final AggregatorControlsService _aggregatorControlsService = AggregatorControlsService();
 
   // Memory-safe controller maps
   final Map<int, TextEditingController> _ingredientQtyControllers = {};
@@ -286,10 +345,12 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     }
 
     _nameController = TextEditingController(text: data['name'] ?? '');
-    _nameArController = TextEditingController(text: data['name_ar'] ?? '');
+    _nameArController = TextEditingController(
+        text: (data['name_ar'] ?? data['nameAr'] ?? '').toString());
     _descController = TextEditingController(text: data['description'] ?? '');
-    _descArController =
-        TextEditingController(text: data['description_ar'] ?? '');
+    _descArController = TextEditingController(
+        text: (data['description_ar'] ?? data['descriptionAr'] ?? '')
+            .toString());
     _priceController =
         TextEditingController(text: (data['price'] as num?)?.toString() ?? '');
     _imageUrlController = TextEditingController(text: data['imageUrl'] ?? '');
@@ -343,10 +404,37 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     _aggregatorMarkupPercentController = TextEditingController();
 
     _talabatPriceController.addListener(_markDirty);
+    _talabatPriceController.addListener(_onPriceChanged);
     _keetaPriceController.addListener(_markDirty);
+    _keetaPriceController.addListener(_onPriceChanged);
     _snoonuPriceController.addListener(_markDirty);
+    _snoonuPriceController.addListener(_onPriceChanged);
     _webPriceController.addListener(_markDirty);
+    _webPriceController.addListener(_onPriceChanged);
     _posPriceController.addListener(_markDirty);
+    _posPriceController.addListener(_onPriceChanged);
+
+    // ── Initialize FocusNodes for Numpad & Keyboard Traversal ──
+    _nameFocusNode = FocusNode();
+    _nameArFocusNode = FocusNode();
+    _priceFocusNode = FocusNode();
+    _prepTimeFocusNode = FocusNode();
+    _discountPriceFocusNode = FocusNode();
+    _talabatPriceFocusNode = FocusNode();
+    _keetaPriceFocusNode = FocusNode();
+    _snoonuPriceFocusNode = FocusNode();
+    _webPriceFocusNode = FocusNode();
+    _posPriceFocusNode = FocusNode();
+
+    // Auto-select price on focus for rapid USB numpad entry without backspacing
+    _priceFocusNode.addListener(() {
+      if (_priceFocusNode.hasFocus && _priceController.text.isNotEmpty) {
+        _priceController.selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: _priceController.text.length,
+        );
+      }
+    });
 
     final rawChannelAvail = data['channelAvailability'] as Map<String, dynamic>? ?? {};
     final isBaseAvail = data['isAvailable'] ?? true;
@@ -368,10 +456,18 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     _isVeg = data['isVeg'] ?? (data['tags']?['Vegetarian'] ?? false);
     _preparationTime = (data['preparationTime'] as num?)?.toInt() ?? 15;
     final userScope = context.read<UserScopeService>();
+    final branchFilter = context.read<BranchFilterService>();
+    final activeBranch = branchFilter.selectedBranchId;
     _selectedCategoryId = data['categoryId'] ?? widget.categoryId;
     _selectedBranchIds = List<String>.from(data['branchIds'] ?? []);
-    if (widget.doc == null && !userScope.isSuperAdmin) {
-      _selectedBranchIds = List<String>.from(userScope.branchIds);
+    if (_selectedBranchIds.isEmpty) {
+      if (activeBranch != null &&
+          activeBranch.isNotEmpty &&
+          activeBranch != BranchFilterService.allBranchesValue) {
+        _selectedBranchIds = [activeBranch];
+      } else if (userScope.branchIds.isNotEmpty) {
+        _selectedBranchIds = List<String>.from(userScope.branchIds);
+      }
     }
     _linkedAllergens = List<String>.from(data['allergenWarnings'] ?? []);
 
@@ -651,7 +747,10 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
         if (converted == null) continue;
         qty = converted;
       }
-      cost += ingredient.costPerUnit * qty;
+      final rawYield = ingredient.yieldPercent;
+      final effectiveYield =
+          (rawYield > 0 && rawYield <= 100) ? rawYield / 100.0 : 1.0;
+      cost += (ingredient.costPerUnit * qty) / effectiveYield;
 
       if (qty > 0) {
         final filter = context.read<BranchFilterService>();
@@ -810,16 +909,38 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     _discountedPriceController.dispose();
     _caloriesController.dispose();
     _talabatPriceController.removeListener(_markDirty);
+    _talabatPriceController.removeListener(_onPriceChanged);
     _keetaPriceController.removeListener(_markDirty);
+    _keetaPriceController.removeListener(_onPriceChanged);
     _snoonuPriceController.removeListener(_markDirty);
+    _snoonuPriceController.removeListener(_onPriceChanged);
     _webPriceController.removeListener(_markDirty);
+    _webPriceController.removeListener(_onPriceChanged);
     _posPriceController.removeListener(_markDirty);
+    _posPriceController.removeListener(_onPriceChanged);
     _talabatPriceController.dispose();
     _keetaPriceController.dispose();
     _snoonuPriceController.dispose();
     _webPriceController.dispose();
     _posPriceController.dispose();
     _aggregatorMarkupPercentController.dispose();
+
+    // ── Dispose FocusNodes & Timers ──
+    _nameFocusNode.dispose();
+    _nameArFocusNode.dispose();
+    _priceFocusNode.dispose();
+    _prepTimeFocusNode.dispose();
+    _discountPriceFocusNode.dispose();
+    _talabatPriceFocusNode.dispose();
+    _keetaPriceFocusNode.dispose();
+    _snoonuPriceFocusNode.dispose();
+    _webPriceFocusNode.dispose();
+    _posPriceFocusNode.dispose();
+
+    _variantDeleteTimer?.cancel();
+    _ingredientDeleteTimer?.cancel();
+    _confirm86Timer?.cancel();
+
     for (var controller in _ingredientQtyControllers.values) {
       controller.dispose();
     }
@@ -993,6 +1114,9 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
     List<String> branchIdsToSave;
     if (userScope.isSuperAdmin) {
+      if (_selectedBranchIds.isEmpty && userScope.branchIds.isNotEmpty) {
+        _selectedBranchIds = List<String>.from(userScope.branchIds);
+      }
       branchIdsToSave = _selectedBranchIds;
     } else {
       branchIdsToSave = _selectedBranchIds
@@ -1071,8 +1195,10 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     final data = {
       'name': _nameController.text.trim(),
       'name_ar': _nameArController.text.trim(),
+      'nameAr': _nameArController.text.trim(),
       'description': _descController.text.trim(),
       'description_ar': _descArController.text.trim(),
+      'descriptionAr': _descArController.text.trim(),
       'price': double.tryParse(_priceController.text) ?? 0.0,
       'discountedPrice': (discountedPrice != null && discountedPrice > 0)
           ? discountedPrice
@@ -1204,6 +1330,60 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
       final changedFields = _isEdit ? _getChangedFields() : ['Created'];
 
+      bool pushToAggregators = false;
+      if (_isEdit && (changedFields.contains('Aggregator Prices') || changedFields.contains('Channel Availability'))) {
+        final shouldPush = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => Shortcuts(
+            shortcuts: {
+              LogicalKeySet(LogicalKeyboardKey.escape): const CancelOrPopIntent(),
+            },
+            child: Actions(
+              actions: {
+                CancelOrPopIntent: CallbackAction<CancelOrPopIntent>(
+                  onInvoke: (_) => Navigator.of(ctx).pop(false),
+                ),
+              },
+              child: AlertDialog(
+                backgroundColor: _surface,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                title: Row(
+                  children: [
+                    Icon(Icons.cloud_upload_rounded, color: _primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text('Push to Connected Aggregators?',
+                          style: TextStyle(color: _text)),
+                    ),
+                  ],
+                ),
+                content: Text(
+                  'You modified channel prices or availability for this dish.\n\n'
+                  'Would you like to sync these changes directly to connected aggregators (Talabat, Keeta) now?',
+                  style: TextStyle(color: _textMuted),
+                ),
+                actions: [
+                  TextButton(
+                    style: TextButton.styleFrom(minimumSize: const Size(130, 48)),
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Save in App Only'),
+                  ),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(minimumSize: const Size(160, 48)),
+                    icon: const Icon(Icons.cloud_upload_rounded, size: 16),
+                    label: const Text('Save & Push Live'),
+                    onPressed: () => Navigator.pop(ctx, true),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        if (shouldPush == true) {
+          pushToAggregators = true;
+        }
+      }
+
       if (!mounted) return;
       if (_isEdit) {
         if (_menuInventoryIntegrationEnabled) {
@@ -1281,9 +1461,27 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
         });
       }
 
-      _showSuccess(_isEdit
-          ? 'Menu item updated successfully!'
-          : 'Menu item added successfully!');
+      if (pushToAggregators) {
+        try {
+          final filterService = context.read<BranchFilterService>();
+          final effBranch = filterService.effectiveSelectedBranchId(userScope.branchIds) ??
+              (branchIdsToSave.isNotEmpty ? branchIdsToSave.first : '');
+          await _aggregatorControlsService.syncMenuItemToAggregators(
+            itemId: docId,
+            branchId: effBranch,
+            channelPrices: channelPricesMap,
+            channelAvailability: _channelAvailability,
+          );
+        } catch (e) {
+          debugPrint('[DishEditScreenLarge] Post-save aggregator sync warning: $e');
+        }
+      }
+
+      _showSuccess(pushToAggregators
+          ? 'Menu item saved and pushed to connected aggregators!'
+          : (_isEdit
+              ? 'Menu item updated successfully!'
+              : 'Menu item added successfully!'));
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
       _showError('Error saving menu item: $e');
@@ -1376,23 +1574,36 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     final confirmed = await showDialog<bool>(
       context: context,
       barrierDismissible: !hasBlockingIssues,
-      builder: (dialogContext) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Row(
-          children: [
-            Icon(
-              hasBlockingIssues
-                  ? Icons.cancel_rounded
-                  : Icons.inventory_2_rounded,
-              color: accentColor,
+      builder: (dialogContext) => Shortcuts(
+        shortcuts: {
+          LogicalKeySet(LogicalKeyboardKey.escape): const CancelOrPopIntent(),
+        },
+        child: Actions(
+          actions: {
+            CancelOrPopIntent: CallbackAction<CancelOrPopIntent>(
+              onInvoke: (_) => Navigator.of(dialogContext).pop(false),
             ),
-            const SizedBox(width: 10),
-            Expanded(child: Text(title)),
-          ],
-        ),
-        content: SizedBox(
-          width: 560,
-          child: SingleChildScrollView(
+          },
+          child: AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: Row(
+              children: [
+                Icon(
+                  hasBlockingIssues
+                      ? Icons.cancel_rounded
+                      : Icons.inventory_2_rounded,
+                  color: accentColor,
+                ),
+                const SizedBox(width: 10),
+                Expanded(child: Text(title)),
+              ],
+            ),
+            content: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: 560,
+                maxHeight: (MediaQuery.sizeOf(dialogContext).height * 0.65).clamp(240.0, 520.0),
+              ),
+              child: SingleChildScrollView(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
@@ -1555,12 +1766,14 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
         ),
         actions: [
           TextButton(
+            style: TextButton.styleFrom(minimumSize: const Size(120, 48)),
             onPressed: () => Navigator.pop(dialogContext, false),
             child: const Text('Back to Editor'),
           ),
           ElevatedButton(
             onPressed: () => Navigator.pop(dialogContext, true),
             style: ElevatedButton.styleFrom(
+              minimumSize: const Size(140, 48),
               backgroundColor: accentColor,
               foregroundColor: Colors.white,
             ),
@@ -1574,7 +1787,9 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           ),
         ],
       ),
-    );
+    ),
+  ),
+);
 
     return confirmed == true;
   }
@@ -1691,22 +1906,38 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     if (!_isDirty) return true;
     final confirm = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Discard Unsaved Changes?'),
-        content: const Text(
-          'You have unsaved changes on this dish. Are you sure you want to discard them?',
+      builder: (ctx) => Shortcuts(
+        shortcuts: {
+          LogicalKeySet(LogicalKeyboardKey.escape): const CancelOrPopIntent(),
+        },
+        child: Actions(
+          actions: {
+            CancelOrPopIntent: CallbackAction<CancelOrPopIntent>(
+              onInvoke: (_) => Navigator.of(ctx).pop(false),
+            ),
+          },
+          child: AlertDialog(
+            title: const Text('Discard Unsaved Changes?'),
+            content: const Text(
+              'You have unsaved changes on this dish. Are you sure you want to discard them?',
+            ),
+            actions: [
+              TextButton(
+                style: TextButton.styleFrom(minimumSize: const Size(120, 48)),
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Keep Editing'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(120, 48),
+                  backgroundColor: Colors.red,
+                ),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Discard', style: TextStyle(color: Colors.white)),
+              ),
+            ],
+          ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Keep Editing'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Discard', style: TextStyle(color: Colors.white)),
-          ),
-        ],
       ),
     );
     return confirm == true;
@@ -1728,41 +1959,129 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     setState(() => _variants.removeAt(index));
   }
 
-  // ─── Branch select ────────────────────────────────────────────────────────
+  // ─── 2-Step Interaction Handlers (Ergonomic Touch Protection) ─────────────
+  void _initiateVariantDelete(int index) {
+    if (_pendingDeleteVariantIndex == index) {
+      _variantDeleteTimer?.cancel();
+      _pendingDeleteVariantIndex = null;
+      _removeVariant(index);
+    } else {
+      _variantDeleteTimer?.cancel();
+      setState(() => _pendingDeleteVariantIndex = index);
+      _variantDeleteTimer = Timer(const Duration(seconds: 3), () {
+        if (mounted) setState(() => _pendingDeleteVariantIndex = null);
+      });
+    }
+  }
+
+  void _initiateIngredientDelete(int idx) {
+    if (_pendingDeleteIngredientIndex == idx) {
+      _ingredientDeleteTimer?.cancel();
+      _pendingDeleteIngredientIndex = null;
+      setState(() {
+        _ingredientQtyControllers.remove(idx)?.dispose();
+        for (int i = idx; i < _ingredientLines.length - 1; i++) {
+          final next = _ingredientQtyControllers.remove(i + 1);
+          if (next != null) _ingredientQtyControllers[i] = next;
+        }
+        _ingredientLines.removeAt(idx);
+        _recalcLiveRecipeCost();
+        _isDirty = true;
+      });
+      _markDirty();
+    } else {
+      _ingredientDeleteTimer?.cancel();
+      setState(() => _pendingDeleteIngredientIndex = idx);
+      _ingredientDeleteTimer = Timer(const Duration(seconds: 3), () {
+        if (mounted) setState(() => _pendingDeleteIngredientIndex = null);
+      });
+    }
+  }
+
+  void _handleToggle86All() {
+    final allAreOff = _channelAvailability.values.every((v) => !v);
+    if (_confirm86Stage == 0) {
+      setState(() => _confirm86Stage = allAreOff ? 2 : 1);
+      _confirm86Timer?.cancel();
+      _confirm86Timer = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => _confirm86Stage = 0);
+      });
+    } else {
+      _confirm86Timer?.cancel();
+      final enable = _confirm86Stage == 2;
+      setState(() {
+        _channelAvailability.updateAll((key, _) => enable);
+        _confirm86Stage = 0;
+        _isDirty = true;
+      });
+      _markDirty();
+      HapticFeedback.heavyImpact();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(enable
+              ? 'All 5 channels restored to ACTIVE.'
+              : 'EMERGENCY 86: All 5 channels set to SOLD OUT!'),
+          backgroundColor:
+              enable ? Colors.green.shade800 : Colors.red.shade900,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  // ─── Branch select (Bounded Height & Escape Dismissible) ──────────────────
   void _showMultiSelect() async {
     final userScope = context.read<UserScopeService>();
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Select Branches'),
-        content: SizedBox(
-          width: 480,
-          child: MultiBranchSelector(
-            selectedIds: _selectedBranchIds,
-            allowedBranchIds: userScope.isSuperAdmin ? null : userScope.branchIds,
-            maxHeight: 400,
-            onChanged: (selected) {
-              if (!mounted) return;
-              setState(() {
-                _selectedBranchIds = selected;
-                _isDirty = true;
-                _recalcLiveRecipeCost();
-              });
-              _markDirty();
-            },
+      builder: (ctx) => Shortcuts(
+        shortcuts: {
+          LogicalKeySet(LogicalKeyboardKey.escape): const DismissIntent(),
+        },
+        child: Actions(
+          actions: {
+            DismissIntent: CallbackAction<DismissIntent>(
+              onInvoke: (_) => Navigator.of(ctx).pop(),
+            ),
+          },
+          child: AlertDialog(
+            title: const Text('Select Branches'),
+            content: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: 480,
+                maxHeight: (MediaQuery.sizeOf(ctx).height * 0.7).clamp(280.0, 520.0),
+              ),
+              child: MultiBranchSelector(
+                selectedIds: _selectedBranchIds,
+                allowedBranchIds:
+                    userScope.isSuperAdmin ? null : userScope.branchIds,
+                maxHeight:
+                    (MediaQuery.sizeOf(ctx).height * 0.52).clamp(220.0, 420.0),
+                onChanged: (selected) {
+                  if (!mounted) return;
+                  setState(() {
+                    _selectedBranchIds = selected;
+                    _isDirty = true;
+                    _recalcLiveRecipeCost();
+                  });
+                  _markDirty();
+                },
+              ),
+            ),
+            actions: [
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(minimumSize: const Size(90, 48)),
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Done'),
+              ),
+            ],
           ),
         ),
-        actions: [
-          ElevatedButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Done'),
-          ),
-        ],
       ),
     );
   }
 
-  // ─── BUILD ─────────────────────────────────────────────────────────────────
+  // ─── BUILD (Docked Dual-Panel Layout & Keyboard Traversal) ──────────────────
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
@@ -1781,92 +2100,168 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           Navigator.of(context).pop();
         }
       },
-      child: Scaffold(
-        backgroundColor: _theme.scaffoldBackgroundColor,
-        body: Column(
-          children: [
-            // ── Header bar ──────────────────────────────────────────────────
-            _buildHeader(),
-            // ── Body ────────────────────────────────────────────────────────
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: Form(
-                  key: _formKey,
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 1440),
+      child: Shortcuts(
+        shortcuts: <ShortcutActivator, Intent>{
+          LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.keyS):
+              const SaveDishIntent(),
+          LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.keyS):
+              const SaveDishIntent(),
+          LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.keyP):
+              const PushAggregatorsIntent(),
+          LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.keyP):
+              const PushAggregatorsIntent(),
+          LogicalKeySet(LogicalKeyboardKey.alt, LogicalKeyboardKey.digit8):
+              const Toggle86AllIntent(),
+          LogicalKeySet(LogicalKeyboardKey.escape): const CancelOrPopIntent(),
+        },
+        child: Actions(
+          actions: <Type, Action<Intent>>{
+            SaveDishIntent: CallbackAction<SaveDishIntent>(
+              onInvoke: (_) {
+                if (!_isLoading) _saveMenuItem();
+                return null;
+              },
+            ),
+            PushAggregatorsIntent: CallbackAction<PushAggregatorsIntent>(
+              onInvoke: (_) {
+                if (_isEdit && !_isSyncingPrices) _syncPricesNow();
+                return null;
+              },
+            ),
+            Toggle86AllIntent: CallbackAction<Toggle86AllIntent>(
+              onInvoke: (_) {
+                _handleToggle86All();
+                return null;
+              },
+            ),
+            CancelOrPopIntent: CallbackAction<CancelOrPopIntent>(
+              onInvoke: (_) {
+                _handlePop();
+                return null;
+              },
+            ),
+          },
+          child: FocusTraversalGroup(
+            policy: OrderedTraversalPolicy(),
+            child: Scaffold(
+              backgroundColor: _theme.scaffoldBackgroundColor,
+              body: Column(
+                children: [
+                  // ── Sticky Header bar ──────────────────────────────────────
+                  _buildHeader(),
+                  // ── Docked Dual-Panel Workspace (Zero Scroll Hell) ──────────
+                  Expanded(
+                    child: Form(
+                      key: _formKey,
                       child: LayoutBuilder(
                         builder: (context, constraints) {
-                          final isStacked = constraints.maxWidth < 950;
+                          // Left Operational Pane: Core Specs, Recipe, Ingredients, Variants
                           final leftCol = Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               _buildBasicDetailsCard(),
                               if (_menuInventoryIntegrationEnabled) ...[
-                                const SizedBox(height: 20),
+                                const SizedBox(height: 18),
                                 _buildRecipeLinkCard(),
                               ],
-                              const SizedBox(height: 20),
+                              const SizedBox(height: 18),
                               _buildVariantsCard(),
-                              const SizedBox(height: 20),
-                              _buildAggregatorPricingCard(),
-                              const SizedBox(height: 20),
+                              const SizedBox(height: 18),
                               _buildTagsCard(),
-                              const SizedBox(height: 20),
+                              const SizedBox(height: 18),
                               if (_isEdit) _buildEditHistoryCard(),
                             ],
                           );
+
+                          // Right Operational Pane: Omnichannel Pricing, Channels (86), Branches, Margin Metrics
                           final rightCol = Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              _buildRightInfoSidebar(),
-                              const SizedBox(height: 20),
-                              _buildGalleryCard(),
-                              const SizedBox(height: 20),
+                              _buildAggregatorPricingCard(),
+                              const SizedBox(height: 18),
                               _buildAvailabilityCard(branchContext),
                               if (isSuperAdmin ||
                                   userScope.branchIds.length > 1) ...[
-                                const SizedBox(height: 20),
+                                const SizedBox(height: 18),
                                 _buildBranchAssignmentCard(),
                               ],
+                              const SizedBox(height: 18),
+                              _buildRightInfoSidebar(),
+                              const SizedBox(height: 18),
+                              _buildGalleryCard(),
                             ],
                           );
 
-                          if (isStacked) {
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                leftCol,
-                                const SizedBox(height: 20),
-                                rightCol,
-                              ],
+                          // Stacked fallback for displays < 1050px
+                          if (constraints.maxWidth < 1050) {
+                            return SingleChildScrollView(
+                              padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                              physics: const ClampingScrollPhysics(),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  leftCol,
+                                  const SizedBox(height: 20),
+                                  rightCol,
+                                ],
+                              ),
                             );
                           }
 
-                          return Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(flex: 2, child: leftCol),
-                              const SizedBox(width: 24),
-                              Expanded(flex: 1, child: rightCol),
-                            ],
+                          // Docked Multi-Panel Layout (1366x768 to 4K):
+                          // Left Pane and Right Pane scroll independently with zero overflow!
+                          return Padding(
+                            padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                // Left Pane: 58% width
+                                Expanded(
+                                  flex: 58,
+                                  child: Scrollbar(
+                                    thumbVisibility: true,
+                                    child: SingleChildScrollView(
+                                      physics: const ClampingScrollPhysics(),
+                                      padding: const EdgeInsets.only(right: 12, bottom: 20),
+                                      child: leftCol,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 16),
+                                // Right Pane: 42% width
+                                Expanded(
+                                  flex: 42,
+                                  child: Scrollbar(
+                                    thumbVisibility: true,
+                                    child: SingleChildScrollView(
+                                      physics: const ClampingScrollPhysics(),
+                                      padding: const EdgeInsets.only(left: 4, bottom: 20),
+                                      child: rightCol,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           );
                         },
                       ),
                     ),
                   ),
-                ),
+                  // ── Persistent Sticky Operational Footer ───────────────────
+                  _buildStickyDockedFooter(),
+                ],
               ),
             ),
-          ],
+          ),
         ),
       ),
     );
   }
 
-  // ─── HEADER ────────────────────────────────────────────────────────────────
+  // ─── STICKY HEADER ─────────────────────────────────────────────────────────
   Widget _buildHeader() {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       decoration: BoxDecoration(
         color: _surface,
         border: Border(bottom: BorderSide(color: _border)),
@@ -1883,30 +2278,36 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           IconButton(
             icon: const Icon(Icons.arrow_back_rounded),
             onPressed: _handlePop,
-            tooltip: 'Back to menu',
+            tooltip: 'Back to menu (Esc)',
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 8),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
                 Row(
                   children: [
-                    Text(
-                      _isEdit
-                          ? (_nameController.text.isNotEmpty
-                              ? _nameController.text
-                              : 'Edit Dish')
-                          : 'New Dish',
-                      style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.bold,
-                          color: _text),
+                    Flexible(
+                      child: Text(
+                        _isEdit
+                            ? (_nameController.text.isNotEmpty
+                                ? _nameController.text
+                                : 'Edit Dish')
+                            : 'New Dish',
+                        style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            color: _text),
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                      ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 10),
                     Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 4),
+                          horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
                         color: _isEdit
                             ? Colors.green.shade50
@@ -1921,7 +2322,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                       child: Text(
                         _isEdit ? 'Editing' : 'New',
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 11,
                           fontWeight: FontWeight.w600,
                           color: _isEdit
                               ? Colors.green.shade700
@@ -1929,31 +2330,63 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                         ),
                       ),
                     ),
+                    if (_isDirty) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade50,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: Colors.amber.shade300),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: Colors.amber.shade800)),
+                            const SizedBox(width: 5),
+                            Text('Unsaved Changes',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.amber.shade900)),
+                          ],
+                        ),
+                      ),
+                    ],
                   ],
                 ),
                 if (_isEdit)
                   Text(
                     'ID: ${widget.doc!.id}',
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 11,
                       color: _textMuted,
                       fontFamily: 'monospace',
                     ),
+                    overflow: TextOverflow.ellipsis,
                   ),
               ],
             ),
           ),
+          const SizedBox(width: 8),
           OutlinedButton(
             onPressed: _isLoading ? null : _handlePop,
             style: OutlinedButton.styleFrom(
               foregroundColor: _text,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+              minimumSize: const Size(76, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
-            child: const Text('Cancel'),
+            child: const Text('Cancel (Esc)'),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 8),
           ElevatedButton.icon(
             onPressed: _isLoading ? null : _saveMenuItem,
             icon: _isLoading
@@ -1965,11 +2398,12 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                         valueColor: AlwaysStoppedAnimation(Colors.white)),
                   )
                 : const Icon(Icons.save_rounded, size: 18),
-            label: Text(_isEdit ? 'Save Changes' : 'Create Dish'),
+            label: Text(_isEdit ? 'Save Changes (Ctrl+S)' : 'Create Dish (Ctrl+S)'),
             style: ElevatedButton.styleFrom(
               backgroundColor: _primary,
               foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+              minimumSize: const Size(124, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
               elevation: 0,
@@ -1980,9 +2414,269 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     );
   }
 
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-  //  BASIC DETAILS
-  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+  // ─── STICKY DOCKED FOOTER (Real-time Ledger & Pinned Actions) ───────────────
+  Widget _buildStickyDockedFooter() {
+    final basePrice = double.tryParse(_priceController.text.trim()) ?? 0.0;
+    final grossProfit = basePrice > 0
+        ? (basePrice - _liveRecipeCost).clamp(0.0, double.infinity)
+        : 0.0;
+    final foodCostRatio =
+        basePrice > 0 ? (_liveRecipeCost / basePrice) * 100 : 0.0;
+
+    Color marginColor;
+    String marginLabel;
+    if (foodCostRatio <= 0) {
+      marginColor = Colors.grey;
+      marginLabel = 'No Recipe Linked';
+    } else if (foodCostRatio <= 28) {
+      marginColor = Colors.green.shade700;
+      marginLabel = 'Optimal Margin';
+    } else if (foodCostRatio <= 35) {
+      marginColor = Colors.amber.shade800;
+      marginLabel = 'Target Margin';
+    } else {
+      marginColor = Colors.red.shade700;
+      marginLabel = 'High Food Cost';
+    }
+
+    final all86 = _channelAvailability.values.every((v) => !v);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      decoration: BoxDecoration(
+        color: _surface,
+        border: Border(top: BorderSide(color: _border)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.06),
+            offset: const Offset(0, -3),
+            blurRadius: 8,
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          // ── Real-time Financial Ledger ──
+          Expanded(
+            child: Wrap(
+              spacing: 16,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                // In-store Price
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('Price: ',
+                        style: TextStyle(fontSize: 12, color: _textMuted)),
+                    Text('QAR ${basePrice.toStringAsFixed(2)}',
+                        style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                            color: _text)),
+                  ],
+                ),
+                // Recipe Cost
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('Recipe Cost: ',
+                        style: TextStyle(fontSize: 12, color: _textMuted)),
+                    Text(
+                      _liveRecipeCost > 0
+                          ? 'QAR ${_liveRecipeCost.toStringAsFixed(2)}'
+                          : '--',
+                      style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: _text),
+                    ),
+                  ],
+                ),
+                // Food Cost Margin Pill
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: marginColor.withOpacity(0.12),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: marginColor.withOpacity(0.3)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                              shape: BoxShape.circle, color: marginColor)),
+                      const SizedBox(width: 6),
+                      Text(
+                        foodCostRatio > 0
+                            ? '${foodCostRatio.toStringAsFixed(1)}% FC ($marginLabel)'
+                            : marginLabel,
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: marginColor),
+                      ),
+                    ],
+                  ),
+                ),
+                // Gross Profit
+                if (basePrice > 0 && _liveRecipeCost > 0)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('Profit: ',
+                          style: TextStyle(fontSize: 12, color: _textMuted)),
+                      Text('+QAR ${grossProfit.toStringAsFixed(2)}',
+                          style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.green.shade700)),
+                    ],
+                  ),
+                // Max Servings / Bottleneck
+                if (_cachedMaxServings != null)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: _cachedMaxServings! > 0
+                          ? Colors.blue.withOpacity(0.1)
+                          : Colors.red.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                          color: _cachedMaxServings! > 0
+                              ? Colors.blue.withOpacity(0.3)
+                              : Colors.red.withOpacity(0.3)),
+                    ),
+                    child: Text(
+                      '${_cachedMaxServings!} Servings Avail${_cachedBottleneck != null ? " (${_cachedBottleneck!})" : ""}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: _cachedMaxServings! > 0
+                            ? Colors.blue.shade800
+                            : Colors.red.shade800,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          // ── Operational Pinned Actions ──
+          // Emergency 2-Step 86 All Toggle
+          OutlinedButton.icon(
+            onPressed: _handleToggle86All,
+            icon: Icon(
+              _confirm86Stage > 0
+                  ? Icons.warning_amber_rounded
+                  : (all86
+                      ? Icons.check_circle_outline
+                      : Icons.block_flipped),
+              size: 16,
+              color: _confirm86Stage > 0
+                  ? Colors.white
+                  : (all86 ? Colors.green : Colors.red),
+            ),
+            label: Text(
+              _confirm86Stage == 1
+                  ? 'TAP AGAIN TO CONFIRM 86 ALL'
+                  : _confirm86Stage == 2
+                      ? 'TAP TO ENABLE ALL'
+                      : (all86
+                          ? 'Enable All Channels'
+                          : '86 All Channels (Alt+8)'),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: _confirm86Stage > 0
+                    ? Colors.white
+                    : (all86 ? Colors.green : Colors.red),
+              ),
+            ),
+            style: OutlinedButton.styleFrom(
+              backgroundColor: _confirm86Stage > 0
+                  ? (_confirm86Stage == 1
+                      ? Colors.red.shade800
+                      : Colors.green.shade800)
+                  : Colors.transparent,
+              side: BorderSide(
+                color: _confirm86Stage > 0
+                    ? Colors.transparent
+                    : (all86
+                        ? Colors.green.shade400
+                        : Colors.red.shade400),
+                width: 1.5,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              minimumSize: const Size(120, 48),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10)),
+            ),
+          ),
+          const SizedBox(width: 10),
+          // Push to Aggregators Now
+          if (_isEdit) ...[
+            FilledButton.tonalIcon(
+              onPressed: _isSyncingPrices ? null : _syncPricesNow,
+              icon: _isSyncingPrices
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.cloud_upload_rounded, size: 16),
+              label: const Text('Push Aggregators (Ctrl+P)',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(130, 48),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+            const SizedBox(width: 10),
+          ],
+          // Primary Save Changes
+          ElevatedButton.icon(
+            onPressed: _isLoading ? null : _saveMenuItem,
+            icon: _isLoading
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation(Colors.white),
+                    ),
+                  )
+                : const Icon(Icons.save_rounded, size: 18),
+            label: Text(
+                _isEdit
+                    ? 'Save Changes (Ctrl+S)'
+                    : 'Create Dish (Ctrl+S)',
+                style: const TextStyle(fontWeight: FontWeight.bold)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: _primary,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(140, 48),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10)),
+              elevation: 1,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ─── BASIC DETAILS ─────────────────────────────────────────────────────────
   Widget _buildBasicDetailsCard() {
     final userScope = context.watch<UserScopeService>();
     return _card(
@@ -1994,18 +2688,28 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           Row(
             children: [
               Expanded(
-                child: _textField(
-                  controller: _nameController,
-                  label: 'Dish Name *',
-                  validator: (v) => v!.isEmpty ? 'Name is required' : null,
+                child: FocusTraversalOrder(
+                  order: const NumericFocusOrder(1.0),
+                  child: _textField(
+                    controller: _nameController,
+                    focusNode: _nameFocusNode,
+                    nextFocusNode: _nameArFocusNode,
+                    label: 'Dish Name *',
+                    validator: (v) => v!.isEmpty ? 'Name is required' : null,
+                  ),
                 ),
               ),
               const SizedBox(width: 16),
               Expanded(
-                child: _textField(
-                  controller: _nameArController,
-                  label: 'Dish Name (Arabic)',
-                  textDirection: TextDirection.rtl,
+                child: FocusTraversalOrder(
+                  order: const NumericFocusOrder(2.0),
+                  child: _textField(
+                    controller: _nameArController,
+                    focusNode: _nameArFocusNode,
+                    nextFocusNode: _priceFocusNode,
+                    label: 'Dish Name (Arabic)',
+                    textDirection: TextDirection.rtl,
+                  ),
                 ),
               ),
             ],
@@ -2015,28 +2719,37 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           Row(
             children: [
               Expanded(
-                child: CategoryDropdown(
-                  selectedId: _selectedCategoryId,
-                  userScope: userScope,
-                  onChanged: (id) => setState(() => _selectedCategoryId = id),
+                child: FocusTraversalOrder(
+                  order: const NumericFocusOrder(3.0),
+                  child: CategoryDropdown(
+                    selectedId: _selectedCategoryId,
+                    userScope: userScope,
+                    onChanged: (id) => setState(() => _selectedCategoryId = id),
+                  ),
                 ),
               ),
               const SizedBox(width: 16),
               Expanded(
-                child: _textField(
-                  controller: _priceController,
-                  label: 'Price (QAR) *',
-                  prefixText: 'QAR ',
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  validator: (v) {
-                    if (v == null || v.trim().isEmpty) return 'Price is required';
-                    final p = double.tryParse(v.trim());
-                    if (p == null || !p.isFinite || p < 0) {
-                      return 'Enter a valid price >= 0';
-                    }
-                    return null;
-                  },
+                child: FocusTraversalOrder(
+                  order: const NumericFocusOrder(4.0),
+                  child: _textField(
+                    controller: _priceController,
+                    focusNode: _priceFocusNode,
+                    nextFocusNode: _prepTimeFocusNode,
+                    label: 'Price (QAR) *',
+                    prefixText: 'QAR ',
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    inputFormatters: [UsbNumpadDecimalFormatter()],
+                    validator: (v) {
+                      if (v == null || v.trim().isEmpty) return 'Price is required';
+                      final p = double.tryParse(v.trim());
+                      if (p == null || !p.isFinite || p < 0) {
+                        return 'Enter a valid price >= 0';
+                      }
+                      return null;
+                    },
+                  ),
                 ),
               ),
             ],
@@ -2046,26 +2759,31 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           Row(
             children: [
               Expanded(
-                child: _textField(
-                  controller: _discountedPriceController,
-                  label: 'Discounted Price',
-                  prefixText: 'QAR ',
-                  helperText: 'Optional',
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  validator: (v) {
-                    if (v == null || v.trim().isEmpty) return null;
-                    final dp = double.tryParse(v.trim());
-                    if (dp == null || !dp.isFinite || dp <= 0) {
-                      return 'Enter a valid price > 0';
-                    }
-                    final sp = double.tryParse(_priceController.text.trim());
-                    if (sp != null && dp >= sp) {
-                      return 'Must be less than selling price';
-                    }
-                    return null;
-                  },
-                  onChanged: (_) => setState(() {}),
+                child: FocusTraversalOrder(
+                  order: const NumericFocusOrder(6.0),
+                  child: _textField(
+                    controller: _discountedPriceController,
+                    focusNode: _discountPriceFocusNode,
+                    label: 'Discounted Price',
+                    prefixText: 'QAR ',
+                    helperText: 'Optional',
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    inputFormatters: [UsbNumpadDecimalFormatter()],
+                    validator: (v) {
+                      if (v == null || v.trim().isEmpty) return null;
+                      final dp = double.tryParse(v.trim());
+                      if (dp == null || !dp.isFinite || dp <= 0) {
+                        return 'Enter a valid price > 0';
+                      }
+                      final sp = double.tryParse(_priceController.text.trim());
+                      if (sp != null && dp >= sp) {
+                        return 'Must be less than selling price';
+                      }
+                      return null;
+                    },
+                    onChanged: (_) => setState(() {}),
+                  ),
                 ),
               ),
               const SizedBox(width: 16),
@@ -2097,10 +2815,30 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           Row(
             children: [
               Expanded(
-                child: DropdownButtonFormField<int>(
-                  value: SafeDropdown.value(
-                    _preparationTime,
-                    SafeDropdown.uniqueItems(
+                child: FocusTraversalOrder(
+                  order: const NumericFocusOrder(5.0),
+                  child: DropdownButtonFormField<int>(
+                    focusNode: _prepTimeFocusNode,
+                    value: SafeDropdown.value(
+                      _preparationTime,
+                      SafeDropdown.uniqueItems(
+                        _prepTimeOptions.map(
+                          (t) => DropdownMenuItem<int>(
+                            value: t,
+                            child: Text('$t mins'),
+                          ),
+                        ),
+                      ),
+                    ),
+                    dropdownColor: _surface,
+                    style: TextStyle(color: _text),
+                    decoration: InputDecoration(
+                      labelText: 'Prep Time *',
+                      border: const OutlineInputBorder(),
+                      filled: true,
+                      fillColor: _fieldSurface,
+                    ),
+                    items: SafeDropdown.uniqueItems(
                       _prepTimeOptions.map(
                         (t) => DropdownMenuItem<int>(
                           value: t,
@@ -2108,26 +2846,10 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                         ),
                       ),
                     ),
+                    onChanged: (v) {
+                      if (v != null) setState(() => _preparationTime = v);
+                    },
                   ),
-                  dropdownColor: _surface,
-                  style: TextStyle(color: _text),
-                  decoration: InputDecoration(
-                    labelText: 'Prep Time *',
-                    border: const OutlineInputBorder(),
-                    filled: true,
-                    fillColor: _fieldSurface,
-                  ),
-                  items: SafeDropdown.uniqueItems(
-                    _prepTimeOptions.map(
-                      (t) => DropdownMenuItem<int>(
-                        value: t,
-                        child: Text('$t mins'),
-                      ),
-                    ),
-                  ),
-                  onChanged: (v) {
-                    if (v != null) setState(() => _preparationTime = v);
-                  },
                 ),
               ),
               const SizedBox(width: 16),
@@ -2382,12 +3104,34 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        IconButton(
-                          icon: const Icon(Icons.delete_outline,
-                              color: Colors.red, size: 20),
-                          onPressed: () => _removeVariant(i),
-                          tooltip: 'Remove Variant',
-                        ),
+                        if (_pendingDeleteVariantIndex == i)
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Colors.red.shade800,
+                              foregroundColor: Colors.white,
+                              minimumSize: const Size(110, 48),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 8),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8)),
+                            ),
+                            icon: const Icon(Icons.warning_amber_rounded,
+                                size: 16),
+                            label: const Text('Confirm?',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold)),
+                            onPressed: () => _initiateVariantDelete(i),
+                          )
+                        else
+                          IconButton(
+                            icon: const Icon(Icons.delete_outline,
+                                color: Colors.red, size: 22),
+                            onPressed: () => _initiateVariantDelete(i),
+                            tooltip: 'Remove Variant (2-Step)',
+                            constraints: const BoxConstraints(
+                                minWidth: 48, minHeight: 48),
+                          ),
                       ],
                     ),
                     const SizedBox(height: 12),
@@ -2874,74 +3618,194 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'Channel Availability (86 Control)',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.bold,
-                  color: _textMuted,
-                ),
-              ),
-              if (_isEdit)
-                TextButton.icon(
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    visualDensity: VisualDensity.compact,
+              Row(
+                children: [
+                  Text(
+                    'Channel Availability (86 Control)',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                      color: _textMuted,
+                    ),
                   ),
-                  icon: _isLiveSyncingChannels
-                      ? const SizedBox(
-                          width: 12,
-                          height: 12,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.sync_rounded, size: 14),
-                  label: const Text('Live Sync', style: TextStyle(fontSize: 11)),
-                  onPressed: _isLiveSyncingChannels ? null : _sync86Now,
-                ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: _primary.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      '${_channelAvailability.values.where((v) => v).length} of 5 Active',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: _primary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              Wrap(
+                spacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  // Fast 2-step 86 All Toggle Pill
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      minimumSize: const Size(100, 36),
+                      backgroundColor: _confirm86Stage > 0
+                          ? (_confirm86Stage == 1
+                              ? Colors.red.shade800
+                              : Colors.green.shade800)
+                          : Colors.transparent,
+                      side: BorderSide(
+                        color: _confirm86Stage > 0
+                            ? Colors.transparent
+                            : Colors.orange.shade400,
+                      ),
+                    ),
+                    icon: Icon(
+                      _confirm86Stage > 0
+                          ? Icons.warning_amber_rounded
+                          : Icons.power_settings_new_rounded,
+                      size: 14,
+                      color: _confirm86Stage > 0 ? Colors.white : Colors.orange.shade800,
+                    ),
+                    label: Text(
+                      _confirm86Stage == 1
+                          ? 'CONFIRM 86 ALL?'
+                          : _confirm86Stage == 2
+                              ? 'CONFIRM ENABLE ALL?'
+                              : '86 All Channels',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: _confirm86Stage > 0 ? Colors.white : Colors.orange.shade900,
+                      ),
+                    ),
+                    onPressed: _handleToggle86All,
+                  ),
+                  if (_isEdit)
+                    FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        minimumSize: const Size(90, 36),
+                      ),
+                      icon: _isLiveSyncingChannels
+                          ? const SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.sync_rounded, size: 14),
+                      label: const Text('Live Sync 86',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                      onPressed: _isLiveSyncingChannels ? null : _sync86Now,
+                    ),
+                ],
+              ),
             ],
           ),
           const SizedBox(height: 8),
 
-          _buildChannelSwitch('pos', 'In-Store POS', Icons.point_of_sale_rounded, Colors.blue),
-          _buildChannelSwitch('web', 'Web & App', Icons.language_rounded, Colors.teal),
-          _buildChannelSwitch('talabat', 'Talabat', Icons.delivery_dining_rounded, Colors.orange),
-          _buildChannelSwitch('keeta', 'Keeta', Icons.shopping_bag_outlined, Colors.amber.shade800),
-          _buildChannelSwitch('snoonu', 'Snoonu', Icons.storefront_rounded, Colors.red),
+          _buildChannelSwitch('pos', 'In-Store POS', Icons.point_of_sale_rounded, Colors.blue, 'In-Store / Dine-in'),
+          _buildChannelSwitch('web', 'Web & Mobile App', Icons.language_rounded, Colors.teal, 'Direct (0% Commission)'),
+          _buildChannelSwitch('talabat', 'Talabat', Icons.delivery_dining_rounded, Colors.orange, 'Delivery Hero Partner API'),
+          _buildChannelSwitch('keeta', 'Keeta', Icons.shopping_bag_outlined, Colors.amber.shade800, 'Keeta Open API v1'),
+          _buildChannelSwitch('snoonu', 'Snoonu', Icons.storefront_rounded, Colors.red, 'S-Cloud / Webhooks'),
         ],
       ),
     );
   }
 
-  Widget _buildChannelSwitch(String channelKey, String label, IconData icon, Color color) {
+  Widget _buildChannelSwitch(String channelKey, String label, IconData icon, Color color, String subtitle) {
     final isEnabled = _channelAvailability[channelKey] ?? true;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2.0),
-      child: Row(
-        children: [
-          Icon(icon, size: 16, color: color),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: isEnabled ? FontWeight.w500 : FontWeight.normal,
-                color: isEnabled ? _text : _textMuted,
+      padding: const EdgeInsets.symmetric(vertical: 3.5),
+      child: Material(
+        color: isEnabled ? color.withOpacity(0.04) : _subtleSurface,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: () {
+            setState(() {
+              _channelAvailability[channelKey] = !isEnabled;
+              _isDirty = true;
+            });
+            _markDirty();
+          },
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 52),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: isEnabled ? color.withOpacity(0.3) : _border,
+                width: 1.5,
               ),
             ),
+            child: Row(
+              children: [
+                Icon(icon, size: 20, color: color),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: isEnabled ? FontWeight.bold : FontWeight.w500,
+                          color: isEnabled ? _text : _textMuted,
+                        ),
+                      ),
+                      Text(
+                        subtitle,
+                        style: TextStyle(fontSize: 11, color: _textMuted),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  margin: const EdgeInsets.only(right: 8),
+                  decoration: BoxDecoration(
+                    color: isEnabled
+                        ? Colors.green.withOpacity(0.14)
+                        : Colors.red.withOpacity(0.12),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                      color: isEnabled ? Colors.green.shade400 : Colors.red.shade400,
+                    ),
+                  ),
+                  child: Text(
+                    isEnabled ? 'ACTIVE' : 'SOLD OUT (86)',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                      color: isEnabled ? Colors.green.shade700 : Colors.red.shade700,
+                    ),
+                  ),
+                ),
+                Switch.adaptive(
+                  value: isEnabled,
+                  activeColor: color,
+                  onChanged: (val) {
+                    setState(() {
+                      _channelAvailability[channelKey] = val;
+                      _isDirty = true;
+                    });
+                    _markDirty();
+                  },
+                ),
+              ],
+            ),
           ),
-          Switch.adaptive(
-            value: isEnabled,
-            activeColor: color,
-            onChanged: (val) {
-              setState(() {
-                _channelAvailability[channelKey] = val;
-                _isDirty = true;
-              });
-              _markDirty();
-            },
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -2965,26 +3829,23 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     }
 
     try {
-      final service = AggregatorControlsService();
-      int syncedCount = 0;
+      final List<dynamic> allResults = [];
       for (final branchId in targetBranches) {
         if (branchId.isEmpty) continue;
-        for (final entry in _channelAvailability.entries) {
-          await service.syncItemAvailability(
-            itemId: widget.doc!.id,
-            branchId: branchId,
-            isAvailable: entry.value,
-            channels: [entry.key],
-          );
+        final res = await _aggregatorControlsService.syncMenuItemToAggregators(
+          itemId: widget.doc!.id,
+          branchId: branchId,
+          channelAvailability: _channelAvailability,
+        );
+        if (res['results'] is List) {
+          allResults.addAll(res['results'] as List);
         }
-        syncedCount++;
       }
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Omnichannel 86 status synced across $syncedCount branch(es)'),
-          backgroundColor: Colors.green,
-        ),
+      _showSyncResultsDialog(
+        title: 'Channel Availability (86) Sync Results',
+        results: allResults,
+        branchCount: targetBranches.length,
       );
     } catch (e) {
       if (!mounted) return;
@@ -3000,18 +3861,78 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   //  AGGREGATOR & OMNICHANNEL PRICING CARD
   // ─────────────────────────────────────────────────────────────────────────────
   Widget _buildAggregatorPricingCard() {
+    final basePrice = double.tryParse(_priceController.text.trim()) ?? 0.0;
+
     return _card(
       icon: Icons.price_change_outlined,
       title: 'Aggregator & Channel Pricing',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'Set custom price overrides for delivery platforms (0 or empty = uses base price)',
-            style: TextStyle(fontSize: 12, color: _textMuted),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Text(
+                  'Set platform-specific menu prices. (Leave 0 or empty to inherit base price)',
+                  style: TextStyle(fontSize: 12, color: _textMuted),
+                ),
+              ),
+              if (_isEdit)
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _primary,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  ),
+                  icon: _isSyncingPrices
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.cloud_upload_rounded, size: 16),
+                  label: const Text('Push to Aggregators Now', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  onPressed: _isSyncingPrices ? null : _syncPricesNow,
+                ),
+            ],
           ),
           const SizedBox(height: 12),
-          // Quick markup calculator
+
+          // Base Price Reference Banner
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: _primary.withOpacity(0.08),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: _primary.withOpacity(0.2)),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.storefront_rounded, size: 16, color: _primary),
+                const SizedBox(width: 8),
+                Text(
+                  'Base In-Store / Dine-in Price: ',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: _text),
+                ),
+                Text(
+                  'QAR ${basePrice.toStringAsFixed(2)}',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: _primary),
+                ),
+                const Spacer(),
+                Flexible(
+                  child: Text(
+                    'Aggregator markups calculated against base price',
+                    style: TextStyle(fontSize: 11, color: _textMuted),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Quick Markup Toolbar (48px Touch Standard)
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
@@ -3019,80 +3940,84 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
               borderRadius: BorderRadius.circular(10),
               border: Border.all(color: _border),
             ),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.calculate_outlined, size: 20, color: _primary),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Auto Markup Calculator',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: _text,
+                Row(
+                  children: [
+                    Icon(Icons.calculate_outlined, size: 18, color: _primary),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Quick Markup Presets (Apply to Delivery Aggregators)',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: _text,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    _buildPresetChip('+10%', 10.0),
+                    _buildPresetChip('+15%', 15.0),
+                    _buildPresetChip('+20%', 20.0),
+                    _buildPresetChip('+25%', 25.0),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(110, 48),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      icon: const Icon(Icons.exposure_zero_rounded, size: 16),
+                      label: const Text('Round .50', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                      onPressed: () {
+                        final base = double.tryParse(_priceController.text.trim()) ?? 0.0;
+                        if (base <= 0) return;
+                        setState(() {
+                          _roundControllerToHalf(_talabatPriceController);
+                          _roundControllerToHalf(_keetaPriceController);
+                          _roundControllerToHalf(_snoonuPriceController);
+                          _isDirty = true;
+                        });
+                        _markDirty();
+                      },
+                    ),
+                    SizedBox(
+                      width: 90,
+                      height: 48,
+                      child: TextField(
+                        controller: _aggregatorMarkupPercentController,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                        decoration: const InputDecoration(
+                          hintText: 'Custom %',
+                          contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+                          border: OutlineInputBorder(),
                         ),
                       ),
-                      Text(
-                        'Apply a percentage increase over base price to aggregators',
-                        style: TextStyle(fontSize: 11, color: _textMuted),
-                      ),
-                    ],
-                  ),
-                ),
-                SizedBox(
-                  width: 70,
-                  child: TextField(
-                    controller: _aggregatorMarkupPercentController,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(
-                      hintText: '+15%',
-                      isDense: true,
-                      contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                      border: OutlineInputBorder(),
                     ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                FilledButton.tonal(
-                  onPressed: () {
-                    final base = double.tryParse(_priceController.text.trim()) ?? 0.0;
-                    final pct = double.tryParse(
-                        _aggregatorMarkupPercentController.text.replaceAll('%', '').trim());
-                    if (base > 0 && pct != null && pct > 0) {
-                      final markedUp = (base * (1 + (pct / 100))).toStringAsFixed(2);
-                      setState(() {
-                        _talabatPriceController.text = markedUp;
-                        _keetaPriceController.text = markedUp;
-                        _snoonuPriceController.text = markedUp;
-                        _isDirty = true;
-                      });
-                      _markDirty();
-                    }
-                  },
-                  child: const Text('Apply'),
-                ),
-                const SizedBox(width: 6),
-                OutlinedButton(
-                  onPressed: () {
-                    final base = double.tryParse(_priceController.text.trim()) ?? 0.0;
-                    final pct = double.tryParse(
-                        _aggregatorMarkupPercentController.text.replaceAll('%', '').trim());
-                    if (base > 0 && pct != null && pct > 0) {
-                      final raw = base * (1 + (pct / 100));
-                      final rounded = ((raw * 2).round() / 2).toStringAsFixed(2);
-                      setState(() {
-                        _talabatPriceController.text = rounded;
-                        _keetaPriceController.text = rounded;
-                        _snoonuPriceController.text = rounded;
-                        _isDirty = true;
-                      });
-                      _markDirty();
-                    }
-                  },
-                  child: const Text('Round .50'),
+                    FilledButton.tonal(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(110, 48),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      onPressed: () {
+                        final pct = double.tryParse(
+                            _aggregatorMarkupPercentController.text.replaceAll('%', '').trim());
+                        if (pct != null && pct > 0) {
+                          _applyPresetMarkup(pct);
+                        }
+                      },
+                      child: const Text('Apply Custom', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -3100,24 +4025,49 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           const SizedBox(height: 16),
 
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
-                child: _textField(
-                  controller: _talabatPriceController,
-                  label: 'Talabat Price (QAR)',
-                  prefixText: 'QAR ',
-                  helperText: 'Talabat menu price',
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    FocusTraversalOrder(
+                      order: const NumericFocusOrder(7.0),
+                      child: _textField(
+                        controller: _talabatPriceController,
+                        focusNode: _talabatPriceFocusNode,
+                        nextFocusNode: _keetaPriceFocusNode,
+                        label: 'Talabat Price (QAR)',
+                        prefixText: 'QAR ',
+                        helperText: 'Talabat Delivery Hero menu price',
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        inputFormatters: [UsbNumpadDecimalFormatter()],
+                      ),
+                    ),
+                    _buildMarkupBadge(_talabatPriceController),
+                  ],
                 ),
               ),
               const SizedBox(width: 16),
               Expanded(
-                child: _textField(
-                  controller: _keetaPriceController,
-                  label: 'Keeta Price (QAR)',
-                  prefixText: 'QAR ',
-                  helperText: 'Keeta menu price',
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    FocusTraversalOrder(
+                      order: const NumericFocusOrder(8.0),
+                      child: _textField(
+                        controller: _keetaPriceController,
+                        focusNode: _keetaPriceFocusNode,
+                        nextFocusNode: _snoonuPriceFocusNode,
+                        label: 'Keeta Price (QAR)',
+                        prefixText: 'QAR ',
+                        helperText: 'Keeta Open API merchant price',
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        inputFormatters: [UsbNumpadDecimalFormatter()],
+                      ),
+                    ),
+                    _buildMarkupBadge(_keetaPriceController),
+                  ],
                 ),
               ),
             ],
@@ -3125,24 +4075,49 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           const SizedBox(height: 16),
 
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
-                child: _textField(
-                  controller: _snoonuPriceController,
-                  label: 'Snoonu Price (QAR)',
-                  prefixText: 'QAR ',
-                  helperText: 'Snoonu menu price',
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    FocusTraversalOrder(
+                      order: const NumericFocusOrder(9.0),
+                      child: _textField(
+                        controller: _snoonuPriceController,
+                        focusNode: _snoonuPriceFocusNode,
+                        nextFocusNode: _webPriceFocusNode,
+                        label: 'Snoonu Price (QAR)',
+                        prefixText: 'QAR ',
+                        helperText: 'Snoonu S-Cloud catalog price',
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        inputFormatters: [UsbNumpadDecimalFormatter()],
+                      ),
+                    ),
+                    _buildMarkupBadge(_snoonuPriceController),
+                  ],
                 ),
               ),
               const SizedBox(width: 16),
               Expanded(
-                child: _textField(
-                  controller: _webPriceController,
-                  label: 'Direct Web / App Price (QAR)',
-                  prefixText: 'QAR ',
-                  helperText: 'Direct customer ordering price',
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    FocusTraversalOrder(
+                      order: const NumericFocusOrder(10.0),
+                      child: _textField(
+                        controller: _webPriceController,
+                        focusNode: _webPriceFocusNode,
+                        nextFocusNode: _posPriceFocusNode,
+                        label: 'Direct Web / App Price (QAR)',
+                        prefixText: 'QAR ',
+                        helperText: 'Direct customer ordering price (0% commission)',
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        inputFormatters: [UsbNumpadDecimalFormatter()],
+                      ),
+                    ),
+                    _buildMarkupBadge(_webPriceController),
+                  ],
                 ),
               ),
             ],
@@ -3150,14 +4125,26 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           const SizedBox(height: 16),
 
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
-                child: _textField(
-                  controller: _posPriceController,
-                  label: 'POS Price Override (QAR)',
-                  prefixText: 'QAR ',
-                  helperText: 'In-store price (optional override)',
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    FocusTraversalOrder(
+                      order: const NumericFocusOrder(11.0),
+                      child: _textField(
+                        controller: _posPriceController,
+                        focusNode: _posPriceFocusNode,
+                        label: 'POS Price Override (QAR)',
+                        prefixText: 'QAR ',
+                        helperText: 'Optional special in-store price override',
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        inputFormatters: [UsbNumpadDecimalFormatter()],
+                      ),
+                    ),
+                    _buildMarkupBadge(_posPriceController),
+                  ],
                 ),
               ),
             ],
@@ -3166,6 +4153,372 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       ),
     );
   }
+
+  Widget _buildPresetChip(String label, double percent) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 48, minWidth: 64),
+      child: ActionChip(
+        label: Text(label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+        backgroundColor: _surface,
+        side: BorderSide(color: _primary.withOpacity(0.4), width: 1.5),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        onPressed: () => _applyPresetMarkup(percent),
+      ),
+    );
+  }
+
+  void _applyPresetMarkup(double percent) {
+    final base = double.tryParse(_priceController.text.trim()) ?? 0.0;
+    if (base <= 0) return;
+    final markedUp = (base * (1 + (percent / 100))).toStringAsFixed(2);
+    setState(() {
+      _talabatPriceController.text = markedUp;
+      _keetaPriceController.text = markedUp;
+      _snoonuPriceController.text = markedUp;
+      _isDirty = true;
+    });
+    _markDirty();
+  }
+
+  void _roundControllerToHalf(TextEditingController controller) {
+    final val = double.tryParse(controller.text.trim());
+    if (val != null && val > 0) {
+      final rounded = ((val * 2).round() / 2).toStringAsFixed(2);
+      controller.text = rounded;
+    }
+  }
+
+  Widget _buildMarkupBadge(TextEditingController controller) {
+    final basePrice = double.tryParse(_priceController.text.trim()) ?? 0.0;
+    final channelPrice = double.tryParse(controller.text.trim());
+
+    if (channelPrice == null || channelPrice <= 0) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 4, left: 4),
+        child: Text(
+          basePrice > 0 ? 'Uses base price (QAR ${basePrice.toStringAsFixed(2)})' : 'Enter price override',
+          style: TextStyle(fontSize: 11, color: _textMuted),
+        ),
+      );
+    }
+
+    if (basePrice <= 0) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 4, left: 4),
+        child: Text(
+          'QAR ${channelPrice.toStringAsFixed(2)}',
+          style: TextStyle(fontSize: 11, color: _textMuted),
+        ),
+      );
+    }
+
+    final diff = channelPrice - basePrice;
+    final pct = (diff / basePrice) * 100;
+
+    if (diff.abs() < 0.01) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 4, left: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.check_circle_outline, size: 12, color: Colors.blue),
+            const SizedBox(width: 4),
+            Text('Matches base price', style: TextStyle(fontSize: 11, color: Colors.blue.shade700)),
+          ],
+        ),
+      );
+    }
+
+    final isHigher = diff > 0;
+    final color = isHigher ? Colors.green.shade700 : Colors.orange.shade800;
+    final sign = isHigher ? '+' : '';
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, left: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(isHigher ? Icons.trending_up_rounded : Icons.trending_down_rounded, size: 13, color: color),
+          const SizedBox(width: 4),
+          Text(
+            '$sign${pct.toStringAsFixed(1)}% ($sign${CurrencyFormatter.format(diff)} vs base)',
+            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _syncPricesNow() async {
+    if (widget.doc == null) {
+      _showError('Please save the dish before pushing prices to aggregators.');
+      return;
+    }
+    setState(() => _isSyncingPrices = true);
+    final userScope = context.read<UserScopeService>();
+    final filter = context.read<BranchFilterService>();
+    final effBranch = filter.effectiveSelectedBranchId(userScope.branchIds) ??
+        (_selectedBranchIds.isNotEmpty
+            ? _selectedBranchIds.first
+            : (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : ''));
+
+    final Map<String, dynamic> pricesMap = {};
+    final tP = double.tryParse(_talabatPriceController.text.trim());
+    if (tP != null && tP > 0) pricesMap['talabat'] = tP;
+    final kP = double.tryParse(_keetaPriceController.text.trim());
+    if (kP != null && kP > 0) pricesMap['keeta'] = kP;
+    final sP = double.tryParse(_snoonuPriceController.text.trim());
+    if (sP != null && sP > 0) pricesMap['snoonu'] = sP;
+    final wP = double.tryParse(_webPriceController.text.trim());
+    if (wP != null && wP > 0) pricesMap['web'] = wP;
+    final pP = double.tryParse(_posPriceController.text.trim());
+    if (pP != null && pP > 0) pricesMap['pos'] = pP;
+
+    try {
+      final res = await _aggregatorControlsService.syncMenuItemToAggregators(
+        itemId: widget.doc!.id,
+        branchId: effBranch,
+        channelPrices: pricesMap,
+        channelAvailability: _channelAvailability,
+      );
+
+      if (!mounted) return;
+      _showSyncResultsDialog(
+        title: 'Price & Availability Push Results',
+        results: res['results'] as List<dynamic>? ?? [],
+      );
+    } catch (e) {
+      if (!mounted) return;
+      _showError('Push to aggregators failed: $e');
+    } finally {
+      if (mounted) setState(() => _isSyncingPrices = false);
+    }
+  }
+
+  void _showSyncResultsDialog({
+    required String title,
+    required List<dynamic> results,
+    int? branchCount,
+  }) {
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        return Shortcuts(
+          shortcuts: {
+            LogicalKeySet(LogicalKeyboardKey.escape): const CancelOrPopIntent(),
+          },
+          child: Actions(
+            actions: {
+              CancelOrPopIntent: CallbackAction<CancelOrPopIntent>(
+                onInvoke: (_) => Navigator.of(ctx).pop(),
+              ),
+            },
+            child: AlertDialog(
+              backgroundColor: _surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(color: _border),
+              ),
+              title: Row(
+                children: [
+                  Icon(Icons.cloud_done_rounded, color: _primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: _text,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              content: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 480,
+                  maxHeight: (MediaQuery.sizeOf(ctx).height * 0.6).clamp(240.0, 420.0),
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Real-time omnichannel synchronization status across connected platforms:',
+                        style: TextStyle(fontSize: 12, color: _textMuted),
+                      ),
+                      const SizedBox(height: 12),
+                      if (results.isEmpty)
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: Colors.green.withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Row(
+                            children: [
+                              Icon(Icons.check_circle_outline, color: Colors.green, size: 20),
+                              SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Updated locally and in database. Connect aggregator API keys in Settings to push live.',
+                                  style: TextStyle(fontSize: 12, color: Colors.green),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        ...results.map((r) {
+                          final map = r is Map ? Map<String, dynamic>.from(r) : <String, dynamic>{};
+                          final agg = (map['aggregator'] ?? 'Aggregator').toString().toUpperCase();
+                          final isSuccess = map['success'] == true;
+                          final isConfigured = map['configured'] != false;
+                          final isManual = map['manualActionRequired'] == true;
+                          final msg = (map['message'] ?? map['error'] ?? (isSuccess ? 'Successfully synchronized' : 'Sync error')).toString();
+
+                          Color statusColor;
+                          IconData statusIcon;
+                          if (!isConfigured) {
+                            statusColor = Colors.grey;
+                            statusIcon = Icons.info_outline;
+                          } else if (isManual) {
+                            statusColor = Colors.amber.shade700;
+                            statusIcon = Icons.announcement_outlined;
+                          } else if (isSuccess) {
+                            statusColor = Colors.green;
+                            statusIcon = Icons.check_circle_rounded;
+                          } else {
+                            statusColor = Colors.red;
+                            statusIcon = Icons.error_outline_rounded;
+                          }
+
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: statusColor.withOpacity(0.08),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: statusColor.withOpacity(0.3)),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(statusIcon, color: statusColor, size: 20),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Text(
+                                            agg,
+                                            style: TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 13,
+                                              color: statusColor,
+                                            ),
+                                          ),
+                                          const Spacer(),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: statusColor.withOpacity(0.2),
+                                              borderRadius: BorderRadius.circular(4),
+                                            ),
+                                            child: Text(
+                                              !isConfigured
+                                                  ? 'NOT SETUP'
+                                                  : (isManual
+                                                      ? 'MANUAL / S-CLOUD'
+                                                      : (isSuccess
+                                                          ? 'SYNCED'
+                                                          : (map['retryable'] == true || map['statusCode'] == 429
+                                                              ? 'QUEUED RETRY'
+                                                              : 'FAILED'))),
+                                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: statusColor),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        msg,
+                                        style: TextStyle(fontSize: 12, color: _text),
+                                      ),
+                                      if (!isSuccess && isConfigured) ...[
+                                        const SizedBox(height: 6),
+                                        Row(
+                                          children: [
+                                            OutlinedButton.icon(
+                                              icon: const Icon(Icons.refresh_rounded, size: 14),
+                                              label: const Text('Retry Channel', style: TextStyle(fontSize: 11)),
+                                              style: OutlinedButton.styleFrom(
+                                                visualDensity: VisualDensity.compact,
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                                foregroundColor: Colors.red.shade700,
+                                                side: BorderSide(color: Colors.red.shade300),
+                                              ),
+                                              onPressed: () {
+                                                Navigator.of(ctx).pop();
+                                                _syncPricesNow();
+                                              },
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: _subtleSurface,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: _border),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.point_of_sale_rounded, color: Colors.blue, size: 16),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'POS & Web Apps: Updated live in database and instantly active.',
+                                style: TextStyle(fontSize: 11, color: _textMuted),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(100, 48),
+                    backgroundColor: _primary,
+                  ),
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('OK'),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
 
   // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
   //  BRANCH ASSIGNMENT (right column, super admin only)
@@ -3455,15 +4808,26 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     int maxLines = 1,
     String? Function(String?)? validator,
     ValueChanged<String>? onChanged,
+    FocusNode? focusNode,
+    FocusNode? nextFocusNode,
+    TextInputAction? textInputAction,
+    bool autofocus = false,
   }) {
     return TextFormField(
       controller: controller,
+      focusNode: focusNode,
+      autofocus: autofocus,
       maxLines: maxLines,
       textDirection: textDirection,
       keyboardType: keyboardType,
       inputFormatters: inputFormatters,
       validator: validator,
       onChanged: onChanged,
+      textInputAction: textInputAction ??
+          (nextFocusNode != null ? TextInputAction.next : null),
+      onFieldSubmitted: nextFocusNode != null
+          ? (_) => nextFocusNode.requestFocus()
+          : null,
       decoration: InputDecoration(
         labelText: label,
         prefixText: prefixText,
@@ -3472,6 +4836,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
         border: const OutlineInputBorder(),
         filled: true,
         fillColor: _fieldSurface,
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
       ),
     );
   }
@@ -3520,24 +4886,41 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                       onPressed: () async {
                         final confirm = await showDialog<bool>(
                           context: context,
-                          builder: (ctx) => AlertDialog(
-                            title: const Text('Unlink Recipe?'),
-                            content: const Text(
-                              'Are you sure you want to unlink this recipe? This will remove all recipe ingredients and steps from this dish.',
+                          builder: (ctx) => Shortcuts(
+                            shortcuts: {
+                              LogicalKeySet(LogicalKeyboardKey.escape):
+                                  const CancelOrPopIntent(),
+                            },
+                            child: Actions(
+                              actions: {
+                                CancelOrPopIntent: CallbackAction<CancelOrPopIntent>(
+                                  onInvoke: (_) => Navigator.of(ctx).pop(false),
+                                ),
+                              },
+                              child: AlertDialog(
+                                title: const Text('Unlink Recipe?'),
+                                content: const Text(
+                                  'Are you sure you want to unlink this recipe? This will remove all recipe ingredients and steps from this dish.',
+                                ),
+                                actions: [
+                                  TextButton(
+                                    style: TextButton.styleFrom(
+                                        minimumSize: const Size(100, 48)),
+                                    onPressed: () => Navigator.pop(ctx, false),
+                                    child: const Text('Cancel'),
+                                  ),
+                                  ElevatedButton(
+                                    style: ElevatedButton.styleFrom(
+                                      minimumSize: const Size(110, 48),
+                                      backgroundColor: Colors.red,
+                                    ),
+                                    onPressed: () => Navigator.pop(ctx, true),
+                                    child: const Text('Unlink',
+                                        style: TextStyle(color: Colors.white)),
+                                  ),
+                                ],
+                              ),
                             ),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.pop(ctx, false),
-                                child: const Text('Cancel'),
-                              ),
-                              ElevatedButton(
-                                style: ElevatedButton.styleFrom(
-                                    backgroundColor: Colors.red),
-                                onPressed: () => Navigator.pop(ctx, true),
-                                child: const Text('Unlink',
-                                    style: TextStyle(color: Colors.white)),
-                              ),
-                            ],
                           ),
                         );
                         if (confirm != true || !mounted) return;
@@ -3733,6 +5116,20 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       fallback: SafeDropdown.fallbackValue(unitItems),
     );
 
+    final effYield = (selectedIngredient != null &&
+            selectedIngredient.yieldPercent > 0 &&
+            selectedIngredient.yieldPercent <= 100)
+        ? selectedIngredient.yieldPercent / 100.0
+        : 1.0;
+    final convertedQty = (selectedIngredient != null && line.quantity > 0)
+        ? (line.unit.isNotEmpty && line.unit != selectedIngredient.unit
+            ? (IngredientService.convertUnit(line.quantity, line.unit, selectedIngredient.unit) ?? line.quantity)
+            : line.quantity)
+        : 0.0;
+    final lineCost = (selectedIngredient != null && convertedQty > 0)
+        ? (selectedIngredient.costPerUnit * convertedQty) / effYield
+        : 0.0;
+
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(12),
@@ -3861,21 +5258,72 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
               },
             ),
           ),
-          IconButton(
-            icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
-            onPressed: () {
-              setState(() {
-                _ingredientQtyControllers.remove(idx)?.dispose();
-                for (int i = idx; i < _ingredientLines.length - 1; i++) {
-                  final next = _ingredientQtyControllers.remove(i + 1);
-                  if (next != null) _ingredientQtyControllers[i] = next;
-                }
-                _ingredientLines.removeAt(idx);
-                _recalcLiveRecipeCost();
-                _isDirty = true;
-              });
-            },
+          if (selectedIngredient != null && selectedIngredient.yieldPercent < 100) ...[
+            const SizedBox(width: 8),
+            Tooltip(
+              message:
+                  'Yield: ${selectedIngredient.yieldPercent.toStringAsFixed(0)}% (Raw needed: ${((line.quantity > 0 ? line.quantity : 1.0) / effYield).toStringAsFixed(2)} ${line.unit.isNotEmpty ? line.unit : selectedIngredient.unit})',
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: Colors.amber.withValues(alpha: 0.35)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.pie_chart_outline, size: 13, color: Colors.amber.shade700),
+                    const SizedBox(width: 3),
+                    Text(
+                      '${selectedIngredient.yieldPercent.toStringAsFixed(0)}%',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.amber.shade800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            decoration: BoxDecoration(
+              color: _isDark ? Colors.white10 : Colors.grey.shade100,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              CurrencyFormatter.format(lineCost),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: _textMuted,
+              ),
+            ),
           ),
+          if (_pendingDeleteIngredientIndex == idx)
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.red.shade800,
+                foregroundColor: Colors.white,
+                minimumSize: const Size(100, 48),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              icon: const Icon(Icons.warning_amber_rounded, size: 16),
+              label: const Text('Confirm?', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+              onPressed: () => _initiateIngredientDelete(idx),
+            )
+          else
+            IconButton(
+              icon: const Icon(Icons.delete_outline, color: Colors.red, size: 22),
+              onPressed: () => _initiateIngredientDelete(idx),
+              tooltip: 'Remove Ingredient (2-Step)',
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            ),
         ],
       ),
     );
@@ -3968,37 +5416,52 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
     await showDialog<void>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          title: Row(
-            children: [
-              const Expanded(
-                child: Text('Link Recipe',
-                    style: TextStyle(fontWeight: FontWeight.bold)),
+      builder: (ctx) => Shortcuts(
+        shortcuts: {
+          LogicalKeySet(LogicalKeyboardKey.escape): const CancelOrPopIntent(),
+        },
+        child: Actions(
+          actions: {
+            CancelOrPopIntent: CallbackAction<CancelOrPopIntent>(
+              onInvoke: (_) => Navigator.of(ctx).pop(),
+            ),
+          },
+          child: StatefulBuilder(
+            builder: (ctx, setLocal) => AlertDialog(
+              shape:
+                  RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+              title: Row(
+                children: [
+                  const Expanded(
+                    child: Text('Link Recipe',
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                  ),
+                  // Refresh button
+                  IconButton(
+                    icon: const Icon(Icons.refresh, size: 20),
+                    tooltip: 'Refresh recipes',
+                    onPressed: () async {
+                      setLocal(() => localLoading = true);
+                      await _fetchAllRecipes();
+                      if (ctx.mounted) setLocal(() => localLoading = false);
+                    },
+                  ),
+                ],
               ),
-              // Refresh button
-              IconButton(
-                icon: const Icon(Icons.refresh, size: 20),
-                tooltip: 'Refresh recipes',
-                onPressed: () async {
-                  setLocal(() => localLoading = true);
-                  await _fetchAllRecipes();
-                  if (ctx.mounted) setLocal(() => localLoading = false);
-                },
-              ),
-            ],
-          ),
-          content: SizedBox(
-            width: 400,
-            height: 450,
-            child: Column(
-              children: [
-                // Create New Recipe button
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
+              content: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 480,
+                  maxHeight: (MediaQuery.sizeOf(ctx).height * 0.68)
+                      .clamp(260.0, 520.0),
+                ),
+                child: SizedBox(
+                  width: 480,
+                  child: Column(
+                    children: [
+                      // Create New Recipe button
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
                     onPressed: () async {
                       Navigator.pop(ctx); // close picker first
                       await _createNewRecipeInline();
@@ -4131,15 +5594,19 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
               ],
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-          ],
         ),
+        actions: [
+          TextButton(
+            style: TextButton.styleFrom(minimumSize: const Size(100, 48)),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+        ],
       ),
-    );
+    ),
+  ),
+),
+);
   }
 
   /// Creates a new recipe inline from DishEditScreen, auto-naming it
@@ -4752,48 +6219,70 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     showDialog(
       context: context,
       builder: (ctx) {
-        return StatefulBuilder(
-          builder: (context, setStateDialog) {
-            return AlertDialog(
-              backgroundColor: _surface,
-              title: const Text('Edit Allergen Profile'),
-              content: SizedBox(
-                width: 400,
-                child: Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  children: _commonAllergens.map((alg) {
-                    final label = alg['label'] as String;
-                    final isSelected = _linkedAllergens.contains(label);
-                    return FilterChip(
-                      selected: isSelected,
-                      label: Text(label),
-                      avatar: Icon(alg['icon'] as IconData,
-                          color: alg['color'] as Color, size: 16),
-                      onSelected: (val) {
-                        setStateDialog(() {
-                          if (val) {
-                            _linkedAllergens.add(label);
-                          } else {
-                            _linkedAllergens.remove(label);
-                          }
-                        });
-                        setState(() {
-                          _isDirty = true;
-                        });
-                        _markDirty();
-                      },
-                    );
-                  }).toList(),
-                ),
-              ),
-              actions: [
-                TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('Done')),
-              ],
-            );
+        return Shortcuts(
+          shortcuts: {
+            LogicalKeySet(LogicalKeyboardKey.escape): const CancelOrPopIntent(),
           },
+          child: Actions(
+            actions: {
+              CancelOrPopIntent: CallbackAction<CancelOrPopIntent>(
+                onInvoke: (_) => Navigator.of(ctx).pop(),
+              ),
+            },
+            child: StatefulBuilder(
+              builder: (context, setStateDialog) {
+                return AlertDialog(
+                  backgroundColor: _surface,
+                  title: const Text('Edit Allergen Profile'),
+                  content: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: 440,
+                      maxHeight: (MediaQuery.sizeOf(ctx).height * 0.65)
+                          .clamp(240.0, 480.0),
+                    ),
+                    child: SingleChildScrollView(
+                      child: Wrap(
+                        spacing: 12,
+                        runSpacing: 12,
+                        children: _commonAllergens.map((alg) {
+                          final label = alg['label'] as String;
+                          final isSelected = _linkedAllergens.contains(label);
+                          return FilterChip(
+                            materialTapTargetSize: MaterialTapTargetSize.padded,
+                            selected: isSelected,
+                            label: Text(label),
+                            avatar: Icon(alg['icon'] as IconData,
+                                color: alg['color'] as Color, size: 16),
+                            onSelected: (val) {
+                              setStateDialog(() {
+                                if (val) {
+                                  _linkedAllergens.add(label);
+                                } else {
+                                  _linkedAllergens.remove(label);
+                                }
+                              });
+                              setState(() {
+                                _isDirty = true;
+                              });
+                              _markDirty();
+                            },
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      style: TextButton.styleFrom(
+                          minimumSize: const Size(100, 48)),
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Done'),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
         );
       },
     );

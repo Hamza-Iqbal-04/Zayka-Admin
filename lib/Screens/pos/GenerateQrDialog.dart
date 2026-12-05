@@ -1,6 +1,8 @@
 // lib/Screens/pos/GenerateQrDialog.dart
 // Dialog for generating, viewing, and printing QR codes for table ordering.
 
+import 'dart:ui' as ui;
+import 'package:file_saver/file_saver.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -45,7 +47,6 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
   bool _loading = true;
   bool _generating = false;
   String? _qrUrl;
-  String? _tokenId;
   String? _error;
   Map<String, dynamic>? _activeSession;
 
@@ -68,7 +69,6 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
         final storedUrl = token['qrUrl'] as String?;
         if (storedUrl != null && storedUrl.trim().isNotEmpty) {
           _qrUrl = storedUrl;
-          _tokenId = token['id'] as String?;
         } else {
           // Legacy fallback: reconstruct from token fields
           final payload = token['payload'] as String?;
@@ -77,7 +77,6 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
           if (payload != null && sig != null && rotKey != null) {
             _qrUrl =
                 'https://qr-mddprod-2954f.web.app/scan/${Uri.encodeComponent(widget.branchId)}/${Uri.encodeComponent(widget.tableId)}?token=$sig&r=$rotKey';
-            _tokenId = token['id'] as String?;
           } else {
             // Token exists but is corrupted — flag it so staff knows to rotate
             _error =
@@ -110,7 +109,6 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
         tableName: widget.tableName,
       );
       _qrUrl = result['qrUrl'] as String?;
-      _tokenId = result['tokenId'] as String?;
     } catch (e) {
       _error = 'Failed to generate QR: $e';
     }
@@ -162,12 +160,53 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
         tableId: widget.tableId,
       );
       _qrUrl = result['qrUrl'] as String?;
-      _tokenId = result['tokenId'] as String?;
       _activeSession = null; // Session was closed by rotation
     } catch (e) {
       _error = 'Failed to rotate QR: $e';
     }
     if (mounted) setState(() => _generating = false);
+  }
+
+  Future<void> _downloadQrImage() async {
+    if (_qrUrl == null) return;
+    try {
+      final painter = QrPainter(
+        data: _qrUrl!,
+        version: QrVersions.auto,
+        gapless: true,
+        eyeStyle: const QrEyeStyle(
+          eyeShape: QrEyeShape.square,
+          color: Color(0xFF000000),
+        ),
+        dataModuleStyle: const QrDataModuleStyle(
+          dataModuleShape: QrDataModuleShape.square,
+          color: Color(0xFF000000),
+        ),
+      );
+      final picData = await painter.toImageData(512, format: ui.ImageByteFormat.png);
+      if (picData == null) {
+        throw Exception('Could not render QR code image data.');
+      }
+      final bytes = picData.buffer.asUint8List();
+      final safeName = widget.tableName.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+      await FileSaver.instance.saveFile(
+        name: 'QR_$safeName',
+        bytes: bytes,
+        fileExtension: 'png',
+        mimeType: MimeType.png,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('QR Code downloaded as PNG')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not download QR: $e')),
+        );
+      }
+    }
   }
 
   @override
@@ -233,7 +272,12 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
                       ],
                     ),
                   ),
-                  if (_qrUrl != null)
+                  if (_qrUrl != null) ...[
+                    IconButton(
+                      icon: const Icon(Icons.download_rounded, color: Colors.white70),
+                      tooltip: 'Download QR as PNG',
+                      onPressed: _downloadQrImage,
+                    ),
                     IconButton(
                       icon: const Icon(Icons.print, color: Colors.white70),
                       tooltip: 'Print QR Code',
@@ -243,6 +287,7 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
                         qrUrl: _qrUrl!,
                       ),
                     ),
+                  ],
                   IconButton(
                     icon: const Icon(Icons.close, color: Colors.white70),
                     onPressed: () => Navigator.pop(context),
@@ -431,54 +476,40 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
                               const SizedBox(height: 16),
                             ],
 
-                            // Action buttons
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: OutlinedButton.icon(
-                                    onPressed: _generating ? null : _rotateToken,
-                                    icon: const Icon(Icons.refresh, size: 18),
-                                    label: const Text('Rotate QR'),
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: Colors.orange,
-                                      side: const BorderSide(
-                                          color: Colors.orange),
-                                      padding: const EdgeInsets.symmetric(
-                                          vertical: 14),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius:
-                                            BorderRadius.circular(12),
-                                      ),
-                                    ),
+                            // Action button
+                            SizedBox(
+                              width: double.infinity,
+                              child: ElevatedButton.icon(
+                                onPressed: _generating ? null : _rotateToken,
+                                icon: _generating
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Colors.white),
+                                      )
+                                    : const Icon(Icons.refresh, size: 20),
+                                label: Text(_generating
+                                    ? 'Rotating...'
+                                    : 'Rotate QR Code'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.orange[700],
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                      vertical: 16),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
                                   ),
                                 ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: ElevatedButton.icon(
-                                    onPressed: _generating ? null : _generateNew,
-                                    icon: _generating
-                                        ? const SizedBox(
-                                            width: 18,
-                                            height: 18,
-                                            child: CircularProgressIndicator(
-                                                strokeWidth: 2,
-                                                color: Colors.white),
-                                          )
-                                        : const Icon(Icons.autorenew, size: 18),
-                                    label: const Text('Regenerate'),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xFF8AB4F8),
-                                      foregroundColor: Colors.white,
-                                      padding: const EdgeInsets.symmetric(
-                                          vertical: 14),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius:
-                                            BorderRadius.circular(12),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              'Rotating invalidates the old code and disconnects active sessions.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                  fontSize: 12, color: Colors.grey[500]),
                             ),
                           ] else ...[
                             // No QR exists — show generate button

@@ -100,12 +100,34 @@ class ReservationActionResult {
   });
 }
 
+class TableSeatingAvailability {
+  final bool isAvailable;
+  final String status;
+  final String tableName;
+  final String? reason;
+  final String? occupantDetails;
+
+  const TableSeatingAvailability({
+    required this.isAvailable,
+    required this.status,
+    required this.tableName,
+    this.reason,
+    this.occupantDetails,
+  });
+
+  bool get isOccupied => status == 'occupied';
+  bool get isDirty => status == 'dirty';
+  bool get isReservedOther => status == 'reserved_other';
+}
+
 /// Represents a table reservation made by staff on behalf of a customer
 class TableReservation {
   final String id;
   final List<String> branchIds;
   final String tableId;
   final String tableName;
+  final List<String> tableIds;
+  final List<String> tableNames;
   final String customerName;
   final String? customerPhone;
   final int partySize;
@@ -123,6 +145,10 @@ class TableReservation {
   final String? completedBy;
   final DateTime? cancelledAt;
   final DateTime? noShowAt;
+  final bool guestWaiting;
+  final DateTime? guestArrivedAt;
+  final bool completedOverride;
+  final String? completionReason;
 
   const TableReservation({
     required this.id,
@@ -146,7 +172,18 @@ class TableReservation {
     this.completedBy,
     this.cancelledAt,
     this.noShowAt,
+    this.guestWaiting = false,
+    this.guestArrivedAt,
+    this.completedOverride = false,
+    this.completionReason,
+    this.tableIds = const [],
+    this.tableNames = const [],
   });
+
+  List<String> get effectiveTableIds =>
+      tableIds.isNotEmpty ? tableIds : (tableId.isNotEmpty ? [tableId] : const []);
+  List<String> get effectiveTableNames =>
+      tableNames.isNotEmpty ? tableNames : (tableName.isNotEmpty ? [tableName] : const []);
 
   bool get isUpcoming => status == ReservationStatus.upcoming;
   bool get isSeated => status == ReservationStatus.seated;
@@ -154,10 +191,33 @@ class TableReservation {
   bool get isCancelled => status == ReservationStatus.cancelled;
   bool get isNoShow => status == ReservationStatus.noShow;
   bool get isActive => status == ReservationStatus.upcoming;
+  bool get isGuestWaiting => guestWaiting && isUpcoming;
   bool get isTerminal => status.isTerminal;
+  bool get isMultiTable => effectiveTableIds.length > 1;
+  String get tableDisplayLabel =>
+      isMultiTable ? 'Tables ${effectiveTableNames.join(' + ')}' : tableName;
   DateTime get endTime => dateTime.add(Duration(minutes: durationMinutes));
   int get startAtMs => dateTime.millisecondsSinceEpoch;
   int get endAtMs => endTime.millisecondsSinceEpoch;
+
+  bool isOverstay({DateTime? now, int graceMinutes = 15}) {
+    if (status != ReservationStatus.seated) return false;
+    final current = now ?? TimeUtils.nowQatar();
+    final effectiveStart = seatedAt ?? dateTime;
+    return current.isAfter(
+      effectiveStart.add(Duration(minutes: durationMinutes + graceMinutes)),
+    );
+  }
+
+  int overstayMinutes({DateTime? now}) {
+    if (status != ReservationStatus.seated) return 0;
+    final current = now ?? TimeUtils.nowQatar();
+    final effectiveStart = seatedAt ?? dateTime;
+    final diff = current
+        .difference(effectiveStart.add(Duration(minutes: durationMinutes)))
+        .inMinutes;
+    return diff > 0 ? diff : 0;
+  }
 
   factory TableReservation.fromFirestore(DocumentSnapshot doc) {
     final data = doc.data() as Map<String, dynamic>? ?? {};
@@ -173,11 +233,22 @@ class TableReservation {
       branchIds.add(legacyBranchId);
     }
 
+    final tableId = data['tableId']?.toString() ?? '';
+    final tableName = data['tableName']?.toString() ?? 'Table';
+    final parsedTableIds = _readStringList(data['tableIds']);
+    final parsedTableNames = _readStringList(data['tableNames']);
+
     return TableReservation(
       id: doc.id,
       branchIds: branchIds,
-      tableId: data['tableId']?.toString() ?? '',
-      tableName: data['tableName']?.toString() ?? 'Table',
+      tableId: tableId,
+      tableName: tableName,
+      tableIds: parsedTableIds.isNotEmpty
+          ? parsedTableIds
+          : (tableId.isNotEmpty ? [tableId] : const []),
+      tableNames: parsedTableNames.isNotEmpty
+          ? parsedTableNames
+          : (tableName.isNotEmpty ? [tableName] : const []),
       customerName: data['customerName']?.toString() ?? 'Guest',
       customerPhone: data['customerPhone']?.toString(),
       partySize:
@@ -198,14 +269,27 @@ class TableReservation {
       completedBy: data['completedBy']?.toString(),
       cancelledAt: _readDate(data['cancelledAt']),
       noShowAt: _readDate(data['noShowAt']),
+      guestWaiting: data['guestWaiting'] == true,
+      guestArrivedAt: _readDate(data['guestArrivedAt']),
+      completedOverride: data['completedOverride'] == true,
+      completionReason: data['completionReason']?.toString(),
     );
   }
 
   Map<String, dynamic> toMap({required String branchId}) {
+    final effectiveTableIds = tableIds.isNotEmpty
+        ? tableIds
+        : (tableId.isNotEmpty ? [tableId] : <String>[]);
+    final effectiveTableNames = tableNames.isNotEmpty
+        ? tableNames
+        : (tableName.isNotEmpty ? [tableName] : <String>[]);
+
     return {
       'branchIds': [branchId],
       'tableId': tableId,
       'tableName': tableName,
+      'tableIds': effectiveTableIds,
+      'tableNames': effectiveTableNames,
       'customerName': customerName,
       if (customerPhone != null && customerPhone!.isNotEmpty)
         'customerPhone': customerPhone,
@@ -226,6 +310,12 @@ class TableReservation {
       if (completedBy != null) 'completedBy': completedBy,
       if (cancelledAt != null) 'cancelledAt': Timestamp.fromDate(cancelledAt!),
       if (noShowAt != null) 'noShowAt': Timestamp.fromDate(noShowAt!),
+      if (guestWaiting) 'guestWaiting': true,
+      if (guestArrivedAt != null)
+        'guestArrivedAt': Timestamp.fromDate(guestArrivedAt!),
+      if (completedOverride) 'completedOverride': true,
+      if (completionReason != null && completionReason!.isNotEmpty)
+        'completionReason': completionReason,
       'auditTrail': [
         {
           'action': 'created',
@@ -238,6 +328,10 @@ class TableReservation {
 
   TableReservation copyWith({
     ReservationStatus? status,
+    String? tableId,
+    String? tableName,
+    List<String>? tableIds,
+    List<String>? tableNames,
     DateTime? updatedAt,
     DateTime? statusChangedAt,
     String? statusChangedBy,
@@ -246,12 +340,18 @@ class TableReservation {
     String? completedBy,
     DateTime? cancelledAt,
     DateTime? noShowAt,
+    bool? guestWaiting,
+    DateTime? guestArrivedAt,
+    bool? completedOverride,
+    String? completionReason,
   }) {
     return TableReservation(
       id: id,
       branchIds: branchIds,
-      tableId: tableId,
-      tableName: tableName,
+      tableId: tableId ?? this.tableId,
+      tableName: tableName ?? this.tableName,
+      tableIds: tableIds ?? this.tableIds,
+      tableNames: tableNames ?? this.tableNames,
       customerName: customerName,
       customerPhone: customerPhone,
       partySize: partySize,
@@ -269,6 +369,10 @@ class TableReservation {
       completedBy: completedBy ?? this.completedBy,
       cancelledAt: cancelledAt ?? this.cancelledAt,
       noShowAt: noShowAt ?? this.noShowAt,
+      guestWaiting: guestWaiting ?? this.guestWaiting,
+      guestArrivedAt: guestArrivedAt ?? this.guestArrivedAt,
+      completedOverride: completedOverride ?? this.completedOverride,
+      completionReason: completionReason ?? this.completionReason,
     );
   }
 
@@ -359,3 +463,126 @@ class ReservationTimeSlots {
     return '$displayHour:$minute $period';
   }
 }
+
+/// CRM Customer Reservation Profile with No-Show Risk & VIP Scoring
+class CustomerReservationProfile {
+  final String phone;
+  final int totalBookings;
+  final int completedCount;
+  final int noShowCount;
+  final int cancelledCount;
+  final DateTime? lastBookingDate;
+  final double noShowRate;
+  final bool isVip;
+  final bool isHighRiskNoShow;
+
+  const CustomerReservationProfile({
+    required this.phone,
+    required this.totalBookings,
+    required this.completedCount,
+    required this.noShowCount,
+    required this.cancelledCount,
+    this.lastBookingDate,
+    required this.noShowRate,
+    required this.isVip,
+    required this.isHighRiskNoShow,
+  });
+
+  factory CustomerReservationProfile.empty(String phone) {
+    return CustomerReservationProfile(
+      phone: phone,
+      totalBookings: 0,
+      completedCount: 0,
+      noShowCount: 0,
+      cancelledCount: 0,
+      noShowRate: 0.0,
+      isVip: false,
+      isHighRiskNoShow: false,
+    );
+  }
+}
+
+/// Kitchen Cover Pacing Throttle Status
+class KitchenCoverPacingStatus {
+  final DateTime slot;
+  final int bookedCovers;
+  final int maxCoversAllowed;
+  final bool isThrottled;
+  final int remainingCapacity;
+  final String message;
+
+  const KitchenCoverPacingStatus({
+    required this.slot,
+    required this.bookedCovers,
+    required this.maxCoversAllowed,
+    required this.isThrottled,
+    required this.remainingCapacity,
+    required this.message,
+  });
+}
+
+/// Risk level for table turns and potential overstays
+enum TableTurnRiskLevel { safe, warning, criticalOverstay }
+
+/// Real-time assessment of a table's turn progress and camper risk
+class TableTurnRiskAssessment {
+  final String tableId;
+  final String tableName;
+  final TableTurnRiskLevel level;
+  final int minutesOccupied;
+  final int standardTurnMinutes;
+  final int? minutesUntilNextReservation;
+  final TableReservation? upcomingReservation;
+  final String message;
+
+  const TableTurnRiskAssessment({
+    required this.tableId,
+    required this.tableName,
+    required this.level,
+    required this.minutesOccupied,
+    required this.standardTurnMinutes,
+    this.minutesUntilNextReservation,
+    this.upcomingReservation,
+    required this.message,
+  });
+
+  bool get isAtRisk => level != TableTurnRiskLevel.safe;
+  bool get isCritical => level == TableTurnRiskLevel.criticalOverstay;
+}
+
+/// A proposed or executed reservation reassignment during table evacuation
+class TableReservationReassignment {
+  final TableReservation reservation;
+  final String suggestedTableId;
+  final String suggestedTableName;
+  final bool isSuccess;
+  final String? error;
+
+  const TableReservationReassignment({
+    required this.reservation,
+    required this.suggestedTableId,
+    required this.suggestedTableName,
+    this.isSuccess = true,
+    this.error,
+  });
+}
+
+/// Results of an emergency table evacuation / out-of-order reassignment
+class TableEvacuationPlan {
+  final String sourceTableId;
+  final String sourceTableName;
+  final List<TableReservationReassignment> reassignments;
+  final List<TableReservation> unresolvableReservations;
+  final String summary;
+
+  const TableEvacuationPlan({
+    required this.sourceTableId,
+    required this.sourceTableName,
+    required this.reassignments,
+    required this.unresolvableReservations,
+    required this.summary,
+  });
+
+  bool get hasUnresolvable => unresolvableReservations.isNotEmpty;
+}
+

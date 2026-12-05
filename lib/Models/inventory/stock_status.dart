@@ -282,12 +282,20 @@ class StockVariance {
   final double posDeductions;
   final double transfersOut;
   final double wasteLogged;
+  final double transitShrinkage;
   final double manualAdjustments;
   final double theoreticalClosing;
   final double actualClosing;
   final double variance; // actual - theoretical
   final double variancePercent;
   final bool isClosingEstimated;
+
+  // Root cause leakage breakdown
+  final double unitCost;
+  final double knownLossQty;
+  final double unexplainedVarianceQty;
+  final double unexplainedVarianceValue;
+  final String primaryLeakageCause;
 
   const StockVariance({
     required this.ingredientId,
@@ -300,20 +308,42 @@ class StockVariance {
     required this.posDeductions,
     required this.transfersOut,
     required this.wasteLogged,
+    this.transitShrinkage = 0.0,
     required this.manualAdjustments,
     required this.theoreticalClosing,
     required this.actualClosing,
     required this.variance,
     required this.variancePercent,
     this.isClosingEstimated = false,
+    this.unitCost = 0.0,
+    this.knownLossQty = 0.0,
+    this.unexplainedVarianceQty = 0.0,
+    this.unexplainedVarianceValue = 0.0,
+    this.primaryLeakageCause = 'acceptable',
   });
 
   bool get hasSignificantVariance => variancePercent.abs() > 5.0;
 
   double get stockIn => purchases + transfersIn;
-  double get stockOut => posDeductions + transfersOut + wasteLogged;
+  double get stockOut =>
+      posDeductions + transfersOut + wasteLogged + transitShrinkage;
   double get theoreticalStock => theoreticalClosing;
   double get actualStock => actualClosing;
+
+  String get primaryLeakageCauseLabel {
+    switch (primaryLeakageCause) {
+      case 'theft_or_unrecorded':
+        return 'Theft / Unrecorded Loss';
+      case 'over_portioning':
+        return 'Over-Portioning';
+      case 'spoilage_waste':
+        return 'Spoilage / Prep Loss';
+      case 'surplus_or_unrecorded_receipt':
+        return 'Unrecorded Stock Inflow';
+      default:
+        return 'Within Tolerance';
+    }
+  }
 
   String get varianceCategory {
     if (variancePercent.abs() <= 2.0) return 'acceptable';

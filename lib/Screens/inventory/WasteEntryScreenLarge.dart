@@ -1151,7 +1151,9 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
         return AlertDialog(
           title: Text(title),
           content: SizedBox(
-            width: 400,
+            width: (MediaQuery.sizeOf(ctx).width - 64)
+                .clamp(260.0, 400.0)
+                .toDouble(),
             child: ListView.builder(
               shrinkWrap: true,
               itemCount: items.length,

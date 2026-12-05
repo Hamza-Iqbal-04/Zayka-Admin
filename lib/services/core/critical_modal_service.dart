@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 
 class CriticalModalLease {
   CriticalModalLease._(this._service, this.reason, this._id);
@@ -33,7 +34,13 @@ class CriticalModalService extends ChangeNotifier {
     final id = ++_nextId;
     _activeLocks[id] = cleanReason;
     if (!wasBlocked) {
-      notifyListeners();
+      try {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          notifyListeners();
+        });
+      } catch (_) {
+        notifyListeners();
+      }
     }
     return CriticalModalLease._(this, cleanReason, id);
   }
@@ -88,7 +95,13 @@ class CriticalModalService extends ChangeNotifier {
     final wasBlocked = blocksOperationalPopups;
     _activeLocks.remove(id);
     if (wasBlocked && !blocksOperationalPopups) {
-      notifyListeners();
+      try {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          notifyListeners();
+        });
+      } catch (_) {
+        notifyListeners();
+      }
     }
   }
 }

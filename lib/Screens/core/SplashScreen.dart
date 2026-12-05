@@ -18,7 +18,8 @@ import '../../utils/web_boot_splash.dart';
 /// splash is still hidden — the user will see the Flutter frame as soon as
 /// the browser resumes the render loop.
 class SplashScreen extends StatefulWidget {
-  const SplashScreen({super.key});
+  final Widget? child;
+  const SplashScreen({super.key, this.child});
 
   @override
   State<SplashScreen> createState() => _SplashScreenState();
@@ -47,5 +48,5 @@ class _SplashScreenState extends State<SplashScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => const AuthWrapper();
+  Widget build(BuildContext context) => widget.child ?? const AuthWrapper();
 }

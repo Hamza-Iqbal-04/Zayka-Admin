@@ -5,6 +5,7 @@
 // For full integration testing, use Flutter Integration Tests.
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mdd/services/core/workspace_bootstrap_error.dart' as bootstrap;
 
 void main() {
   group('UserScopeService - Expected Behaviors', () {
@@ -124,6 +125,37 @@ void main() {
       final shouldDenyAccess = !isActive;
 
       expect(shouldDenyAccess, true);
+    });
+  });
+
+  group('Workspace bootstrap error handling', () {
+    test('classifies Firestore IndexedDB failures as recoverable cache errors',
+        () {
+      const error =
+          "[cloud_firestore/unavailable] IndexedDbTransactionError: IndexedDB transaction 'Allocate target' failed: AbortError: Version change transaction was aborted in upgradeneeded event handler.";
+
+      expect(bootstrap.isRecoverableWorkspaceLoadError(error), isTrue);
+      expect(bootstrap.isFirestoreWebCacheError(error), isTrue);
+      expect(
+        bootstrap.friendlyWorkspaceLoadError(error),
+        isNot(contains('IndexedDB')),
+      );
+      expect(
+        bootstrap.friendlyWorkspaceLoadError(error),
+        contains('Reload the app'),
+      );
+    });
+
+    test('classifies transient network failures without leaking raw SDK text',
+        () {
+      const error = '[cloud_firestore/unavailable] backend unavailable';
+
+      expect(bootstrap.isRecoverableWorkspaceLoadError(error), isTrue);
+      expect(bootstrap.isFirestoreWebCacheError(error), isFalse);
+      expect(
+        bootstrap.friendlyWorkspaceLoadError(error),
+        isNot(contains('[cloud_firestore')),
+      );
     });
   });
 }

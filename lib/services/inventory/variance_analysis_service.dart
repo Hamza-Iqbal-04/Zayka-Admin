@@ -183,7 +183,7 @@ class VarianceAnalysisService {
 
       // Categorize movements
       double purchases = 0, transfersIn = 0, posDeductions = 0;
-      double transfersOut = 0, wasteLogged = 0, manualAdjustments = 0;
+      double transfersOut = 0, wasteLogged = 0, transitShrinkage = 0, manualAdjustments = 0;
 
       for (final m in movements) {
         final type = (m['movementType'] ?? m['type'] ?? '').toString();
@@ -198,13 +198,11 @@ class VarianceAnalysisService {
             transfersIn += qty.abs();
             break;
           case 'order_deduction':
+          case 'production_consumption':
             posDeductions += qty.abs();
             break;
           case 'order_restoration':
             posDeductions -= qty.abs();
-            break;
-          case 'production_consumption':
-            posDeductions += qty.abs();
             break;
           case 'production_output':
             purchases += qty.abs();
@@ -216,8 +214,10 @@ class VarianceAnalysisService {
           case 'waste':
           case 'waste_writeoff':
           case 'waste_dish_ingredient':
-          case 'transfer_in_shrinkage':
             wasteLogged += qty.abs();
+            break;
+          case 'transfer_in_shrinkage':
+            transitShrinkage += qty.abs();
             break;
           case 'manual_adjustment':
             manualAdjustments += qty;
@@ -237,12 +237,18 @@ class VarianceAnalysisService {
         }
       }
 
+      final unitCost = SafeFirestoreValue.number(
+        ingData['costPerUnit'] ?? ingData['unitCost'],
+        fallback: 0.0,
+      );
+
       final netMovement = purchases +
           transfersIn +
           manualAdjustments -
           posDeductions -
           transfersOut -
-          wasteLogged;
+          wasteLogged -
+          transitShrinkage;
       final rawOpening = openingCounts[ingId] ?? (currentStock - netMovement);
       final openingStock = rawOpening.isFinite ? rawOpening : 0.0;
 
@@ -251,7 +257,8 @@ class VarianceAnalysisService {
           transfersIn -
           posDeductions -
           transfersOut -
-          wasteLogged +
+          wasteLogged -
+          transitShrinkage +
           manualAdjustments;
       final theoreticalClosing = rawTheoretical.isFinite ? rawTheoretical : 0.0;
 
@@ -270,6 +277,31 @@ class VarianceAnalysisService {
         variancePercent = -100.0;
       }
 
+      // Root Cause Attribution (Theft vs. Over-portioning vs. Spoilage/Waste)
+      String primaryCause = 'acceptable';
+      double unexplainedQty = 0.0;
+      final knownLoss = wasteLogged + transitShrinkage;
+
+      if (variance < -0.001) {
+        unexplainedQty = variance.abs();
+        final isHighValue = unitCost >= 25.0; // Meats, saffron, bulk oils, dairy
+        final hasActiveSales = posDeductions > 0;
+
+        // If high sales volume with moderate 5-20% drift -> Over-portioning
+        // If variance is substantial on high-value items without proportional sales -> Theft / Unrecorded
+        if (hasActiveSales && unexplainedQty <= (posDeductions * 0.20)) {
+          primaryCause = 'over_portioning';
+        } else if (isHighValue || unexplainedQty > (posDeductions * 0.20)) {
+          primaryCause = 'theft_or_unrecorded';
+        } else {
+          primaryCause = 'theft_or_unrecorded';
+        }
+      } else if (variance > 0.001) {
+        primaryCause = 'surplus_or_unrecorded_receipt';
+      } else if (wasteLogged > (posDeductions * 0.10) && wasteLogged > 0) {
+        primaryCause = 'spoilage_waste';
+      }
+
       final hasPhysicalClosing = closingCounts.containsKey(ingId);
 
       results.add(StockVariance(
@@ -283,12 +315,18 @@ class VarianceAnalysisService {
         posDeductions: posDeductions,
         transfersOut: transfersOut,
         wasteLogged: wasteLogged,
+        transitShrinkage: transitShrinkage,
         manualAdjustments: manualAdjustments,
         theoreticalClosing: theoreticalClosing,
         actualClosing: actualClosing,
         variance: variance,
         variancePercent: variancePercent,
         isClosingEstimated: !hasPhysicalClosing,
+        unitCost: unitCost,
+        knownLossQty: knownLoss,
+        unexplainedVarianceQty: unexplainedQty,
+        unexplainedVarianceValue: unexplainedQty * unitCost,
+        primaryLeakageCause: primaryCause,
       ));
     }
 
@@ -318,8 +356,20 @@ class VarianceAnalysisService {
     final acceptable =
         report.where((v) => v.varianceCategory == 'acceptable').length;
 
+    final theftCount =
+        report.where((v) => v.primaryLeakageCause == 'theft_or_unrecorded').length;
+    final overPortioningCount =
+        report.where((v) => v.primaryLeakageCause == 'over_portioning').length;
+    final spoilageCount =
+        report.where((v) => v.primaryLeakageCause == 'spoilage_waste').length;
+
     final totalVarianceValue = report.fold<double>(
         0.0, (runningSum, v) => runningSum + (v.variance.isFinite ? v.variance.abs() : 0.0));
+    final totalUnexplainedLossValue = report.fold<double>(
+        0.0, (runningSum, v) => runningSum + v.unexplainedVarianceValue);
+    final totalKnownLossQty = report.fold<double>(
+        0.0, (runningSum, v) => runningSum + v.knownLossQty);
+
     final avgVariancePercent = report.isEmpty
         ? 0.0
         : (report.fold<double>(
@@ -333,7 +383,12 @@ class VarianceAnalysisService {
       'concerning': concerning,
       'warning': warning,
       'acceptable': acceptable,
+      'theftCount': theftCount,
+      'overPortioningCount': overPortioningCount,
+      'spoilageCount': spoilageCount,
       'totalVarianceValue': totalVarianceValue,
+      'totalUnexplainedLossValue': totalUnexplainedLossValue,
+      'totalKnownLossQty': totalKnownLossQty,
       'avgVariancePercent': safeAvgVariancePercent,
       'report': report,
     };

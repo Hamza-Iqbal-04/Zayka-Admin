@@ -85,8 +85,8 @@ class _PayrollScreenState extends State<PayrollScreen>
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final isCompact = screenWidth < 720;
+    final screenWidth = ResponsiveHelper.viewportSizeOf(context).width;
+    final isCompact = screenWidth < 1100;
     final horizontalPadding = isCompact ? 16.0 : 32.0;
     final largeWorkspace = ResponsiveHelper.isLargeWorkspace(context);
     final branchFilter = context.watch<BranchFilterService>();
@@ -150,8 +150,8 @@ class _PayrollScreenState extends State<PayrollScreen>
   }
 
   Widget _buildAllBranchesAlert(BuildContext context) {
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final isCompact = screenWidth < 720;
+    final screenWidth = ResponsiveHelper.viewportSizeOf(context).width;
+    final isCompact = screenWidth < 1100;
     final horizontalPadding = isCompact ? 16.0 : 32.0;
     return Container(
       width: double.infinity,
@@ -196,7 +196,7 @@ class _PayrollLargeTabStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    final compact = MediaQuery.sizeOf(context).width < 720;
+    final compact = ResponsiveHelper.viewportSizeOf(context).width < 1100;
 
     return Padding(
       padding:

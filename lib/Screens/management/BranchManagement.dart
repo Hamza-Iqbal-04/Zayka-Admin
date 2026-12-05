@@ -15,6 +15,7 @@ import '../large/BranchManagementScreenLarge.dart';
 import '../../utils/currency_formatter.dart';
 import '../../services/branch/branch_service.dart'; // ✅ Added
 import '../../services/upload/image_upload_service.dart';
+import '../../theme/app_theme_tokens.dart';
 
 Map<String, dynamic> _safeDocData(dynamic raw) {
   if (raw is Map<String, dynamic>) return raw;
@@ -597,20 +598,7 @@ class _BranchManagementScreenState extends State<BranchManagementScreen> {
                             ),
                           );
                         },
-                        onDelete: () async {
-                          final shouldDelete = await _confirmDelete(context);
-                          if (shouldDelete) {
-                            await branchCollection.doc(doc.id).delete();
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Branch deleted successfully.'),
-                                  backgroundColor: Colors.green,
-                                ),
-                              );
-                            }
-                          }
-                        },
+                        onDelete: () => _handleDelete(context, doc),
                       );
                     },
                   );
@@ -635,20 +623,7 @@ class _BranchManagementScreenState extends State<BranchManagementScreen> {
                           ),
                         );
                       },
-                      onDelete: () async {
-                        final shouldDelete = await _confirmDelete(context);
-                        if (shouldDelete) {
-                          await branchCollection.doc(doc.id).delete();
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Branch deleted successfully.'),
-                                backgroundColor: Colors.green,
-                              ),
-                            );
-                          }
-                        }
-                      },
+                      onDelete: () => _handleDelete(context, doc),
                     );
                   },
                 );
@@ -658,6 +633,118 @@ class _BranchManagementScreenState extends State<BranchManagementScreen> {
         ],
       ),
     );
+  }
+
+  Future<void> _handleDelete(BuildContext context, QueryDocumentSnapshot doc) async {
+    final data = _safeDocData(doc.data());
+    final branchName = data['name']?.toString() ?? doc.id;
+    final branchId = doc.id;
+
+    try {
+      final activeOrdersSnap = await FirebaseFirestore.instance
+          .collection('Orders')
+          .where('status', whereIn: [
+            'pending',
+            'confirmed',
+            'preparing',
+            'ready',
+            'out_for_delivery'
+          ])
+          .get();
+
+      final activeDocs = activeOrdersSnap.docs.where((d) {
+        final oData = _safeDocData(d.data());
+        final bIds = (oData['branchIds'] as List?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            [];
+        final bId = oData['branchId']?.toString() ?? '';
+        return bIds.contains(branchId) || bId == branchId;
+      }).toList();
+
+      if (!context.mounted) return;
+
+      bool shouldDelete = false;
+      bool autoCancelOrders = false;
+
+      if (activeDocs.isNotEmpty) {
+        final action = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                const Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 28),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text('Delete "$branchName"?',
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              ],
+            ),
+            content: Text(
+              'Branch "$branchName" has ${activeDocs.length} active order(s) in progress.\n\n'
+              'Deleting will cancel these active orders and permanently remove the branch.\n\n'
+              'This action cannot be undone.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, 'cancel'),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.red,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8)),
+                ),
+                onPressed: () => Navigator.pop(ctx, 'force_delete'),
+                child: const Text('Cancel Orders & Delete Branch',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+        );
+
+        if (action == 'force_delete') {
+          shouldDelete = true;
+          autoCancelOrders = true;
+        }
+      } else {
+        shouldDelete = await _confirmDelete(context);
+      }
+
+      if (!shouldDelete || !context.mounted) return;
+
+      if (autoCancelOrders && activeDocs.isNotEmpty) {
+        final batch = FirebaseFirestore.instance.batch();
+        for (final oDoc in activeDocs) {
+          batch.update(oDoc.reference, {
+            'status': 'cancelled',
+            'orderStatus': 'cancelled',
+            'cancellationReason': 'Branch deleted by administrator',
+            'cancelledAt': FieldValue.serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+
+      await FirebaseFirestore.instance.collection('Branch').doc(branchId).delete();
+
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Branch "$branchName" deleted successfully.'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        showAppErrorDialog(context, Exception('Failed to delete branch: $e'));
+      }
+    }
   }
 
   static Future<bool> _confirmDelete(BuildContext context) async {
@@ -1940,12 +2027,19 @@ class _BranchDialogState extends State<BranchDialog> {
   @override
   Widget build(BuildContext context) {
     final isEdit = widget.docId != null;
+    final colors = context.appColors;
+    final mediaQuery = MediaQuery.of(context);
+    final maxHeight = (mediaQuery.size.height * 0.88).clamp(420.0, 960.0);
 
     return Dialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      backgroundColor: colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: colors.border),
+      ),
       child: Container(
         padding: const EdgeInsets.all(24),
-        constraints: const BoxConstraints(maxWidth: 600),
+        constraints: BoxConstraints(maxWidth: 680, maxHeight: maxHeight),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1954,17 +2048,21 @@ class _BranchDialogState extends State<BranchDialog> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(isEdit ? 'Edit Branch' : 'Add New Branch',
-                    style: const TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFF8AB4F8))),
+                Text(
+                  isEdit ? 'Edit Branch' : 'Add New Branch',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                    color: colors.textPrimary,
+                  ),
+                ),
                 IconButton(
-                    icon: const Icon(Icons.close),
-                    onPressed: () => Navigator.pop(context)),
+                  icon: Icon(Icons.close, color: colors.textMuted),
+                  onPressed: () => Navigator.pop(context),
+                ),
               ],
             ),
-            const Divider(),
+            Divider(color: colors.border),
             const SizedBox(height: 10),
             Expanded(
               child: SingleChildScrollView(
@@ -2517,6 +2615,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                       color: Color(0xFF8AB4F8))),
                               const SizedBox(height: 12),
                               DropdownButtonFormField<String>(
+                                dropdownColor: colors.surface,
                                 value: const {
                                   'No Restriction',
                                   'GPS Geofence',
@@ -2680,14 +2779,19 @@ class _BranchDialogState extends State<BranchDialog> {
                   child: OutlinedButton(
                     onPressed: _isLoading ? null : () => Navigator.pop(context),
                     style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 15),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12)),
-                        side: const BorderSide(color: Color(0xFF8AB4F8))),
-                    child: const Text('Cancel',
-                        style: TextStyle(
-                            color: Color(0xFF8AB4F8),
-                            fontWeight: FontWeight.bold)),
+                      padding: const EdgeInsets.symmetric(vertical: 15),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      side: BorderSide(color: colors.border),
+                    ),
+                    child: Text(
+                      'Cancel',
+                      style: TextStyle(
+                        color: colors.textSecondary,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
                   ),
                 ),
                 const SizedBox(width: 15),
@@ -2695,20 +2799,29 @@ class _BranchDialogState extends State<BranchDialog> {
                   child: ElevatedButton(
                     onPressed: _isLoading ? null : _saveBranch,
                     style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF8AB4F8),
-                        padding: const EdgeInsets.symmetric(vertical: 15),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12))),
+                      backgroundColor: colors.primary,
+                      foregroundColor: colors.buttonText,
+                      padding: const EdgeInsets.symmetric(vertical: 15),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
                     child: _isLoading
                         ? const SizedBox(
                             width: 24,
                             height: 24,
                             child: CircularProgressIndicator(
-                                strokeWidth: 2, color: Colors.white))
-                        : Text(isEdit ? 'Update Branch' : 'Add Branch',
-                            style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold)),
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : Text(
+                            isEdit ? 'Update Branch' : 'Add Branch',
+                            style: TextStyle(
+                              color: colors.buttonText,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
                   ),
                 ),
               ],
@@ -2778,23 +2891,31 @@ class _BranchStatusSwitchState extends State<_BranchStatusSwitch> {
   }
 
   void _showOutsideScheduleDialog() {
+    final colors = context.appColors;
     showDialog(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        backgroundColor: colors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: colors.border),
+        ),
         title: Row(
-          children: const [
-            Icon(Icons.schedule, color: Colors.orange),
-            SizedBox(width: 10),
-            Text('Outside Schedule'),
+          children: [
+            const Icon(Icons.schedule, color: Colors.orange),
+            const SizedBox(width: 10),
+            Text('Outside Schedule',
+                style: TextStyle(color: colors.textPrimary)),
           ],
         ),
-        content: const Text(
+        content: Text(
           'The branch is closed according to the current schedule. Opening now will create a manual override until the next scheduled transition.',
+          style: TextStyle(color: colors.textSecondary),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+            child: Text('Cancel', style: TextStyle(color: colors.textMuted)),
           ),
           TextButton.icon(
             onPressed: () {
@@ -2805,8 +2926,9 @@ class _BranchStatusSwitchState extends State<_BranchStatusSwitch> {
                     builder: (context) => const RestaurantTimingScreen()),
               );
             },
-            icon: const Icon(Icons.edit_calendar, size: 16),
-            label: const Text('Update Timings'),
+            icon: Icon(Icons.edit_calendar, size: 16, color: colors.primary),
+            label:
+                Text('Update Timings', style: TextStyle(color: colors.primary)),
           ),
           ElevatedButton.icon(
             onPressed: () async {
@@ -2826,30 +2948,41 @@ class _BranchStatusSwitchState extends State<_BranchStatusSwitch> {
   }
 
   void _showClosingDuringScheduleDialog(bool isScheduleOpen) {
+    final colors = context.appColors;
     showDialog(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        backgroundColor: colors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: colors.border),
+        ),
         title: Row(
-          children: const [
-            Icon(Icons.warning_amber_rounded, color: Colors.orange),
-            SizedBox(width: 10),
-            Text('Schedule is Active'),
+          children: [
+            const Icon(Icons.warning_amber_rounded, color: Colors.orange),
+            const SizedBox(width: 10),
+            Text('Schedule is Active',
+                style: TextStyle(color: colors.textPrimary)),
           ],
         ),
-        content: const Text(
+        content: Text(
           'The branch is currently scheduled to be OPEN.\n\nClosing it now will manually override the schedule. Are you sure?',
+          style: TextStyle(color: colors.textSecondary),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+            child: Text('Cancel', style: TextStyle(color: colors.textMuted)),
           ),
           ElevatedButton(
             onPressed: () async {
               Navigator.pop(dialogContext);
               await _executeToggle(false, isScheduleOpen);
             },
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
             child: const Text('Yes, Close'),
           ),
         ],
@@ -2858,9 +2991,15 @@ class _BranchStatusSwitchState extends State<_BranchStatusSwitch> {
   }
 
   void _showStandardConfirmation(bool newValue, bool isScheduleOpen) {
+    final colors = context.appColors;
     showDialog(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        backgroundColor: colors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: colors.border),
+        ),
         title: Row(
           children: [
             Icon(
@@ -2881,11 +3020,12 @@ class _BranchStatusSwitchState extends State<_BranchStatusSwitch> {
           newValue
               ? 'The branch will be set to OPEN.'
               : 'The branch will be CLOSED immediately.',
+          style: TextStyle(color: colors.textSecondary),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+            child: Text('Cancel', style: TextStyle(color: colors.textMuted)),
           ),
           ElevatedButton(
             onPressed: () async {
@@ -2894,6 +3034,7 @@ class _BranchStatusSwitchState extends State<_BranchStatusSwitch> {
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: newValue ? Colors.green : Colors.red,
+              foregroundColor: Colors.white,
             ),
             child: Text(
               newValue ? 'Open Branch' : 'Close Branch',

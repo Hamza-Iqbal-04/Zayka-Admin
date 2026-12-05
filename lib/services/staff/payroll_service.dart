@@ -186,6 +186,12 @@ class PayrollSummary {
   /// IBAN account number for WPS payment
   final String iban;
 
+  /// End-of-Service Gratuity under Qatar Labor Law Article 54 (if leaver / final settlement)
+  final double gratuityPay;
+
+  /// Uncollected deductions exceeding the 50% statutory ceiling under Article 70
+  final double deductionCarryover;
+
   const PayrollSummary({
     required this.staffId,
     required this.staffName,
@@ -235,6 +241,8 @@ class PayrollSummary {
     this.qid = '',
     this.bankName = '',
     this.iban = '',
+    this.gratuityPay = 0.0,
+    this.deductionCarryover = 0.0,
   });
 
   double get totalAllowancePay => housingAllowance + transportAllowance;
@@ -293,6 +301,8 @@ class PayrollSummary {
         'qid': qid,
         'bankName': bankName,
         'iban': iban,
+        'gratuityPay': gratuityPay,
+        'deductionCarryover': deductionCarryover,
       };
 
   factory PayrollSummary.fromMap(Map<String, dynamic> d) => PayrollSummary(
@@ -363,6 +373,8 @@ class PayrollSummary {
         qid: d['qid'] as String? ?? '',
         bankName: d['bankName'] as String? ?? '',
         iban: d['iban'] as String? ?? '',
+        gratuityPay: _payrollDoubleFromValue(d['gratuityPay']),
+        deductionCarryover: _payrollDoubleFromValue(d['deductionCarryover']),
       );
 }
 
@@ -634,6 +646,7 @@ class PayrollPreviewFingerprint {
     required Iterable<String> branchIds,
     required List<PayrollSummary> summaries,
     Map<String, dynamic> configSnapshot = const {},
+    Map<String, dynamic> adjustments = const {},
   }) {
     final normalizedBranches = PayrollService._normalizeBranchIds(branchIds);
     final normalizedSummaries = summaries.map((summary) {
@@ -672,6 +685,7 @@ class PayrollPreviewFingerprint {
     final normalizedConfig = Map<String, dynamic>.from(configSnapshot)
       ..remove('updated_at')
       ..remove('updatedAt');
+    final normalizedAdjustments = Map<String, dynamic>.from(adjustments);
     final payload = {
       'month': month ?? startDate?.month,
       'year': year ?? startDate?.year,
@@ -679,6 +693,7 @@ class PayrollPreviewFingerprint {
       'endDate': endDate?.toIso8601String(),
       'branchIds': normalizedBranches,
       'config': normalizedConfig,
+      'adjustments': normalizedAdjustments,
       'summaries': normalizedSummaries,
     };
     final jsonStr = jsonEncode(payload);
@@ -721,7 +736,7 @@ class PayrollComputeResult {
 class PayrollService {
   final FirebaseFirestore _db;
   final AttendanceMutationService? _mutationService;
-  bool _saveInProgress = false;
+  static bool _saveInProgress = false;
   PayrollService({FirebaseFirestore? firestore, AttendanceMutationService? mutationService})
       : _db = firestore ?? FirebaseFirestore.instance,
         _mutationService = mutationService;
@@ -743,6 +758,28 @@ class PayrollService {
   /// overtime starts. Only used when stored overtimeMinutes == 0 AND we are
   /// falling back to recomputing from raw timestamps.
   static const int _overtimeTriggerFallbackMinutes = 10;
+
+  /// Computes End-of-Service Gratuity under Qatar Labor Law Article 54.
+  /// Mandates at least 21 days basic wage per completed year of service (pro-rated for partial years).
+  /// Formula: (Basic Monthly Salary / 30) * 21 * (Total Service Days / 365)
+  static double calculateEndOfServiceGratuity({
+    required double basicMonthlySalary,
+    required DateTime joiningDate,
+    required DateTime lastWorkingDate,
+  }) {
+    if (basicMonthlySalary <= 0 || lastWorkingDate.isBefore(joiningDate)) {
+      return 0.0;
+    }
+    final totalServiceDays = lastWorkingDate.difference(joiningDate).inDays;
+    if (totalServiceDays < 365) {
+      // Less than 1 continuous year of service: no statutory gratuity entitlement under Article 54
+      return 0.0;
+    }
+    final continuousYears = totalServiceDays / 365.25;
+    final basicDailyRate = basicMonthlySalary / 30.0; // Statutory divisor under Article 72
+    final totalGratuity = basicDailyRate * 21.0 * continuousYears;
+    return _sanitizeMoney(totalGratuity);
+  }
 
   Future<void> _assertPayrollExpenseCreationEnabled() async {
     await HrSafety.requirePayrollEnabled(
@@ -1259,10 +1296,21 @@ class PayrollService {
     final Map<String, DocumentSnapshot> staffDocsById = {
       for (final doc in allStaffDocs) doc.id: doc,
     };
-    for (final sid in byStaff.keys) {
-      if (staffDocsById.containsKey(sid)) continue;
-      final staffDoc = await _db.collection('staff').doc(sid).get();
-      if (staffDoc.exists) staffDocsById[sid] = staffDoc;
+    final missingStaffIds = byStaff.keys.where((sid) => !staffDocsById.containsKey(sid)).toList();
+    if (missingStaffIds.isNotEmpty) {
+      for (var i = 0; i < missingStaffIds.length; i += 10) {
+        final chunk = missingStaffIds.sublist(
+          i,
+          (i + 10 < missingStaffIds.length) ? i + 10 : missingStaffIds.length,
+        );
+        final snap = await _db
+            .collection('staff')
+            .where(FieldPath.documentId, whereIn: chunk)
+            .get();
+        for (final doc in snap.docs) {
+          staffDocsById[doc.id] = doc;
+        }
+      }
     }
 
     final allStaffIds = staffDocsById.keys.toList();
@@ -1309,7 +1357,9 @@ class PayrollService {
         staffId: sid,
         staffName: sd['name'] as String? ?? sid,
         staffEmail: sd['email'] as String? ?? sid,
-        staffRole: sd['role'] as String? ?? '',
+        staffRole: sd['isActive'] == false
+            ? '${sd['role'] ?? 'Staff'} (Inactive)'
+            : (sd['role'] as String? ?? ''),
         salary: salary,
         records: staffRecords,
         startDate: startDate,
@@ -1319,6 +1369,7 @@ class PayrollService {
         shifts: shiftsByStaff[sid] ?? const [],
         joiningDate: _nullableDateFromValue(sd['joiningDate']),
         createdAt: _nullableDateFromValue(sd['createdAt']),
+        terminationDate: _nullableDateFromValue(sd['terminationDate'] ?? sd['resignationDate'] ?? sd['inactiveAt']),
         qid: sd['qid']?.toString().trim() ?? '',
         bankName: sd['bankName']?.toString().trim() ?? '',
         iban: sd['iban']?.toString().trim() ??
@@ -1425,14 +1476,8 @@ class PayrollService {
           debugPrint('✅ [Payroll] Finalized via Cloud Function: $finalizedRunId');
           return finalizedRunId;
         } catch (e) {
-          if (e.toString().contains('already approved and locked') ||
-              e.toString().contains('already locked by run') ||
-              e.toString().contains('Cannot finalize payroll') ||
-              e.toString().contains('authorization') ||
-              e.toString().contains('permission')) {
-            rethrow;
-          }
-          debugPrint('ℹ️ [Payroll] Fallback to direct transaction commit: $e');
+          debugPrint('❌ [Payroll] Cloud Function finalizePayrollRun failed: $e');
+          rethrow;
         }
       }
 
@@ -2231,10 +2276,32 @@ class PayrollService {
   }) async {
     await ConnectionUtils.requireOnline(action: 'remove payroll adjustments');
     await _assertPayrollExpenseCreationEnabled();
-    if (runId.trim().isEmpty || staffId.trim().isEmpty) {
+    final cleanRunId = runId.trim();
+    final cleanStaffId = staffId.trim();
+    if (cleanRunId.isEmpty || cleanStaffId.isEmpty) {
       throw Exception('Payroll run or staff reference is missing.');
     }
-    final docRef = _db.collection('payroll_runs').doc(runId);
+
+    final adjId = (adjustment['id'] ?? adjustment['operationId'])?.toString() ?? '';
+    // Route to server-authoritative Cloud Function in production
+    if (_mutationService != null || !kDebugMode) {
+      if (adjId.isEmpty) {
+        throw Exception('Adjustment ID is required for server removal.');
+      }
+      try {
+        await (_mutationService ?? AttendanceMutationService()).removePayrollAdjustment(
+          runId: cleanRunId,
+          staffId: cleanStaffId,
+          adjustmentId: adjId,
+        );
+        return;
+      } catch (e) {
+        debugPrint('❌ [Payroll] Cloud Function removePayrollAdjustment failed: $e');
+        rethrow;
+      }
+    }
+
+    final docRef = _db.collection('payroll_runs').doc(cleanRunId);
     await _db.runTransaction((tx) async {
       try {
         final snap = await tx.get(docRef);
@@ -2529,6 +2596,12 @@ class PayrollService {
       );
       return;
     } catch (e) {
+      if (!kDebugMode) {
+        // In production, always rethrow — client-side writes to payroll_runs
+        // are blocked by Firestore security rules and bypass server guards.
+        debugPrint('❌ [PayrollService.cancelPayrollRun] Cloud Function delegation failed: $e');
+        rethrow;
+      }
       debugPrint('⚠️ [PayrollService.cancelPayrollRun] Cloud Function delegation failed, evaluating fallback: $e');
       final msg = e.toString().toLowerCase();
       // If it's a definitive business rule exception, surface it directly
@@ -2538,7 +2611,7 @@ class PayrollService {
           msg.contains('permission-denied')) {
         rethrow;
       }
-      // Otherwise, gracefully fall back to client-side Firestore transaction
+      // Otherwise, in test/debug mode gracefully fall back to client-side Firestore transaction
     }
 
     final docRef = _db.collection('payroll_runs').doc(cleanRunId);
@@ -3248,15 +3321,26 @@ class PayrollService {
     Map<String, dynamic> data = const {},
   }) async {
     try {
-      await _db.collection('payroll_audit_events').doc().set({
-        'type': type,
-        'runId': runId,
-        'actor': actor,
-        'data': data,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
-    } catch (e) {
-      debugPrint('⚠️ [Payroll] audit write failed for $type/$runId: $e');
+      await (_mutationService ?? AttendanceMutationService()).logPayrollAuditEvent(
+        type: type,
+        runId: runId,
+        data: {
+          'actor': actor,
+          ...data,
+        },
+      );
+    } catch (_) {
+      try {
+        await _db.collection('payroll_audit_events').doc().set({
+          'type': type,
+          'runId': runId,
+          'actor': actor,
+          'data': data,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      } catch (e) {
+        debugPrint('⚠️ [Payroll] audit write failed for $type/$runId: $e');
+      }
     }
   }
 
@@ -3479,17 +3563,24 @@ class PayrollService {
     List<Map<String, dynamic>> shifts = const [],
     DateTime? joiningDate,
     DateTime? createdAt,
+    DateTime? terminationDate,
+    double posAdvanceDeductions = 0.0,
+    bool isFinalSettlement = false,
     String qid = '',
     String bankName = '',
     String iban = '',
   }) {
     final periodEnd = DateTime(endDate.year, endDate.month, endDate.day, 23, 59, 59, 999);
     final employeeStartDate = joiningDate ?? createdAt ?? DateTime(1970, 1, 1);
+    final employeeEndDate = terminationDate;
+    final effectivePeriodEnd = (employeeEndDate != null && employeeEndDate.isBefore(periodEnd))
+        ? employeeEndDate
+        : periodEnd;
     final month = startDate.month;
     final year = startDate.year;
 
-    // Case 1: Employee was hired/registered AFTER the payroll period
-    if (employeeStartDate.isAfter(periodEnd)) {
+    // Case 1: Employee was hired/registered AFTER the payroll period, or terminated BEFORE the payroll period
+    if (employeeStartDate.isAfter(periodEnd) || (employeeEndDate != null && employeeEndDate.isBefore(startDate))) {
       final minWageThreshold =
           config.enableMinimumWage ? config.minimumWageFloor : 1000.0;
       return PayrollSummary(
@@ -3540,10 +3631,12 @@ class PayrollService {
         qid: qid,
         bankName: bankName,
         iban: iban,
+        gratuityPay: 0.0,
+        deductionCarryover: 0.0,
       );
     }
 
-    // Daily proration based on active days in the selected range
+    // Daily proration based on active days in the selected range (both joiners AND leavers)
     double proratedSalary = 0.0;
     int calendarDaysInPeriod = 0;
     int activeDaysInPeriod = 0;
@@ -3556,7 +3649,9 @@ class PayrollService {
 
     for (var d = startD; !d.isAfter(endD); d = DateTime(d.year, d.month, d.day + 1)) {
       calendarDaysInPeriod++;
-      if (!d.isBefore(dateOnly(employeeStartDate))) {
+      final isAfterStart = !d.isBefore(dateOnly(employeeStartDate));
+      final isBeforeEnd = !d.isAfter(dateOnly(effectivePeriodEnd));
+      if (isAfterStart && isBeforeEnd) {
         activeDaysInPeriod++;
         final daysInMonth = DateTime(d.year, d.month + 1, 0).day;
         final safeDaysInMonth = daysInMonth > 0 ? daysInMonth : 30;
@@ -3868,9 +3963,11 @@ class PayrollService {
       if (config.partialShiftDeductionType == 'half_day') {
         partialDeduction = partialDays * (dailyRate * 0.5);
       } else {
-        // 'minutes' mode: deduct all early leave minutes as fractional daily rate
+        // [BUG-COMPUTE-1 FIX] 'minutes' mode: deduct ONLY partial-shift early-leave
+        // minutes here. Standalone early-leave minutes (non-partial-shift records)
+        // are deducted separately below in earlyLeaveDeduction to avoid double-counting.
         partialDeduction =
-            (totalEarlyLeaveMinutes / _standardDayMinutes) * dailyRate;
+            (partialShiftEarlyLeaveMinutes / _standardDayMinutes) * dailyRate;
       }
     }
 
@@ -3887,9 +3984,11 @@ class PayrollService {
     }
 
     double earlyLeaveDeduction = 0.0;
-    if (config.earlyLeaveDeductionEnabled &&
-        standaloneEarlyLeaveMinutes > 0 &&
-        config.partialShiftDeductionType != 'minutes') {
+    // In both 'half_day' and 'minutes' mode, standalone early-leave records
+    // (those NOT from partial_shift/early_leave status days) are always deducted
+    // by the minute. The guard on 'minutes' mode is removed because the
+    // partialDeduction above no longer overlaps with standaloneEarlyLeaveMinutes.
+    if (config.earlyLeaveDeductionEnabled && standaloneEarlyLeaveMinutes > 0) {
       earlyLeaveDeduction =
           (standaloneEarlyLeaveMinutes / _standardDayMinutes) * dailyRate;
     }
@@ -3898,11 +3997,21 @@ class PayrollService {
     final transportAllowancePay = config.transportAllowance * effectiveAllowanceProration;
     double grossWithAllowances =
         grossBasePay + housingAllowancePay + transportAllowancePay;
-    final totalDeductions = absentDeduction +
+    final totalDeductionsRaw = absentDeduction +
         partialDeduction +
         lateDeduction +
-        earlyLeaveDeduction;
-    double rawNetPay = grossWithAllowances + overtimePay - totalDeductions;
+        earlyLeaveDeduction +
+        posAdvanceDeductions;
+
+    final totalGrossEarnings = grossWithAllowances + overtimePay;
+    // Qatar Labor Law Article 70: deductions shall not exceed 50% of the wage
+    final maxAllowedDeductions = totalGrossEarnings > 0 ? (totalGrossEarnings * 0.50) : 0.0;
+    final hasDeductionWarning =
+        totalDeductionsRaw > maxAllowedDeductions && totalDeductionsRaw > 0;
+    final totalDeductions = totalDeductionsRaw;
+    final deductionCarryover = hasDeductionWarning ? (totalDeductionsRaw - maxAllowedDeductions) : 0.0;
+
+    double rawNetPay = totalGrossEarnings - totalDeductions;
     if (rawNetPay < 0) rawNetPay = 0.0;
 
     // Apply minimum wage floor
@@ -3914,10 +4023,17 @@ class PayrollService {
       }
     }
 
-    final totalGrossEarnings = grossWithAllowances + overtimePay;
-    // Qatar Labor Law Article 70: deductions shall not exceed 50% of the wage
-    final hasDeductionWarning =
-        totalDeductions > (totalGrossEarnings * 0.50) && totalDeductions > 0;
+    // End-of-service gratuity calculation (Article 54)
+    double gratuityPay = 0.0;
+    if (isFinalSettlement || (employeeEndDate != null && !employeeEndDate.isAfter(periodEnd))) {
+      gratuityPay = calculateEndOfServiceGratuity(
+        basicMonthlySalary: safeSalary,
+        joiningDate: employeeStartDate,
+        lastWorkingDate: employeeEndDate ?? periodEnd,
+      );
+    }
+    rawNetPay += gratuityPay;
+
     // Qatar Law No. 17 of 2020: Minimum wage is QAR 1,000 / month
     final minWageThreshold =
         config.enableMinimumWage ? config.minimumWageFloor : 1000.0;
@@ -3972,6 +4088,8 @@ class PayrollService {
       qid: qid,
       bankName: bankName,
       iban: iban,
+      gratuityPay: _sanitizeMoney(gratuityPay),
+      deductionCarryover: _sanitizeMoney(deductionCarryover),
     );
   }
 
@@ -3991,6 +4109,7 @@ class PayrollService {
     List<Map<String, dynamic>> shifts = const [],
     DateTime? joiningDate,
     DateTime? createdAt,
+    DateTime? terminationDate,
     String qid = '',
     String bankName = '',
     String iban = '',
@@ -4009,6 +4128,7 @@ class PayrollService {
       shifts: shifts,
       joiningDate: joiningDate,
       createdAt: createdAt,
+      terminationDate: terminationDate,
       qid: qid,
       bankName: bankName,
       iban: iban,

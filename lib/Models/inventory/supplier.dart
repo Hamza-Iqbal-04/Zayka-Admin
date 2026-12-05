@@ -55,9 +55,9 @@ class Supplier {
       email: map['email']?.toString() ?? '',
       address: map['address']?.toString() ?? '',
       notes: map['notes']?.toString() ?? '',
-      branchIds: List<String>.from(map['branchIds'] ?? []),
-      ingredientIds: List<String>.from(map['ingredientIds'] ?? []),
-      supplierCategories: List<String>.from(map['supplierCategories'] ?? []),
+      branchIds: _stringList(map['branchIds']),
+      ingredientIds: _stringList(map['ingredientIds']),
+      supplierCategories: _stringList(map['supplierCategories']),
       paymentTerms: map['paymentTerms']?.toString() ?? 'Net 30',
       rating: rating,
       ratingAvg: _doubleValue(map['ratingAvg'], rating.toDouble()),
@@ -168,5 +168,18 @@ class Supplier {
     if (value is DateTime) return value;
     if (value is String) return DateTime.tryParse(value);
     return null;
+  }
+
+  static List<String> _stringList(dynamic value) {
+    if (value is Iterable) {
+      return value
+          .map((entry) => entry?.toString().trim() ?? '')
+          .where((entry) => entry.isNotEmpty)
+          .toSet()
+          .toList()
+        ..sort();
+    }
+    final single = value?.toString().trim() ?? '';
+    return single.isEmpty ? <String>[] : <String>[single];
   }
 }

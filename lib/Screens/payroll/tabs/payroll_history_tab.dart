@@ -13,6 +13,7 @@ import '../../../services/staff/payroll_action_guard.dart';
 import '../../../services/staff/payroll_config_service.dart';
 import '../../../services/staff/payroll_pdf_service.dart';
 import '../../../services/staff/payroll_wps_service.dart';
+import '../../../services/staff/attendance_mutation_service.dart';
 import '../../../theme/app_theme_tokens.dart';
 import '../widgets/payroll_chips.dart';
 
@@ -357,6 +358,17 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
       ],
     );
 
+    // BUG-H1 FIX: Do not expose the adjustment action for terminal run states.
+    // The backend already returns isAllowed=false for these statuses, but
+    // showing a dialog only to block it is confusing UX.
+    final normRunStatus = run.status.toLowerCase().trim();
+    final runIsTerminal = const {
+      'cancelled',
+      'voided',
+      'deleted',
+      'manager_review_required',
+    }.contains(normRunStatus);
+
     final actions = Wrap(
       spacing: 8,
       runSpacing: 8,
@@ -381,37 +393,51 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
         IconButton.filledTonal(
           icon: const Icon(Icons.picture_as_pdf_rounded),
           tooltip: 'Download Individual Payslip',
-          onPressed: () => PayrollPdfService.printPayslip(
-            summary: staff,
-            config: config,
-            adjustments: adjustments,
-            runId: run.id,
-            branchLabel: branchLabel,
-            branchId: branchId ??
-                (staff.branchIds.isNotEmpty ? staff.branchIds.first : null),
-          ),
-        ),
-        PopupMenuButton<String>(
-          tooltip: 'More Options',
-          icon: const Icon(Icons.more_horiz_rounded),
-          onSelected: (val) {
-            if (val == 'adj') {
-              _showAddAdjustmentDialog(run, staff, cur, net);
-            }
+          onPressed: () {
+            unawaited(
+              AttendanceMutationService().logPayrollAuditEvent(
+                type: 'payslip_pdf_downloaded',
+                runId: run.id,
+                data: {
+                  'staffId': staff.staffId,
+                  'staffName': staff.staffName,
+                  'period': '${run.year}-${run.month}',
+                },
+              ).catchError((_) => <String, dynamic>{}),
+            );
+            PayrollPdfService.printPayslip(
+              summary: staff,
+              config: config,
+              adjustments: adjustments,
+              runId: run.id,
+              branchLabel: branchLabel,
+              branchId: branchId ??
+                  (staff.branchIds.isNotEmpty ? staff.branchIds.first : null),
+            );
           },
-          itemBuilder: (context) => const [
-            PopupMenuItem(
-              value: 'adj',
-              child: Row(
-                children: [
-                  Icon(Icons.edit, color: Colors.blue, size: 20),
-                  SizedBox(width: 8),
-                  Text('Add Adjustment'),
-                ],
-              ),
-            ),
-          ],
         ),
+        if (!runIsTerminal)
+          PopupMenuButton<String>(
+            tooltip: 'More Options',
+            icon: const Icon(Icons.more_horiz_rounded),
+            onSelected: (val) {
+              if (val == 'adj') {
+                _showAddAdjustmentDialog(run, staff, cur, net);
+              }
+            },
+            itemBuilder: (context) => const [
+              PopupMenuItem(
+                value: 'adj',
+                child: Row(
+                  children: [
+                    Icon(Icons.edit, color: Colors.blue, size: 20),
+                    SizedBox(width: 8),
+                    Text('Add Adjustment'),
+                  ],
+                ),
+              ),
+            ],
+          ),
       ],
     );
 
@@ -1244,7 +1270,7 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
                   ),
                   const SizedBox(height: 14),
                   DropdownButtonFormField<String>(
-                    initialValue: selectedBic,
+                    value: selectedBic,
                     decoration: const InputDecoration(
                       labelText: 'Payer Bank (BIC) *',
                       border: OutlineInputBorder(),
@@ -1320,19 +1346,16 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
 
                         Navigator.pop(ctx);
 
-                        // Asynchronously persist entered employer credentials
+                        // Asynchronously persist entered employer credentials via secure Cloud Function
                         unawaited(
-                          FirebaseFirestore.instance
-                              .collection('payroll_config')
-                              .doc('default')
-                              .set({
-                            'wpsCredentials': {
-                              'employerEstId': estId,
-                              'payerBankBic': bic,
-                              'payerIban': iban,
-                              'updatedAt': FieldValue.serverTimestamp(),
-                            },
-                          }, SetOptions(merge: true)),
+                          AttendanceMutationService().savePayrollEmployerCredentials(
+                            employerEstId: estId,
+                            payerBankBic: bic,
+                            payerIban: iban,
+                          ).catchError((err) {
+                            debugPrint('⚠️ [PayrollHistoryTab] Failed to save employer WPS credentials: $err');
+                            return <String, dynamic>{};
+                          }),
                         );
 
                         await PayrollWpsService.exportWpsFile(
@@ -2229,7 +2252,7 @@ class _PayrollAdjustmentDialogState extends State<_PayrollAdjustmentDialog> {
                     ),
                     const SizedBox(height: 16),
                     DropdownButtonFormField<String>(
-                      initialValue: _type,
+                      value: _type,
                       decoration: const InputDecoration(
                         labelText: 'Adjustment type',
                         border: OutlineInputBorder(),

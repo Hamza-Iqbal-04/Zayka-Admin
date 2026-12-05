@@ -689,37 +689,90 @@ class FinancialStatementService {
       // = cumulative net income of all *prior* completed months.
       final currentMonthStart = DateTime(asOf.year, asOf.month, 1);
 
-      // Look back through business history (up to 10 years) rather than truncating at 24 months,
-      // ensuring long-running businesses accurately accumulate historical equity.
-      final lookbackStart = DateTime(
+      // Look back through business history (up to 10 years max)
+      var lookbackStart = DateTime(
         currentMonthStart.year - 10,
         currentMonthStart.month,
         1,
       );
 
+      // Short-circuit: determine earliest order/activity date to avoid querying empty years
+      try {
+        final earliestOrderSnap = await _db
+            .collection(AppConstants.collectionOrders)
+            .orderBy('timestamp', descending: false)
+            .limit(1)
+            .get();
+        if (earliestOrderSnap.docs.isNotEmpty) {
+          final ts = earliestOrderSnap.docs.first.data()['timestamp'];
+          final orderDate = ts is Timestamp
+              ? ts.toDate()
+              : (ts is DateTime ? ts : null);
+          if (orderDate != null) {
+            final earliestMonth = DateTime(orderDate.year, orderDate.month, 1);
+            if (earliestMonth.isAfter(lookbackStart)) {
+              lookbackStart = earliestMonth;
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('Earliest order lookup skipped: $e');
+      }
+
       // If current period is the first month (or very early), no prior
       // retained earnings exist.
       if (!currentMonthStart.isAfter(lookbackStart)) return 0;
 
+      // Collect all monthly ranges to evaluate
+      final monthRanges = <({DateTime start, DateTime end})>[];
       var cursor = DateTime(lookbackStart.year, lookbackStart.month, 1);
-      final futures = <Future<ProfitLossSnapshot>>[];
-
       while (cursor.isBefore(currentMonthStart)) {
-        final monthEnd = DateTime(cursor.year, cursor.month + 1, 0, 23, 59, 59);
-        futures.add(
-          ProfitLossService().getPnLSnapshot(
-            branchIds,
-            cursor,
-            monthEnd,
-          ),
-        );
+        final monthEnd =
+            DateTime(cursor.year, cursor.month + 1, 0, 23, 59, 59);
+        monthRanges.add((start: cursor, end: monthEnd));
         cursor = DateTime(cursor.year, cursor.month + 1, 1);
       }
 
-      final snapshots = await Future.wait(futures);
       double cumulativeNetIncome = 0;
-      for (final monthPnl in snapshots) {
-        cumulativeNetIncome += monthPnl.netProfit;
+      final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+
+      // Process in batches of 6 months, checking cache first
+      for (var i = 0; i < monthRanges.length; i += 6) {
+        final batch = monthRanges.sublist(
+          i,
+          (i + 6).clamp(0, monthRanges.length),
+        );
+
+        final batchResults = await Future.wait(batch.map((range) async {
+          // Check financial_statement_cache first
+          final cacheId = _cacheKey(
+              normalizedBranchIds, range.start.year, range.start.month);
+          try {
+            final cacheSnap = await _db
+                .collection('financial_statement_cache')
+                .doc(cacheId)
+                .get();
+            if (cacheSnap.exists) {
+              final data = cacheSnap.data();
+              final inc = data?['incomeStatement'];
+              if (inc is Map && inc['netProfit'] is num) {
+                return (inc['netProfit'] as num).toDouble();
+              }
+            }
+          } catch (_) {}
+
+          // Fall back to computing P&L snapshot for the month
+          final pnl = await ProfitLossService().getPnLSnapshot(
+            branchIds,
+            range.start,
+            range.end,
+          );
+          return pnl.netProfit;
+        }));
+
+        for (final netProfit in batchResults) {
+          cumulativeNetIncome += netProfit;
+        }
       }
 
       return _roundMoney(cumulativeNetIncome);
@@ -1467,9 +1520,55 @@ class FinancialStatementService {
         paidByRunId[runId] = (paidByRunId[runId] ?? 0) + paid;
       }
 
-      final snap = await _db.collection('payroll_runs').limit(2000).get();
+      final List<QueryDocumentSnapshot<Map<String, dynamic>>> allPayrollDocs = [];
+      QueryDocumentSnapshot<Map<String, dynamic>>? lastDoc;
+      bool hasMore = true;
+      const int pageSize = 500;
+
+      while (hasMore) {
+        Query<Map<String, dynamic>> query = _db
+            .collection('payroll_runs')
+            .orderBy('periodEnd')
+            .where('periodEnd', isLessThanOrEqualTo: Timestamp.fromDate(asOf))
+            .limit(pageSize);
+
+        if (lastDoc != null) {
+          query = query.startAfterDocument(lastDoc);
+        }
+
+        try {
+          final pageSnap = await query.get();
+          if (pageSnap.docs.isEmpty) {
+            hasMore = false;
+          } else {
+            allPayrollDocs.addAll(pageSnap.docs);
+            lastDoc = pageSnap.docs.last;
+            if (pageSnap.docs.length < pageSize) {
+              hasMore = false;
+            }
+          }
+        } catch (e) {
+          // If compound query index is missing, fallback to standard paginated scan
+          Query<Map<String, dynamic>> fallbackQuery =
+              _db.collection('payroll_runs').limit(pageSize);
+          if (lastDoc != null) {
+            fallbackQuery = fallbackQuery.startAfterDocument(lastDoc);
+          }
+          final fallbackSnap = await fallbackQuery.get();
+          if (fallbackSnap.docs.isEmpty) {
+            hasMore = false;
+          } else {
+            allPayrollDocs.addAll(fallbackSnap.docs);
+            lastDoc = fallbackSnap.docs.last;
+            if (fallbackSnap.docs.length < pageSize) {
+              hasMore = false;
+            }
+          }
+        }
+      }
+
       double payable = 0;
-      for (final doc in snap.docs) {
+      for (final doc in allPayrollDocs) {
         final data = doc.data();
         if (_isVoidPayableStatus(data)) continue;
         if (!_matchesBranchScope(data, normalized)) continue;
@@ -1489,7 +1588,7 @@ class FinancialStatementService {
         branchIds: normalized,
         asOf: asOf,
         expenses: expenses,
-        payrollRuns: snap.docs,
+        payrollRuns: allPayrollDocs,
       );
       return _roundMoney(payable);
     } catch (e) {
@@ -1675,22 +1774,7 @@ class FinancialStatementService {
   bool isRevenueOrder(Map<String, dynamic> data) => _isRevenueOrder(data);
 
   bool _isRevenueOrder(Map<String, dynamic> data) {
-    final status = _status(data);
-    const billableStatuses = {
-      'delivered',
-      'paid',
-      'completed',
-      'collected',
-      'done',
-      'served',
-      'settled',
-      'closed',
-      'pickedup',
-      'picked_up',
-      'pickedUp',
-    };
-    return billableStatuses.contains(status) ||
-        (data['isExchange'] == true && status == AppConstants.statusPreparing);
+    return AppConstants.isRevenueOrder(data);
   }
 
   bool _isPaidOrder(Map<String, dynamic> data) {

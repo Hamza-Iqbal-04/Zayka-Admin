@@ -9,7 +9,17 @@ Future<void> showAttendanceErrorDialog(
 }) async {
   if (!context.mounted) return;
 
-  final message = StaffService.displayError(error);
+  var message = StaffService.displayError(error);
+  final lower = message.toLowerCase();
+  if (lower.contains('converted future') ||
+      lower.contains('dart exception') ||
+      lower.contains('legacyjavascriptobject') ||
+      lower.contains('javascript') ||
+      lower.contains('[object') ||
+      message.trim().isEmpty) {
+    message =
+        'Unable to complete attendance action due to a temporary connection or service interruption. Please check your connection and retry.';
+  }
   final resolvedTitle = title ?? _attendanceErrorTitle(message);
   final theme = Theme.of(context);
   final isDark = theme.brightness == Brightness.dark;

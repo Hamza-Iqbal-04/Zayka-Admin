@@ -15,10 +15,12 @@ import '../../services/core/app_feature_service.dart';
 import '../../services/core/critical_modal_service.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../../../services/pos/pos_models.dart';
+import '../../../../services/pos/pos_money.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../services/wallet/wallet_service.dart';
 import '../../services/wallet/wallet_pos_payment_settlement.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../utils/app_logger.dart';
 import 'itemized_split_bill_dialog.dart';
 
 enum _BillPaymentMode { fullBill, splitBill }
@@ -86,7 +88,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   static const int _minGuestCount = 2;
   Route<dynamic>? _dialogRoute;
   CriticalModalLease? _criticalLease;
-  static const int _maxGuestCount = 12;
+  // EC-PAY-4 FIX: Increase maximum guest count to 20 for large group bookings
+  static const int _maxGuestCount = 20;
   static const double _currencyEpsilon = 0.001;
 
   String _selectedMethod = 'cash';
@@ -118,7 +121,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   String _walletRemainderMethod = 'cash';
   _BillPaymentMode _paymentMode = _BillPaymentMode.fullBill;
   int _guestCount = 2;
-  List<_BillShare> _shares = const [];
+  List<_BillShare> _shares = [];
   int _selectedShareIndex = 0;
   List<TextEditingController> _guestNameControllers = [];
 
@@ -152,17 +155,53 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     );
   }
 
+  late double _liveExistingTableTotal = widget.existingTableTotal;
+
   @override
   void initState() {
     super.initState();
+    _liveExistingTableTotal = widget.existingTableTotal;
     _initializeSplitShares();
     _syncInputWithSelection();
+    _recheckLiveTableTotal();
+  }
+
+  // EC-PAY-5 FIX: Re-verify table total to avoid stale totals if table had new items added
+  void _recheckLiveTableTotal() {
+    final pos = context.read<PosService>();
+    if (pos.selectedTableId != null && pos.selectedTableId!.isNotEmpty) {
+      final ongoingTotal = pos.ongoingOrders.fold<double>(0.0, (runningTotal, doc) {
+        final data = doc.data();
+        if (data == null || data is! Map) return runningTotal;
+        final map = Map<String, dynamic>.from(data);
+        final isPaid = map['isPaid'] == true || map['paymentStatus'] == 'paid';
+        if (isPaid) return runningTotal;
+        final total = (map['total'] as num?)?.toDouble() ??
+            (map['grandTotal'] as num?)?.toDouble() ?? 0.0;
+        return runningTotal + total;
+      });
+      if (ongoingTotal > 0 && ongoingTotal != _liveExistingTableTotal) {
+        if (mounted) {
+          setState(() {
+            _liveExistingTableTotal = ongoingTotal;
+            if (_isSplitBill && !_hasCollectedShares) {
+              _initializeSplitShares();
+            }
+          });
+        }
+      }
+    }
   }
 
   @override
   void dispose() {
-    _criticalLease?.release();
+    final lease = _criticalLease;
     _criticalLease = null;
+    if (lease != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        lease.release();
+      });
+    }
     for (final c in _guestNameControllers) {
       c.dispose();
     }
@@ -171,28 +210,51 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     _walletRedeemController.dispose();
     _walletCashTenderController.dispose();
     _walletLookupDebounce?.cancel();
+    // C3 & E2 FIX: Ensure wallet holds are released with retries and logging
     if (!_isSuccess &&
         !_walletOrderWriteSucceeded &&
         !_walletReturnedPaymentOnly &&
         _openWalletHolds.isNotEmpty) {
-      for (final hold in List<WalletHold>.from(_openWalletHolds)) {
-        _walletService
-            .releaseRedemptionHold(
-          operationId: _walletReleaseOperationId(
-            hold.holdId,
-            'payment_dialog_closed',
-          ),
-          holdId: hold.holdId,
-          branchId: _primaryBranchId,
-          reason: 'payment_dialog_closed',
-        )
-            .catchError((error) {
-          debugPrint('Unable to release wallet hold ${hold.holdId}: $error');
-          return <String, dynamic>{};
-        });
+      unawaited(_releaseOpenWalletHolds(reason: 'dialog_disposed'));
+    }
+    // SEC-4 FIX: Clear points from memory when dialog pops
+    _walletBalance = null;
+    _openWalletHolds.clear();
+    super.dispose();
+  }
+
+  Future<void> _releaseOpenWalletHolds({String reason = 'payment_dialog_closed'}) async {
+    if (_isSuccess ||
+        _walletOrderWriteSucceeded ||
+        _walletReturnedPaymentOnly ||
+        _openWalletHolds.isEmpty) {
+      return;
+    }
+    final holds = List<WalletHold>.from(_openWalletHolds);
+    _openWalletHolds.clear();
+    for (final hold in holds) {
+      for (int attempt = 0; attempt < 3; attempt++) {
+        try {
+          await _walletService.releaseRedemptionHold(
+            operationId: _walletReleaseOperationId(hold.holdId, reason),
+            holdId: hold.holdId,
+            branchId: _primaryBranchId,
+            reason: reason,
+          );
+          debugPrint('✅ Released wallet hold ${hold.holdId} on dialog exit');
+          break;
+        } catch (error, stackTrace) {
+          AppLogger.error(
+            'pos_payment_dialog: Failed to release wallet hold ${hold.holdId} (attempt ${attempt + 1})',
+            error: error,
+            stackTrace: stackTrace,
+          );
+          if (attempt < 2) {
+            await Future.delayed(const Duration(milliseconds: 300));
+          }
+        }
       }
     }
-    super.dispose();
   }
 
   /// Gather all billable line items from cart + existing unpaid orders.
@@ -208,7 +270,15 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       final rawItems = data['items'] ?? data['orderItems'] ?? [];
       if (rawItems is Iterable) {
         for (final item in rawItems) {
-          items.add(Map<String, dynamic>.from(item as Map));
+          if (item is Map<String, dynamic>) {
+            items.add(Map<String, dynamic>.from(item));
+          } else if (item is Map) {
+            items.add(item.map((k, v) => MapEntry(k.toString(), v)));
+          } else if (item != null) {
+            try {
+              items.add(Map<String, dynamic>.from(item as dynamic));
+            } catch (_) {}
+          }
         }
       }
     }
@@ -233,7 +303,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   double get _grandTotal =>
-      _roundMoney(widget.totalAmount + widget.existingTableTotal);
+      _roundMoney(widget.totalAmount + _liveExistingTableTotal);
 
   double get _enteredAmount {
     if (_inputAmount.isEmpty) return 0;
@@ -269,7 +339,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       });
     }
     final pos = context.read<PosService>();
-    return pos.subtotal + widget.existingTableTotal;
+    return pos.subtotal + _liveExistingTableTotal;
   }
 
   int get _selectedUnpaidShareIndex {
@@ -291,21 +361,25 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   double get _currentChangeAmount {
     if (_selectedMethod != 'cash') return 0;
-    return _roundMoney(
-      (_enteredAmount - _currentTargetAmount).clamp(0, double.infinity),
-    );
+    final entered = PosMoney.fromDouble(_enteredAmount);
+    final target = PosMoney.fromDouble(_currentTargetAmount);
+    return (entered - target).clampZero().toDouble();
   }
 
-  double get _paidTotal => _roundMoney(
-        _shares.fold(
-          0.0,
-          (totalCollected, share) =>
-              totalCollected + (share.payment?.appliedAmount ?? 0),
-        ),
-      );
+  double get _paidTotal {
+    var sum = PosMoney.zero();
+    for (final share in _shares) {
+      final applied = share.payment?.appliedAmount ?? 0;
+      sum += PosMoney.fromDouble(applied);
+    }
+    return sum.toDouble();
+  }
 
-  double get _remainingTotal =>
-      _roundMoney((_grandTotal - _paidTotal).clamp(0, double.infinity));
+  double get _remainingTotal {
+    final grand = PosMoney.fromDouble(_grandTotal);
+    final paid = PosMoney.fromDouble(_paidTotal);
+    return (grand - paid).clampZero().toDouble();
+  }
 
   bool get _allSharesCollected =>
       _isSplitBill &&
@@ -314,6 +388,13 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       _remainingTotal <= _currencyEpsilon;
 
   bool get _hasCollectedShares => _shares.any((share) => share.isPaid);
+
+  // EC-PAY-1 FIX: Validate that sum of split shares matches order total
+  bool get _sharesTotalMatchesGrandTotal {
+    if (!_isSplitBill || _shares.isEmpty) return true;
+    final sum = _shares.fold<double>(0.0, (acc, s) => acc + s.amount);
+    return (sum - _grandTotal).abs() <= _currencyEpsilon;
+  }
 
   bool get _canCollectCurrentShare {
     if (!_isSplitBill) return false;
@@ -329,6 +410,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   bool get _canValidate {
     if (_grandTotal <= 0) return false;
     if (_isSplitBill) {
+      // EC-PAY-1: Cannot validate if shares sum does not equal grand total
+      if (!_sharesTotalMatchesGrandTotal) return false;
       if (!_allSharesCollected && _isWalletMethod) {
         return _canCollectCurrentShare && _walletCanPayCurrent;
       }
@@ -747,6 +830,12 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
     return PopScope(
       canPop: !_isProcessing && !_isSuccess,
+      // C3 FIX: Trigger hold release via PopScope callback
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) {
+          unawaited(_releaseOpenWalletHolds(reason: 'dialog_popped'));
+        }
+      },
       child: Dialog(
         backgroundColor: Colors.transparent,
         insetPadding: const EdgeInsets.all(16),
@@ -1377,7 +1466,15 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       final rawItems = data['items'] ?? data['orderItems'] ?? [];
       if (rawItems is Iterable) {
         for (final item in rawItems) {
-          allItems.add(Map<String, dynamic>.from(item as Map));
+          if (item is Map<String, dynamic>) {
+            allItems.add(Map<String, dynamic>.from(item));
+          } else if (item is Map) {
+            allItems.add(item.map((k, v) => MapEntry(k.toString(), v)));
+          } else if (item != null) {
+            try {
+              allItems.add(Map<String, dynamic>.from(item as dynamic));
+            } catch (_) {}
+          }
         }
       }
     }
@@ -1597,41 +1694,61 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: _cardDecoration(color: _surfaceRaised),
-      child: Row(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Expanded(
-            child: _buildProgressMetric(
-              label: 'Collected',
-              value:
-                  '${AppConstants.currencySymbol}${_paidTotal.toStringAsFixed(2)}',
-              color: _success,
+          Row(
+            children: [
+              Expanded(
+                child: _buildProgressMetric(
+                  label: 'Collected',
+                  value:
+                      '${AppConstants.currencySymbol}${_paidTotal.toStringAsFixed(2)}',
+                  color: _success,
+                ),
+              ),
+              Container(
+                width: 1,
+                height: 42,
+                color: _border,
+              ),
+              Expanded(
+                child: _buildProgressMetric(
+                  label: 'Remaining',
+                  value:
+                      '${AppConstants.currencySymbol}${_remainingTotal.toStringAsFixed(2)}',
+                  color: _warning,
+                ),
+              ),
+              Container(
+                width: 1,
+                height: 42,
+                color: _border,
+              ),
+              Expanded(
+                child: _buildProgressMetric(
+                  label: 'Guests Paid',
+                  value: '$paidGuests / $_guestCount',
+                  color: _primary,
+                ),
+              ),
+            ],
+          ),
+          // EC-PAY-1 FIX: Visual warning if split shares do not balance
+          if (!_sharesTotalMatchesGrandTotal) ...[
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(Icons.warning_amber_rounded, size: 14, color: Colors.redAccent),
+                const SizedBox(width: 6),
+                Text(
+                  'Share sum does not match order total (${AppConstants.currencySymbol}${_grandTotal.toStringAsFixed(2)})',
+                  style: const TextStyle(fontSize: 11, color: Colors.redAccent, fontWeight: FontWeight.w600),
+                ),
+              ],
             ),
-          ),
-          Container(
-            width: 1,
-            height: 42,
-            color: _border,
-          ),
-          Expanded(
-            child: _buildProgressMetric(
-              label: 'Remaining',
-              value:
-                  '${AppConstants.currencySymbol}${_remainingTotal.toStringAsFixed(2)}',
-              color: _warning,
-            ),
-          ),
-          Container(
-            width: 1,
-            height: 42,
-            color: _border,
-          ),
-          Expanded(
-            child: _buildProgressMetric(
-              label: 'Guests Paid',
-              value: '$paidGuests / $_guestCount',
-              color: _primary,
-            ),
-          ),
+          ],
         ],
       ),
     );
@@ -2955,14 +3072,11 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   List<double> _buildEqualShareAmounts(double total, int guestCount) {
-    final totalCents = (total * 100).round();
-    final baseShare = totalCents ~/ guestCount;
-    final remainder = totalCents % guestCount;
-
-    return List<double>.generate(guestCount, (index) {
-      final cents = baseShare + (index < remainder ? 1 : 0);
-      return cents / 100.0;
-    });
+    if (guestCount <= 0) return const [];
+    final money = PosMoney.fromDouble(total);
+    return PosMoney.splitEqually(money, guestCount)
+        .map((m) => m.toDouble())
+        .toList();
   }
 
   void _selectShare(int index) {
@@ -3356,12 +3470,15 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       rethrow;
     }
 
-    _walletOrderWriteSucceeded = true;
+    // EC-PAY-3 FIX: Only set success after verified non-empty order ID
+    _walletOrderWriteSucceeded = orderId.trim().isNotEmpty;
     try {
       await _captureWalletHolds(payment, orderId);
-    } catch (error) {
-      debugPrint(
-        'Wallet capture deferred after POS order write for $orderId: $error',
+    } catch (error, stackTrace) {
+      AppLogger.error(
+        'Wallet capture deferred after POS order write for $orderId',
+        error: error,
+        stackTrace: stackTrace,
       );
     }
 
@@ -3402,8 +3519,13 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       branchId: _primaryBranchId,
       reason: reason,
     )
-        .catchError((error) {
-      debugPrint('Unable to release wallet hold $holdId: $error');
+        .catchError((error, stackTrace) {
+      // E2 FIX: Log with AppLogger instead of silently discarding
+      AppLogger.error(
+        'Unable to release wallet hold $holdId: $error',
+        error: error,
+        stackTrace: stackTrace,
+      );
       return <String, dynamic>{};
     });
   }
@@ -3426,5 +3548,5 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     );
   }
 
-  double _roundMoney(double value) => double.parse(value.toStringAsFixed(2));
+  double _roundMoney(double value) => PosMoney.fromDouble(value).toDouble();
 }

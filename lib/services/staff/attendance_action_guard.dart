@@ -327,16 +327,28 @@ class AttendanceActionGuard {
           }
 
           if (branches.isNotEmpty) {
-            var currentDate = DateTime(startDate.year, startDate.month, 1);
-            final limitDate = DateTime(endDate.year, endDate.month + 1, 1);
-            while (currentDate.isBefore(limitDate)) {
+            // BE-03: Batch checks across month-year ranges to avoid N+1 serial round-trips
+            final distinctMonthYears = <String, DateTime>{};
+            var cur = DateTime(startDate.year, startDate.month, 1);
+            final endLimit = DateTime(endDate.year, endDate.month + 1, 1);
+            while (cur.isBefore(endLimit)) {
+              distinctMonthYears['${cur.year}_${cur.month}'] = cur;
+              cur = DateTime(cur.year, cur.month + 1, 1);
+            }
+
+            final checkedLocks = <String, bool>{};
+            for (final entry in distinctMonthYears.entries) {
+              final dt = entry.value;
               for (final bId in branches) {
+                final cacheKey = '${bId}_${dt.year}_${dt.month}';
+                if (checkedLocks[cacheKey] == true) continue;
                 final isLocked = await checkPayrollLockedForBranch(
                   db: db,
-                  month: currentDate.month,
-                  year: currentDate.year,
+                  month: dt.month,
+                  year: dt.year,
                   branchId: bId,
                 );
+                checkedLocks[cacheKey] = isLocked;
                 if (isLocked) {
                   return AttendanceGuardResult.blocked(
                     'This leave request spans dates locked by an approved payroll run for Branch $bId.',
@@ -344,7 +356,6 @@ class AttendanceActionGuard {
                   );
                 }
               }
-              currentDate = DateTime(currentDate.year, currentDate.month + 1, 1);
             }
           }
         }
@@ -362,20 +373,39 @@ class AttendanceActionGuard {
     }
   }
 
+  /// Sanitizes branch ID for safe document lookup and query filtering
+  static String cleanBranchId(String branchId) =>
+      branchId.trim().replaceAll('/', '_');
+
   static Future<bool> checkPayrollLockedForBranch({
     required FirebaseFirestore db,
     required int month,
     required int year,
     required String branchId,
   }) async {
-    final cleanBranchId = branchId.trim();
-    if (cleanBranchId.isEmpty) return false;
+    final clean = cleanBranchId(branchId);
+    if (clean.isEmpty) return false;
     try {
-      final snap = await db
+      // BE-02: Push branch filter to server with arrayContains
+      Query<Map<String, dynamic>> query = db
           .collection('payroll_runs')
           .where('month', isEqualTo: month)
-          .where('year', isEqualTo: year)
-          .get();
+          .where('year', isEqualTo: year);
+
+      QuerySnapshot<Map<String, dynamic>> snap;
+      try {
+        snap = await query.where('branchIds', arrayContains: clean).get();
+        if (snap.docs.isEmpty) {
+          // Check for single branchId field in legacy runs
+          final fallbackSnap = await query.where('branchId', isEqualTo: clean).get();
+          if (fallbackSnap.docs.isNotEmpty) {
+            snap = fallbackSnap;
+          }
+        }
+      } catch (_) {
+        snap = await query.get();
+      }
+
       for (final doc in snap.docs) {
         final data = doc.data();
         final status = data['status']?.toString().toLowerCase().trim() ?? '';
@@ -388,10 +418,10 @@ class AttendanceActionGuard {
         }
         final runBranches = data['branchIds'];
         if (runBranches is List) {
-          if (runBranches.map((b) => b.toString().trim()).contains(cleanBranchId)) {
+          if (runBranches.map((b) => b.toString().trim()).contains(clean)) {
             return true;
           }
-        } else if (data['branchId']?.toString().trim() == cleanBranchId) {
+        } else if (data['branchId']?.toString().trim() == clean) {
           return true;
         }
       }

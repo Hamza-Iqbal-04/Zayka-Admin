@@ -50,11 +50,14 @@ class RecipeModel {
   final String id;
   final List<String> branchIds;
   final String name;
+  final String? nameAr;
   final String description;
+  final String? descriptionAr;
   final List<RecipeIngredientLine> ingredients;
   final List<String> ingredientIds;
   final double totalCost; // auto-calculated
   final List<String> instructions;
+  final String? instructionsAr;
   final int prepTimeMinutes;
   final String yield_;
   final String servingSize;
@@ -66,6 +69,7 @@ class RecipeModel {
   final String? linkedMenuItemName; // denormalized for display
   final bool isActive;
   final bool isGlobal; // ✅ shared across all branches
+  final DateTime? costCalculatedAt; // ✅ timestamp of last cost recalculation
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -73,11 +77,14 @@ class RecipeModel {
     required this.id,
     required this.branchIds,
     required this.name,
+    this.nameAr,
     required this.description,
+    this.descriptionAr,
     required this.ingredients,
     this.ingredientIds = const [],
     required this.totalCost,
     required this.instructions,
+    this.instructionsAr,
     required this.prepTimeMinutes,
     required this.yield_,
     required this.servingSize,
@@ -89,6 +96,7 @@ class RecipeModel {
     this.linkedMenuItemName,
     required this.isActive,
     this.isGlobal = false,
+    this.costCalculatedAt,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -110,13 +118,16 @@ class RecipeModel {
       id: id,
       branchIds: _stringList(d['branchIds']),
       name: d['name'] as String? ?? '',
+      nameAr: (d['name_ar'] ?? d['nameAr']) as String?,
       description: d['description'] as String? ?? '',
+      descriptionAr: (d['description_ar'] ?? d['descriptionAr']) as String?,
       ingredients: ingredients,
       ingredientIds: storedIngredientIds.isNotEmpty
           ? storedIngredientIds
           : ingredientIdsFromLines(ingredients),
       totalCost: _safeDouble(d['totalCost']),
       instructions: _stringList(d['instructions']),
+      instructionsAr: (d['instructions_ar'] ?? d['instructionsAr']) as String?,
       prepTimeMinutes: _safeInt(d['prepTimeMinutes']) ?? 0,
       yield_: d['yield'] as String? ?? '',
       servingSize: d['servingSize'] as String? ?? '',
@@ -128,6 +139,7 @@ class RecipeModel {
       linkedMenuItemName: d['linkedMenuItemName'] as String?,
       isActive: d['isActive'] as bool? ?? true,
       isGlobal: d['isGlobal'] as bool? ?? false,
+      costCalculatedAt: _safeDate(d['costCalculatedAt']),
       createdAt: _safeDate(d['createdAt']) ?? DateTime.now(),
       updatedAt: _safeDate(d['updatedAt']) ?? DateTime.now(),
     );
@@ -136,11 +148,21 @@ class RecipeModel {
   Map<String, dynamic> toFirestore() => {
         'branchIds': branchIds,
         'name': name,
+        if (nameAr != null && nameAr!.isNotEmpty) 'name_ar': nameAr,
+        if (nameAr != null && nameAr!.isNotEmpty) 'nameAr': nameAr,
         'description': description,
+        if (descriptionAr != null && descriptionAr!.isNotEmpty)
+          'description_ar': descriptionAr,
+        if (descriptionAr != null && descriptionAr!.isNotEmpty)
+          'descriptionAr': descriptionAr,
         'ingredients': ingredients.map((i) => i.toMap()).toList(),
         'ingredientIds': normalizedIngredientIds,
         'totalCost': totalCost,
         'instructions': instructions,
+        if (instructionsAr != null && instructionsAr!.isNotEmpty)
+          'instructions_ar': instructionsAr,
+        if (instructionsAr != null && instructionsAr!.isNotEmpty)
+          'instructionsAr': instructionsAr,
         'prepTimeMinutes': prepTimeMinutes,
         'yield': yield_,
         'servingSize': servingSize,
@@ -152,6 +174,8 @@ class RecipeModel {
         'linkedMenuItemName': linkedMenuItemName,
         'isActive': isActive,
         'isGlobal': isGlobal,
+        if (costCalculatedAt != null)
+          'costCalculatedAt': Timestamp.fromDate(costCalculatedAt!),
         'createdAt': Timestamp.fromDate(createdAt),
         'updatedAt': Timestamp.fromDate(updatedAt),
       };
@@ -160,11 +184,14 @@ class RecipeModel {
     String? id,
     List<String>? branchIds,
     String? name,
+    String? nameAr,
     String? description,
+    String? descriptionAr,
     List<RecipeIngredientLine>? ingredients,
     List<String>? ingredientIds,
     double? totalCost,
     List<String>? instructions,
+    String? instructionsAr,
     int? prepTimeMinutes,
     String? yield_,
     String? servingSize,
@@ -176,6 +203,7 @@ class RecipeModel {
     Object? linkedMenuItemName = _sentinel,
     bool? isActive,
     bool? isGlobal,
+    Object? costCalculatedAt = _sentinel,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) =>
@@ -183,12 +211,15 @@ class RecipeModel {
         id: id ?? this.id,
         branchIds: branchIds ?? this.branchIds,
         name: name ?? this.name,
+        nameAr: nameAr ?? this.nameAr,
         description: description ?? this.description,
+        descriptionAr: descriptionAr ?? this.descriptionAr,
         ingredients: ingredients ?? this.ingredients,
         ingredientIds: ingredientIds ??
             ingredientIdsFromLines(ingredients ?? this.ingredients),
         totalCost: totalCost ?? this.totalCost,
         instructions: instructions ?? this.instructions,
+        instructionsAr: instructionsAr ?? this.instructionsAr,
         prepTimeMinutes: prepTimeMinutes ?? this.prepTimeMinutes,
         yield_: yield_ ?? this.yield_,
         servingSize: servingSize ?? this.servingSize,
@@ -204,6 +235,9 @@ class RecipeModel {
             : linkedMenuItemName as String?,
         isActive: isActive ?? this.isActive,
         isGlobal: isGlobal ?? this.isGlobal,
+        costCalculatedAt: costCalculatedAt == _sentinel
+            ? this.costCalculatedAt
+            : costCalculatedAt as DateTime?,
         createdAt: createdAt ?? this.createdAt,
         updatedAt: updatedAt ?? this.updatedAt,
       );
@@ -244,6 +278,24 @@ class RecipeModel {
     'side',
     'main',
     'starter',
+    'sub_recipe',
+  ];
+
+  static const List<String> allergenTagOptions = [
+    'dairy',
+    'gluten',
+    'nuts',
+    'peanuts',
+    'eggs',
+    'soy',
+    'fish',
+    'shellfish',
+    'sesame',
+    'mustard',
+    'celery',
+    'lupin',
+    'molluscs',
+    'sulphites',
   ];
 }
 

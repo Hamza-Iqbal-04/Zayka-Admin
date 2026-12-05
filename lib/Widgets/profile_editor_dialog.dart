@@ -5,6 +5,7 @@ import '../main.dart';
 import '../services/profile/profile_service.dart';
 import '../services/upload/image_upload_service.dart';
 import '../theme/app_theme_tokens.dart';
+import '../utils/responsive_helper.dart';
 import 'AppErrorDialog.dart';
 import 'SafeNetworkAvatar.dart';
 
@@ -131,12 +132,18 @@ class _ProfileEditorDialogState extends State<ProfileEditorDialog> {
     final colors = context.appColors;
     final scope = widget.userScope;
 
+    const dialogInset = EdgeInsets.symmetric(horizontal: 24, vertical: 20);
     return Dialog(
-      insetPadding: const EdgeInsets.all(24),
+      insetPadding: dialogInset,
       backgroundColor: colors.surface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 720, maxHeight: 760),
+        constraints: ResponsiveHelper.dialogConstraints(
+          context,
+          maxWidth: 720,
+          maxHeight: 760,
+          insetPadding: dialogInset,
+        ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(24),
           child: Column(

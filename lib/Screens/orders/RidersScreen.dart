@@ -1872,7 +1872,11 @@ class _DriverDialogState extends State<_DriverDialog> {
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 480, maxHeight: 800),
+        constraints: ResponsiveHelper.dialogConstraints(
+          context,
+          maxWidth: 480,
+          maxHeight: 740,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [

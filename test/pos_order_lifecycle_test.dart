@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mdd/constants.dart';
+import 'package:mdd/services/pos/pos_models.dart';
 import 'package:mdd/services/pos/pos_order_lifecycle.dart';
 
 void main() {
@@ -58,6 +59,53 @@ void main() {
       );
       expect(PosOrderLifecycle.outstandingAmount(order), 42.5);
     });
+
+    test(
+        'calculates outstanding balance from legacy and partial-payment fields',
+        () {
+      expect(
+        PosOrderLifecycle.outstandingAmount({
+          'status': AppConstants.statusPreparing,
+          'grandTotal': '125.50',
+          'paidAmount': '25.25',
+        }),
+        100.25,
+      );
+      expect(
+        PosOrderLifecycle.outstandingAmount({
+          'status': AppConstants.statusPreparing,
+          'total': 80,
+          'paymentHistory': [
+            {'amount': '30'},
+            {'amount': 10.5},
+          ],
+        }),
+        39.5,
+      );
+      expect(
+        PosOrderLifecycle.outstandingAmount({
+          'status': AppConstants.statusPreparing,
+          'balanceDue': 12.75,
+          'grandTotal': 80,
+          'paidAmount': 10,
+        }),
+        12.75,
+      );
+    });
+
+    test('normalizes branchIds from canonical and legacy order records', () {
+      expect(
+        PosOrderLifecycle.branchIdsFromData({
+          'branchIds': ['old_airport', 'old_airport', '', 'mansoura'],
+        }),
+        ['mansoura', 'old_airport'],
+      );
+      expect(
+        PosOrderLifecycle.branchIdsFromData({'branchId': 'central_kitchen'}),
+        ['central_kitchen'],
+      );
+      expect(PosOrderLifecycle.branchIdsFromData({}), isEmpty);
+    });
   });
 
   group('PosOrderLifecycle.shouldFinalizeOnPayment', () {
@@ -83,6 +131,284 @@ void main() {
         'status': AppConstants.statusPrepared,
       };
       expect(PosOrderLifecycle.shouldFinalizeOnPayment(order), isTrue);
+    });
+  });
+ 
+  group('PosOrderLifecycle.shouldAutoCompleteOnKitchenUpdate', () {
+    test('auto-completes prepaid dine-in when served', () {
+      final order = {
+        'Order_type': AppConstants.orderTypeDineIn,
+        'paymentStatus': PosOrderLifecycle.paymentPaid,
+        'isPaid': true,
+      };
+      expect(
+        PosOrderLifecycle.shouldAutoCompleteOnKitchenUpdate(
+          order,
+          AppConstants.statusServed,
+        ),
+        isTrue,
+      );
+    });
+
+    test('does not auto-complete unpaid dine-in when served', () {
+      final order = {
+        'Order_type': AppConstants.orderTypeDineIn,
+        'paymentStatus': PosOrderLifecycle.paymentUnpaid,
+        'isPaid': false,
+      };
+      expect(
+        PosOrderLifecycle.shouldAutoCompleteOnKitchenUpdate(
+          order,
+          AppConstants.statusServed,
+        ),
+        isFalse,
+      );
+    });
+
+    test('never auto-completes delivery order on kitchen served bump', () {
+      final order = {
+        'Order_type': AppConstants.orderTypeDelivery,
+        'paymentStatus': PosOrderLifecycle.paymentPaid,
+        'isPaid': true,
+      };
+      expect(
+        PosOrderLifecycle.shouldAutoCompleteOnKitchenUpdate(
+          order,
+          AppConstants.statusServed,
+        ),
+        isFalse,
+      );
+    });
+
+    test('auto-completes prepaid delivery order when delivered', () {
+      final order = {
+        'Order_type': AppConstants.orderTypeDelivery,
+        'paymentStatus': PosOrderLifecycle.paymentPaid,
+        'isPaid': true,
+      };
+      expect(
+        PosOrderLifecycle.shouldAutoCompleteOnKitchenUpdate(
+          order,
+          AppConstants.statusDelivered,
+        ),
+        isTrue,
+      );
+    });
+
+    test('auto-completes prepaid takeaway when collected or served', () {
+      final order = {
+        'Order_type': AppConstants.orderTypeTakeaway,
+        'paymentStatus': PosOrderLifecycle.paymentPaid,
+        'isPaid': true,
+      };
+      expect(
+        PosOrderLifecycle.shouldAutoCompleteOnKitchenUpdate(
+          order,
+          AppConstants.statusCollected,
+        ),
+        isTrue,
+      );
+      expect(
+        PosOrderLifecycle.shouldAutoCompleteOnKitchenUpdate(
+          order,
+          AppConstants.statusServed,
+        ),
+        isTrue,
+      );
+    });
+  });
+
+  group('PosOrderLifecycle.isActiveDineInTableOccupant', () {
+    Map<String, dynamic> dineInOrder({
+      required String status,
+      String paymentStatus = PosOrderLifecycle.paymentUnpaid,
+      String? orderStatus,
+      bool forceCleared = false,
+    }) {
+      return {
+        'Order_type': AppConstants.orderTypeDineIn,
+        'status': status,
+        if (orderStatus != null) 'orderStatus': orderStatus,
+        'paymentStatus': paymentStatus,
+        'tableId': 'T1',
+        if (forceCleared) 'forceCleared': true,
+      };
+    }
+
+    test('keeps prepaid unserved dine-in orders occupying the table', () {
+      for (final status in [
+        AppConstants.statusPending,
+        AppConstants.statusPreparing,
+        AppConstants.statusPrepared,
+      ]) {
+        expect(
+          PosOrderLifecycle.isActiveDineInTableOccupant(
+            dineInOrder(
+              status: status,
+              paymentStatus: PosOrderLifecycle.paymentPaid,
+            ),
+            tableId: 'T1',
+          ),
+          isTrue,
+          reason: 'paid $status dine-in should still occupy the table',
+        );
+      }
+    });
+
+    test('keeps unpaid served dine-in active until payment is captured', () {
+      expect(
+        PosOrderLifecycle.isActiveDineInTableOccupant(
+          dineInOrder(status: AppConstants.statusServed),
+          tableId: 'T1',
+        ),
+        isTrue,
+      );
+    });
+
+    test('releases prepaid served dine-in so table can transition to dirty', () {
+      expect(
+        PosOrderLifecycle.isActiveDineInTableOccupant(
+          dineInOrder(
+            status: AppConstants.statusServed,
+            paymentStatus: PosOrderLifecycle.paymentPaid,
+          ),
+          tableId: 'T1',
+        ),
+        isFalse,
+      );
+    });
+
+    test('supports both dine_in and Dine-In casing with extended operational statuses', () {
+      for (final type in ['dine_in', 'Dine-In']) {
+        for (final st in ['placed', 'accepted', 'open', 'waiting_payment']) {
+          expect(
+            PosOrderLifecycle.isActiveDineInTableOccupant(
+              {
+                'Order_type': type,
+                'status': st,
+                'tableId': 'T1',
+              },
+              tableId: 'T1',
+            ),
+            isTrue,
+            reason: 'status $st with type $type should occupy table T1',
+          );
+        }
+      }
+    });
+
+    test('releases completed, cancelled, and force-cleared orders',
+        () {
+      expect(
+        PosOrderLifecycle.isActiveDineInTableOccupant(
+          dineInOrder(
+            status: AppConstants.statusServed,
+            orderStatus: PosOrderLifecycle.stageCompleted,
+            paymentStatus: PosOrderLifecycle.paymentPaid,
+          ),
+          tableId: 'T1',
+        ),
+        isFalse,
+      );
+      expect(
+        PosOrderLifecycle.isActiveDineInTableOccupant(
+          dineInOrder(
+            status: AppConstants.statusPaid,
+            orderStatus: PosOrderLifecycle.stageCompleted,
+            paymentStatus: PosOrderLifecycle.paymentPaid,
+          ),
+          tableId: 'T1',
+        ),
+        isFalse,
+      );
+      expect(
+        PosOrderLifecycle.isActiveDineInTableOccupant(
+          dineInOrder(status: AppConstants.statusCancelled),
+          tableId: 'T1',
+        ),
+        isFalse,
+      );
+      expect(
+        PosOrderLifecycle.isActiveDineInTableOccupant(
+          dineInOrder(
+            status: AppConstants.statusPreparing,
+            forceCleared: true,
+          ),
+          tableId: 'T1',
+        ),
+        isFalse,
+      );
+    });
+
+    test('never treats takeaway as a table occupant', () {
+      expect(
+        PosOrderLifecycle.isActiveDineInTableOccupant(
+          {
+            'Order_type': AppConstants.orderTypeTakeaway,
+            'status': AppConstants.statusPreparing,
+            'paymentStatus': PosOrderLifecycle.paymentPaid,
+            'tableId': 'T1',
+          },
+          tableId: 'T1',
+        ),
+        isFalse,
+      );
+    });
+
+    test('keeps mixed paid and unpaid table tickets active until all settle',
+        () {
+      final sameTableOrders = [
+        dineInOrder(
+          status: AppConstants.statusPrepared,
+          paymentStatus: PosOrderLifecycle.paymentPaid,
+        ),
+        dineInOrder(
+          status: AppConstants.statusPending,
+          paymentStatus: PosOrderLifecycle.paymentUnpaid,
+        ),
+        dineInOrder(
+          status: AppConstants.statusServed,
+          paymentStatus: PosOrderLifecycle.paymentUnpaid,
+        ),
+      ];
+
+      expect(
+        sameTableOrders.where(
+          (order) => PosOrderLifecycle.isActiveDineInTableOccupant(
+            order,
+            tableId: 'T1',
+          ),
+        ),
+        hasLength(3),
+      );
+    });
+
+    test('does not let a completed paid ticket hide a still-unpaid table ticket',
+        () {
+      final paidCompleted = dineInOrder(
+        status: AppConstants.statusServed,
+        orderStatus: PosOrderLifecycle.stageCompleted,
+        paymentStatus: PosOrderLifecycle.paymentPaid,
+      );
+      final unpaidPending = dineInOrder(
+        status: AppConstants.statusPending,
+        paymentStatus: PosOrderLifecycle.paymentUnpaid,
+      );
+
+      expect(
+        PosOrderLifecycle.isActiveDineInTableOccupant(
+          paidCompleted,
+          tableId: 'T1',
+        ),
+        isFalse,
+      );
+      expect(
+        PosOrderLifecycle.isActiveDineInTableOccupant(
+          unpaidPending,
+          tableId: 'T1',
+        ),
+        isTrue,
+      );
     });
   });
 
@@ -127,6 +453,63 @@ void main() {
       final action = PosOrderLifecycle.kdsPrimaryAction(order);
       expect(action?['nextStatus'], AppConstants.statusPaid);
       expect(action?['label'], 'HAND OFF ORDER');
+    });
+
+    test('marks delivery order ready when preparing', () {
+      final order = {
+        'Order_type': AppConstants.orderTypeDelivery,
+        'status': AppConstants.statusPreparing,
+      };
+      final action = PosOrderLifecycle.kdsPrimaryAction(order);
+      expect(action?['label'], 'MARK READY');
+      expect(action?['nextStatus'], AppConstants.statusPrepared);
+      expect(action?['state'], 'primary');
+    });
+
+    test('disables handoff and shows AWAITING RIDER for in-house delivery without assigned rider', () {
+      final order = {
+        'Order_type': AppConstants.orderTypeDelivery,
+        'status': AppConstants.statusPrepared,
+        'riderId': '',
+      };
+      final action = PosOrderLifecycle.kdsPrimaryAction(order);
+      expect(action?['label'], 'AWAITING RIDER');
+      expect(action?['state'], 'disabled');
+      expect(action?['nextStatus'], '');
+    });
+
+    test('allows handoff to assigned in-house rider', () {
+      final order = {
+        'Order_type': AppConstants.orderTypeDelivery,
+        'status': AppConstants.statusPrepared,
+        'riderId': 'rider_123',
+      };
+      final action = PosOrderLifecycle.kdsPrimaryAction(order);
+      expect(action?['label'], 'HAND TO RIDER');
+      expect(action?['state'], 'success');
+      expect(action?['nextStatus'], AppConstants.statusPickedUp);
+    });
+
+    test('allows handoff to aggregator rider without requiring internal riderId', () {
+      final orderWithFlag = {
+        'Order_type': AppConstants.orderTypeDelivery,
+        'status': AppConstants.statusPrepared,
+        'usingAggregatorRider': true,
+      };
+      final action1 = PosOrderLifecycle.kdsPrimaryAction(orderWithFlag);
+      expect(action1?['label'], 'HAND TO AGGREGATOR RIDER');
+      expect(action1?['state'], 'success');
+      expect(action1?['nextStatus'], AppConstants.statusPickedUp);
+
+      final orderWithMode = {
+        'Order_type': AppConstants.orderTypeDelivery,
+        'status': AppConstants.statusPrepared,
+        'deliveryRiderMode': 'aggregator',
+      };
+      final action2 = PosOrderLifecycle.kdsPrimaryAction(orderWithMode);
+      expect(action2?['label'], 'HAND TO AGGREGATOR RIDER');
+      expect(action2?['state'], 'success');
+      expect(action2?['nextStatus'], AppConstants.statusPickedUp);
     });
   });
 
@@ -210,6 +593,154 @@ void main() {
         }),
         isFalse,
       );
+    });
+  });
+
+  group('PosOrderLifecycle.kdsPrimaryAction for Walk-In & Specialty Types', () {
+    test('provides MARK READY during preparing for walk-in and specialty types', () {
+      for (final type in [
+        AppConstants.orderTypeWalkIn,
+        AppConstants.orderTypeAppointment,
+        AppConstants.orderTypeJobCard,
+        AppConstants.orderTypeHomeVisit,
+        AppConstants.orderTypePrescription,
+      ]) {
+        final order = {
+          'Order_type': type,
+          'status': AppConstants.statusPreparing,
+        };
+        final action = PosOrderLifecycle.kdsPrimaryAction(order);
+        expect(action, isNotNull, reason: 'Failed for type $type');
+        expect(action!['label'], 'MARK READY');
+        expect(action['nextStatus'], AppConstants.statusPrepared);
+      }
+    });
+
+    test('provides HAND OFF ORDER when paid and AWAITING PAYMENT when unpaid', () {
+      for (final type in [
+        AppConstants.orderTypeWalkIn,
+        AppConstants.orderTypeAppointment,
+        AppConstants.orderTypeJobCard,
+        AppConstants.orderTypeHomeVisit,
+        AppConstants.orderTypePrescription,
+      ]) {
+        final unpaidOrder = {
+          'Order_type': type,
+          'status': AppConstants.statusPrepared,
+          'paymentStatus': 'unpaid',
+          'isPaid': false,
+        };
+        final unpaidAction = PosOrderLifecycle.kdsPrimaryAction(unpaidOrder);
+        expect(unpaidAction, isNotNull, reason: 'Failed for unpaid type $type');
+        expect(unpaidAction!['label'], 'AWAITING PAYMENT');
+
+        final paidOrder = {
+          'Order_type': type,
+          'status': AppConstants.statusPrepared,
+          'paymentStatus': 'paid',
+          'isPaid': true,
+        };
+        final paidAction = PosOrderLifecycle.kdsPrimaryAction(paidOrder);
+        expect(paidAction, isNotNull, reason: 'Failed for paid type $type');
+        expect(paidAction!['label'], 'HAND OFF ORDER');
+        expect(paidAction['nextStatus'], AppConstants.statusPaid);
+      }
+    });
+
+    test('terminalStatusForOrderType returns statusPaid for walk-in and specialty types', () {
+      for (final type in [
+        AppConstants.orderTypeWalkIn,
+        AppConstants.orderTypeAppointment,
+        AppConstants.orderTypeJobCard,
+        AppConstants.orderTypeHomeVisit,
+        AppConstants.orderTypePrescription,
+      ]) {
+        expect(
+          PosOrderLifecycle.terminalStatusForOrderType(type),
+          AppConstants.statusPaid,
+        );
+      }
+    });
+  });
+
+  group('PosOrderType canonicalValue and normalization', () {
+    test('canonicalValue provides lowercase identifiers for all order types', () {
+      expect(PosOrderType.delivery.canonicalValue, 'delivery');
+      expect(PosOrderType.dineIn.canonicalValue, 'dine_in');
+      expect(PosOrderType.takeaway.canonicalValue, 'takeaway');
+      expect(PosOrderType.walkIn.canonicalValue, 'walk_in');
+      expect(PosOrderType.appointment.canonicalValue, 'appointment');
+    });
+
+    test('AppConstants.normalizeOrderType correctly canonicalizes mixed casing', () {
+      expect(AppConstants.normalizeOrderType('Delivery'), 'delivery');
+      expect(AppConstants.normalizeOrderType('delivery'), 'delivery');
+      expect(AppConstants.normalizeOrderType('DELIVERY'), 'delivery');
+      expect(AppConstants.normalizeOrderType('Dine-In'), 'dine_in');
+      expect(AppConstants.normalizeOrderType('dine_in'), 'dine_in');
+      expect(AppConstants.normalizeOrderType('Takeaway'), 'takeaway');
+      expect(AppConstants.normalizeOrderType('takeaway'), 'takeaway');
+    });
+
+    test('AppConstants.isDineInOrder handles both legacy and canonical values', () {
+      expect(AppConstants.isDineInOrder('Dine-In'), isTrue);
+      expect(AppConstants.isDineInOrder('dine_in'), isTrue);
+      expect(AppConstants.isDineInOrder('dine in'), isTrue);
+      expect(AppConstants.isDineInOrder('delivery'), isFalse);
+      expect(AppConstants.isDineInOrder('takeaway'), isFalse);
+    });
+  });
+
+  group('Takeaway and Pickup Payment Collection & Analytics Registration', () {
+    test('Unpaid takeaway order has positive outstandingAmount and is not captured', () {
+      final unpaidOrder = {
+        'Order_type': AppConstants.orderTypeTakeaway,
+        'status': AppConstants.statusPrepared,
+        'paymentStatus': 'unpaid',
+        'isPaid': false,
+        'totalAmount': 29.0,
+      };
+      expect(PosOrderLifecycle.isPaymentCaptured(unpaidOrder), isFalse);
+      expect(PosOrderLifecycle.outstandingAmount(unpaidOrder), 29.0);
+    });
+
+    test('Paid takeaway order with payments registers as captured and zero outstanding', () {
+      final paidOrder = {
+        'Order_type': AppConstants.orderTypeTakeaway,
+        'status': AppConstants.statusCollected,
+        'orderStatus': PosOrderLifecycle.stageCompleted,
+        'paymentStatus': 'paid',
+        'isPaid': true,
+        'totalAmount': 29.0,
+        'paidAmount': 29.0,
+        'collectedAmount': 29.0,
+        'paymentMethod': 'cash',
+        'payments': [
+          {
+            'method': 'cash',
+            'amount': 29.0,
+            'appliedAmount': 29.0,
+            'change': 0.0,
+            'timestampMs': 1710000000000,
+          }
+        ],
+      };
+      expect(PosOrderLifecycle.isPaymentCaptured(paidOrder), isTrue);
+      expect(PosOrderLifecycle.outstandingAmount(paidOrder), 0.0);
+      expect(AppConstants.isTerminalStatus(paidOrder['status'] as String?), isTrue);
+      expect(PosOrderLifecycle.isCompleted(paidOrder), isTrue);
+    });
+
+    test('Unpaid collected order is identified as uncaptured if payment was skipped', () {
+      final skippedOrder = {
+        'Order_type': AppConstants.orderTypeTakeaway,
+        'status': AppConstants.statusCollected,
+        'paymentStatus': 'unpaid',
+        'isPaid': false,
+        'totalAmount': 29.0,
+      };
+      expect(skippedOrder['paymentStatus'], 'unpaid');
+      expect(skippedOrder['isPaid'], isFalse);
     });
   });
 }

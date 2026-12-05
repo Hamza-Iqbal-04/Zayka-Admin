@@ -15,6 +15,51 @@ void main() {
       expect(payment.appliedAmount, 42.5);
       expect(payment.label, 'Guest 1');
       expect(payment.isSplit, isFalse);
+      expect(payment.paymentMode, 'full_bill');
+    });
+
+    test('flattens split payments for callable payloads', () {
+      final payment = PosPayment(
+        method: 'split',
+        amount: 110,
+        change: 10,
+        appliedAmount: 100,
+        splits: [
+          PosPayment(method: 'card', label: 'Guest 1', amount: 45),
+          PosPayment(
+            method: 'cash',
+            label: 'Guest 2',
+            amount: 65,
+            change: 10,
+            appliedAmount: 55,
+          ),
+        ],
+      );
+
+      final parts = payment.toPaymentPartMaps();
+
+      expect(payment.paymentMode, 'split_bill');
+      expect(parts, hasLength(2));
+      expect(parts.first['method'], 'card');
+      expect(parts.first['appliedAmount'], 45);
+      expect(parts.last['method'], 'cash');
+      expect(parts.last['amount'], 65);
+      expect(parts.last['change'], 10);
+      expect(parts.last['appliedAmount'], 55);
+    });
+
+    test('supports wallet_points payment method', () {
+      final payment = PosPayment(
+        method: 'wallet_points',
+        label: 'Wallet Payment',
+        amount: 35.0,
+        appliedAmount: 35.0,
+      );
+
+      expect(payment.method, 'wallet_points');
+      expect(payment.appliedAmount, 35.0);
+      final map = payment.toMap();
+      expect(map['method'], 'wallet_points');
     });
   });
 

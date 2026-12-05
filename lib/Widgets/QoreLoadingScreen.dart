@@ -9,7 +9,7 @@ class QoreLoadingScreen extends StatefulWidget {
 
   const QoreLoadingScreen({
     super.key,
-    this.title = 'Qore Admin',
+    this.title = 'Chowking Admin',
     this.message = 'Restaurant Management Suite',
     this.status = 'Preparing your workspace',
   });
@@ -106,7 +106,7 @@ class _QoreLoadingScreenState extends State<QoreLoadingScreen>
                                 ),
                                 child: ClipOval(
                                   child: Image.asset(
-                                    'assets/Qore.JPG',
+                                    'assets/chowking.webp',
                                     fit: BoxFit.contain,
                                     errorBuilder: (_, __, ___) => Icon(
                                       Icons.restaurant_menu_rounded,

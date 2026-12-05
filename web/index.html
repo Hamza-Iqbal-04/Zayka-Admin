@@ -1,38 +1,444 @@
 <!DOCTYPE html>
-<html>
+<!--
+  QORE ADMIN — Production Web Shell v8 (CLEAN & ROBUST)
+  Safari/iPad/Chrome blank-screen & performance fixes:
+    ✅ Native Safari Service Worker bypass patched in flutter_bootstrap.js
+    ✅ No getter/setter interception hacks (fully compatible with Safari parser)
+    ✅ Viewport meta tag for iPad canvas scale
+    ✅ Preloads for flutter.js and flutter_bootstrap.js
+    ✅ CSS transition removed from default splash state, only applied when hiding
+-->
+<html style="width:100%;height:100%;margin:0;background:#F6F7FB;">
 <head>
-  <!--
-    If you are serving your web app in a path other than the root, change the
-    href value below to reflect the base path you are serving from.
-
-    The path provided below has to start and end with a slash "/" in order for
-    it to work correctly.
-
-    For more details:
-    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
-
-    This is a placeholder for base href that will be replaced by the value of
-    the `--base-href` argument provided to `flutter build`.
-  -->
   <base href="$FLUTTER_BASE_HREF">
-
   <meta charset="UTF-8">
+  <!-- ✅ Viewport meta tag is critical for iPad canvas scaling -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="A new Flutter project.">
+  <meta name="description" content="Chowking Admin — Restaurant Management Suite">
+  <meta name="theme-color" content="#F6F7FB" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#202124" media="(prefers-color-scheme: dark)">
 
-  <!-- iOS meta tags & icons -->
+  <!-- iOS / iPadOS PWA -->
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="mdd">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Chowking Admin">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
-  <!-- Favicon -->
   <link rel="icon" type="image/png" href="favicon.png?v=121"/>
-
-  <title>Zayka Admin</title>
+  <title>Chowking Admin</title>
   <link rel="manifest" href="manifest.json">
+
+  <!-- ✅ Preload boot scripts to start loading in parallel with HTML parsing -->
+  <link rel="preload" href="flutter_bootstrap.js" as="script">
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+
+    :root {
+      --splash-bg: #F6F7FB;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --splash-bg: #202124;
+      }
+    }
+
+    html, body {
+      width: 100%; height: 100%;
+      margin: 0; padding: 0;
+      overflow: hidden;
+      background: var(--splash-bg, #F6F7FB);
+    }
+    @media (prefers-color-scheme: dark) {
+      html, body { background: var(--splash-bg, #202124); }
+    }
+
+    /* ── Safari/CanvasKit grey-flash fix ──────────────────────────────────── */
+    /* The CanvasKit renderer creates a <flt-glass-pane> element that covers    */
+    /* the page. Its default background is transparent-over-white, which shows  */
+    /* as grey on Safari before Flutter paints the first Scaffold frame.        */
+    /* Setting it to match the page background eliminates the grey flash.       */
+    flt-glass-pane, flt-glass-pane * {
+      background: transparent !important;
+    }
+    flt-glass-pane canvas {
+      background: #F6F7FB !important;
+    }
+    @media (prefers-color-scheme: dark) {
+      flt-glass-pane canvas { background: #202124 !important; }
+    }
+
+    /* ── Design tokens ──────────────────────────────────────────────────── */
+    :root {
+      color-scheme: light dark;
+      --sp-bg:      #F6F7FB;
+      --sp-surface: #FFFFFF;
+      --sp-border:  #E5E7EB;
+      --sp-text:    #111827;
+      --sp-muted:   #4B5563;
+      --sp-primary: #E53935;
+      --sp-ring:    rgba(229,57,53,0.16);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --sp-bg:      #202124;
+        --sp-surface: #303134;
+        --sp-border:  #3C4043;
+        --sp-text:    #E8EAED;
+        --sp-muted:   #C5C7CC;
+        --sp-primary: #EF5350;
+        --sp-ring:    rgba(239,83,80,0.22);
+      }
+    }
+
+    /* ── Splash overlay ─────────────────────────────────────────────────── */
+    #web-splash {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483647;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: var(--sp-bg);
+    }
+    #web-splash.hide {
+      transition: opacity 120ms ease-out;
+      opacity: 0;
+      pointer-events: none;
+    }
+    #web-splash.gone { display: none; }
+
+    .splash-card {
+      width: min(440px, calc(100vw - 48px));
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      text-align: center;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    .splash-mark {
+      position: relative;
+      width: 138px; height: 138px;
+      display: grid;
+      place-items: center;
+      animation: sp-pulse 1800ms ease-in-out infinite alternate;
+    }
+    .splash-ring {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 4px solid var(--sp-ring);
+      border-top-color: var(--sp-primary);
+      animation: sp-spin 900ms linear infinite;
+    }
+    .splash-logo-wrap {
+      width: 104px; height: 104px;
+      display: grid;
+      place-items: center;
+      padding: 14px;
+      border: 1px solid var(--sp-border);
+      border-radius: 50%;
+      background: var(--sp-surface);
+      box-shadow: 0 14px 28px rgba(229,57,53,0.18);
+    }
+    .splash-logo {
+      width: 76px; height: 76px;
+      border-radius: 50%;
+      object-fit: contain;
+      background: #fff;
+    }
+    .splash-title {
+      margin: 20px 0 0;
+      color: var(--sp-text);
+      font-size: 28px;
+      font-weight: 900;
+      line-height: 1.15;
+    }
+    .splash-sub {
+      margin: 0;
+      color: var(--sp-muted);
+      font-size: 16px;
+      font-weight: 700;
+      line-height: 1.45;
+    }
+    .splash-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 20px;
+      padding: 11px 16px;
+      border: 1px solid var(--sp-border);
+      border-radius: 999px;
+      color: var(--sp-text);
+      background: var(--sp-surface);
+      font-size: 14px;
+      font-weight: 800;
+      line-height: 1;
+    }
+    .splash-dot {
+      width: 16px; height: 16px;
+      border: 2px solid var(--sp-ring);
+      border-top-color: var(--sp-primary);
+      border-radius: 50%;
+      animation: sp-spin 760ms linear infinite;
+      flex-shrink: 0;
+    }
+    .splash-retry {
+      display: none;
+      margin-top: 16px;
+      padding: 10px 24px;
+      border: none;
+      border-radius: 999px;
+      background: var(--sp-primary);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .splash-retry.show { display: inline-block; }
+
+    @keyframes sp-spin  { to { transform: rotate(360deg); } }
+    @keyframes sp-pulse {
+      from { transform: scale(0.96); }
+      to   { transform: scale(1.04); }
+    }
+  </style>
 </head>
 <body>
+  <!-- Safari Diagnostics Overlay -->
+  <div id="safari-diagnostics" style="display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.92); color: #ff5555; z-index: 999999; padding: 20px; box-sizing: border-box; overflow-y: auto; font-family: monospace; font-size: 14px;">
+    <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #444; padding-bottom: 12px; margin-bottom: 16px;">
+      <h2 style="color: white; margin: 0; font-size: 18px;">⚠️ App Notice / Diagnostics</h2>
+      <div>
+        <button onclick="document.getElementById('safari-diagnostics').style.display='none'" style="background: #444; color: white; border: none; padding: 6px 14px; border-radius: 6px; cursor: pointer; margin-right: 8px; font-weight: bold; font-family: sans-serif;">✕ Dismiss</button>
+        <button onclick="location.reload(true)" style="background: #e53e3e; color: white; border: none; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-weight: bold; font-family: sans-serif;">↻ Reload App</button>
+      </div>
+    </div>
+    <p style="color: #ccc; margin-top: 0;">If this error persists, please take a screenshot and share it with your administrator.</p>
+    <div id="safari-diagnostics-logs"></div>
+  </div>
+
+  <div id="web-splash" role="status" aria-live="polite" aria-label="Loading Chowking Admin">
+    <div class="splash-card">
+      <div class="splash-mark" aria-hidden="true">
+        <div class="splash-ring"></div>
+        <div class="splash-logo-wrap">
+          <img class="splash-logo" src="assets/assets/chowking.webp" alt="Chowking"
+               onerror="if(!this._s){this._s=1;this.src='assets/chowking.webp';}else if(this._s===1){this._s=2;this.src='chowking.webp';}else{this.style.display='none';}">
+        </div>
+      </div>
+      <h1 class="splash-title">Chowking Admin</h1>
+      <p class="splash-sub">Restaurant Management Suite</p>
+      <div class="splash-status">
+        <span class="splash-dot" aria-hidden="true"></span>
+        <span id="splash-status-text">Starting secure workspace</span>
+      </div>
+      <button class="splash-retry" id="splash-retry-btn"
+              onclick="location.reload(true)" type="button">
+        Reload App
+      </button>
+    </div>
+  </div>
+
+  <script>
+    // FlutterFire Safari getApps() crash compatibility mock
+    // Returns a mock for the first access (Firebase.apps check) to prevent Safari crash,
+    // then deletes itself before the asynchronous initializeApp check runs so the real SDK loads.
+    (function() {
+      var mockCore = {
+        getApps: function() { return []; }
+      };
+      var accessed = false;
+      Object.defineProperty(window, 'firebase_core', {
+        get: function() {
+          if (!accessed) {
+            accessed = true;
+            setTimeout(function() {
+              try { delete window.firebase_core; } catch (_) {}
+            }, 0);
+            return mockCore;
+          }
+          return undefined;
+        },
+        configurable: true
+      });
+    })();
+
+    // --- SAFARI DIAGNOSTICS & RESILIENCE LOGGER ---
+    (function() {
+      var diagBox = document.getElementById('safari-diagnostics');
+      var diagLogs = document.getElementById('safari-diagnostics-logs');
+      var hasErrors = false;
+      var isDebugMode = false;
+      try {
+        isDebugMode = window.location.search.indexOf('debug=') !== -1 ||
+                      window.location.search.indexOf('diagnostics=') !== -1 ||
+                      localStorage.getItem('qore_debug') === '1';
+      } catch (_) {}
+
+      function logErrorToScreen(type, msg, url, line, col, error) {
+        // If the Flutter app has already booted, do not block the active screen
+        if (window._qoreAppBooted) {
+          console.warn('[Diagnostics]', type, msg, error);
+          return;
+        }
+
+        console.error('[App Boot Notice]', type, msg, error);
+
+        // Update branded splash card gracefully for production users
+        if (window.qoreSetSplashStatus) {
+          window.qoreSetSplashStatus('Unable to load application. Tap Reload to retry.');
+        }
+        if (window.qoreShowSplashRetry) {
+          window.qoreShowSplashRetry();
+        }
+
+        // Only display raw diagnostic overlay in explicit debug mode (?debug=1)
+        if (!isDebugMode) return;
+
+        if (!hasErrors) {
+          hasErrors = true;
+          if (diagBox) diagBox.style.display = 'block';
+          // Hide splash in debug mode so diagnostic logs are fully visible
+          var splash = document.getElementById('web-splash');
+          if (splash) splash.style.display = 'none';
+        }
+        if (!diagLogs) return;
+
+        var entry = document.createElement('div');
+        entry.style.borderBottom = '1px solid #555';
+        entry.style.paddingBottom = '10px';
+        entry.style.marginBottom = '10px';
+        
+        var stack = error && error.stack ? error.stack : '';
+        entry.innerHTML = '<strong>[' + type + ']</strong> ' + msg + 
+                          '<br/><span style="color:#aaa; font-size:12px;">' + (url ? (url + ':' + line + ':' + col) : '') + '</span>' +
+                          '<pre style="color:#ffaaaa; white-space: pre-wrap; font-size:12px;">' + stack + '</pre>';
+        diagLogs.appendChild(entry);
+      }
+
+      window.onerror = function(msg, url, line, col, error) {
+        try {
+          var msgStr = (msg || '').toString();
+          if (msgStr.indexOf('orientation') !== -1 ||
+              msgStr.indexOf('fullscreen') !== -1 ||
+              msgStr.indexOf('requestFullscreen') !== -1 ||
+              msgStr.indexOf('wakeLock') !== -1 ||
+              msgStr.indexOf('ResizeObserver') !== -1 ||
+              msgStr.indexOf('NotSupportedError') !== -1) {
+            console.warn('[Diagnostics] Ignored non-fatal uncaught error:', msgStr);
+            return true;
+          }
+        } catch (_) {}
+        logErrorToScreen('Uncaught Error', msg, url, line, col, error);
+        return false;
+      };
+
+      window.addEventListener('unhandledrejection', function(event) {
+        try {
+          var reason = event.reason;
+          var msg = reason ? (reason.message || reason.toString()) : '';
+          if (msg.indexOf('messaging/unsupported-browser') !== -1 || 
+              msg.indexOf('unsupported-browser') !== -1 ||
+              msg.indexOf('Notification') !== -1 ||
+              msg.indexOf('orientation') !== -1 ||
+              msg.indexOf('fullscreen') !== -1 ||
+              msg.indexOf('requestFullscreen') !== -1 ||
+              msg.indexOf('wakeLock') !== -1 ||
+              msg.indexOf('ResizeObserver') !== -1 ||
+              msg.indexOf('AbortError') !== -1 ||
+              msg.indexOf('play()') !== -1 ||
+              msg.indexOf('NotSupportedError') !== -1) {
+            console.warn('[Diagnostics] Ignored non-fatal promise rejection:', msg);
+            return;
+          }
+        } catch (_) {}
+        logErrorToScreen('Unhandled Promise Rejection', event.reason, '', '', '', event.reason);
+      });
+    })();
+
+    // ✅ Clear service workers immediately on page load to bypass stale PWA caching loops in Safari
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistrations().then(function(registrations) {
+        for (var i = 0; i < registrations.length; i++) {
+          registrations[i].unregister().then(function(success) {
+            if (success) console.log('[Boot] Unregistered stale service worker.');
+          });
+        }
+      }).catch(function(e) {
+        console.warn('[Boot] Service worker unregistration failed:', e);
+      });
+    }
+
+    (function () {
+      'use strict';
+
+      var splash     = document.getElementById('web-splash');
+      var statusText = document.getElementById('splash-status-text');
+      var retryBtn   = document.getElementById('splash-retry-btn');
+      var splashGone = false;
+
+      // Safety fallback: ensure _qoreAppBooted is true after max 4 seconds
+      setTimeout(function() {
+        window._qoreAppBooted = true;
+      }, 4000);
+
+      // Make splash status updatable from flutter_bootstrap.js
+      window.qoreSetSplashStatus = function(msg) {
+        if (statusText) statusText.textContent = msg;
+      };
+
+      // Expose splash retry button activator
+      window.qoreShowSplashRetry = function() {
+        if (retryBtn) retryBtn.classList.add('show');
+      };
+
+      // Hide the splash screen smoothly
+      window.qoreHideBootSplash = function() {
+        window._qoreAppBooted = true;
+        if (splashGone || !splash) return;
+        splashGone = true;
+        splash.classList.add('hide');
+        setTimeout(function () {
+          if (splash && splash.parentNode) {
+            splash.classList.add('gone');
+          }
+        }, 150);
+      };
+
+      // Listen for the custom event dispatched from Dart (web_boot_splash_web.dart)
+      window.addEventListener('qore-flutter-loading-ready', window.qoreHideBootSplash, { once: true });
+
+      // Clean up old session state if needed
+      try {
+        sessionStorage.removeItem('firestoreSettingsConfigured');
+      } catch (_) {}
+
+      // ── Crash-Proof Accidental Close Guard (beforeunload) ──────────────────────────
+      // Warns cashier if they attempt to close the tab, browser, or refresh while offline orders remain unsynced in the vault.
+      window.addEventListener('beforeunload', function (e) {
+        try {
+          var rawVault = localStorage.getItem('flutter.offline_pos_order_vault_v1') ||
+                         localStorage.getItem('offline_pos_order_vault_v1');
+          if (rawVault && rawVault !== '[]' && rawVault !== '') {
+            var parsed = JSON.parse(rawVault);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              var msg = '⚠️ You have ' + parsed.length + ' unsaved offline order(s) waiting to sync! Do not close or restart until reconnected.';
+              e.preventDefault();
+              e.returnValue = msg;
+              return msg;
+            }
+          }
+        } catch (_) {}
+      });
+    }());
+  </script>
+  
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

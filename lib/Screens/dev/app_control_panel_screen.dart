@@ -11,6 +11,7 @@ import '../../main.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/industry_context_service.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../utils/responsive_helper.dart';
 import '../../Models/industry_model.dart';
 import '../../Widgets/industry_picker_widget.dart';
 
@@ -3282,7 +3283,12 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
           backgroundColor: colors.surfaceRaised,
           insetPadding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 900, maxHeight: 780),
+            constraints: ResponsiveHelper.dialogConstraints(
+              dialogContext,
+              maxWidth: 900,
+              maxHeight: 780,
+              insetPadding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+            ),
             child: StatefulBuilder(
               builder: (ctx, setModalState) {
                 _modalSetState = setModalState;

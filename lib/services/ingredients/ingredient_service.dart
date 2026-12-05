@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Screens/core/ConnectionUtils.dart';
@@ -375,8 +376,14 @@ class IngredientService {
       if ((previousCost - normalized.costPerUnit).abs() > 0.0001) {
         unawaited(
           RecipeService()
-              .recalculateAllCosts(normalized.branchIds)
-              .catchError((_) => 0),
+              .recalculateCosts(
+                targetIngredientId: normalized.id,
+                branchIds: normalized.branchIds,
+              )
+              .catchError((e) {
+                debugPrint('⚠️ [IngredientService] Cost recalculation cascade failed: $e');
+                return 0;
+              }),
         );
       }
     }
@@ -1349,6 +1356,16 @@ class IngredientService {
     if (batchCount > 0) {
       await batch.commit();
     }
+
+    // Trigger cascading recipe cost recalculation across all recipes using this ingredient
+    unawaited(
+      RecipeService()
+          .recalculateCosts(targetIngredientId: ingredientId)
+          .catchError((e) {
+            debugPrint('⚠️ [IngredientService] Cost recalculation after unit propagation failed: $e');
+            return 0;
+          }),
+    );
   }
 
   // ─── IDEMPOTENT MIGRATION ────────────────────────────────────────────────
@@ -1404,7 +1421,7 @@ class IngredientService {
         batch.update(doc.reference, updates);
         batchCount++;
 
-        if (batchCount >= 500) {
+        if (batchCount >= 450) {
           await batch.commit();
           batch = _db.batch();
           batchCount = 0;

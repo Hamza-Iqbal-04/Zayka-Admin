@@ -167,7 +167,8 @@ class AttendanceRowModel {
     final clockOut = HrSafety.date(data['clockOut']);
     // [FIX] Prefer the stored totalHoursWorked field — it is capped by
     // maxHoursPerDay and adjusted by regularization, matching payroll.
-    // Fall back to raw clock diff only for legacy records that predate the field.
+    // [DATA-03 FIX] Recalculate hours dynamically by summing actual breaks array
+    // rather than relying only on a stale scalar, falling back to totalBreakMinutes or clock diff.
     final rawStored = data['totalHoursWorked'];
     final storedHours = rawStored is num
         ? rawStored.toDouble()
@@ -177,13 +178,35 @@ class AttendanceRowModel {
       totalHours = storedHours;
     } else if (clockIn != null && clockOut != null) {
       final rawDiff = clockOut.difference(clockIn).inSeconds / 3600.0;
-      final rawBreak = data['totalBreakMinutes'];
-      final breakMinutes = rawBreak is num
-          ? rawBreak.toInt()
-          : (int.tryParse(rawBreak?.toString() ?? '') ?? 0);
+      int breakMinutes = 0;
+      if (data['breaks'] is List) {
+        for (final b in (data['breaks'] as List)) {
+          if (b is Map) {
+            final dur = b['durationMinutes'];
+            if (dur is num) {
+              breakMinutes += dur.toInt();
+            } else if (b['start'] != null && b['end'] != null) {
+              final s = HrSafety.date(b['start']);
+              final e = HrSafety.date(b['end']);
+              if (s != null && e != null && e.isAfter(s)) {
+                breakMinutes += e.difference(s).inMinutes;
+              }
+            }
+          }
+        }
+      }
+      if (breakMinutes == 0) {
+        final rawBreak = data['totalBreakMinutes'];
+        breakMinutes = rawBreak is num
+            ? rawBreak.toInt()
+            : (int.tryParse(rawBreak?.toString() ?? '') ?? 0);
+      }
       final net = rawDiff - (breakMinutes / 60.0);
       totalHours = net < 0 ? 0.0 : net;
     }
+
+    final resolvedDocId = _nonEmpty(HrSafety.text(data['_docId'] ?? data['id'] ?? data['docId']));
+
     return AttendanceRowModel(
       date: date,
       dayOfWeek: fallbackDayOfWeek ?? parsedDate?.weekday ?? 1,
@@ -209,7 +232,7 @@ class AttendanceRowModel {
       earlyLeaveMinutes: HrSafety.integer(data['earlyLeaveMinutes']),
       overtimeMinutes: HrSafety.integer(data['overtimeMinutes']),
       totalHoursWorked: totalHours.isFinite ? totalHours : 0,
-      attendanceDocId: _nonEmpty(HrSafety.text(data['_docId'])),
+      attendanceDocId: resolvedDocId,
       leaveType: _nonEmpty(HrSafety.text(data['leaveType'])),
       leaveRequestId: _nonEmpty(HrSafety.text(data['leaveRequestId'])),
       note: _nonEmpty(HrSafety.text(data['note'])),
@@ -236,7 +259,11 @@ class AttendanceRowModel {
       'earlyLeaveMinutes': earlyLeaveMinutes,
       'overtimeMinutes': overtimeMinutes,
       'totalHoursWorked': totalHoursWorked,
-      if (attendanceDocId != null) '_docId': attendanceDocId,
+      if (attendanceDocId != null) ...{
+        '_docId': attendanceDocId,
+        'docId': attendanceDocId,
+        'id': attendanceDocId,
+      },
       if (payrollLocked) 'payrollLocked': true,
     };
   }

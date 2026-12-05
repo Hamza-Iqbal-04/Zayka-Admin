@@ -3,6 +3,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'AppErrorDialog.dart';
 import 'BugReportDialog.dart';
 import '../theme/app_theme_tokens.dart';
+import '../utils/responsive_helper.dart';
 
 /// An industry-grade Help Center dialog providing support contacts,
 /// quick FAQs, system status, and a gateway to bug reporting.
@@ -13,16 +14,22 @@ class HelpCenterDialog extends StatelessWidget {
 
   /// Shows the dialog responsively (modal bottom sheet on mobile, dialog on desktop).
   static Future<void> show(BuildContext context) {
-    final screenWidth = MediaQuery.of(context).size.width;
+    final screenWidth = ResponsiveHelper.viewportSizeOf(context).width;
     if (screenWidth >= 800) {
+      const dialogInset = EdgeInsets.symmetric(horizontal: 32, vertical: 20);
       return showDialog<void>(
         context: context,
-        builder: (_) => Dialog(
+        builder: (dialogContext) => Dialog(
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-          insetPadding: const EdgeInsets.all(40),
+          insetPadding: dialogInset,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 600, maxHeight: 800),
+            constraints: ResponsiveHelper.dialogConstraints(
+              dialogContext,
+              maxWidth: 600,
+              maxHeight: 800,
+              insetPadding: dialogInset,
+            ),
             child: const HelpCenterDialog(),
           ),
         ),

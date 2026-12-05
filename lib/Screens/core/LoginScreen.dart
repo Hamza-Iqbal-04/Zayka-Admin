@@ -292,7 +292,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         child: Padding(
                           padding: const EdgeInsets.all(16.0),
                           child: Image.asset(
-                            'assets/Qore.JPG',
+                            'assets/chowking.webp',
                             fit: BoxFit.contain,
                             errorBuilder: (context, error, stackTrace) => Icon(
                               Icons.restaurant_menu_rounded,

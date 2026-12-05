@@ -6,6 +6,7 @@ class IngredientModel {
   final String id;
   final List<String> branchIds;
   final String name;
+  final String? nameAr;
   final String category;
   final String unit;
   final double costPerUnit;
@@ -44,6 +45,7 @@ class IngredientModel {
     required this.id,
     required this.branchIds,
     required this.name,
+    this.nameAr,
     required this.category,
     required this.unit,
     required this.costPerUnit,
@@ -373,6 +375,7 @@ class IngredientModel {
       id: id,
       branchIds: bIds,
       name: data['name'] as String? ?? '',
+      nameAr: (data['name_ar'] ?? data['nameAr'] ?? data['arabicName']) as String?,
       category: data['category'] as String? ?? 'other',
       unit: data['unit'] as String? ?? 'pieces',
       costPerUnit: _safeDouble(data['costPerUnit']),
@@ -415,6 +418,8 @@ class IngredientModel {
     return {
       'branchIds': branchIds,
       'name': name,
+      if (nameAr != null && nameAr!.isNotEmpty) 'name_ar': nameAr,
+      if (nameAr != null && nameAr!.isNotEmpty) 'nameAr': nameAr,
       'category': category,
       'unit': unit,
       'costPerUnit': costPerUnit,
@@ -454,6 +459,7 @@ class IngredientModel {
     String? id,
     List<String>? branchIds,
     String? name,
+    String? nameAr,
     String? category,
     String? unit,
     double? costPerUnit,
@@ -491,6 +497,7 @@ class IngredientModel {
       id: id ?? this.id,
       branchIds: branchIds ?? this.branchIds,
       name: name ?? this.name,
+      nameAr: nameAr ?? this.nameAr,
       category: category ?? this.category,
       unit: unit ?? this.unit,
       costPerUnit: costPerUnit ?? this.costPerUnit,
@@ -601,6 +608,7 @@ class IngredientModel {
     'spices',
     'dry_goods',
     'beverages',
+    'sub_recipe',
     'other',
   ];
 
@@ -632,6 +640,7 @@ class IngredientModel {
       'spices': 'Spices',
       'dry_goods': 'Dry Goods',
       'beverages': 'Beverages',
+      'sub_recipe': 'Sub-Recipe / Prep Item',
       'other': 'Other',
     };
     return labels[cat] ?? cat;

@@ -12,6 +12,9 @@ class AppLogger {
     debugPrint('⚠️ [WARNING] $message');
   }
 
+  /// Alias for [warning].
+  static void warn(String message) => warning(message);
+
   /// Reports non-fatal exceptions to Firebase Crashlytics and logs locally.
   static void error(
     String message, {

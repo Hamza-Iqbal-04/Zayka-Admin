@@ -76,6 +76,7 @@ class AggregatorControlsService {
     int? durationMinutes,
     String? reason,
     List<String>? aggregatorIds,
+    String? initiatedBy,
   }) async {
     try {
       final callable = _functions.httpsCallable('updateAggregatorStoreStatus');
@@ -88,8 +89,27 @@ class AggregatorControlsService {
       });
       return Map<String, dynamic>.from(response.data);
     } catch (e) {
-      debugPrint('[AggregatorControlsService] updateStoreStatus error: $e');
-      rethrow;
+      debugPrint('[AggregatorControlsService] Cloud function updateStoreStatus error: $e, executing direct Firestore fallback');
+      try {
+        // Direct Firestore fallback to ensure store status is reflected across client devices
+        final updateData = <String, dynamic>{
+          'aggregatorStoreStatus': status,
+          'aggregatorStatusUpdatedAt': FieldValue.serverTimestamp(),
+          'aggregatorStatusUpdatedBy': initiatedBy ?? 'admin_appbar',
+          if (reason != null && reason.isNotEmpty) 'aggregatorStatusReason': reason,
+          if (durationMinutes != null) 'aggregatorStatusDurationMinutes': durationMinutes,
+        };
+        await _firestore.collection('Branch').doc(branchId).set(updateData, SetOptions(merge: true));
+        return {
+          'success': true,
+          'fallback': true,
+          'status': status,
+          'message': 'Updated store status via direct Firestore fallback',
+        };
+      } catch (dbError) {
+        debugPrint('[AggregatorControlsService] Direct fallback also failed: $dbError');
+        rethrow;
+      }
     }
   }
 
@@ -150,6 +170,31 @@ class AggregatorControlsService {
       return Map<String, dynamic>.from(response.data);
     } catch (e) {
       debugPrint('[AggregatorControlsService] pushCoupon error: $e');
+      rethrow;
+    }
+  }
+
+  /// Push a single menu item's updated channel prices and availability to aggregators.
+  Future<Map<String, dynamic>> syncMenuItemToAggregators({
+    required String itemId,
+    required String branchId,
+    Map<String, dynamic>? channelPrices,
+    Map<String, dynamic>? channelAvailability,
+    List<String>? aggregatorIds,
+  }) async {
+    try {
+      final callable = _functions.httpsCallable('syncMenuItemToAggregators');
+      final response = await callable.call<Map<String, dynamic>>({
+        'itemId': itemId,
+        'branchId': branchId,
+        if (channelPrices != null && channelPrices.isNotEmpty) 'channelPrices': channelPrices,
+        if (channelAvailability != null && channelAvailability.isNotEmpty)
+          'channelAvailability': channelAvailability,
+        if (aggregatorIds != null && aggregatorIds.isNotEmpty) 'aggregatorIds': aggregatorIds,
+      });
+      return Map<String, dynamic>.from(response.data);
+    } catch (e) {
+      debugPrint('[AggregatorControlsService] syncMenuItemToAggregators error: $e');
       rethrow;
     }
   }

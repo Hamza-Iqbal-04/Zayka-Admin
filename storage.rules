@@ -1,0 +1,202 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function staffPathByUid() {
+      return /databases/(default)/documents/staff/$(request.auth.uid);
+    }
+
+    function staffPathByEmail() {
+      return /databases/(default)/documents/staff/$(request.auth.token.email);
+    }
+
+    function upperStaffPathByUid() {
+      return /databases/(default)/documents/Staff/$(request.auth.uid);
+    }
+
+    function upperStaffPathByEmail() {
+      return /databases/(default)/documents/Staff/$(request.auth.token.email);
+    }
+
+    function getStaffData() {
+      return firestore.exists(staffPathByUid()) ? firestore.get(staffPathByUid()).data :
+        firestore.exists(upperStaffPathByUid()) ? firestore.get(upperStaffPathByUid()).data :
+        (request.auth.token.email != null && firestore.exists(staffPathByEmail())) ? firestore.get(staffPathByEmail()).data :
+        (request.auth.token.email != null && firestore.exists(upperStaffPathByEmail())) ? firestore.get(upperStaffPathByEmail()).data : {};
+    }
+
+    function isActiveStaffDoc(path) {
+      return firestore.exists(path) &&
+        firestore.get(path).data.isActive != false;
+    }
+
+    function isActiveStaff() {
+      return isSignedIn() && (
+        isActiveStaffDoc(staffPathByUid()) ||
+        isActiveStaffDoc(upperStaffPathByUid()) ||
+        (request.auth.token.email != null && (
+          isActiveStaffDoc(staffPathByEmail()) ||
+          isActiveStaffDoc(upperStaffPathByEmail())
+        ))
+      );
+    }
+
+    function isManagerOrAdmin() {
+      let data = getStaffData();
+      let role = 'role' in data ? data.role : ('roleNormalized' in data ? data.roleNormalized : '');
+      return isActiveStaff() && (
+        role in [
+          'super_admin', 'Super Admin', 'superadmin', 'Superadmin',
+          'dev_admin', 'devadmin', 'admin', 'Admin',
+          'branch_admin', 'Branch Admin', 'branchadmin', 'Branchadmin',
+          'branch_manager', 'Branch Manager', 'branchmanager', 'manager', 'Manager'
+        ]
+      );
+    }
+
+    function canManageMenuDoc() {
+      let data = getStaffData();
+      let permissions = 'permissions' in data && data.permissions is map ? data.permissions : {};
+      return isManagerOrAdmin() ||
+        permissions.canManageMenu == true ||
+        permissions.canManageInventory == true ||
+        permissions.menu == true ||
+        permissions.inventory == true;
+    }
+
+    function canManagePurchasesDoc() {
+      let data = getStaffData();
+      let permissions = 'permissions' in data && data.permissions is map ? data.permissions : {};
+      return isManagerOrAdmin() ||
+        permissions.canManagePurchases == true ||
+        permissions.purchases == true ||
+        permissions.procurement == true;
+    }
+
+    function canManageExpensesDoc() {
+      let data = getStaffData();
+      let permissions = 'permissions' in data && data.permissions is map ? data.permissions : {};
+      return isManagerOrAdmin() ||
+        permissions.canManageExpenses == true ||
+        permissions.expenses == true ||
+        permissions.finance == true;
+    }
+
+    function canManagePromotionsDoc() {
+      let data = getStaffData();
+      let permissions = 'permissions' in data && data.permissions is map ? data.permissions : {};
+      return isManagerOrAdmin() ||
+        permissions.canManagePromotions == true ||
+        permissions.promotions == true ||
+        permissions.marketing == true;
+    }
+
+    function canManagePayrollDoc() {
+      let data = getStaffData();
+      let permissions = 'permissions' in data && data.permissions is map ? data.permissions : {};
+      return isManagerOrAdmin() ||
+        permissions.canManagePayroll == true ||
+        permissions.payroll == true ||
+        permissions.salary == true;
+    }
+
+    function isOwnStaffPath(staffId) {
+      return isSignedIn() && (
+        request.auth.uid == staffId ||
+        (request.auth.token.email != null && request.auth.token.email == staffId)
+      );
+    }
+
+    function isAllowedImage() {
+      return request.resource != null &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    function isAllowedExpenseDocument() {
+      return request.resource != null &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType.matches(
+          'image/(jpeg|png)|application/pdf|application/msword|application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        );
+    }
+
+    function isAllowedPurchaseOrderPdf() {
+      return request.resource != null &&
+        request.resource.size <= 10 * 1024 * 1024 &&
+        request.resource.contentType.matches('application/pdf.*');
+    }
+
+    // --- MENU ITEMS & CATEGORIES ---
+    match /menu_items/{fileName=**} {
+      allow read: if true;
+      allow write: if canManageMenuDoc() && isAllowedImage();
+    }
+
+    match /menu_categories/{fileName=**} {
+      allow read: if true;
+      allow write: if canManageMenuDoc() && isAllowedImage();
+    }
+
+    match /branch_offer_carousel/{fileName=**} {
+      allow read: if true;
+      allow write: if canManagePromotionsDoc() && isAllowedImage();
+    }
+
+    // --- STAFF PROFILES ---
+    match /staff_profiles/{staffId}/{fileName=**} {
+      allow read: if isActiveStaff();
+      allow write: if isActiveStaff() && (isOwnStaffPath(staffId) || isManagerOrAdmin()) && isAllowedImage();
+    }
+
+    // --- INVENTORY & RECIPES ---
+    match /ingredients/{fileName=**} {
+      allow read: if isActiveStaff();
+      allow write: if canManageMenuDoc() && isAllowedImage();
+    }
+
+    match /recipes/{fileName=**} {
+      allow read: if isActiveStaff();
+      allow write: if canManageMenuDoc() && isAllowedImage();
+    }
+
+    match /waste_entries/{fileName=**} {
+      allow read: if isActiveStaff();
+      allow write: if (isManagerOrAdmin() || canManageMenuDoc()) && isAllowedImage();
+    }
+
+    // --- MARKETING & CAMPAIGNS ---
+    match /marketing_campaigns/{fileName=**} {
+      allow read: if isActiveStaff();
+      allow write: if canManagePromotionsDoc() && isAllowedImage();
+    }
+
+    // --- EXPENSES (STAFF + MANAGERS / ACCOUNTANTS CAN READ) ---
+    match /expenses/{staffIdentifier}/{fileName=**} {
+      allow read: if isActiveStaff() && (isOwnStaffPath(staffIdentifier) || canManageExpensesDoc());
+      allow write: if isActiveStaff() &&
+        isOwnStaffPath(staffIdentifier) &&
+        isAllowedExpenseDocument();
+    }
+
+    // --- PURCHASE ORDERS (STRICTLY RESTRICTED TO AUTHORIZED STAFF) ---
+    match /purchase_orders/{poId}/{fileName=**} {
+      allow read: if isActiveStaff() && canManagePurchasesDoc();
+      allow write: if isActiveStaff() && canManagePurchasesDoc() && isAllowedPurchaseOrderPdf();
+    }
+
+    // --- PAYROLL & PAYSLIPS (STRICTLY RESTRICTED TO PAYROLL MANAGERS) ---
+    match /payroll_docs/{fileName=**} {
+      allow read: if isActiveStaff() && canManagePayrollDoc();
+      allow write: if isActiveStaff() && canManagePayrollDoc() && isAllowedPurchaseOrderPdf();
+    }
+
+    // --- ZERO-TRUST DEFAULT DENY ---
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

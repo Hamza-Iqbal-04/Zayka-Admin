@@ -42,7 +42,11 @@ class AppErrorDialog {
     if (message.contains('trying to render a disposed engineflutterview') ||
         message.contains('!isdisposed') ||
         message.contains('aborttrigger') ||
-        message.contains('engineflutterview')) {
+        message.contains('engineflutterview') ||
+        message.contains('shifted_box.dart') ||
+        message.contains('transformed == position') ||
+        message.contains('!_debugduringdeviceupdate') ||
+        message.contains('renderflex overflowed')) {
       // Bypassed debugPrint here to avoid infinite loops and flooding the console at 60fps
       return true;
     }
@@ -262,6 +266,7 @@ class AppErrorDialog {
     var message = _rawMessage(error);
     message = message
         .replaceAll(RegExp(r'^Exception:\s*'), '')
+        .replaceAll(RegExp(r'^\[[^\]]+\]\s*'), '')
         .replaceAll(RegExp(r'^FirebaseException\s*\([^)]*\):\s*'), '')
         .replaceAll(RegExp(r'^PlatformException\s*\([^)]*\):\s*'), '')
         // Strip Dart's internal 'Bad state:' prefix that leaks into user-visible text
@@ -290,9 +295,9 @@ class AppErrorDialog {
         normalized.contains('aborterror')) {
       return 'The browser workspace cache needs a refresh. Reload the app once, then try again.';
     }
-    if (normalized.contains('failed-precondition') ||
-        normalized.contains('requires an index') ||
-        normalized.contains('create index')) {
+    if (normalized.contains('requires an index') ||
+        normalized.contains('create index') ||
+        (normalized.contains('failed-precondition') && normalized.contains('index'))) {
       return 'This lookup needs a Firestore index before it can run. Please deploy the required indexes and try again.';
     }
     if (normalized.contains('deadline-exceeded') ||
@@ -353,6 +358,10 @@ class AppErrorDialog {
   static String _rawMessage(dynamic error) {
     if (error == null) return '';
     if (error is FirebaseException) {
+      final msg = error.message?.trim();
+      if (msg != null && msg.isNotEmpty && msg != error.code) {
+        return msg;
+      }
       return error.message ?? error.code;
     }
     return error.toString();

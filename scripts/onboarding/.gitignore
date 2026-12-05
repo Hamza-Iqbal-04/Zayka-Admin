@@ -1,0 +1,15 @@
+# ─── Secrets & credentials ────────────────────────────────────────────────────
+.env
+*.json.key
+*-sa-key.json
+*-service-account.json
+service-account-*.json
+
+# ─── Provisioning reports (contain UIDs / emails) ─────────────────────────────
+reports/
+
+# ─── Node modules ─────────────────────────────────────────────────────────────
+node_modules/
+
+# ─── macOS ────────────────────────────────────────────────────────────────────
+.DS_Store

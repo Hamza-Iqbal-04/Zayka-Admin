@@ -128,14 +128,43 @@ class _AggregatorStoreStatusDropdownState extends State<AggregatorStoreStatusDro
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       stream: FirebaseFirestore.instance.collection('Branch').doc(branchId).snapshots(),
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Tooltip(
+            message: 'Aggregator status stream unavailable',
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.red.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: Colors.red.withValues(alpha: 0.3), width: 1.2),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.cloud_off_rounded, size: 14, color: Colors.red),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Aggregators: Offline',
+                    style: GoogleFonts.outfit(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.red,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
         final data = snapshot.data?.data() ?? {};
         final rawStatus = data['aggregatorStoreStatus'] as String?;
         final currentMode = parseAggregatorStoreMode(rawStatus);
 
         final pillBg = isDark
-            ? currentMode.color.withOpacity(0.18)
-            : currentMode.color.withOpacity(0.12);
-        final pillBorder = currentMode.color.withOpacity(0.4);
+            ? currentMode.color.withValues(alpha: 0.18)
+            : currentMode.color.withValues(alpha: 0.12);
+        final pillBorder = currentMode.color.withValues(alpha: 0.4);
 
         return PopupMenuButton<AggregatorStoreMode>(
           tooltip: 'Aggregator Store Status',
@@ -148,7 +177,7 @@ class _AggregatorStoreStatusDropdownState extends State<AggregatorStoreStatusDro
             ),
           ),
           color: isDark ? const Color(0xFF2B2C2F) : Colors.white,
-          onSelected: (mode) => _handleStatusSelection(context, branchId, mode),
+          onSelected: (mode) => _handleStatusSelection(branchId, mode, currentMode),
           itemBuilder: (context) => [
             _buildMenuItem(AggregatorStoreMode.normal, currentMode),
             _buildMenuItem(AggregatorStoreMode.busy, currentMode),
@@ -176,20 +205,10 @@ class _AggregatorStoreStatusDropdownState extends State<AggregatorStoreStatusDro
                     ),
                   )
                 else
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: currentMode.color,
-                      shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color: currentMode.color.withOpacity(0.5),
-                          blurRadius: 4,
-                          spreadRadius: 1,
-                        ),
-                      ],
-                    ),
+                  Icon(
+                    Icons.hub_outlined,
+                    size: 14,
+                    color: currentMode.color,
                   ),
                 const SizedBox(width: 6),
                 Text(
@@ -235,18 +254,55 @@ class _AggregatorStoreStatusDropdownState extends State<AggregatorStoreStatusDro
               ),
             ),
           ),
-          if (isSelected)
+          if (isSelected) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: mode.color.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                'Active',
+                style: GoogleFonts.outfit(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                  color: mode.color,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
             Icon(Icons.check_rounded, size: 16, color: mode.color),
+          ],
         ],
       ),
     );
   }
 
   Future<void> _handleStatusSelection(
-    BuildContext context,
     String branchId,
     AggregatorStoreMode mode,
+    AggregatorStoreMode currentMode,
   ) async {
+    final messenger = ScaffoldMessenger.of(context);
+
+    // Active guard: prevent redundant updates if already set
+    if (mode == currentMode) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Aggregators are already set to ${mode.label}'),
+          backgroundColor: mode.color,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+
+    final branchFilter = Provider.of<BranchFilterService>(context, listen: false);
+    final branchName = branchFilter.getBranchName(branchId);
+    final branchPrompt = (branchName.isNotEmpty && branchName != 'Unknown')
+        ? 'for branch "$branchName"'
+        : 'for this branch';
+
     // Confirmation dialog
     final confirmed = await showDialog<bool>(
       context: context,
@@ -260,8 +316,8 @@ class _AggregatorStoreStatusDropdownState extends State<AggregatorStoreStatusDro
           ],
         ),
         content: Text(
-          'Switch aggregator operational mode to "${mode.label}" for this branch?\n\n'
-          'This will update store status across connected aggregators (Talabat, Keeta) immediately.',
+          'Switch aggregator operational mode to "${mode.label}" $branchPrompt?\n\n'
+          'This will update store status across connected aggregators (Talabat, Keeta, Snoonu) immediately.',
           style: GoogleFonts.outfit(fontSize: 14),
         ),
         actions: [
@@ -282,23 +338,35 @@ class _AggregatorStoreStatusDropdownState extends State<AggregatorStoreStatusDro
 
     setState(() => _isUpdating = true);
     try {
-      await _controlsService.updateStoreStatus(
+      int? durationMinutes;
+      if (mode == AggregatorStoreMode.busy) {
+        durationMinutes = 15;
+      } else if (mode == AggregatorStoreMode.paused30) {
+        durationMinutes = 30;
+      } else if (mode == AggregatorStoreMode.paused60) {
+        durationMinutes = 60;
+      }
+
+      final res = await _controlsService.updateStoreStatus(
         branchId: branchId,
         status: mode.code,
-        durationMinutes: mode == AggregatorStoreMode.paused60 ? 60 : (mode == AggregatorStoreMode.paused30 ? 30 : 15),
+        durationMinutes: durationMinutes,
       );
 
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      final isFallback = res['fallback'] == true;
+      messenger.showSnackBar(
         SnackBar(
-          content: Text('Aggregator status set to ${mode.label}'),
+          content: Text(
+            isFallback
+                ? 'Aggregator status updated to ${mode.label} (cloud sync queued)'
+                : 'Aggregator status set to ${mode.label}',
+          ),
           backgroundColor: mode.color,
           duration: const Duration(seconds: 3),
         ),
       );
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
         SnackBar(
           content: Text('Failed to update status: $e'),
           backgroundColor: Colors.red,
@@ -384,31 +452,60 @@ class _AggregatorStatusSheetContentState extends State<_AggregatorStatusSheetCon
                   trailing: isSelected
                       ? Icon(Icons.check_circle_rounded, color: mode.color)
                       : null,
-                  onTap: _isUpdating ? null : () async {
-                    setState(() => _isUpdating = true);
-                    try {
-                      await _controlsService.updateStoreStatus(
-                        branchId: widget.branchId,
-                        status: mode.code,
-                        durationMinutes: mode == AggregatorStoreMode.paused60 ? 60 : 30,
-                      );
-                      if (!mounted) return;
-                      Navigator.pop(context);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text('Aggregator status set to ${mode.label}'),
-                          backgroundColor: mode.color,
-                        ),
-                      );
-                    } catch (e) {
-                      if (!mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Failed: $e'), backgroundColor: Colors.red),
-                      );
-                    } finally {
-                      if (mounted) setState(() => _isUpdating = false);
-                    }
-                  },
+                  onTap: _isUpdating
+                      ? null
+                      : () async {
+                          final messenger = ScaffoldMessenger.of(context);
+                          final navigator = Navigator.of(context);
+
+                          if (isSelected) {
+                            navigator.pop();
+                            messenger.showSnackBar(
+                              SnackBar(
+                                content: Text('Aggregators are already set to ${mode.label}'),
+                                backgroundColor: mode.color,
+                                duration: const Duration(seconds: 2),
+                              ),
+                            );
+                            return;
+                          }
+
+                          setState(() => _isUpdating = true);
+                          try {
+                            int? durationMinutes;
+                            if (mode == AggregatorStoreMode.busy) {
+                              durationMinutes = 15;
+                            } else if (mode == AggregatorStoreMode.paused30) {
+                              durationMinutes = 30;
+                            } else if (mode == AggregatorStoreMode.paused60) {
+                              durationMinutes = 60;
+                            }
+
+                            final res = await _controlsService.updateStoreStatus(
+                              branchId: widget.branchId,
+                              status: mode.code,
+                              durationMinutes: durationMinutes,
+                            );
+                            navigator.pop();
+                            final isFallback = res['fallback'] == true;
+                            messenger.showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  isFallback
+                                      ? 'Aggregator status updated to ${mode.label} (cloud sync queued)'
+                                      : 'Aggregator status set to ${mode.label}',
+                                ),
+                                backgroundColor: mode.color,
+                              ),
+                            );
+                          } catch (e) {
+                            messenger.showSnackBar(
+                              SnackBar(content: Text('Failed: $e'), backgroundColor: Colors.red),
+                            );
+                          } finally {
+                            if (mounted) setState(() => _isUpdating = false);
+                          }
+                        },
                 );
               }),
               const SizedBox(height: 12),

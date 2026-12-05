@@ -51,7 +51,8 @@ void main() {
       const direction = -1;
       final signedQty = adjustedQty * direction;
       final rawAfter = before + signedQty;
-      final after = direction < 0 ? rawAfter.clamp(0.0, double.infinity) : rawAfter;
+      final after =
+          direction < 0 ? rawAfter.clamp(0.0, double.infinity) : rawAfter;
       expect(after, 300.0);
     });
 
@@ -61,7 +62,8 @@ void main() {
       const direction = -1;
       final signedQty = adjustedQty * direction;
       final rawAfter = before + signedQty;
-      final after = direction < 0 ? rawAfter.clamp(0.0, double.infinity) : rawAfter;
+      final after =
+          direction < 0 ? rawAfter.clamp(0.0, double.infinity) : rawAfter;
       expect(after, 0.0);
     });
 
@@ -71,7 +73,8 @@ void main() {
       const direction = 1;
       final signedQty = adjustedQty * direction;
       final rawAfter = before + signedQty;
-      final after = direction < 0 ? rawAfter.clamp(0.0, double.infinity) : rawAfter;
+      final after =
+          direction < 0 ? rawAfter.clamp(0.0, double.infinity) : rawAfter;
       expect(after, 500.0);
     });
 
@@ -81,7 +84,8 @@ void main() {
       const direction = -1;
       final signedQty = adjustedQty * direction;
       final rawAfter = before + signedQty;
-      final after = direction < 0 ? rawAfter.clamp(0.0, double.infinity) : rawAfter;
+      final after =
+          direction < 0 ? rawAfter.clamp(0.0, double.infinity) : rawAfter;
       expect(after, 0.0);
     });
   });

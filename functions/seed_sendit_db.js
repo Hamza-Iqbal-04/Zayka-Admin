@@ -1,5 +1,18 @@
 const admin = require("firebase-admin");
-const serviceAccount = require("./sendit-service-account.json");
+let serviceAccount;
+try {
+  serviceAccount = process.env.SENDIT_SERVICE_ACCOUNT_KEY
+    ? JSON.parse(process.env.SENDIT_SERVICE_ACCOUNT_KEY)
+    : require("./sendit-service-account.json");
+} catch (e) {
+  console.error("❌ Sendit service account not configured. Set SENDIT_SERVICE_ACCOUNT_KEY environment variable or provide sendit-service-account.json.");
+  process.exit(1);
+}
+
+if (!serviceAccount || !serviceAccount.client_email) {
+  console.error("❌ Invalid Sendit service account key. Please configure valid service account credentials via SENDIT_SERVICE_ACCOUNT_KEY.");
+  process.exit(1);
+}
 
 // Initialize Firebase Admin for Project B (sendit-riders)
 admin.initializeApp({

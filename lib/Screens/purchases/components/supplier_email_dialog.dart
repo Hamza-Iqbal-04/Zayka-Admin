@@ -6,6 +6,7 @@ import '../../../Widgets/AppErrorDialog.dart';
 import '../../../main.dart';
 import '../../../services/inventory/supplier_email_service.dart';
 import '../../../theme/app_theme_tokens.dart';
+import '../../../utils/responsive_helper.dart';
 
 class SupplierEmailDialog extends StatefulWidget {
   final Supplier supplier;
@@ -164,9 +165,14 @@ class _SupplierEmailDialogState extends State<SupplierEmailDialog> {
       context: context,
       builder: (dialogContext) {
         return Dialog(
-          insetPadding: const EdgeInsets.all(24),
+          insetPadding: const EdgeInsets.all(20),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720, maxHeight: 760),
+            constraints: ResponsiveHelper.dialogConstraints(
+              dialogContext,
+              maxWidth: 720,
+              maxHeight: 740,
+              insetPadding: const EdgeInsets.all(20),
+            ),
             child: Padding(
               padding: const EdgeInsets.all(24),
               child: Column(

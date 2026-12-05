@@ -52,7 +52,7 @@ class AnalyticsPdfService {
 
     Uint8List? logoBytes;
     try {
-      final d = await rootBundle.load('assets/Qore.JPG');
+      final d = await rootBundle.load('assets/chowking.webp');
       logoBytes = d.buffer.asUint8List();
     } catch (_) {}
 
@@ -122,9 +122,9 @@ class AnalyticsPdfService {
                 pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.end,
                   children: [
-                    pw.Text('Qore Operations Intelligence',
+                    pw.Text('Chowking',
                         style: pw.TextStyle(
-                            fontSize: 15,
+                            fontSize: 16,
                             fontWeight: pw.FontWeight.bold,
                             color: PdfColors.deepPurple)),
                     pw.SizedBox(height: 2),
@@ -150,11 +150,19 @@ class AnalyticsPdfService {
           ],
         ),
         footer: (ctx) => pw.Container(
-          alignment: pw.Alignment.centerRight,
           margin: const pw.EdgeInsets.only(top: 8),
-          child: pw.Text(
-            'Page ${ctx.pageNumber}/${ctx.pagesCount} · Generated: ${DateFormat('MMM dd, yyyy HH:mm').format(TimeUtils.nowQatar())}',
-            style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey),
+          child: pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Text(
+                'Powered by QORE ERP',
+                style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700),
+              ),
+              pw.Text(
+                'Page ${ctx.pageNumber}/${ctx.pagesCount} · Generated: ${DateFormat('MMM dd, yyyy HH:mm').format(TimeUtils.nowQatar())}',
+                style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey),
+              ),
+            ],
           ),
         ),
         build: (ctx) {

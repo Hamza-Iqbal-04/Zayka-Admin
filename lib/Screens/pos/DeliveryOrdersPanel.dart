@@ -13,6 +13,7 @@ import '../../Widgets/LargeScreenErrorState.dart';
 import '../../../../Widgets/BranchFilterService.dart';
 import '../../../../Widgets/OrderUIComponents.dart';
 import '../../../../Widgets/PrintingService.dart';
+import '../../../../services/print/printer_config_service.dart';
 import '../../../../Widgets/RafeeqDeliveryStatusCard.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../../../services/pos/pos_order_lifecycle.dart';
@@ -436,67 +437,44 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
     final colors = context.appColors;
     final Color cardBg = colors.surface;
     final Color glassBorder = colors.border;
-    final List<BoxShadow> premiumShadow = colors.panelShadow(blur: 32, y: 12);
 
-    return Padding(
-      padding: const EdgeInsets.all(24.0),
+    return Container(
+      color: cardBg,
       child: Column(
         children: [
-          _buildPlatformTabs(),
-          const SizedBox(height: 24),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            decoration: BoxDecoration(
+              border: Border(bottom: BorderSide(color: glassBorder)),
+            ),
+            child: _buildPlatformTabs(),
+          ),
           Expanded(
             child: Builder(
               builder: (context) {
                 final isCompactTablet = ResponsiveHelper.isCompactWithinLarge(context);
                 
                 if (isCompactTablet && _selectedOrderId != null) {
-                  return Container(
-                    decoration: BoxDecoration(
-                      color: cardBg,
-                      borderRadius: BorderRadius.circular(24),
-                      border: Border.all(color: glassBorder, width: 1),
-                      boxShadow: premiumShadow,
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: _buildOrderDetailView(),
-                  );
+                  return _buildOrderDetailView();
                 }
 
                 return Row(
                   children: [
                     // Left side: Orders list
                     Expanded(
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: cardBg,
-                          borderRadius: BorderRadius.circular(24),
-                          border: Border.all(color: glassBorder, width: 1),
-                          boxShadow: premiumShadow,
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: _buildOrdersList(),
-                      ),
+                      child: _buildOrdersList(),
                     ),
                     if (!isCompactTablet) ...[
-                      const SizedBox(width: 24),
+                      VerticalDivider(width: 1, thickness: 1, color: glassBorder),
                       // Right side: Order Details
                       SizedBox(
                         width: 500,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: cardBg,
-                            borderRadius: BorderRadius.circular(24),
-                            border: Border.all(color: glassBorder, width: 1),
-                            boxShadow: premiumShadow,
-                          ),
-                          clipBehavior: Clip.antiAlias,
-                          child: _buildOrderDetailView(),
-                        ),
+                        child: _buildOrderDetailView(),
                       ),
                     ],
                   ],
                 );
-              }
+              },
             ),
           ),
         ],
@@ -506,7 +484,10 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
 
   Widget _buildOrderDetailView() {
     final colors = context.appColors;
-    if (_selectedOrderId == null || _selectedOrderDoc == null) {
+    final orderData = _selectedOrderDoc?.data() as Map<String, dynamic>? ?? {};
+    if (_selectedOrderId == null ||
+        _selectedOrderDoc == null ||
+        PosOrderLifecycle.isCancelled(orderData)) {
       return Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -975,6 +956,23 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
 
         final orders = snapshot.data ?? const [];
 
+        if (_selectedOrderId != null) {
+          final matchingDoc =
+              orders.where((d) => d.id == _selectedOrderId).firstOrNull;
+          if (matchingDoc == null) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && _selectedOrderId != null) {
+                setState(() {
+                  _selectedOrderId = null;
+                  _selectedOrderDoc = null;
+                });
+              }
+            });
+          } else {
+            _selectedOrderDoc = matchingDoc;
+          }
+        }
+
         Widget listContent;
         if (orders.isEmpty) {
           final selectedAggregatorName = _selectedAggregatorSourceKey == null
@@ -991,31 +989,37 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
           );
         } else if (_isGridView) {
           listContent = Expanded(
-            child: GridView.builder(
-              padding: const EdgeInsets.all(16),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 3,
-                crossAxisSpacing: 10,
-                mainAxisSpacing: 10,
-                childAspectRatio: 1.15,
-              ),
-              itemCount: orders.length,
-              itemBuilder: (context, index) {
-                final doc = orders[index];
-                final data = doc.data();
-                final isSelected = _selectedOrderId == doc.id;
-
-                return InkWell(
-                  onTap: () => setState(() {
-                    _selectedOrderId = doc.id;
-                    _selectedOrderDoc = doc;
-                  }),
-                  child: _DeliveryOrderGridCard(
-                    orderId: doc.id,
-                    data: data,
-                    aggregatorConfigs: _aggregatorConfigs,
-                    isSelected: isSelected,
+            child: LayoutBuilder(
+              builder: (context, gridConstraints) {
+                final cols = gridConstraints.maxWidth < 680 ? 2 : 3;
+                final ratio = gridConstraints.maxWidth < 680 ? 1.08 : 1.15;
+                return GridView.builder(
+                  padding: EdgeInsets.all(cols == 2 ? 12 : 16),
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: cols,
+                    crossAxisSpacing: 10,
+                    mainAxisSpacing: 10,
+                    childAspectRatio: ratio,
                   ),
+                  itemCount: orders.length,
+                  itemBuilder: (context, index) {
+                    final doc = orders[index];
+                    final data = doc.data();
+                    final isSelected = _selectedOrderId == doc.id;
+
+                    return InkWell(
+                      onTap: () => setState(() {
+                        _selectedOrderId = doc.id;
+                        _selectedOrderDoc = doc;
+                      }),
+                      child: _DeliveryOrderGridCard(
+                        orderId: doc.id,
+                        data: data,
+                        aggregatorConfigs: _aggregatorConfigs,
+                        isSelected: isSelected,
+                      ),
+                    );
+                  },
                 );
               },
             ),
@@ -2297,6 +2301,11 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
                                 _collectPaymentForOrder(doc);
                               } else {
                                 _updateOrderStatus(doc, nextStatus!);
+                                if (nextStatus == AppConstants.statusPreparing &&
+                                    PrinterConfigService.instance.autoPrintKotOnAccept &&
+                                    mounted) {
+                                  unawaited(PrintingService.printKOT(context, doc));
+                                }
                               }
                             },
                       icon: _isUpdating
@@ -2357,7 +2366,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
               _actionIconButton(
                 icon: Icons.print,
                 tooltip: 'Print KOT',
-                onTap: () => PrintingService.printKOT(context, doc),
+                onTap: () => PrintingService.printKOT(context, doc, forceReprint: true),
                 size: 60,
               ),
               const SizedBox(width: 12),
@@ -2863,9 +2872,12 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
       if (!latest.exists || _isTerminalOrderData(latestData)) {
         throw Exception('This order was already handled on another device.');
       }
-      if (_isDeliveryOrderPaymentCaptured(latestData)) {
+      final isPaid = _isDeliveryOrderPaymentCaptured(latestData);
+      final canApprove =
+          PosService.canApproveCancellation(userScope) || userScope.isSuperAdmin;
+      if (isPaid && !canApprove) {
         throw Exception(
-            'This order is already paid. Use force clear or refund flow instead.');
+            'This order is already paid. Manager authorization is required to cancel.');
       }
       await posService.cancelOrder(
         orderId: doc.id,
@@ -2874,10 +2886,15 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         branchIds: _branchIdsFromOrderData(latestData),
         reason: reason,
         source: 'pos_stale_order_board',
+        isManagerAuthorized: canApprove,
       );
       if (!mounted) return;
       messenger.showSnackBar(
-        const SnackBar(content: Text('Stale unpaid order cancelled')),
+        SnackBar(
+          content: Text(isPaid
+              ? 'Order cancelled & refund issued'
+              : 'Stale unpaid order cancelled'),
+        ),
       );
       widget.onClose();
     } catch (e) {

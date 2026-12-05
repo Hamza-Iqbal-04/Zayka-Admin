@@ -23,20 +23,34 @@ class ConnectionUtils {
   @visibleForTesting
   static bool? isMockOnline;
 
+  static DateTime? _lastProbeTime;
+  static bool _lastProbeResult = true;
+
   /// Checks if there is actual internet access by pinging a reliable server.
+  /// Results are cached for 15 seconds to keep POS/KDS operations sub-50ms.
   static Future<bool> hasInternetConnection() async {
     if (isMockOnline != null) return isMockOnline!;
     try {
       final connectivity = await _connectivity
           .checkConnectivity()
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 2));
       if (connectivity.isEmpty ||
           connectivity.every((result) => result == ConnectivityResult.none)) {
+        _lastProbeResult = false;
         return false;
       }
-      return hasInternetProbe();
+
+      final now = DateTime.now();
+      if (_lastProbeTime != null &&
+          now.difference(_lastProbeTime!) < const Duration(seconds: 15)) {
+        return _lastProbeResult;
+      }
+
+      _lastProbeTime = now;
+      _lastProbeResult = await hasInternetProbe();
+      return _lastProbeResult;
     } on TimeoutException {
-      return false;
+      return _lastProbeResult;
     } catch (e) {
       debugPrint('Connection check error: $e');
       return false;
@@ -202,16 +216,23 @@ class _OfflineBannerState extends State<OfflineBanner> {
                             const Icon(Icons.wifi_off_rounded,
                                 color: Colors.white, size: 17),
                             const SizedBox(width: 8),
-                            const Flexible(
-                              child: Text(
-                                'Offline mode: showing cached data. Payments, orders, stock and payroll changes are blocked until reconnect.',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 12,
-                                ),
+                            Flexible(
+                              child: LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final isNarrow = constraints.maxWidth < 420;
+                                  return Text(
+                                    isNarrow
+                                        ? 'Offline — changes blocked'
+                                        : 'Offline mode: showing cached data. Orders, stock & payroll changes blocked.',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 12,
+                                    ),
+                                  );
+                                },
                               ),
                             ),
                             const SizedBox(width: 12),

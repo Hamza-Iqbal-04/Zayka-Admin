@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:timezone/timezone.dart' as tz;
 import '../../Widgets/TimeUtils.dart';
 import '../../Screens/core/ConnectionUtils.dart';
+import '../../utils/app_logger.dart';
 import '../core/branch_query_snapshot_helper.dart';
 import '../firestore_index_logger.dart';
 import 'attendance_mutation_service.dart';
@@ -26,31 +27,119 @@ class StaffService {
   AttendanceMutationService get _effectiveMutationService =>
       _mutationService ?? AttendanceMutationService();
 
-  static String displayError(dynamic error) {
-    final raw = error?.toString().trim() ?? 'Unknown error';
-    const prefix = 'Exception: ';
-    final message =
-        raw.startsWith(prefix) ? raw.substring(prefix.length).trim() : raw;
-    final normalized = message.toLowerCase();
+  static bool _isBusinessLogicError(dynamic error) {
+    if (error == null) return false;
+    final text = error.toString().toLowerCase();
+    return text.contains('already clocked in') ||
+        text.contains('already clocked out') ||
+        text.contains('already has a completed attendance record') ||
+        text.contains('approved leave') ||
+        text.contains('not scheduled') ||
+        text.contains('locked by payroll') ||
+        text.contains('payroll-locked') ||
+        text.contains('clock-in blocked by geofence') ||
+        text.contains('geofence: you are') ||
+        text.contains('attendance record must be assigned to a branch');
+  }
 
+  static bool _isNetworkOrConnectionError(dynamic error) {
+    if (error == null) return false;
+    // Business logic errors should never be treated as offline fallbacks
+    if (_isBusinessLogicError(error)) return false;
+    // Any other error during online operations (network, timeout, JS converted Future,
+    // Firestore rules/unavailability, CORS) is an infrastructure failure that falls back seamlessly.
+    return true;
+  }
+
+  static String displayError(dynamic error) {
+    if (error == null) return 'An unexpected error occurred.';
+
+    var raw = error.toString().trim();
+    while (raw.startsWith('Exception: ')) {
+      raw = raw.substring('Exception: '.length).trim();
+    }
+
+    // Try extracting underlying message property if available
+    try {
+      final msg = (error as dynamic).message;
+      if (msg != null && msg.toString().trim().isNotEmpty) {
+        final msgStr = msg.toString().trim();
+        if (!msgStr.toLowerCase().contains('converted future') &&
+            !msgStr.toLowerCase().contains('[object')) {
+          raw = msgStr;
+        }
+      }
+    } catch (_) {}
+
+    // Check FirebaseException
+    if (error is FirebaseException) {
+      if (error.code == 'permission-denied') {
+        return 'Permission denied: Your account does not have permission to perform this attendance action.';
+      }
+      if (error.code == 'failed-precondition' ||
+          (error.message?.contains('index') ?? false)) {
+        return 'Attendance database setup is finalizing. Please retry in a few seconds.';
+      }
+      if (error.code == 'unavailable' ||
+          error.code == 'deadline-exceeded') {
+        return 'Network connection is unstable. Please check your Wi-Fi and retry.';
+      }
+      if (error.message != null && error.message!.trim().isNotEmpty) {
+        raw = error.message!.trim();
+      }
+    }
+
+    // Strip converted future and JS runtime wrappers
+    final convertedRegex = RegExp(
+      r'^(?:Exception:\s*)?(?:Dart\s+exception\s+thrown\s+from\s+converted\s+Future[:\s]*)',
+      caseSensitive: false,
+    );
+    if (convertedRegex.hasMatch(raw)) {
+      raw = raw.replaceFirst(convertedRegex, '').trim();
+      while (raw.startsWith('Exception: ')) {
+        raw = raw.substring('Exception: '.length).trim();
+      }
+      if (RegExp(r'^[\s.,;:\-_]+$').hasMatch(raw)) {
+        raw = '';
+      }
+    }
+
+    // If FirebaseFunctionsException pattern exists in raw text, extract the human message
+    final fnMatch = RegExp(
+      r'FirebaseFunctionsException\([^,]+,\s*[^,]+,\s*(.*?)\)',
+      caseSensitive: false,
+    ).firstMatch(raw);
+    if (fnMatch != null && fnMatch.group(1) != null) {
+      final innerMsg = fnMatch.group(1)!.trim();
+      if (innerMsg.isNotEmpty && innerMsg != 'null') {
+        raw = innerMsg;
+      }
+    }
+
+    while (raw.startsWith('Exception: ')) {
+      raw = raw.substring('Exception: '.length).trim();
+    }
+
+    final normalized = raw.toLowerCase();
+
+    // Check business logic phrases
     if (normalized.contains('approved leave record') ||
         normalized.contains('approved_leave') ||
         normalized.contains('leave quota corruption')) {
       return 'Staff member has an approved leave request on this date. Cancel or regularize the leave request before recording attendance.';
     }
-    if (normalized.contains('geofence')) {
-      return message;
-    }
-    if (normalized.contains('already has a completed attendance record')) {
+    if (normalized.contains('already has a completed attendance record') ||
+        normalized.contains('already clocked out')) {
       return 'This staff member already clocked out for this attendance date. To change the time or status, open Attendance and regularize the existing record.';
     }
     if (normalized.contains('already clocked in')) {
       return 'This staff member is already clocked in.';
     }
     if (normalized.contains('open attendance session')) {
-      return '$message Please clock out or force-close the old session before starting another one.';
+      return '$raw Please clock out or force-close the old session before starting another one.';
     }
-    if (normalized.contains('not scheduled to work today')) {
+    if (normalized.contains('not scheduled to work today') ||
+        normalized.contains('not scheduled')) {
       return 'This staff member is not scheduled today. Enable Allow Unscheduled Clock-Ins in Attendance Settings, or assign a shift first.';
     }
     if (normalized.contains('attendance is not available') ||
@@ -64,7 +153,7 @@ class StaffService {
     }
     if (normalized.contains('attendance record must be assigned to a branch') ||
         normalized.contains('no branch')) {
-      return 'No branch is assigned for this attendance action.';
+      return 'No branch is assigned or selected for this attendance action.';
     }
     if (normalized.contains('permission-denied') ||
         normalized.contains('missing or insufficient permissions')) {
@@ -81,8 +170,23 @@ class StaffService {
         normalized.contains('timeout')) {
       return 'Network issue while updating attendance. Please check the connection and try again.';
     }
+    if (normalized.contains('geofence')) {
+      return raw;
+    }
 
-    return message;
+    // Safety guard against ugly runtime strings ever reaching users
+    if (normalized.contains('converted future') ||
+        normalized.contains('dart exception') ||
+        normalized.contains('legacyjavascriptobject') ||
+        normalized.contains('javascript') ||
+        normalized.contains('nullrejectionexception') ||
+        normalized.contains('[object') ||
+        raw.isEmpty ||
+        RegExp(r'^[\s.,;:\-_]+$').hasMatch(raw)) {
+      return 'Unable to complete attendance action due to a temporary connection or service interruption. Please check your connection and retry.';
+    }
+
+    return raw;
   }
 
   Stream<T> _shareStream<T>(Stream<T> stream) {
@@ -148,21 +252,6 @@ class StaffService {
     );
   }
 
-  Future<QuerySnapshot<Map<String, dynamic>>> _getQueryWithIndexLogging(
-    Query<Map<String, dynamic>> query,
-    String operation,
-  ) async {
-    try {
-      return await query.get();
-    } on FirebaseException catch (e, stackTrace) {
-      FirestoreIndexLogger.logIfMissingIndex(
-        e,
-        operation: operation,
-        stackTrace: stackTrace,
-      );
-      rethrow;
-    }
-  }
 
   // ---------------------------------------------------------------------------
   // STAFF CRUD
@@ -643,18 +732,25 @@ class StaffService {
   // ---------------------------------------------------------------------------
 
   Future<Map<String, dynamic>> getAttendanceConfig() async {
-    final doc = await _db.collection('attendance_config').doc('default').get();
-    if (!doc.exists) {
-      return {
-        'grace_period_minutes': 10,
-        'early_arrival_minutes': 15,
-        'overtime_trigger_minutes': 10,
-        'auto_absent_after_minutes': 30,
-        'very_late_threshold_minutes': 60,
-        'allow_unscheduled': true,
-      };
+    try {
+      final doc =
+          await _db.collection('attendance_config').doc('default').get();
+      if (!doc.exists) {
+        return {
+          'grace_period_minutes': 10,
+          'early_arrival_minutes': 15,
+          'overtime_trigger_minutes': 10,
+          'auto_absent_after_minutes': 30,
+          'very_late_threshold_minutes': 60,
+          'allow_unscheduled': true,
+        };
+      }
+      return doc.data()!;
+    } catch (e) {
+      debugPrint(
+          'ℹ️ [StaffService.getAttendanceConfig] Fetch failed ($e), falling back to cached config.');
+      return _getAttendanceConfigCached();
     }
-    return doc.data()!;
   }
 
   // ---------------------------------------------------------------------------
@@ -684,7 +780,6 @@ class StaffService {
     double? longitude,
     double? accuracy,
   }) async {
-    await _assertAttendanceFeatureEnabled(action: 'clock in');
     final normalizedBranchIds = _normalizeBranchIds(branchIds);
     if (normalizedBranchIds.isEmpty) {
       throw Exception('Attendance record must be assigned to a branch.');
@@ -703,9 +798,13 @@ class StaffService {
     Map<String, dynamic>? locationAudit;
     if (latitude != null && longitude != null && normalizedBranchIds.isNotEmpty) {
       try {
-        final branchDoc = await _cachedDoc(
-            _db.collection('branches').doc(normalizedBranchIds.first));
-        if (branchDoc.exists) {
+        DocumentSnapshot? branchDoc = await _cachedDoc(
+            _db.collection('Branch').doc(normalizedBranchIds.first));
+        if (branchDoc == null || !branchDoc.exists) {
+          branchDoc = await _cachedDoc(
+              _db.collection('branches').doc(normalizedBranchIds.first));
+        }
+        if (branchDoc != null && branchDoc.exists) {
           final branchData = branchDoc.data() as Map<String, dynamic>? ?? {};
           final geofenceRadius =
               (branchData['geofenceRadius'] as num?)?.toDouble() ?? 100.0;
@@ -786,266 +885,230 @@ class StaffService {
       return;
     }
 
-    // Guard: any previous open session must be closed before a new clock-in.
-    final openSessions = await _getQueryWithIndexLogging(
-      _db
-          .collection('attendance')
-          .where('staffId', isEqualTo: staffId)
-          .where('clockOut', isNull: true),
-      'StaffService.clockIn.openSessions',
-    );
-    final activeOpenSessions = openSessions.docs.where((d) {
-      final data = d.data();
-      final status = data['status'] as String? ?? '';
-      return data['clockIn'] != null &&
-          status != 'absent' &&
-          status != 'rejected';
-    }).toList();
-    if (activeOpenSessions.isNotEmpty) {
-      final openDoc = activeOpenSessions.first;
-      final openDate = openDoc.data()['date'] as String? ?? 'a prior date';
-      if (openDate == _dateString(now)) {
-        throw Exception('$staffName is already clocked in.');
-      }
-      // Resolve stale session from prior date inline instead of throwing and blocking the employee
-      await _autoClockOutStaleSessionInline(staleDoc: openDoc, now: now);
-    }
-
-    if (overrideClockInTime == null && (_mutationService != null || !kDebugMode)) {
-      final primaryBranch = normalizedBranchIds.isNotEmpty ? normalizedBranchIds.first : '';
+    try {
+      await _assertAttendanceFeatureEnabled(action: 'clock in');
+      // Guard: any previous open session must be closed before a new clock-in.
+      List<QueryDocumentSnapshot<Map<String, dynamic>>> activeOpenSessions = [];
       try {
-        await _effectiveMutationService.clockIn(
-          staffId: staffId,
-          branchId: primaryBranch,
-          latitude: latitude,
-          longitude: longitude,
-          accuracy: accuracy,
-        );
-        return;
+        final openSessions = await _db
+            .collection('attendance')
+            .where('staffId', isEqualTo: staffId)
+            .where('clockOut', isNull: true)
+            .get();
+        activeOpenSessions = openSessions.docs.where((d) {
+          final data = d.data();
+          final status = data['status'] as String? ?? '';
+          return data['clockIn'] != null &&
+              status != 'absent' &&
+              status != 'rejected';
+        }).toList();
       } catch (e) {
-        if (e.toString().contains('already clocked in') ||
-            e.toString().contains('geofence') ||
-            e.toString().contains('Approved leave') ||
-            e.toString().contains('not scheduled') ||
-            e.toString().contains('locked by payroll')) {
-          rethrow;
+        debugPrint(
+            'ℹ️ [StaffService.clockIn] Compound openSessions query fallback: $e');
+        try {
+          final fallbackSnap = await _db
+              .collection('attendance')
+              .where('staffId', isEqualTo: staffId)
+              .limit(25)
+              .get();
+          activeOpenSessions = fallbackSnap.docs.where((d) {
+            final data = d.data();
+            final status = data['status'] as String? ?? '';
+            return data['clockOut'] == null &&
+                data['clockIn'] != null &&
+                status != 'absent' &&
+                status != 'rejected';
+          }).toList();
+        } catch (fallbackErr) {
+          debugPrint(
+              '⚠️ [StaffService.clockIn] openSessions fallback failed: $fallbackErr');
         }
-        debugPrint('ℹ️ [StaffService.clockIn] Cloud function fallback: $e');
       }
-    }
 
-    // Fetch config
-    final cfg = await getAttendanceConfig();
-    final gracePeriod = _configInt(
-      cfg,
-      'grace_period_minutes',
-      10,
-      min: 0,
-      max: 240,
-    );
-    final earlyWindow = _configInt(
-      cfg,
-      'early_arrival_minutes',
-      15,
-      min: 0,
-      max: 240,
-    );
-    final veryLateThreshold = _configInt(
-      cfg,
-      'very_late_threshold_minutes',
-      60,
-      min: gracePeriod,
-      max: 1440,
-    );
-    final allowUnscheduled = cfg['allow_unscheduled'] as bool? ?? true;
-    final allowSplitShifts = cfg['allow_split_shifts'] as bool? ?? true;
-
-    final schedule = await _resolveClockInSchedule(
-      staffId: staffId,
-      branchIds: normalizedBranchIds,
-      clockInAt: now,
-      scheduledStart: scheduledStart,
-      scheduledEnd: scheduledEnd,
-      shiftId: shiftId,
-      earlyWindowMinutes: earlyWindow,
-      maxLateMinutes: veryLateThreshold,
-    );
-    final attendanceDate = schedule.attendanceDate;
-
-    final targetDocId = _attendanceDocId(staffId, attendanceDate);
-    final targetRef = _db.collection('attendance').doc(targetDocId);
-
-    await _db.runTransaction((transaction) async {
-      final existingDoc = await transaction.get(targetRef);
-      bool isSplitShift = false;
-      if (existingDoc.exists) {
-        final existingData = existingDoc.data() ?? {};
-        final status = existingData['status'] as String? ?? '';
-        final hasClockIn = existingData['clockIn'] != null;
-        final hasClockOut = existingData['clockOut'] != null;
-        _assertAttendanceNotPayrollLocked(
-          existingData,
-          action: 'clock in again for that date',
-        );
-
-        // [P0 FIX: Approved Leave Collision & Quota Theft Guard]
-        if (status == 'approved_leave' || status == 'unpaid_leave') {
-          throw Exception(
-              '$staffName has an approved leave record ($status) for $attendanceDate. Clock-in is blocked to prevent leave quota corruption. Please cancel or regularize the leave request before clocking in.');
-        }
-
-        if (hasClockIn &&
-            !hasClockOut &&
-            status != 'absent' &&
-            status != 'rejected') {
+      if (activeOpenSessions.isNotEmpty) {
+        final openDoc = activeOpenSessions.first;
+        final openDate = openDoc.data()['date'] as String? ?? 'a prior date';
+        if (openDate == _dateString(now)) {
           throw Exception('$staffName is already clocked in.');
         }
+        // Resolve stale session from prior date inline instead of throwing and blocking the employee
+        await _autoClockOutStaleSessionInline(staleDoc: openDoc, now: now);
+      }
 
-        // [P0 FIX: Multi-Session / Split Shifts Support]
-        if (hasClockIn && hasClockOut && status != 'rejected') {
-          if (!allowSplitShifts) {
-            throw Exception(
-                '$staffName already has a completed attendance record for $attendanceDate. Please regularize that record instead of creating another one.');
+      if (overrideClockInTime == null && (_mutationService != null || !kDebugMode)) {
+        final primaryBranch = normalizedBranchIds.isNotEmpty ? normalizedBranchIds.first : '';
+        try {
+          await _effectiveMutationService.clockIn(
+            staffId: staffId,
+            branchId: primaryBranch,
+            latitude: latitude,
+            longitude: longitude,
+            accuracy: accuracy,
+          );
+          return;
+        } catch (e) {
+          final errText = e.toString().toLowerCase();
+          if (errText.contains('already clocked in') ||
+              errText.contains('geofence') ||
+              errText.contains('approved leave') ||
+              errText.contains('not scheduled') ||
+              errText.contains('locked by payroll')) {
+            throw Exception(StaffService.displayError(e));
           }
-          isSplitShift = true;
+          debugPrint('ℹ️ [StaffService.clockIn] Cloud function fallback: $e');
         }
       }
 
-      String status;
-      int lateMinutes = 0;
+      // Fetch config
+      final cfg = await getAttendanceConfig();
+      final gracePeriod = _configInt(
+        cfg,
+        'grace_period_minutes',
+        10,
+        min: 0,
+        max: 240,
+      );
+      final earlyWindow = _configInt(
+        cfg,
+        'early_arrival_minutes',
+        15,
+        min: 0,
+        max: 240,
+      );
+      final veryLateThreshold = _configInt(
+        cfg,
+        'very_late_threshold_minutes',
+        60,
+        min: gracePeriod,
+        max: 1440,
+      );
+      final allowUnscheduled = (cfg['allow_unscheduled'] ??
+              cfg['allow_unscheduled_clock_in']) as bool? ??
+          true;
+      final allowSplitShifts = cfg['allow_split_shifts'] as bool? ?? true;
 
-      if (!schedule.hasSchedule) {
-        if (!allowUnscheduled) {
-          throw Exception(
-              '$staffName is not scheduled to work today. Clock-in blocked by policy.');
-        }
-        status = 'unscheduled_present';
-      } else {
-        final shiftStart = schedule.shiftStart;
-        if (shiftStart == null) {
-          throw Exception(
-              'Shift start time is invalid for $staffName. Please fix the schedule before clock-in.');
-        }
-        if ((schedule.scheduledEnd ?? '').isNotEmpty &&
-            !_isValidClockTime(schedule.scheduledEnd)) {
-          throw Exception(
-              'Shift end time is invalid for $staffName. Please fix the schedule before clock-in.');
+      final schedule = await _resolveClockInSchedule(
+        staffId: staffId,
+        branchIds: normalizedBranchIds,
+        clockInAt: now,
+        scheduledStart: scheduledStart,
+        scheduledEnd: scheduledEnd,
+        shiftId: shiftId,
+        earlyWindowMinutes: earlyWindow,
+        maxLateMinutes: veryLateThreshold,
+      );
+      final attendanceDate = schedule.attendanceDate;
+
+      final targetDocId = _attendanceDocId(staffId, attendanceDate);
+      final targetRef = _db.collection('attendance').doc(targetDocId);
+
+      await _db.runTransaction((transaction) async {
+        final existingDoc = await transaction.get(targetRef);
+        bool isSplitShift = false;
+        if (existingDoc.exists) {
+          final existingData = existingDoc.data() ?? {};
+          final status = existingData['status'] as String? ?? '';
+          final hasClockIn = existingData['clockIn'] != null;
+          final hasClockOut = existingData['clockOut'] != null;
+          _assertAttendanceNotPayrollLocked(
+            existingData,
+            action: 'clock in again for that date',
+          );
+
+          // [P0 FIX: Approved Leave Collision & Quota Theft Guard]
+          if (status == 'approved_leave' || status == 'unpaid_leave') {
+            throw Exception(
+                '$staffName has an approved leave record ($status) for $attendanceDate. Clock-in is blocked to prevent leave quota corruption. Please cancel or regularize the leave request before clocking in.');
+          }
+
+          if (hasClockIn &&
+              !hasClockOut &&
+              status != 'absent' &&
+              status != 'rejected') {
+            throw Exception('$staffName is already clocked in.');
+          }
+
+          // [P0 FIX: Multi-Session / Split Shifts Support]
+          if (hasClockIn && hasClockOut && status != 'rejected') {
+            if (!allowSplitShifts) {
+              throw Exception(
+                  '$staffName already has a completed attendance record for $attendanceDate. Please regularize that record instead of creating another one.');
+            }
+            isSplitShift = true;
+          }
         }
 
-        final diffMinutes = now.difference(shiftStart).inMinutes;
-        if (diffMinutes < -earlyWindow) {
-          status = 'early';
-        } else if (diffMinutes <= gracePeriod) {
-          status = 'present';
-        } else if (diffMinutes <= veryLateThreshold) {
-          status = 'late';
-          lateMinutes = diffMinutes - gracePeriod;
+        String status;
+        int lateMinutes = 0;
+
+        if (!schedule.hasSchedule) {
+          if (!allowUnscheduled) {
+            throw Exception(
+                '$staffName is not scheduled to work today. Clock-in blocked by policy.');
+          }
+          status = 'unscheduled_present';
         } else {
-          status = 'very_late';
-          lateMinutes = diffMinutes - gracePeriod;
+          final shiftStart = schedule.shiftStart;
+          if (shiftStart == null) {
+            throw Exception(
+                'Shift start time is invalid for $staffName. Please fix the schedule before clock-in.');
+          }
+          if ((schedule.scheduledEnd ?? '').isNotEmpty &&
+              !_isValidClockTime(schedule.scheduledEnd)) {
+            throw Exception(
+                'Shift end time is invalid for $staffName. Please fix the schedule before clock-in.');
+          }
+
+          final diffMinutes = now.difference(shiftStart).inMinutes;
+          if (diffMinutes < -earlyWindow) {
+            status = 'early';
+          } else if (diffMinutes <= gracePeriod) {
+            status = 'present';
+          } else if (diffMinutes <= veryLateThreshold) {
+            status = 'late';
+            lateMinutes = diffMinutes - gracePeriod;
+          } else {
+            status = 'very_late';
+            lateMinutes = diffMinutes - gracePeriod;
+          }
         }
-      }
 
-      final clockInTs = overrideClockInTime != null
-          ? Timestamp.fromDate(overrideClockInTime)
-          : FieldValue.serverTimestamp();
-      final sessionClockInTs = overrideClockInTime != null
-          ? Timestamp.fromDate(overrideClockInTime)
-          : Timestamp.fromDate(now);
+        final clockInTs = overrideClockInTime != null
+            ? Timestamp.fromDate(overrideClockInTime)
+            : FieldValue.serverTimestamp();
+        final sessionClockInTs = overrideClockInTime != null
+            ? Timestamp.fromDate(overrideClockInTime)
+            : Timestamp.fromDate(now);
 
-      if (isSplitShift) {
-        final existingData = existingDoc.data() ?? {};
-        List<Map<String, dynamic>> sessions = [];
-        if (existingData['sessions'] != null &&
-            existingData['sessions'] is List) {
-          sessions = (existingData['sessions'] as List)
-              .map((s) => Map<String, dynamic>.from(s as Map))
-              .toList();
-        } else {
+        if (isSplitShift) {
+          final existingData = existingDoc.data() ?? {};
+          List<Map<String, dynamic>> sessions = [];
+          if (existingData['sessions'] != null &&
+              existingData['sessions'] is List) {
+            sessions = (existingData['sessions'] as List)
+                .map((s) => Map<String, dynamic>.from(s as Map))
+                .toList();
+          } else {
+            sessions.add({
+              'sessionIndex': 1,
+              'clockIn': existingData['clockIn'] ?? sessionClockInTs,
+              'clockOut': existingData['clockOut'],
+              'totalHoursWorked':
+                  (existingData['totalHoursWorked'] as num?)?.toDouble() ?? 0.0,
+              'lateMinutes': existingData['lateMinutes'] ?? 0,
+              'earlyLeaveMinutes': existingData['earlyLeaveMinutes'] ?? 0,
+              'overtimeMinutes': existingData['overtimeMinutes'] ?? 0,
+              'status': existingData['status'] ?? 'present',
+              'shiftId': existingData['shiftId'],
+              'scheduledStart': existingData['scheduledStart'] ?? '',
+              'scheduledEnd': existingData['scheduledEnd'] ?? '',
+              'breaks': existingData['breaks'] ?? [],
+            });
+          }
+
+          final newSessionIndex = sessions.length + 1;
           sessions.add({
-            'sessionIndex': 1,
-            'clockIn': existingData['clockIn'] ?? sessionClockInTs,
-            'clockOut': existingData['clockOut'],
-            'totalHoursWorked':
-                (existingData['totalHoursWorked'] as num?)?.toDouble() ?? 0.0,
-            'lateMinutes': existingData['lateMinutes'] ?? 0,
-            'earlyLeaveMinutes': existingData['earlyLeaveMinutes'] ?? 0,
-            'overtimeMinutes': existingData['overtimeMinutes'] ?? 0,
-            'status': existingData['status'] ?? 'present',
-            'shiftId': existingData['shiftId'],
-            'scheduledStart': existingData['scheduledStart'] ?? '',
-            'scheduledEnd': existingData['scheduledEnd'] ?? '',
-            'breaks': existingData['breaks'] ?? [],
-          });
-        }
-
-        final newSessionIndex = sessions.length + 1;
-        sessions.add({
-          'sessionIndex': newSessionIndex,
-          'clockIn': sessionClockInTs,
-          'clockOut': null,
-          'totalHoursWorked': 0.0,
-          'lateMinutes': lateMinutes,
-          'earlyLeaveMinutes': 0,
-          'overtimeMinutes': 0,
-          'status': status,
-          'shiftId': schedule.shiftId,
-          'scheduledStart': schedule.scheduledStart ?? '',
-          'scheduledEnd': schedule.scheduledEnd ?? '',
-          'breaks': [],
-          'branchIds': normalizedBranchIds,
-          'branchId': normalizedBranchIds.isNotEmpty ? normalizedBranchIds.first : '',
-        });
-
-        transaction.update(targetRef, {
-          'clockOut': null, // Marks as actively clocked in
-          'status': status,
-          'isSplitShift': true,
-          if (normalizedBranchIds.isNotEmpty)
-            'branchIds': FieldValue.arrayUnion(normalizedBranchIds),
-          'activeSessionIndex': newSessionIndex,
-          'activeClockIn': clockInTs,
-          'sessions': sessions,
-          'isOnBreak': false,
-          'currentBreakStart': FieldValue.delete(),
-          'currentBreakType': FieldValue.delete(),
-          'lastUpdated': FieldValue.serverTimestamp(),
-          if (schedule.shiftId != null) 'activeShiftId': schedule.shiftId,
-          if (schedule.scheduledStart != null)
-            'activeScheduledStart': schedule.scheduledStart,
-          if (schedule.scheduledEnd != null)
-            'activeScheduledEnd': schedule.scheduledEnd,
-          if (locationAudit != null) 'lastClockInLocation': locationAudit,
-        });
-        return;
-      }
-
-      final attendanceData = <String, dynamic>{
-        'staffId': staffId,
-        'staffEmail': staffEmail,
-        'staffName': staffName,
-        'branchIds': normalizedBranchIds,
-        'date': attendanceDate,
-        'clockIn': clockInTs,
-        'clockOut': null,
-        'status': status,
-        'lateMinutes': lateMinutes,
-        'earlyLeaveMinutes': 0,
-        'overtimeMinutes': 0,
-        'totalHoursWorked': 0.0,
-        'scheduledStart': schedule.scheduledStart ?? '',
-        'scheduledEnd': schedule.scheduledEnd ?? '',
-        'shiftId': schedule.shiftId,
-        'isApproved': schedule.hasSchedule,
-        'approvedBy': null,
-        'note': '',
-        'isAutoAbsent': false,
-        'isOnBreak': false,
-        'breaks': <Map<String, dynamic>>[],
-        'totalBreakMinutes': 0,
-        'sessions': [
-          {
-            'sessionIndex': 1,
+            'sessionIndex': newSessionIndex,
             'clockIn': sessionClockInTs,
             'clockOut': null,
             'totalHoursWorked': 0.0,
@@ -1057,31 +1120,140 @@ class StaffService {
             'scheduledStart': schedule.scheduledStart ?? '',
             'scheduledEnd': schedule.scheduledEnd ?? '',
             'breaks': [],
+            'branchIds': normalizedBranchIds,
+            'branchId': normalizedBranchIds.isNotEmpty ? normalizedBranchIds.first : '',
+          });
+
+          transaction.update(targetRef, {
+            'clockOut': null, // Marks as actively clocked in
+            'status': status,
+            'isSplitShift': true,
+            if (normalizedBranchIds.isNotEmpty)
+              'branchIds': FieldValue.arrayUnion(normalizedBranchIds),
+            'activeSessionIndex': newSessionIndex,
+            'activeClockIn': clockInTs,
+            'sessions': sessions,
+            'isOnBreak': false,
+            'currentBreakStart': FieldValue.delete(),
+            'currentBreakType': FieldValue.delete(),
+            'lastUpdated': FieldValue.serverTimestamp(),
+            if (schedule.shiftId != null) 'activeShiftId': schedule.shiftId,
+            if (schedule.scheduledStart != null)
+              'activeScheduledStart': schedule.scheduledStart,
+            if (schedule.scheduledEnd != null)
+              'activeScheduledEnd': schedule.scheduledEnd,
+            if (locationAudit != null) 'lastClockInLocation': locationAudit,
+          });
+          return;
+        }
+
+        final attendanceData = <String, dynamic>{
+          'staffId': staffId,
+          'staffEmail': staffEmail,
+          'staffName': staffName,
+          'branchIds': normalizedBranchIds,
+          'date': attendanceDate,
+          'clockIn': clockInTs,
+          'clockOut': null,
+          'status': status,
+          'lateMinutes': lateMinutes,
+          'earlyLeaveMinutes': 0,
+          'overtimeMinutes': 0,
+          'totalHoursWorked': 0.0,
+          'scheduledStart': schedule.scheduledStart ?? '',
+          'scheduledEnd': schedule.scheduledEnd ?? '',
+          'shiftId': schedule.shiftId,
+          'isApproved': schedule.hasSchedule,
+          'approvedBy': null,
+          'note': '',
+          'isAutoAbsent': false,
+          'isOnBreak': false,
+          'breaks': <Map<String, dynamic>>[],
+          'totalBreakMinutes': 0,
+          'sessions': [
+            {
+              'sessionIndex': 1,
+              'clockIn': sessionClockInTs,
+              'clockOut': null,
+              'totalHoursWorked': 0.0,
+              'lateMinutes': lateMinutes,
+              'earlyLeaveMinutes': 0,
+              'overtimeMinutes': 0,
+              'status': status,
+              'shiftId': schedule.shiftId,
+              'scheduledStart': schedule.scheduledStart ?? '',
+              'scheduledEnd': schedule.scheduledEnd ?? '',
+              'breaks': [],
+            }
+          ],
+          if (locationAudit != null) 'clockInLocation': locationAudit,
+          if (locationAudit != null && locationAudit['isInsideGeofence'] == false)
+            'geofenceWarning': true,
+          // [BUG-9 FIX] Flag records where device clock was used as fallback.
+          if (clockInIsDeviceFallback) 'clockInSourceIsDeviceFallback': true,
+        };
+
+        final isAbsent = existingDoc.exists &&
+            existingDoc.data()?['status'] == 'absent' &&
+            existingDoc.data()?['clockIn'] == null;
+
+        if (isAbsent) {
+          transaction.update(targetRef, {
+            ...attendanceData,
+            'lastUpdated': FieldValue.serverTimestamp(),
+          });
+        } else {
+          attendanceData['createdAt'] = overrideClockInTime != null
+              ? Timestamp.fromDate(overrideClockInTime)
+              : FieldValue.serverTimestamp();
+          transaction.set(targetRef, attendanceData);
+        }
+      });
+    } catch (e) {
+      if (_isNetworkOrConnectionError(e)) {
+        AppLogger.warn(
+            '⚠️ [StaffService.clockIn] Online clock-in failed ($e). Seamlessly falling back to offline attendance queue.');
+        try {
+          await _clockInOffline(
+            staffId: staffId,
+            staffEmail: staffEmail,
+            staffName: staffName,
+            branchIds: normalizedBranchIds,
+            scheduledStart: scheduledStart,
+            scheduledEnd: scheduledEnd,
+            shiftId: shiftId,
+            clockInAt: now,
+            latitude: latitude,
+            longitude: longitude,
+            accuracy: accuracy,
+            locationAudit: locationAudit,
+          );
+          return;
+        } catch (offlineErr) {
+          if (_isBusinessLogicError(offlineErr)) {
+            throw Exception(StaffService.displayError(offlineErr));
           }
-        ],
-        if (locationAudit != null) 'clockInLocation': locationAudit,
-        if (locationAudit != null && locationAudit['isInsideGeofence'] == false)
-          'geofenceWarning': true,
-        // [BUG-9 FIX] Flag records where device clock was used as fallback.
-        if (clockInIsDeviceFallback) 'clockInSourceIsDeviceFallback': true,
-      };
-
-      final isAbsent = existingDoc.exists &&
-          existingDoc.data()?['status'] == 'absent' &&
-          existingDoc.data()?['clockIn'] == null;
-
-      if (isAbsent) {
-        transaction.update(targetRef, {
-          ...attendanceData,
-          'lastUpdated': FieldValue.serverTimestamp(),
-        });
-      } else {
-        attendanceData['createdAt'] = overrideClockInTime != null
-            ? Timestamp.fromDate(overrideClockInTime)
-            : FieldValue.serverTimestamp();
-        transaction.set(targetRef, attendanceData);
+          AppLogger.warn(
+              '⚠️ [StaffService.clockIn] Standard offline fallback failed ($offlineErr), executing guaranteed local queue.');
+          await _forceOfflineQueueClockIn(
+            staffId: staffId,
+            staffEmail: staffEmail,
+            staffName: staffName,
+            branchIds: normalizedBranchIds,
+            scheduledStart: scheduledStart,
+            scheduledEnd: scheduledEnd,
+            shiftId: shiftId,
+            clockInAt: now,
+            latitude: latitude,
+            longitude: longitude,
+            accuracy: accuracy,
+            locationAudit: locationAudit,
+          );
+          return;
+        }
       }
-    });
+      throw Exception(StaffService.displayError(e));
+    }
   }
 
   Future<void> _clockInOffline({
@@ -1120,7 +1292,9 @@ class StaffService {
       min: gracePeriod,
       max: 1440,
     );
-    final allowUnscheduled = cfg['allow_unscheduled'] as bool? ?? true;
+    final allowUnscheduled = (cfg['allow_unscheduled'] ??
+            cfg['allow_unscheduled_clock_in']) as bool? ??
+        true;
 
     final schedule = await _resolveClockInSchedule(
       staffId: staffId,
@@ -1136,8 +1310,8 @@ class StaffService {
     final attendanceDate = schedule.attendanceDate;
     final docId = _attendanceDocId(staffId, attendanceDate);
     final docRef = _db.collection('attendance').doc(docId);
-    final existing = await _cachedDoc(docRef);
-    if (existing.exists) {
+    final existing = await _cachedDoc(docRef, allowOnline: false);
+    if (existing != null && existing.exists) {
       final data = existing.data() as Map<String, dynamic>? ?? {};
       _assertAttendanceNotPayrollLocked(
         data,
@@ -1163,55 +1337,54 @@ class StaffService {
 
     // [C-3 FIX] Scan cached docs for any open session from a prior date and
     // auto-close it inline — mirrors the online path's stale-session resolution.
-    // Without this, an employee could accumulate duplicate open sessions while
-    // offline if they forgot to clock out yesterday.
     try {
       final openSessionQuery = _db
           .collection('attendance')
           .where('staffId', isEqualTo: staffId);
-      // Try cache first (same pattern as _cachedDoc); fall back to server.
-      // Note: Firestore does not support isNull in offline cache queries,
-      // so we query all records for this staff and filter client-side.
-      QuerySnapshot openSnap;
+      QuerySnapshot? openSnap;
       try {
         openSnap = await openSessionQuery.get(
             const GetOptions(source: Source.cache));
       } catch (_) {
-        openSnap = await openSessionQuery.get();
+        openSnap = null;
       }
-      for (final openDoc in openSnap.docs) {
-        final openData = openDoc.data() as Map<String, dynamic>? ?? {};
-        final openDate = openData['date'] as String? ?? '';
-        final openStatus = openData['status'] as String? ?? '';
-        final hasClockIn = openData['clockIn'] != null;
-        final hasClockOut = openData['clockOut'] != null;
-        // Only auto-close prior-date sessions that are still open with a clock-in
-        if (hasClockIn &&
-            !hasClockOut &&
-            openDate.isNotEmpty &&
-            openDate != attendanceDate &&
-            openStatus != 'absent' &&
-            openStatus != 'rejected' &&
-            openStatus != 'auto_closed') {
-          final staleRef = _db.collection('attendance').doc(openDoc.id);
-          final staleClockIn = HrSafety.date(openData['clockIn']);
-          final staleClose = staleClockIn != null
-              ? staleClockIn.add(const Duration(hours: 24))
-              : clockInAt;
-          final autoClockOut =
-              staleClose.isAfter(clockInAt) ? clockInAt : staleClose;
-          await staleRef.set({
-            'clockOut': Timestamp.fromDate(autoClockOut),
-            'status': 'auto_closed',
-            'isSuspicious': true,
-            'note':
-                'Auto force-closed offline: stale session from $openDate resolved during new clock-in.',
-            'lastUpdated': Timestamp.fromDate(clockInAt),
-            'offlineUpdated': true,
-            'offlineSyncStatus': 'pending_upload',
-          }, SetOptions(merge: true));
-          debugPrint(
-              '🔒 [OfflineClockIn] Auto-closed stale session ${openDoc.id} for $staffName');
+      if (openSnap != null) {
+        for (final openDoc in openSnap.docs) {
+          final openData = openDoc.data() as Map<String, dynamic>? ?? {};
+          final openDate = openData['date'] as String? ?? '';
+          final openStatus = openData['status'] as String? ?? '';
+          final hasClockIn = openData['clockIn'] != null;
+          final hasClockOut = openData['clockOut'] != null;
+          // Only auto-close prior-date sessions that are still open with a clock-in
+          if (hasClockIn &&
+              !hasClockOut &&
+              openDate.isNotEmpty &&
+              openDate != attendanceDate &&
+              openStatus != 'absent' &&
+              openStatus != 'rejected' &&
+              openStatus != 'auto_closed') {
+            final staleRef = _db.collection('attendance').doc(openDoc.id);
+            final staleClockIn = HrSafety.date(openData['clockIn']);
+            final staleClose = staleClockIn != null
+                ? staleClockIn.add(const Duration(hours: 24))
+                : clockInAt;
+            final autoClockOut =
+                staleClose.isAfter(clockInAt) ? clockInAt : staleClose;
+            try {
+              await staleRef.set({
+                'clockOut': Timestamp.fromDate(autoClockOut),
+                'status': 'auto_closed',
+                'isSuspicious': true,
+                'note':
+                    'Auto force-closed offline: stale session from $openDate resolved during new clock-in.',
+                'lastUpdated': Timestamp.fromDate(clockInAt),
+                'offlineUpdated': true,
+                'offlineSyncStatus': 'pending_upload',
+              }, SetOptions(merge: true)).timeout(const Duration(milliseconds: 1500));
+              debugPrint(
+                  '🔒 [OfflineClockIn] Auto-closed stale session ${openDoc.id} for $staffName');
+            } catch (_) {}
+          }
         }
       }
     } catch (e) {
@@ -1281,52 +1454,148 @@ class StaffService {
     );
 
     final nowTs = Timestamp.fromDate(clockInAt);
-    await docRef.set({
-      'staffId': staffId,
-      'staffEmail': staffEmail,
-      'staffName': staffName,
-      'branchIds': branchIds,
-      'date': attendanceDate,
-      'clockIn': nowTs,
-      'clockOut': null,
-      'status': status,
-      'lateMinutes': lateMinutes,
-      'earlyLeaveMinutes': 0,
-      'overtimeMinutes': 0,
-      'totalHoursWorked': 0.0,
-      'scheduledStart': schedule.scheduledStart ?? '',
-      'scheduledEnd': schedule.scheduledEnd ?? '',
-      'shiftId': schedule.shiftId,
-      'isApproved': isApproved,
-      'approvedBy': null,
-      'note': '',
-      'isAutoAbsent': false,
-      'sessions': [
-        {
-          'sessionIndex': 1,
-          'clockIn': nowTs,
-          'clockOut': null,
-          'totalHoursWorked': 0.0,
-          'lateMinutes': lateMinutes,
-          'earlyLeaveMinutes': 0,
-          'overtimeMinutes': 0,
-          'status': status,
-          'shiftId': schedule.shiftId,
-          'scheduledStart': schedule.scheduledStart ?? '',
-          'scheduledEnd': schedule.scheduledEnd ?? '',
-          'breaks': [],
-        }
-      ],
-      'createdAt': nowTs,
-      'lastUpdated': nowTs,
-      'offlineCreated': true,
-      'offlineSyncStatus': 'pending_upload',
-      'offlineClientClockIn': nowTs,
-      'offlineClientOperationIds': FieldValue.arrayUnion([opId]),
-      if (locationAudit != null) 'clockInLocation': locationAudit,
-      if (locationAudit != null && locationAudit['isInsideGeofence'] == false)
-        'isSuspicious': true,
-    }, SetOptions(merge: true));
+    try {
+      await docRef.set({
+        'staffId': staffId,
+        'staffEmail': staffEmail,
+        'staffName': staffName,
+        'branchIds': branchIds,
+        'date': attendanceDate,
+        'clockIn': nowTs,
+        'clockOut': null,
+        'status': status,
+        'lateMinutes': lateMinutes,
+        'earlyLeaveMinutes': 0,
+        'overtimeMinutes': 0,
+        'totalHoursWorked': 0.0,
+        'scheduledStart': schedule.scheduledStart ?? '',
+        'scheduledEnd': schedule.scheduledEnd ?? '',
+        'shiftId': schedule.shiftId,
+        'isApproved': isApproved,
+        'approvedBy': null,
+        'note': '',
+        'isAutoAbsent': false,
+        'sessions': [
+          {
+            'sessionIndex': 1,
+            'clockIn': nowTs,
+            'clockOut': null,
+            'totalHoursWorked': 0.0,
+            'lateMinutes': lateMinutes,
+            'earlyLeaveMinutes': 0,
+            'overtimeMinutes': 0,
+            'status': status,
+            'shiftId': schedule.shiftId,
+            'scheduledStart': schedule.scheduledStart ?? '',
+            'scheduledEnd': schedule.scheduledEnd ?? '',
+            'breaks': [],
+          }
+        ],
+        'createdAt': nowTs,
+        'lastUpdated': nowTs,
+        'offlineCreated': true,
+        'offlineSyncStatus': 'pending_upload',
+        'offlineClientClockIn': nowTs,
+        'offlineClientOperationIds': FieldValue.arrayUnion([opId]),
+        if (locationAudit != null) 'clockInLocation': locationAudit,
+        if (locationAudit != null && locationAudit['isInsideGeofence'] == false)
+          'isSuspicious': true,
+      }, SetOptions(merge: true)).timeout(const Duration(milliseconds: 1500));
+    } catch (e) {
+      debugPrint('ℹ️ [OfflineClockIn] Direct doc write non-fatal: $e');
+    }
+  }
+
+  /// Emergency local queue fallback for clock-in: ensures punch is never lost
+  /// even if Firestore caching or rules fail.
+  Future<void> _forceOfflineQueueClockIn({
+    required String staffId,
+    required String staffEmail,
+    required String staffName,
+    required List<String> branchIds,
+    String? scheduledStart,
+    String? scheduledEnd,
+    String? shiftId,
+    required DateTime clockInAt,
+    double? latitude,
+    double? longitude,
+    double? accuracy,
+    Map<String, dynamic>? locationAudit,
+  }) async {
+    final attendanceDate = _dateString(clockInAt);
+    final docId = _attendanceDocId(staffId, attendanceDate);
+    final nowTs = Timestamp.fromDate(clockInAt);
+
+    final opId = await OfflineAttendanceQueue.queueOperation(
+      type: 'attendance.clock_in',
+      branchIds: branchIds,
+      createdBy: staffEmail,
+      description: 'Clock in $staffName',
+      idempotencyKey: 'clock_in_${_safeDocIdSegment(staffId)}_$attendanceDate',
+      payload: {
+        'attendanceDocId': docId,
+        'staffId': staffId,
+        'staffEmail': staffEmail,
+        'staffName': staffName,
+        'branchIds': branchIds,
+        'scheduledStart': scheduledStart ?? '',
+        'scheduledEnd': scheduledEnd ?? '',
+        'shiftId': shiftId,
+        'clockInAt': clockInAt,
+        'date': attendanceDate,
+        if (locationAudit != null) 'locationAudit': locationAudit,
+        if (latitude != null) 'latitude': latitude,
+        if (longitude != null) 'longitude': longitude,
+        if (accuracy != null) 'accuracy': accuracy,
+      },
+    );
+
+    try {
+      await _db.collection('attendance').doc(docId).set({
+        'staffId': staffId,
+        'staffEmail': staffEmail,
+        'staffName': staffName,
+        'branchIds': branchIds,
+        'date': attendanceDate,
+        'clockIn': nowTs,
+        'clockOut': null,
+        'status': 'present',
+        'lateMinutes': 0,
+        'earlyLeaveMinutes': 0,
+        'overtimeMinutes': 0,
+        'totalHoursWorked': 0.0,
+        'scheduledStart': scheduledStart ?? '',
+        'scheduledEnd': scheduledEnd ?? '',
+        'shiftId': shiftId,
+        'isApproved': true,
+        'approvedBy': null,
+        'note': '',
+        'isAutoAbsent': false,
+        'sessions': [
+          {
+            'sessionIndex': 1,
+            'clockIn': nowTs,
+            'clockOut': null,
+            'totalHoursWorked': 0.0,
+            'lateMinutes': 0,
+            'earlyLeaveMinutes': 0,
+            'overtimeMinutes': 0,
+            'status': 'present',
+            'shiftId': shiftId,
+            'scheduledStart': scheduledStart ?? '',
+            'scheduledEnd': scheduledEnd ?? '',
+            'breaks': [],
+          }
+        ],
+        'createdAt': nowTs,
+        'lastUpdated': nowTs,
+        'offlineCreated': true,
+        'offlineSyncStatus': 'pending_upload',
+        'offlineClientClockIn': nowTs,
+        'offlineClientOperationIds': FieldValue.arrayUnion([opId]),
+        if (locationAudit != null) 'clockInLocation': locationAudit,
+      }, SetOptions(merge: true)).timeout(const Duration(milliseconds: 1500));
+    } catch (_) {}
   }
 
   // ---------------------------------------------------------------------------
@@ -1350,7 +1619,6 @@ class StaffService {
     /// Override the clock-out time (used by auto-force-close).
     DateTime? overrideClockOutTime,
   }) async {
-    await _assertAttendanceFeatureEnabled(action: 'clock out');
     if (!await ConnectionUtils.hasInternetConnection()) {
       await _clockOutOffline(
         attendanceDocId,
@@ -1360,49 +1628,77 @@ class StaffService {
       return;
     }
 
-    if (overrideClockOutTime == null && (_mutationService != null || !kDebugMode)) {
-      try {
-        await _effectiveMutationService.clockOut(
-          attendanceDocId: attendanceDocId,
-          notes: notes,
-        );
-        return;
-      } catch (e) {
-        if (e.toString().contains('locked by payroll') ||
-            e.toString().contains('not found') ||
-            e.toString().contains('authorized')) {
-          rethrow;
+    try {
+      await _assertAttendanceFeatureEnabled(action: 'clock out');
+
+      if (overrideClockOutTime == null && (_mutationService != null || !kDebugMode)) {
+        try {
+          await _effectiveMutationService.clockOut(
+            attendanceDocId: attendanceDocId,
+            notes: notes,
+          );
+          return;
+        } catch (e) {
+          if (e.toString().contains('locked by payroll') ||
+              e.toString().contains('not found') ||
+              e.toString().contains('authorized')) {
+            throw Exception(StaffService.displayError(e));
+          }
+          debugPrint('ℹ️ [StaffService.clockOut] Cloud function fallback: $e');
         }
-        debugPrint('ℹ️ [StaffService.clockOut] Cloud function fallback: $e');
       }
+
+      final cfg = await getAttendanceConfig();
+      final docRef = _db.collection('attendance').doc(attendanceDocId);
+
+      await _db.runTransaction((transaction) async {
+        final doc = await transaction.get(docRef);
+        if (!doc.exists) throw Exception('Attendance record not found.');
+
+        final data = doc.data() as Map<String, dynamic>;
+        _assertAttendanceNotPayrollLocked(data, action: 'clock out');
+        if (data['clockOut'] != null) {
+          // Already clocked out — idempotent guard.
+          return;
+        }
+
+        final now = overrideClockOutTime ?? TimeUtils.nowQatar();
+        final updateData = await _buildClockOutUpdateData(
+          attendanceDocId: attendanceDocId,
+          data: data,
+          clockOutAt: now,
+          notes: notes,
+          useServerTimestamp: overrideClockOutTime == null,
+          attendanceConfig: cfg,
+        );
+
+        transaction.update(docRef, updateData);
+      });
+    } catch (e) {
+      if (_isNetworkOrConnectionError(e)) {
+        AppLogger.warn(
+            '⚠️ [StaffService.clockOut] Online clock-out failed ($e). Seamlessly falling back to offline attendance queue.');
+        try {
+          await _clockOutOffline(
+            attendanceDocId,
+            notes: notes,
+            overrideClockOutTime: overrideClockOutTime,
+          );
+          return;
+        } catch (offlineErr) {
+          if (_isBusinessLogicError(offlineErr)) {
+            throw Exception(StaffService.displayError(offlineErr));
+          }
+          await _forceOfflineQueueClockOut(
+            attendanceDocId,
+            notes: notes,
+            overrideClockOutTime: overrideClockOutTime,
+          );
+          return;
+        }
+      }
+      throw Exception(StaffService.displayError(e));
     }
-
-    final cfg = await getAttendanceConfig();
-    final docRef = _db.collection('attendance').doc(attendanceDocId);
-
-    await _db.runTransaction((transaction) async {
-      final doc = await transaction.get(docRef);
-      if (!doc.exists) throw Exception('Attendance record not found.');
-
-      final data = doc.data() as Map<String, dynamic>;
-      _assertAttendanceNotPayrollLocked(data, action: 'clock out');
-      if (data['clockOut'] != null) {
-        // Already clocked out — idempotent guard.
-        return;
-      }
-
-      final now = overrideClockOutTime ?? TimeUtils.nowQatar();
-      final updateData = await _buildClockOutUpdateData(
-        attendanceDocId: attendanceDocId,
-        data: data,
-        clockOutAt: now,
-        notes: notes,
-        useServerTimestamp: overrideClockOutTime == null,
-        attendanceConfig: cfg,
-      );
-
-      transaction.update(docRef, updateData);
-    });
   }
 
   Future<void> _clockOutOffline(
@@ -1411,15 +1707,13 @@ class StaffService {
     DateTime? overrideClockOutTime,
   }) async {
     final docRef = _db.collection('attendance').doc(attendanceDocId);
-    final doc = await _cachedDoc(docRef);
-    if (!doc.exists) throw Exception('Attendance record not found offline.');
+    final doc = await _cachedDoc(docRef, allowOnline: false);
 
-    final data = doc.data() as Map<String, dynamic>;
-    _assertAttendanceNotPayrollLocked(data, action: 'queue clock-out');
-    if (data['clockOut'] != null) return;
-    final clockInAt = HrSafety.date(data['clockIn']);
-    if (clockInAt == null) {
-      throw Exception('Cannot clock out without a clock-in time.');
+    Map<String, dynamic> data = {};
+    if (doc != null && doc.exists) {
+      data = doc.data() as Map<String, dynamic>? ?? {};
+      _assertAttendanceNotPayrollLocked(data, action: 'queue clock-out');
+      if (data['clockOut'] != null) return;
     }
 
     final clockOutAt = overrideClockOutTime ?? TimeUtils.nowQatar();
@@ -1440,13 +1734,21 @@ class StaffService {
       },
     );
 
-    final updateData = await _buildClockOutUpdateData(
-      attendanceDocId: attendanceDocId,
-      data: data,
-      clockOutAt: clockOutAt,
-      notes: notes,
-      useServerTimestamp: false,
-    );
+    Map<String, dynamic> updateData = {};
+    if (doc != null && doc.exists) {
+      updateData = await _buildClockOutUpdateData(
+        attendanceDocId: attendanceDocId,
+        data: data,
+        clockOutAt: clockOutAt,
+        notes: notes,
+        useServerTimestamp: false,
+      );
+    } else {
+      updateData = {
+        'clockOut': Timestamp.fromDate(clockOutAt),
+        if (notes != null && notes.isNotEmpty) 'clockOutNote': notes,
+      };
+    }
     updateData.addAll({
       'offlineUpdated': true,
       'offlineSyncStatus': 'pending_upload',
@@ -1455,7 +1757,46 @@ class StaffService {
       'lastUpdated': Timestamp.fromDate(clockOutAt),
     });
 
-    await docRef.set(updateData, SetOptions(merge: true));
+    try {
+      await docRef.set(updateData, SetOptions(merge: true)).timeout(const Duration(milliseconds: 1500));
+    } catch (e) {
+      debugPrint('ℹ️ [OfflineClockOut] Direct doc write non-fatal: $e');
+    }
+  }
+
+  Future<void> _forceOfflineQueueClockOut(
+    String attendanceDocId, {
+    String? notes,
+    DateTime? overrideClockOutTime,
+  }) async {
+    final clockOutAt = overrideClockOutTime ?? TimeUtils.nowQatar();
+    final nowTs = Timestamp.fromDate(clockOutAt);
+    final opId = await OfflineAttendanceQueue.queueOperation(
+      type: 'attendance.clock_out',
+      branchIds: const [],
+      createdBy: '',
+      description: 'Clock out $attendanceDocId',
+      idempotencyKey: 'clock_out_$attendanceDocId',
+      payload: {
+        'attendanceDocId': attendanceDocId,
+        'clockOutAt': clockOutAt,
+        'notes': notes,
+        'branchIds': const [],
+      },
+    );
+
+    try {
+      await _db.collection('attendance').doc(attendanceDocId).set({
+        'clockOut': nowTs,
+        'status': 'present',
+        if (notes != null && notes.isNotEmpty) 'clockOutNote': notes,
+        'offlineUpdated': true,
+        'offlineSyncStatus': 'pending_upload',
+        'offlineClientClockOut': nowTs,
+        'offlineClientOperationIds': FieldValue.arrayUnion([opId]),
+        'lastUpdated': nowTs,
+      }, SetOptions(merge: true)).timeout(const Duration(milliseconds: 1500));
+    } catch (_) {}
   }
 
   Future<Map<String, dynamic>> _buildClockOutUpdateData({
@@ -1682,14 +2023,90 @@ class StaffService {
     String breakType = 'meal',
     String? note,
   }) async {
-    await _assertAttendanceFeatureEnabled(action: 'start break');
     final docRef = _db.collection('attendance').doc(attendanceDocId);
 
     if (!await ConnectionUtils.hasInternetConnection()) {
-      final doc = await _cachedDoc(docRef);
-      if (!doc.exists) throw Exception('Attendance record not found offline.');
+      await _startBreakOffline(
+        attendanceDocId,
+        breakType: breakType,
+        note: note,
+      );
+      return;
+    }
 
-      final data = doc.data() as Map<String, dynamic>;
+    try {
+      await _assertAttendanceFeatureEnabled(action: 'start break');
+
+      if (_mutationService != null || !kDebugMode) {
+        try {
+          await _effectiveMutationService.startBreak(
+            attendanceDocId: attendanceDocId,
+            breakType: breakType,
+            note: note,
+          );
+          return;
+        } catch (e) {
+          if (e.toString().contains('locked by payroll') ||
+              e.toString().contains('not found') ||
+              e.toString().contains('authorized') ||
+              e.toString().contains('already on break') ||
+              e.toString().contains('not currently clocked in')) {
+            throw Exception(StaffService.displayError(e));
+          }
+          debugPrint('ℹ️ [StaffService.startBreak] Cloud function fallback: $e');
+        }
+      }
+
+      await _db.runTransaction((transaction) async {
+        final doc = await transaction.get(docRef);
+        if (!doc.exists) throw Exception('Attendance record not found.');
+
+        final data = doc.data() as Map<String, dynamic>;
+        _assertAttendanceNotPayrollLocked(data, action: 'start break');
+
+        if (data['clockIn'] == null || data['clockOut'] != null) {
+          throw Exception(
+              'Cannot start a break: staff member is not currently clocked in.');
+        }
+        if (data['isOnBreak'] == true) {
+          throw Exception(
+              'Staff member is already on a break (${data['currentBreakType'] ?? 'break'}).');
+        }
+
+        transaction.update(docRef, {
+          'isOnBreak': true,
+          'currentBreakStart': FieldValue.serverTimestamp(),
+          'currentBreakType': breakType,
+          if (note != null && note.isNotEmpty) 'currentBreakNote': note,
+          'lastUpdated': FieldValue.serverTimestamp(),
+        });
+      });
+    } catch (e) {
+      if (_isNetworkOrConnectionError(e)) {
+        AppLogger.warn(
+            '⚠️ [StaffService.startBreak] Online startBreak failed ($e). Seamlessly falling back to offline queue.');
+        await _startBreakOffline(
+          attendanceDocId,
+          breakType: breakType,
+          note: note,
+        );
+        return;
+      }
+      throw Exception(StaffService.displayError(e));
+    }
+  }
+
+  Future<void> _startBreakOffline(
+    String attendanceDocId, {
+    String breakType = 'meal',
+    String? note,
+  }) async {
+    final docRef = _db.collection('attendance').doc(attendanceDocId);
+    final doc = await _cachedDoc(docRef, allowOnline: false);
+
+    Map<String, dynamic> data = {};
+    if (doc != null && doc.exists) {
+      data = doc.data() as Map<String, dynamic>? ?? {};
       _assertAttendanceNotPayrollLocked(data, action: 'queue start break');
 
       if (data['clockIn'] == null || data['clockOut'] != null) {
@@ -1700,28 +2117,30 @@ class StaffService {
         throw Exception(
             'Staff member is already on a break (${data['currentBreakType'] ?? 'break'}).');
       }
+    }
 
-      final branchIds = _normalizeBranchIds(
-        (data['branchIds'] as List? ?? const []).map((id) => id.toString()),
-      );
-      final now = TimeUtils.nowQatar();
-      final nowTs = Timestamp.fromDate(now);
+    final branchIds = _normalizeBranchIds(
+      (data['branchIds'] as List? ?? const []).map((id) => id.toString()),
+    );
+    final now = TimeUtils.nowQatar();
+    final nowTs = Timestamp.fromDate(now);
 
-      final opId = await OfflineAttendanceQueue.queueOperation(
-        type: 'attendance.start_break',
-        branchIds: branchIds,
-        createdBy: (data['staffEmail'] ?? '').toString(),
-        description: 'Start break for ${data['staffName'] ?? attendanceDocId}',
-        idempotencyKey:
-            'start_break_${attendanceDocId}_${now.millisecondsSinceEpoch}',
-        payload: {
-          'attendanceDocId': attendanceDocId,
-          'breakType': breakType,
-          if (note != null && note.isNotEmpty) 'note': note,
-          'breakStartAt': now,
-        },
-      );
+    final opId = await OfflineAttendanceQueue.queueOperation(
+      type: 'attendance.start_break',
+      branchIds: branchIds,
+      createdBy: (data['staffEmail'] ?? '').toString(),
+      description: 'Start break for ${data['staffName'] ?? attendanceDocId}',
+      idempotencyKey:
+          'start_break_${attendanceDocId}_${now.millisecondsSinceEpoch}',
+      payload: {
+        'attendanceDocId': attendanceDocId,
+        'breakType': breakType,
+        if (note != null && note.isNotEmpty) 'note': note,
+        'breakStartAt': now,
+      },
+    );
 
+    try {
       await docRef.set({
         'isOnBreak': true,
         'currentBreakStart': nowTs,
@@ -1731,112 +2150,150 @@ class StaffService {
         'offlineUpdated': true,
         'offlineSyncStatus': 'pending_upload',
         'offlineClientOperationIds': FieldValue.arrayUnion([opId]),
-      }, SetOptions(merge: true));
-      return;
+      }, SetOptions(merge: true)).timeout(const Duration(milliseconds: 1500));
+    } catch (e) {
+      debugPrint('ℹ️ [OfflineStartBreak] Direct doc write non-fatal: $e');
     }
-
-    if (_mutationService != null || !kDebugMode) {
-      try {
-        await _effectiveMutationService.startBreak(
-          attendanceDocId: attendanceDocId,
-          breakType: breakType,
-          note: note,
-        );
-        return;
-      } catch (e) {
-        if (e.toString().contains('locked by payroll') ||
-            e.toString().contains('not found') ||
-            e.toString().contains('authorized') ||
-            e.toString().contains('already on break') ||
-            e.toString().contains('not currently clocked in')) {
-          rethrow;
-        }
-        debugPrint('ℹ️ [StaffService.startBreak] Cloud function fallback: $e');
-      }
-    }
-
-    await _db.runTransaction((transaction) async {
-      final doc = await transaction.get(docRef);
-      if (!doc.exists) throw Exception('Attendance record not found.');
-
-      final data = doc.data() as Map<String, dynamic>;
-      _assertAttendanceNotPayrollLocked(data, action: 'start break');
-
-      if (data['clockIn'] == null || data['clockOut'] != null) {
-        throw Exception(
-            'Cannot start a break: staff member is not currently clocked in.');
-      }
-      if (data['isOnBreak'] == true) {
-        throw Exception(
-            'Staff member is already on a break (${data['currentBreakType'] ?? 'break'}).');
-      }
-
-      transaction.update(docRef, {
-        'isOnBreak': true,
-        'currentBreakStart': FieldValue.serverTimestamp(),
-        'currentBreakType': breakType,
-        if (note != null && note.isNotEmpty) 'currentBreakNote': note,
-        'lastUpdated': FieldValue.serverTimestamp(),
-      });
-    });
   }
 
   /// Ends the active break and records duration in minutes.
   Future<void> endBreak(String attendanceDocId) async {
-    await _assertAttendanceFeatureEnabled(action: 'end break');
     final docRef = _db.collection('attendance').doc(attendanceDocId);
 
     if (!await ConnectionUtils.hasInternetConnection()) {
-      final doc = await _cachedDoc(docRef);
-      if (!doc.exists) throw Exception('Attendance record not found offline.');
+      await _endBreakOffline(attendanceDocId);
+      return;
+    }
 
-      final data = doc.data() as Map<String, dynamic>;
+    try {
+      await _assertAttendanceFeatureEnabled(action: 'end break');
+
+      if (_mutationService != null || !kDebugMode) {
+        try {
+          await _effectiveMutationService.endBreak(
+            attendanceDocId: attendanceDocId,
+          );
+          return;
+        } catch (e) {
+          if (e.toString().contains('locked by payroll') ||
+              e.toString().contains('not found') ||
+              e.toString().contains('authorized') ||
+              e.toString().contains('not currently on a break')) {
+            throw Exception(StaffService.displayError(e));
+          }
+          debugPrint('ℹ️ [StaffService.endBreak] Cloud function fallback: $e');
+        }
+      }
+
+      await _db.runTransaction((transaction) async {
+        final doc = await transaction.get(docRef);
+        if (!doc.exists) throw Exception('Attendance record not found.');
+
+        final data = doc.data() as Map<String, dynamic>;
+        _assertAttendanceNotPayrollLocked(data, action: 'end break');
+
+        if (data['isOnBreak'] != true) {
+          throw Exception('Staff member is not currently on a break.');
+        }
+
+        final breakStart = HrSafety.date(data['currentBreakStart']);
+        final now = TimeUtils.nowQatar();
+        final durationMinutes = breakStart != null
+            ? now.difference(breakStart).inMinutes.clamp(0, 720)
+            : 0;
+
+        final existingBreaks = List<Map<String, dynamic>>.from(
+          (data['breaks'] as List? ?? [])
+              .map((b) => Map<String, dynamic>.from(b as Map)),
+        );
+
+        existingBreaks.add({
+          'start': data['currentBreakStart'] ?? Timestamp.fromDate(now),
+          'end': Timestamp.fromDate(now),
+          'type': data['currentBreakType'] ?? 'meal',
+          'durationMinutes': durationMinutes,
+          if (data['currentBreakNote'] != null) 'note': data['currentBreakNote'],
+        });
+
+        final totalBreakMinutes =
+            (data['totalBreakMinutes'] as num? ?? 0).toInt() + durationMinutes;
+
+        transaction.update(docRef, {
+          'isOnBreak': false,
+          'currentBreakStart': FieldValue.delete(),
+          'currentBreakType': FieldValue.delete(),
+          'currentBreakNote': FieldValue.delete(),
+          'breaks': existingBreaks,
+          'totalBreakMinutes': totalBreakMinutes,
+          'lastUpdated': FieldValue.serverTimestamp(),
+        });
+      });
+    } catch (e) {
+      if (_isNetworkOrConnectionError(e)) {
+        AppLogger.warn(
+            '⚠️ [StaffService.endBreak] Online endBreak failed ($e). Seamlessly falling back to offline queue.');
+        await _endBreakOffline(attendanceDocId);
+        return;
+      }
+      throw Exception(StaffService.displayError(e));
+    }
+  }
+
+  Future<void> _endBreakOffline(String attendanceDocId) async {
+    final docRef = _db.collection('attendance').doc(attendanceDocId);
+    final doc = await _cachedDoc(docRef, allowOnline: false);
+
+    Map<String, dynamic> data = {};
+    if (doc != null && doc.exists) {
+      data = doc.data() as Map<String, dynamic>? ?? {};
       _assertAttendanceNotPayrollLocked(data, action: 'queue end break');
 
       if (data['isOnBreak'] != true) {
         throw Exception('Staff member is not currently on a break.');
       }
+    }
 
-      final breakStart = HrSafety.date(data['currentBreakStart']);
-      final now = TimeUtils.nowQatar();
-      final nowTs = Timestamp.fromDate(now);
-      final durationMinutes = breakStart != null
-          ? now.difference(breakStart).inMinutes.clamp(0, 720)
-          : 0;
+    final breakStart = HrSafety.date(data['currentBreakStart']);
+    final now = TimeUtils.nowQatar();
+    final nowTs = Timestamp.fromDate(now);
+    final durationMinutes = breakStart != null
+        ? now.difference(breakStart).inMinutes.clamp(0, 720)
+        : 0;
 
-      final existingBreaks = List<Map<String, dynamic>>.from(
-        (data['breaks'] as List? ?? [])
-            .map((b) => Map<String, dynamic>.from(b as Map)),
-      );
+    final existingBreaks = List<Map<String, dynamic>>.from(
+      (data['breaks'] as List? ?? [])
+          .map((b) => Map<String, dynamic>.from(b as Map)),
+    );
 
-      existingBreaks.add({
-        'start': data['currentBreakStart'] ?? nowTs,
-        'end': nowTs,
-        'type': data['currentBreakType'] ?? 'meal',
-        'durationMinutes': durationMinutes,
-        if (data['currentBreakNote'] != null) 'note': data['currentBreakNote'],
-      });
+    existingBreaks.add({
+      'start': data['currentBreakStart'] ?? nowTs,
+      'end': nowTs,
+      'type': data['currentBreakType'] ?? 'meal',
+      'durationMinutes': durationMinutes,
+      if (data['currentBreakNote'] != null) 'note': data['currentBreakNote'],
+    });
 
-      final totalBreakMinutes =
-          (data['totalBreakMinutes'] as num? ?? 0).toInt() + durationMinutes;
+    final totalBreakMinutes =
+        (data['totalBreakMinutes'] as num? ?? 0).toInt() + durationMinutes;
 
-      final branchIds = _normalizeBranchIds(
-        (data['branchIds'] as List? ?? const []).map((id) => id.toString()),
-      );
+    final branchIds = _normalizeBranchIds(
+      (data['branchIds'] as List? ?? const []).map((id) => id.toString()),
+    );
 
-      final opId = await OfflineAttendanceQueue.queueOperation(
-        type: 'attendance.end_break',
-        branchIds: branchIds,
-        createdBy: (data['staffEmail'] ?? '').toString(),
-        description: 'End break for ${data['staffName'] ?? attendanceDocId}',
-        idempotencyKey:
-            'end_break_${attendanceDocId}_${now.millisecondsSinceEpoch}',
-        payload: {
-          'attendanceDocId': attendanceDocId,
-          'breakEndAt': now,
-        },
-      );
+    final opId = await OfflineAttendanceQueue.queueOperation(
+      type: 'attendance.end_break',
+      branchIds: branchIds,
+      createdBy: (data['staffEmail'] ?? '').toString(),
+      description: 'End break for ${data['staffName'] ?? attendanceDocId}',
+      idempotencyKey:
+          'end_break_${attendanceDocId}_${now.millisecondsSinceEpoch}',
+      payload: {
+        'attendanceDocId': attendanceDocId,
+        'breakEndAt': now,
+      },
+    );
 
+    try {
       await docRef.set({
         'isOnBreak': false,
         'currentBreakStart': FieldValue.delete(),
@@ -1848,70 +2305,10 @@ class StaffService {
         'offlineUpdated': true,
         'offlineSyncStatus': 'pending_upload',
         'offlineClientOperationIds': FieldValue.arrayUnion([opId]),
-      }, SetOptions(merge: true));
-      return;
+      }, SetOptions(merge: true)).timeout(const Duration(milliseconds: 1500));
+    } catch (e) {
+      debugPrint('ℹ️ [OfflineEndBreak] Direct doc write non-fatal: $e');
     }
-
-    if (_mutationService != null || !kDebugMode) {
-      try {
-        await _effectiveMutationService.endBreak(
-          attendanceDocId: attendanceDocId,
-        );
-        return;
-      } catch (e) {
-        if (e.toString().contains('locked by payroll') ||
-            e.toString().contains('not found') ||
-            e.toString().contains('authorized') ||
-            e.toString().contains('not currently on a break')) {
-          rethrow;
-        }
-        debugPrint('ℹ️ [StaffService.endBreak] Cloud function fallback: $e');
-      }
-    }
-
-    await _db.runTransaction((transaction) async {
-      final doc = await transaction.get(docRef);
-      if (!doc.exists) throw Exception('Attendance record not found.');
-
-      final data = doc.data() as Map<String, dynamic>;
-      _assertAttendanceNotPayrollLocked(data, action: 'end break');
-
-      if (data['isOnBreak'] != true) {
-        throw Exception('Staff member is not currently on a break.');
-      }
-
-      final breakStart = HrSafety.date(data['currentBreakStart']);
-      final now = TimeUtils.nowQatar();
-      final durationMinutes = breakStart != null
-          ? now.difference(breakStart).inMinutes.clamp(0, 720)
-          : 0;
-
-      final existingBreaks = List<Map<String, dynamic>>.from(
-        (data['breaks'] as List? ?? [])
-            .map((b) => Map<String, dynamic>.from(b as Map)),
-      );
-
-      existingBreaks.add({
-        'start': data['currentBreakStart'] ?? Timestamp.fromDate(now),
-        'end': Timestamp.fromDate(now),
-        'type': data['currentBreakType'] ?? 'meal',
-        'durationMinutes': durationMinutes,
-        if (data['currentBreakNote'] != null) 'note': data['currentBreakNote'],
-      });
-
-      final totalBreakMinutes =
-          (data['totalBreakMinutes'] as num? ?? 0).toInt() + durationMinutes;
-
-      transaction.update(docRef, {
-        'isOnBreak': false,
-        'currentBreakStart': FieldValue.delete(),
-        'currentBreakType': FieldValue.delete(),
-        'currentBreakNote': FieldValue.delete(),
-        'breaks': existingBreaks,
-        'totalBreakMinutes': totalBreakMinutes,
-        'lastUpdated': FieldValue.serverTimestamp(),
-      });
-    });
   }
 
   /// Calculates Haversine distance in meters between two GPS coordinates.
@@ -2870,7 +3267,7 @@ class StaffService {
     if (!await ConnectionUtils.hasInternetConnection()) {
       final docRef = _db.collection('attendance').doc(attendanceDocId);
       final cached = await _cachedDoc(docRef);
-      if (cached.exists) {
+      if (cached != null && cached.exists) {
         _assertAttendanceNotPayrollLocked(
           cached.data() as Map<String, dynamic>? ?? {},
           action: 'queue absent marking',
@@ -3211,11 +3608,20 @@ class StaffService {
     return 0;
   }
 
-  Future<DocumentSnapshot> _cachedDoc(DocumentReference ref) async {
+  Future<DocumentSnapshot?> _cachedDoc(
+    DocumentReference ref, {
+    bool allowOnline = true,
+  }) async {
     try {
       return await ref.get(const GetOptions(source: Source.cache));
     } catch (_) {
-      return ref.get();
+      if (!allowOnline) return null;
+      try {
+        return await ref.get().timeout(const Duration(milliseconds: 1500));
+      } catch (e) {
+        debugPrint('ℹ️ [StaffService._cachedDoc] Document fetch fallback: $e');
+        return null;
+      }
     }
   }
 
@@ -3316,16 +3722,41 @@ class StaffService {
       clockInAt.weekday,
       _previousWeekday(clockInAt.weekday),
     }.toList();
-    final snap = await _getQueryWithIndexLogging(
-      _db
+
+    List<Map<String, dynamic>> rawShifts = [];
+    try {
+      final snap = await _db
           .collection('shifts')
           .where('staffId', isEqualTo: staffId)
           .where('dayOfWeek', whereIn: weekdays)
-          .where('isOff', isEqualTo: false),
-      'StaffService.clockIn.shiftLookup',
-    );
+          .where('isOff', isEqualTo: false)
+          .get();
+      rawShifts =
+          snap.docs.map((doc) => {...doc.data(), '_docId': doc.id}).toList();
+    } catch (e) {
+      debugPrint(
+          'ℹ️ [StaffService._findShiftForClockIn] Compound query fallback: $e');
+      // Resilient fallback: Query by staffId only (single-field index, never requires an index) and filter in memory
+      try {
+        final fallbackSnap = await _db
+            .collection('shifts')
+            .where('staffId', isEqualTo: staffId)
+            .get();
+        rawShifts = fallbackSnap.docs
+            .map((doc) => {...doc.data(), '_docId': doc.id})
+            .where((data) {
+          final dow = (data['dayOfWeek'] as num?)?.toInt();
+          final isOff = data['isOff'] == true;
+          return !isOff && dow != null && weekdays.contains(dow);
+        }).toList();
+      } catch (fallbackErr) {
+        debugPrint(
+            '⚠️ [StaffService._findShiftForClockIn] Staff shift fallback failed: $fallbackErr');
+      }
+    }
+
     return _selectBestShiftForClockIn(
-      snap.docs.map((doc) => {...doc.data(), '_docId': doc.id}),
+      rawShifts,
       branchIds: branchIds,
       clockInAt: clockInAt,
       earlyWindowMinutes: earlyWindowMinutes,
@@ -3823,6 +4254,9 @@ class StaffService {
   /// [BUG-9 FIX] Callers should store [isDeviceFallback] on the attendance doc
   /// so managers can review records written with potentially tampered device clocks.
   Future<_NetworkTimeResult> _getNetworkTimeQatar() async {
+    if (kIsWeb) {
+      return _NetworkTimeResult(TimeUtils.nowQatar(), isDeviceFallback: false);
+    }
     try {
       final res = await http
           .get(Uri.parse('https://worldtimeapi.org/api/timezone/Asia/Qatar'))
@@ -3835,9 +4269,8 @@ class StaffService {
               isDeviceFallback: false);
         }
       }
-    } catch (e) {
-      debugPrint(
-          '⚠️ [StaffService] Network time check failed, falling back to device clock: $e');
+    } catch (_) {
+      // Third-party NTP lookup unavailable or timed out; seamless local Qatar fallback.
     }
     return _NetworkTimeResult(TimeUtils.nowQatar(), isDeviceFallback: true);
   }

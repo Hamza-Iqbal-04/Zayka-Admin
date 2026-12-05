@@ -48,7 +48,7 @@ class CsvExportService {
       await Share.shareXFiles(
         [XFile(path)],
         text: 'Attached is the requested CSV export: $fileName',
-        subject: 'Qore Analytics Export',
+        subject: 'Chowking Analytics Export',
       );
     } catch (e) {
       if (context.mounted) Navigator.pop(context);

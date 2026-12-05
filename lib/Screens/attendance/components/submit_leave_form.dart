@@ -470,6 +470,15 @@ class _SubmitLeaveFormState extends State<SubmitLeaveForm> {
       );
       return;
     }
+    if (_reasonCtrl.text.trim().length > 500) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Reason cannot exceed 500 characters'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
     if (_endDate.isBefore(_startDate)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -876,8 +885,9 @@ class _SubmitLeaveFormState extends State<SubmitLeaveForm> {
 
                 TextField(
                   controller: _reasonCtrl,
+                  maxLength: 500,
                   decoration: const InputDecoration(
-                    labelText: 'Reason / Notes (required)',
+                    labelText: 'Reason / Notes (required, max 500 chars)',
                     border: OutlineInputBorder(),
                     hintText: 'e.g. Medical appointment, annual vacation',
                   ),

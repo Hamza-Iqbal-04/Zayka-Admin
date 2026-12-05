@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../services/print/printer_config_service.dart';
 import '../../Widgets/PrintingService.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../utils/responsive_helper.dart';
 
 class PrinterSettingsDialog extends StatefulWidget {
   const PrinterSettingsDialog({super.key});
@@ -48,7 +49,12 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
 
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 680, maxHeight: 780),
+        constraints: ResponsiveHelper.dialogConstraints(
+          context,
+          maxWidth: 680,
+          maxHeight: 780,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        ),
         child: Container(
           decoration: BoxDecoration(
             color: colors.surface,
@@ -1099,7 +1105,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
             value: printerService.autoPrintKotOnPosSubmit,
             activeColor: colors.primary,
             title: Text(
-              'Auto-print KOT on POS Submit ("Send to Kitchen")',
+              'Auto-print KOT on POS Submit (Optional)',
               style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
@@ -1107,7 +1113,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
               ),
             ),
             subtitle: Text(
-              'Automatically sends ticket to kitchen printer when placing/sending orders from POS',
+              'Disabled by default. When disabled, KOT tickets print only after the kitchen or staff accepts the order.',
               style: TextStyle(fontSize: 11, color: colors.textSecondary),
             ),
             onChanged: (val) =>
@@ -1347,7 +1353,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.autoKickDrawerOnPayment,
-            activeThumbColor: colors.primary,
+            activeColor: colors.primary,
             title: Text(
               'Auto-open drawer on Cash Payment',
               style: TextStyle(
@@ -1370,7 +1376,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.autoKickDrawerOnRegister,
-            activeThumbColor: colors.primary,
+            activeColor: colors.primary,
             title: Text(
               'Auto-open drawer on Register Open & Close',
               style: TextStyle(

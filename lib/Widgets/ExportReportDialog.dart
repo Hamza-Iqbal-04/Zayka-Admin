@@ -577,6 +577,47 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
         true;
   }
 
+  static const Map<String, List<String>> _categoryOptionKeys = {
+    'Sales & Orders': [
+      'sales_report',
+      'sales_summary',
+      'order_details',
+      'revenue_by_source',
+      'revenue_by_branch',
+      'item_wise_sales',
+      'customer_summary',
+    ],
+    'Aggregator Audit': [
+      'aggregator_summary',
+      'aggregator_commission',
+      'aggregator_sales_history',
+    ],
+    'Financials & P&L': [
+      'profit_margin',
+      'cash_flow',
+      'balance_sheet',
+      'expense_summary',
+    ],
+    'Inventory & Operations': [
+      'inventory_stock',
+      'ck_transfers',
+      'supplier_summary',
+    ],
+    'Staff & Marketing': [
+      'staff_summary',
+      'payroll_summary',
+      'promotions_performance',
+    ],
+  };
+
+  static const Map<String, IconData> _categoryIcons = {
+    'Sales & Orders': Icons.point_of_sale_outlined,
+    'Aggregator Audit': Icons.hub_outlined,
+    'Financials & P&L': Icons.account_balance_outlined,
+    'Inventory & Operations': Icons.inventory_2_outlined,
+    'Staff & Marketing': Icons.groups_outlined,
+  };
+
   void _toggleAll() {
     if (_actionsLocked) return;
     final features = context.read<AppFeatureService>();
@@ -590,7 +631,84 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
       } else {
         _selectedReportOptions = Set<String>.from(availableKeys);
       }
+      _error = null;
     });
+  }
+
+  void _applyQuickPreset(String presetKey) {
+    if (_actionsLocked) return;
+    final features = context.read<AppFeatureService>();
+    final availableKeys =
+        _availableReportOptions(features).map((option) => option.key).toSet();
+    Set<String> targetKeys;
+    switch (presetKey) {
+      case 'all':
+        targetKeys = availableKeys;
+        break;
+      case 'sales':
+        targetKeys = {
+          'sales_report',
+          'sales_summary',
+          'order_details',
+          'revenue_by_source',
+          'revenue_by_branch',
+          'item_wise_sales',
+          'aggregator_summary',
+          'aggregator_commission',
+          'customer_summary',
+        }.intersection(availableKeys);
+        break;
+      case 'finance':
+        targetKeys = {
+          'sales_summary',
+          'profit_margin',
+          'cash_flow',
+          'balance_sheet',
+          'expense_summary',
+          'supplier_summary',
+          'payroll_summary',
+        }.intersection(availableKeys);
+        break;
+      case 'operations':
+        targetKeys = {
+          'inventory_stock',
+          'profit_margin',
+          'ck_transfers',
+          'supplier_summary',
+          'staff_summary',
+        }.intersection(availableKeys);
+        break;
+      case 'clear':
+      default:
+        targetKeys = {};
+        break;
+    }
+    setState(() {
+      _selectedReportOptions = Set<String>.from(targetKeys);
+      _error = null;
+    });
+  }
+
+  void _toggleCategory(List<String> keysInCategory) {
+    if (_actionsLocked) return;
+    final allCategorySelected =
+        keysInCategory.every(_selectedReportOptions.contains);
+    setState(() {
+      if (allCategorySelected) {
+        _selectedReportOptions.removeAll(keysInCategory);
+      } else {
+        _selectedReportOptions.addAll(keysInCategory);
+      }
+      _error = null;
+    });
+  }
+
+  String _dateRangeSubtitle(DateTimeRange range) {
+    final days = range.end.difference(range.start).inDays + 1;
+    final startStr = '${range.start.day}/${range.start.month}/${range.start.year}';
+    final endStr = '${range.end.day}/${range.end.month}/${range.end.year}';
+    if (days <= 1) return '$startStr (1 day)';
+    return '$startStr – $endStr ($days days)';
   }
 
   @override
@@ -601,16 +719,26 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     final features = context.watch<AppFeatureService>();
     final primary = colors.primary;
     final screenSize = MediaQuery.sizeOf(context);
-    final isCompact = screenSize.width < 600;
-    final horizontalInset = isCompact ? 12.0 : 40.0;
-    final verticalInset = isCompact ? 12.0 : 24.0;
-    final horizontalPadding = isCompact ? 18.0 : 28.0;
-    final headerTopPadding = isCompact ? 18.0 : 24.0;
-    final footerBottomPadding = isCompact ? 18.0 : 24.0;
+
+    // Responsive breakpoints optimized for Mobile, Tablet, and Large Desktop screens
+    final isWide = screenSize.width >= 960;
+    final isMedium = screenSize.width >= 680 && screenSize.width < 960;
+    final isCompact = screenSize.width < 680;
+    final horizontalInset = isCompact ? 12.0 : (isWide ? 48.0 : 28.0);
+    final verticalInset = isCompact ? 12.0 : 28.0;
+    final horizontalPadding = isCompact ? 16.0 : (isWide ? 28.0 : 22.0);
+    final headerTopPadding = isCompact ? 16.0 : 22.0;
+    final footerBottomPadding = isCompact ? 16.0 : 22.0;
     final availableWidth = screenSize.width - (horizontalInset * 2);
     final availableHeight = screenSize.height - (verticalInset * 2);
-    final dialogMaxWidth = availableWidth < 560.0 ? availableWidth : 560.0;
-    final dialogMaxHeight = availableHeight < 720.0 ? availableHeight : 720.0;
+
+    final dialogMaxWidth = isWide
+        ? (availableWidth < 960.0 ? availableWidth : 960.0)
+        : (isMedium
+            ? (availableWidth < 760.0 ? availableWidth : 760.0)
+            : (availableWidth < 560.0 ? availableWidth : 560.0));
+    final dialogMaxHeight = availableHeight < 840.0 ? availableHeight : 840.0;
+
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
     final branchLabel = branchFilter.selectedBranchId == null
         ? (branchIds.length > 1
@@ -627,6 +755,8 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
         _selectedReportOptions.intersection(availableKeys);
     final allSelected = availableKeys.isNotEmpty &&
         availableKeys.every(effectiveSelectedOptions.contains);
+    final effectiveRange = _effectiveDateRange;
+
     final exportQueue = context.watch<ReportExportQueueService>();
     final activeJob =
         _activeJobId == null ? null : exportQueue.job(_activeJobId!);
@@ -690,10 +820,26 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                             Icon(Icons.file_download_outlined, color: primary),
                       ),
                       const SizedBox(width: 14),
-                      const Expanded(
-                        child: Text('Export Report',
-                            style: TextStyle(
-                                fontSize: 22, fontWeight: FontWeight.bold)),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Export Report',
+                              style: TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            Text(
+                              'Generate accurate multi-branch financial and operations reports',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                       IconButton(
                         onPressed: _actionsLocked
@@ -703,36 +849,61 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  // Branch scope indicator
-                  Container(
-                    constraints: BoxConstraints(
-                      maxWidth: dialogMaxWidth - (horizontalPadding * 2),
-                    ),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: primary.withValues(alpha: 0.05),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.store, size: 16, color: primary),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            branchLabel,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 13,
-                              color: primary,
-                            ),
-                          ),
+                  const SizedBox(height: 10),
+                  // Branch & Date Info Chips
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: primary.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(8),
                         ),
-                      ],
-                    ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.store, size: 14, color: primary),
+                            const SizedBox(width: 6),
+                            Text(
+                              branchLabel,
+                              style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 12,
+                                color: primary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: colors.surfaceSubtle,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: colors.border),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.calendar_month,
+                                size: 14, color: colors.textMuted),
+                            const SizedBox(width: 6),
+                            Text(
+                              _dateRangeSubtitle(effectiveRange),
+                              style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 12,
+                                color: colors.textPrimary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -746,9 +917,13 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     // Date range
-                    const Text('Date Range',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w600, fontSize: 14)),
+                    const Text(
+                      'Date Range',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 14,
+                      ),
+                    ),
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
@@ -795,39 +970,72 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                       ),
                     const SizedBox(height: 20),
 
-                    // Report data options (multi-select checkboxes)
+                    // Quick Presets Bar
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        const Text('Report Sections',
-                            style: TextStyle(
-                                fontWeight: FontWeight.w600, fontSize: 14)),
-                        TextButton.icon(
-                          onPressed: _toggleAll,
-                          icon: Icon(
-                            allSelected ? Icons.deselect : Icons.select_all,
-                            size: 16,
-                          ),
-                          label: Text(
-                            allSelected ? 'Deselect All' : 'Select All',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          style: TextButton.styleFrom(
-                            foregroundColor: primary,
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Report Sections',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 14,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${effectiveSelectedOptions.length} of ${availableOptions.length} selected',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                        // Quick Action Buttons
+                        Wrap(
+                          spacing: 6,
+                          children: [
+                            _buildQuickPresetButton(
+                              label: 'Sales Audit',
+                              onTap: () => _applyQuickPreset('sales'),
+                            ),
+                            _buildQuickPresetButton(
+                              label: 'Financials',
+                              onTap: () => _applyQuickPreset('finance'),
+                            ),
+                            _buildQuickPresetButton(
+                              label: 'Operations',
+                              onTap: () => _applyQuickPreset('operations'),
+                            ),
+                            TextButton.icon(
+                              onPressed: _toggleAll,
+                              icon: Icon(
+                                allSelected ? Icons.deselect : Icons.select_all,
+                                size: 15,
+                              ),
+                              label: Text(
+                                allSelected ? 'Clear All' : 'Select All',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              style: TextButton.styleFrom(
+                                foregroundColor: primary,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 8),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${effectiveSelectedOptions.length} of ${availableOptions.length} selected',
-                      style: TextStyle(fontSize: 12, color: colors.textMuted),
-                    ),
-                    const SizedBox(height: 8),
-                    // Checkbox list
+                    const SizedBox(height: 12),
+
+                    // Categorized Checkbox List
                     if (availableOptions.isEmpty)
                       Container(
                         width: double.infinity,
@@ -847,34 +1055,43 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                           ),
                         ),
                       )
-                    else
-                      ...availableOptions.map((option) {
-                        final key = option.key;
-                        final isSelected =
-                            effectiveSelectedOptions.contains(key);
-                        return _buildReportOptionCheckbox(
-                          key: key,
-                          label: option.label,
-                          desc: option.desc,
-                          icon: option.icon,
-                          isSelected: isSelected,
-                        );
-                      }),
-                    const SizedBox(height: 18),
+                    else ...[
+                      // Render Categories
+                      ..._buildCategorizedSections(
+                        availableOptions: availableOptions,
+                        effectiveSelectedOptions: effectiveSelectedOptions,
+                        dialogMaxWidth: dialogMaxWidth,
+                      ),
+                    ],
+                    const SizedBox(height: 20),
 
                     // Format toggle
-                    const Text('Format',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w600, fontSize: 14)),
+                    const Text(
+                      'Export Format',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 14,
+                      ),
+                    ),
                     const SizedBox(height: 8),
                     Row(
                       children: [
-                        _buildFormatToggle('PDF', 'pdf', Icons.picture_as_pdf),
+                        _buildFormatToggle(
+                          'PDF Document',
+                          'pdf',
+                          Icons.picture_as_pdf,
+                          subtitle: 'Formatted print tables & visual KPIs',
+                        ),
                         const SizedBox(width: 12),
-                        _buildFormatToggle('Excel', 'excel', Icons.table_chart),
+                        _buildFormatToggle(
+                          'Excel Workbook',
+                          'excel',
+                          Icons.table_chart,
+                          subtitle: 'Multi-sheet spreadsheet with all raw data',
+                        ),
                       ],
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 12),
                   ],
                 ),
               ),
@@ -949,6 +1166,198 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     );
   }
 
+  Widget _buildQuickPresetButton({
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    final colors = context.appColors;
+    return OutlinedButton(
+      onPressed: _actionsLocked ? null : onTap,
+      style: OutlinedButton.styleFrom(
+        foregroundColor: colors.textPrimary,
+        side: BorderSide(color: colors.border),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        minimumSize: Size.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+      ),
+      child: Text(label, style: const TextStyle(fontSize: 11)),
+    );
+  }
+
+  List<Widget> _buildCategorizedSections({
+    required List<_ExportReportOption> availableOptions,
+    required Set<String> effectiveSelectedOptions,
+    required double dialogMaxWidth,
+  }) {
+    final colors = context.appColors;
+    final primary = colors.primary;
+    final optionsByKey = {
+      for (final opt in availableOptions) opt.key: opt,
+    };
+    final handledKeys = <String>{};
+    final categoryWidgets = <Widget>[];
+
+    for (final entry in _categoryOptionKeys.entries) {
+      final categoryTitle = entry.key;
+      final categoryKeys = entry.value;
+      final categoryOptions = categoryKeys
+          .where(optionsByKey.containsKey)
+          .map((k) => optionsByKey[k]!)
+          .toList();
+
+      if (categoryOptions.isEmpty) continue;
+      handledKeys.addAll(categoryOptions.map((o) => o.key));
+
+      final selectedInCategory = categoryOptions
+          .where((o) => effectiveSelectedOptions.contains(o.key))
+          .length;
+      final allInCategorySelected =
+          selectedInCategory == categoryOptions.length;
+      final icon = _categoryIcons[categoryTitle] ?? Icons.folder_outlined;
+
+      categoryWidgets.add(
+        Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          decoration: BoxDecoration(
+            color: colors.surfaceSubtle.withValues(alpha: 0.5),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: colors.border.withValues(alpha: 0.7)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Category Header
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 8, 8),
+                child: Row(
+                  children: [
+                    Icon(icon, size: 16, color: primary),
+                    const SizedBox(width: 8),
+                    Text(
+                      categoryTitle,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: selectedInCategory > 0
+                            ? primary.withValues(alpha: 0.12)
+                            : colors.surface,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        '$selectedInCategory/${categoryOptions.length}',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: selectedInCategory > 0
+                              ? primary
+                              : colors.textMuted,
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () => _toggleCategory(
+                          categoryOptions.map((o) => o.key).toList()),
+                      style: TextButton.styleFrom(
+                        foregroundColor: primary,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: Text(
+                        allInCategorySelected ? 'Deselect' : 'Select all',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              // Options inside category (2-column on wider screens, 1-column on narrow)
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final useTwoCols = constraints.maxWidth >= 520;
+                    final itemWidth = useTwoCols
+                        ? (constraints.maxWidth - 8) / 2
+                        : constraints.maxWidth;
+
+                    return Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: categoryOptions.map((option) {
+                        return SizedBox(
+                          width: itemWidth,
+                          child: _buildReportOptionCheckbox(
+                            key: option.key,
+                            label: option.label,
+                            desc: option.desc,
+                            icon: option.icon,
+                            isSelected:
+                                effectiveSelectedOptions.contains(option.key),
+                          ),
+                        );
+                      }).toList(),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // Handle any orphaned options
+    final remainingOptions = availableOptions
+        .where((opt) => !handledKeys.contains(opt.key))
+        .toList();
+    if (remainingOptions.isNotEmpty) {
+      categoryWidgets.add(
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final useTwoCols = constraints.maxWidth >= 520;
+              final itemWidth = useTwoCols
+                  ? (constraints.maxWidth - 8) / 2
+                  : constraints.maxWidth;
+
+              return Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: remainingOptions.map((option) {
+                  return SizedBox(
+                    width: itemWidth,
+                    child: _buildReportOptionCheckbox(
+                      key: option.key,
+                      label: option.label,
+                      desc: option.desc,
+                      icon: option.icon,
+                      isSelected: effectiveSelectedOptions.contains(option.key),
+                    ),
+                  );
+                }).toList(),
+              );
+            },
+          ),
+        ),
+      );
+    }
+
+    return categoryWidgets;
+  }
+
   Widget _buildReportOptionCheckbox({
     required String key,
     required String label,
@@ -973,23 +1382,23 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
           });
         },
         child: Container(
-          margin: const EdgeInsets.only(bottom: 4),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           decoration: BoxDecoration(
             color: isSelected
-                ? primary.withValues(alpha: 0.06)
-                : Colors.transparent,
+                ? primary.withValues(alpha: 0.07)
+                : colors.surface,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color:
-                  isSelected ? primary.withValues(alpha: 0.3) : colors.border,
+              color: isSelected
+                  ? primary.withValues(alpha: 0.4)
+                  : colors.border.withValues(alpha: 0.6),
             ),
           ),
           child: Row(
             children: [
               SizedBox(
-                width: 24,
-                height: 24,
+                width: 22,
+                height: 22,
                 child: Checkbox(
                   value: isSelected,
                   onChanged: (_) {
@@ -1009,23 +1418,40 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                   visualDensity: VisualDensity.compact,
                 ),
               ),
-              const SizedBox(width: 12),
-              Icon(icon,
-                  size: 18, color: isSelected ? primary : colors.textMuted),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: isSelected
+                      ? primary.withValues(alpha: 0.12)
+                      : colors.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Icon(icon,
+                    size: 16, color: isSelected ? primary : colors.textMuted),
+              ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(label,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: isSelected ? primary : colors.textPrimary,
-                        )),
-                    Text(desc,
-                        style:
-                            TextStyle(fontSize: 11, color: colors.textMuted)),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: isSelected ? primary : colors.textPrimary,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(
+                      desc,
+                      style: TextStyle(fontSize: 11, color: colors.textMuted),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ],
                 ),
               ),
@@ -1296,7 +1722,12 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     );
   }
 
-  Widget _buildFormatToggle(String label, String value, IconData icon) {
+  Widget _buildFormatToggle(
+    String label,
+    String value,
+    IconData icon, {
+    String? subtitle,
+  }) {
     final selected = _format == value;
     final colors = context.appColors;
     final primary = colors.primary;
@@ -1304,9 +1735,11 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
       child: GestureDetector(
         onTap: _actionsLocked ? null : () => setState(() => _format = value),
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(
-            color: selected ? primary : colors.surfaceSubtle,
+            color: selected
+                ? primary.withValues(alpha: 0.12)
+                : colors.surfaceSubtle,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
               color: selected ? primary : colors.border,
@@ -1314,16 +1747,48 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
             ),
           ),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon,
-                  size: 18, color: selected ? Colors.white : colors.textMuted),
-              const SizedBox(width: 8),
-              Text(label,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w600,
-                    color: selected ? Colors.white : colors.textSecondary,
-                  )),
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: selected ? primary : colors.surface,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Icon(
+                  icon,
+                  size: 20,
+                  color: selected ? Colors.white : colors.textMuted,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                        color: selected ? primary : colors.textPrimary,
+                      ),
+                    ),
+                    if (subtitle != null)
+                      Text(
+                        subtitle,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: colors.textMuted,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                  ],
+                ),
+              ),
+              if (selected)
+                Icon(Icons.check_circle, size: 18, color: primary),
             ],
           ),
         ),

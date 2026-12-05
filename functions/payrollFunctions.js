@@ -50,6 +50,27 @@ function registerPayrollFunctions(exports, deps) {
         return `payroll_${startDateStr}_${endDateStr}_${sortedBranches}`.replace(/[^a-zA-Z0-9_-]/g, "_");
     }
 
+    function isValidIbanChecksum(iban) {
+        const clean = (iban || "").toString().replace(/\s+/g, "").toUpperCase();
+        if (clean.length < 15 || clean.length > 34) return false;
+        if (!/^[A-Z]{2}\d{2}[A-Z0-9]+$/.test(clean)) return false;
+        const rearranged = clean.slice(4) + clean.slice(0, 4);
+        let numericStr = "";
+        for (let i = 0; i < rearranged.length; i++) {
+            const code = rearranged.charCodeAt(i);
+            if (code >= 65 && code <= 90) {
+                numericStr += (code - 55).toString();
+            } else {
+                numericStr += rearranged[i];
+            }
+        }
+        try {
+            return BigInt(numericStr) % 97n === 1n;
+        } catch (_) {
+            return false;
+        }
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     // 1. FINALIZE PAYROLL RUN (Atomic Server Commit + Attendance Lock)
     // ─────────────────────────────────────────────────────────────────────────
@@ -90,39 +111,57 @@ function registerPayrollFunctions(exports, deps) {
         }
 
         // 2. Fetch and validate attendance records in the target date range
-        const attSnap = await db.collection("attendance")
-            .where("date", ">=", startDateStr)
-            .where("date", "<=", endDateStr)
-            .get();
-
+        // [MED-1 FIX] Filter server-side by branchIds (chunked for Firestore 30-value limit)
         const matchingAttendanceDocs = [];
-        for (const doc of attSnap.docs) {
-            const ad = doc.data() || {};
-            const adBranches = Array.isArray(ad.branchIds)
-                ? ad.branchIds.map(String)
-                : ad.branchId ? [String(ad.branchId)] : [];
-            const overlapsBranch = adBranches.some((b) => branchIds.includes(b));
-            if (!overlapsBranch) continue;
-
-            // Check if already locked by a different run
-            if (ad.payrollLocked === true && ad.payrollRunId && ad.payrollRunId !== runDocId) {
-                throw new HttpsError(
-                    "failed-precondition",
-                    `Attendance record for ${ad.staffName || ad.staffId} on ${ad.date} is already locked by run ${ad.payrollRunId}.`
-                );
+        const branchChunks = [];
+        if (branchIds.length > 0) {
+            for (let i = 0; i < branchIds.length; i += 30) {
+                branchChunks.push(branchIds.slice(i, i + 30));
             }
+        } else {
+            // "All branches" run — no branch filter, scan by date only
+            branchChunks.push(null);
+        }
 
-            // Check for unreviewed / suspicious / auto-closed records
-            const status = (ad.status || "").toLowerCase();
-            const isApproved = ad.isApproved === true || ad.approved === true;
-            if ((status === "suspicious" || status === "auto_closed" || ad.requiresReview === true || status === "unscheduled_present") && !isApproved) {
-                throw new HttpsError(
-                    "failed-precondition",
-                    `Cannot finalize payroll: Record for ${ad.staffName || ad.staffId} on ${ad.date} is flagged as '${ad.status}' and is not approved. Please regularize or approve it before running payroll.`
-                );
+        const seenDocIds = new Set();
+        for (const chunk of branchChunks) {
+            let q = db.collection("attendance")
+                .where("date", ">=", startDateStr)
+                .where("date", "<=", endDateStr);
+            if (chunk !== null) {
+                q = q.where("branchIds", "array-contains-any", chunk);
             }
+            const attSnap = await q.get();
+            for (const doc of attSnap.docs) {
+                if (seenDocIds.has(doc.id)) continue; // deduplicate across chunks
+                seenDocIds.add(doc.id);
+                const ad = doc.data() || {};
+                const adBranches = Array.isArray(ad.branchIds)
+                    ? ad.branchIds.map(String)
+                    : ad.branchId ? [String(ad.branchId)] : [];
+                const overlapsBranch = branchIds.length === 0 || adBranches.some((b) => branchIds.includes(b));
+                if (!overlapsBranch) continue;
 
-            matchingAttendanceDocs.push(doc);
+                // Check if already locked by a different run
+                if (ad.payrollLocked === true && ad.payrollRunId && ad.payrollRunId !== runDocId) {
+                    throw new HttpsError(
+                        "failed-precondition",
+                        `Attendance record for ${ad.staffName || ad.staffId} on ${ad.date} is already locked by run ${ad.payrollRunId}.`
+                    );
+                }
+
+                // Check for unreviewed / suspicious / auto-closed records
+                const status = (ad.status || "").toLowerCase();
+                const isApproved = ad.isApproved === true || ad.approved === true;
+                if ((status === "suspicious" || status === "auto_closed" || ad.requiresReview === true || status === "unscheduled_present") && !isApproved) {
+                    throw new HttpsError(
+                        "failed-precondition",
+                        `Cannot finalize payroll: Record for ${ad.staffName || ad.staffId} on ${ad.date} is flagged as '${ad.status}' and is not approved. Please regularize or approve it before running payroll.`
+                    );
+                }
+
+                matchingAttendanceDocs.push(doc);
+            }
         }
 
         // 3. Summaries payload
@@ -134,6 +173,11 @@ function registerPayrollFunctions(exports, deps) {
         const totalNetPay = summaries.reduce((acc, s) => acc + (parseFloat(s.netPay) || 0), 0);
         const totalGrossPay = summaries.reduce((acc, s) => acc + (parseFloat(s.totalGrossEarnings) || 0), 0);
         const totalDeductions = summaries.reduce((acc, s) => acc + (parseFloat(s.totalDeductions) || 0), 0);
+
+        // Derive metadata that must be stored for queries
+        const month = data.month || (summaries[0] && summaries[0].month) || null;
+        const year = data.year || (summaries[0] && summaries[0].year) || null;
+        const scopeKey = data.scopeKey || branchIds.sort().join("_") || "all";
 
         // 4. Atomic batch commit
         const batch = db.batch();
@@ -154,6 +198,20 @@ function registerPayrollFunctions(exports, deps) {
             configSnapshot: data.configSnapshot || {},
             linkedExpenseId: `payroll_${runDocId}`,
             updatedAt: FieldValue.serverTimestamp(),
+            // [BUG-CF-2 FIX] Fields required by getPayrollRunsStream ordering
+            // and getHRAnalyticsSnapshot month/year queries
+            runAt: FieldValue.serverTimestamp(),
+            runBy: callerEmail,
+            ...(month != null ? { month } : {}),
+            ...(year != null ? { year } : {}),
+            scopeKey,
+            summaries: summaries.length <= 80
+                ? summaries
+                : summaries.map(s => {
+                    const copy = { ...s };
+                    delete copy.attendanceSnapshot;
+                    return copy;
+                }),
             ...(existingRunSnap.exists
                 ? { revision: FieldValue.increment(1) }
                 : { createdAt: FieldValue.serverTimestamp(), revision: 1 }),
@@ -176,15 +234,59 @@ function registerPayrollFunctions(exports, deps) {
 
         // Linked expense
         const expenseRef = db.collection("expenses").doc(`payroll_${runDocId}`);
+        const totalGrossPayRounded = Math.round(totalGrossPay * 100) / 100;
+        const totalDeductionsRounded = Math.round(totalDeductions * 100) / 100;
+        const totalBasePayRounded = summaries.reduce((acc, s) => acc + (parseFloat(s.grossBasePay) || 0), 0);
+        const totalAllowanceRounded = summaries.reduce((acc, s) => acc + (parseFloat(s.totalAllowancePay) || 0), 0);
+        const totalOvertimeRounded = summaries.reduce((acc, s) => acc + (parseFloat(s.overtimePay) || 0), 0);
+        const expenseTitle = `Payroll Run: ${startDateStr} to ${endDateStr}`;
+
         batch.set(expenseRef, {
-            title: `Payroll Run: ${startDateStr} to ${endDateStr}`,
-            category: "payroll",
+            // [BUG-CF-1 FIX] Full expense schema — mirrors _buildLinkedPayrollExpenseData in payroll_service.dart
+            title: expenseTitle,
+            description: `System-generated salary expense linked to payroll run ${runDocId}.`,
+            category: "salaries",
+            frequency: "oneTime",
             amount: Math.round(totalNetPay * 100) / 100,
+            basePayrollAmount: Math.round(totalNetPay * 100) / 100,
+            grossPayrollAmount: totalGrossPayRounded,
+            payrollDeductionsAmount: totalDeductionsRounded,
+            payrollBasePayAmount: Math.round(totalBasePayRounded * 100) / 100,
+            payrollAllowanceAmount: Math.round(totalAllowanceRounded * 100) / 100,
+            payrollOvertimeAmount: Math.round(totalOvertimeRounded * 100) / 100,
+            payrollStaffCount: summaries.length,
+            payrollBreakdown: {
+                staffCount: summaries.length,
+                grossPay: totalGrossPayRounded,
+                netPay: Math.round(totalNetPay * 100) / 100,
+                adjustedNetPay: Math.round(totalNetPay * 100) / 100,
+                basePay: Math.round(totalBasePayRounded * 100) / 100,
+                allowances: Math.round(totalAllowanceRounded * 100) / 100,
+                overtimePay: Math.round(totalOvertimeRounded * 100) / 100,
+                deductions: totalDeductionsRounded,
+            },
             runId: runDocId,
+            linkedPayrollRunId: runDocId,
             branchIds,
-            status: "payable",
+            status: "active",
+            payableStatus: "payable",
+            payableSource: "payroll",
+            sourceType: "payroll",
             paidAmount: 0.0,
             balanceDue: Math.round(totalNetPay * 100) / 100,
+            paymentHistory: [],
+            vendorName: "Staff Payroll",
+            vendorContact: null,
+            tags: [
+                "payroll",
+                ...(year != null && month != null ? [`${year}-${String(month).padStart(2, "0")}`] : []),
+            ],
+            isRecurring: false,
+            isSystemGenerated: true,
+            ...(month != null ? { payrollMonth: month } : {}),
+            ...(year != null ? { payrollYear: year } : {}),
+            scopeKey,
+            payrollScopeKey: scopeKey,
             createdAt: FieldValue.serverTimestamp(),
             updatedAt: FieldValue.serverTimestamp(),
         }, { merge: true });
@@ -558,6 +660,14 @@ function registerPayrollFunctions(exports, deps) {
         const existingAdjMap = runData.adjustments || {};
         const staffExistingAdjList = Array.isArray(existingAdjMap[staffId]) ? existingAdjMap[staffId] : [];
 
+        if (staffExistingAdjList.length >= 50) {
+            throw new HttpsError(
+                "failed-precondition",
+                "Maximum of 50 adjustments allowed per staff member per payroll run."
+            );
+        }
+
+        // Canonical adjustment state: staff net pay is derived from base net plus/minus all existing adjustments
         let currentStaffNet = staffBaseNet;
         for (const a of staffExistingAdjList) {
             const aAmt = parseFloat(a.amount) || 0;
@@ -611,6 +721,7 @@ function registerPayrollFunctions(exports, deps) {
         }
 
         newAdjustedTotal = Math.round(newAdjustedTotal * 100) / 100;
+        const staffNewNet = Math.round((type === "bonus" ? currentStaffNet + amount : currentStaffNet - amount) * 100) / 100;
 
         const batch = db.batch();
         batch.update(runRef, {
@@ -618,6 +729,13 @@ function registerPayrollFunctions(exports, deps) {
             adjustedTotalNetPay: newAdjustedTotal,
             updatedAt: FieldValue.serverTimestamp(),
         });
+
+        // Also update summaries subcollection with adjusted net pay
+        const subRef = runRef.collection("summaries").doc(staffId);
+        batch.set(subRef, {
+            adjustedNetPay: staffNewNet,
+            updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
 
         const linkedExpenseId = (runData.linkedExpenseId || `payroll_${runId}`).toString().trim();
         const expenseRef = db.collection("expenses").doc(linkedExpenseId);
@@ -662,12 +780,166 @@ function registerPayrollFunctions(exports, deps) {
             success: true,
             adjustmentId,
             adjustedTotalNetPay: newAdjustedTotal,
-            staffNetPay: Math.round((type === "bonus" ? currentStaffNet + amount : currentStaffNet - amount) * 100) / 100,
+            staffNetPay: staffNewNet,
         };
     });
 
     // ─────────────────────────────────────────────────────────────────────────
-    // 5. SAVE PAYROLL EMPLOYER CREDENTIALS (WPS Compliance)
+    // 5. REMOVE PAYROLL ADJUSTMENT
+    // ─────────────────────────────────────────────────────────────────────────
+    exports.removePayrollAdjustment = onCall(runtimeOptions, async (request) => {
+        const callerStaff = await getCallerStaff(request);
+        const data = request.data || {};
+        const runId = (data.runId || "").toString().trim();
+        const staffId = (data.staffId || "").toString().trim();
+        const adjustmentId = (data.adjustmentId || "").toString().trim();
+
+        if (!runId || !staffId || !adjustmentId) {
+            throw new HttpsError("invalid-argument", "runId, staffId, and adjustmentId are required.");
+        }
+
+        const runRef = db.collection("payroll_runs").doc(runId);
+        const runSnap = await runRef.get();
+        if (!runSnap.exists) {
+            throw new HttpsError("not-found", "Payroll run not found.");
+        }
+
+        const runData = runSnap.data() || {};
+        const branchIds = Array.isArray(runData.branchIds) ? runData.branchIds.map(String) : [];
+        if (!isCallerAuthorizedForBranches(callerStaff, branchIds)) {
+            throw new HttpsError("permission-denied", "You do not have authorization to modify adjustments on this payroll run.");
+        }
+
+        const runStatus = (runData.status || "").toString().toLowerCase().trim();
+        if (runStatus === "paid" || runStatus === "archived") {
+            throw new HttpsError("failed-precondition", "Cannot modify adjustments on a paid or archived payroll run.");
+        }
+
+        const existingAdjMap = runData.adjustments || {};
+        const staffExistingAdjList = Array.isArray(existingAdjMap[staffId]) ? existingAdjMap[staffId] : [];
+        const adjIndex = staffExistingAdjList.findIndex((a) => a.id === adjustmentId || a.operationId === adjustmentId);
+        if (adjIndex === -1) {
+            throw new HttpsError("not-found", "Adjustment not found on this staff member's record.");
+        }
+
+        const removedAdj = staffExistingAdjList[adjIndex];
+        const updatedStaffAdjList = staffExistingAdjList.filter((_, idx) => idx !== adjIndex);
+        const newAdjMap = { ...existingAdjMap };
+        newAdjMap[staffId] = updatedStaffAdjList;
+
+        const baseTotal = parseFloat(runData.totalNetPay) || 0;
+        let newAdjustedTotal = baseTotal;
+        for (const list of Object.values(newAdjMap)) {
+            if (Array.isArray(list)) {
+                for (const a of list) {
+                    const aAmt = parseFloat(a.amount) || 0;
+                    if (a.type === "bonus") newAdjustedTotal += aAmt;
+                    else if (a.type === "deduction") newAdjustedTotal -= aAmt;
+                }
+            }
+        }
+        if (newAdjustedTotal < 0) {
+            throw new HttpsError("failed-precondition", `Removing this adjustment would result in a negative payroll total (${newAdjustedTotal.toFixed(2)}).`);
+        }
+        newAdjustedTotal = Math.round(newAdjustedTotal * 100) / 100;
+
+        const batch = db.batch();
+        batch.update(runRef, {
+            adjustments: newAdjMap,
+            adjustedTotalNetPay: newAdjustedTotal,
+            updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        // Update summaries subcollection if exists
+        const subRef = runRef.collection("summaries").doc(staffId);
+        const subSnap = await subRef.get();
+        if (subSnap.exists) {
+            const subData = subSnap.data() || {};
+            const staffBaseNet = parseFloat(subData.netPay) || 0;
+            let staffUpdatedNet = staffBaseNet;
+            for (const a of updatedStaffAdjList) {
+                const aAmt = parseFloat(a.amount) || 0;
+                if (a.type === "bonus") staffUpdatedNet += aAmt;
+                else if (a.type === "deduction") staffUpdatedNet -= aAmt;
+            }
+            batch.update(subRef, {
+                adjustedNetPay: Math.round(staffUpdatedNet * 100) / 100,
+                updatedAt: FieldValue.serverTimestamp(),
+            });
+        }
+
+        const linkedExpenseId = (runData.linkedExpenseId || `payroll_${runId}`).toString().trim();
+        const expenseRef = db.collection("expenses").doc(linkedExpenseId);
+        const expenseSnap = await expenseRef.get();
+        if (expenseSnap.exists) {
+            const expData = expenseSnap.data() || {};
+            const payments = Array.isArray(expData.paymentHistory) ? expData.paymentHistory : [];
+            const paidAmount = payments.reduce((sum, p) => sum + (parseFloat(p?.amount) || 0), 0) ||
+                              (parseFloat(expData.paidAmount) || 0);
+            const balanceDue = Math.max(0, Math.round((newAdjustedTotal - paidAmount) * 100) / 100);
+
+            batch.update(expenseRef, {
+                amount: newAdjustedTotal,
+                basePayrollAmount: baseTotal,
+                "payrollBreakdown.adjustedNetPay": newAdjustedTotal,
+                balanceDue,
+                updatedAt: FieldValue.serverTimestamp(),
+            });
+        }
+
+        const callerEmail = request.auth.token?.email || callerStaff.id;
+        const auditRef = db.collection("payroll_audit_events").doc();
+        batch.set(auditRef, {
+            type: "payroll_adjustment_removed",
+            runId,
+            staffId,
+            actor: callerEmail,
+            actorUid: request.auth.uid,
+            timestamp: FieldValue.serverTimestamp(),
+            data: {
+                removedAdjustment: removedAdj,
+                previousTotal: parseFloat(runData.adjustedTotalNetPay) || baseTotal,
+                newAdjustedTotal,
+            },
+        });
+
+        await batch.commit();
+
+        return {
+            success: true,
+            adjustedTotalNetPay: newAdjustedTotal,
+        };
+    });
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 6. LOG PAYROLL AUDIT EVENT (Client Export / Activity Audit Trail)
+    // ─────────────────────────────────────────────────────────────────────────
+    exports.logPayrollAuditEvent = onCall(runtimeOptions, async (request) => {
+        const callerStaff = await getCallerStaff(request);
+        const data = request.data || {};
+        const type = (data.type || "").toString().trim();
+        const runId = (data.runId || "").toString().trim();
+
+        if (!type || !runId) {
+            throw new HttpsError("invalid-argument", "type and runId are required.");
+        }
+
+        const callerEmail = request.auth.token?.email || callerStaff.id;
+        const auditRef = db.collection("payroll_audit_events").doc();
+        await auditRef.set({
+            type,
+            runId,
+            actor: callerEmail,
+            actorUid: request.auth.uid,
+            timestamp: FieldValue.serverTimestamp(),
+            data: data.data || {},
+        });
+
+        return { success: true };
+    });
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 7. SAVE PAYROLL EMPLOYER CREDENTIALS (WPS Compliance)
     // ─────────────────────────────────────────────────────────────────────────
     exports.savePayrollEmployerCredentials = onCall(runtimeOptions, async (request) => {
         const callerStaff = await getCallerStaff(request);
@@ -691,6 +963,9 @@ function registerPayrollFunctions(exports, deps) {
         }
         if (!iban.startsWith("QA") || iban.length !== 29) {
             throw new HttpsError("invalid-argument", "Payer IBAN must be a valid 29-character Qatar IBAN starting with 'QA'.");
+        }
+        if (!isValidIbanChecksum(iban)) {
+            throw new HttpsError("invalid-argument", "Payer IBAN failed international MOD-97 checksum validation.");
         }
 
         const callerEmail = request.auth.token?.email || callerStaff.id;

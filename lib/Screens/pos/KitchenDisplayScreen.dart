@@ -15,11 +15,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../main.dart';
 import '../../../../constants.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../../../utils/responsive_helper.dart';
 import '../../../../Widgets/Authorization.dart';
 import '../../../../providers/kiosk_mode_provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/RiderAssignment.dart';
 import '../../../../Widgets/BranchFilterService.dart';
+import '../../../../Widgets/notification.dart' hide CancellationReasonDialog;
 import '../../../../Widgets/mobile/qore_mobile_branch_selector.dart';
 import '../../../../Widgets/CancellationDialog.dart';
 import '../../../../Widgets/RafeeqDeliveryStatusCard.dart';
@@ -40,7 +42,7 @@ import '../../utils/app_logger.dart';
 import '../core/ConnectionUtils.dart';
 
 // KDS Tab definition
-enum _KdsTab { all, toCook, ready, recall }
+enum _KdsTab { all, toCook, ready, scheduled, recall }
 
 /// Custom scroll behavior enabling seamless touch, stylus, mouse, and trackpad
 /// dragging across all touchscreens, tablets, and POS monitors.
@@ -70,6 +72,8 @@ const String _kdsRejectCancellationAction = '__kds_reject_cancellation__';
 /// Directly cancels a stale order from KDS without prompting for a reason.
 /// Only shown on orders that are 24 h+ old (critically stale).
 const String _kdsForceStaleCancel = '__kds_force_stale_cancel__';
+/// Manually fires a future-scheduled / bulk order immediately to the active kitchen queue.
+const String _kdsFireNowAction = '__kds_fire_now__';
 
 class KitchenDisplayScreen extends StatefulWidget {
   const KitchenDisplayScreen({super.key});
@@ -97,6 +101,45 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   /// Guards against double-tapping Force Cancel on a stale order before the
   /// first write has a chance to complete and remove the card.
   final Set<String> _staleCancellingOrderIds = {};
+  /// Optimistic-UI bridge: after a successful KDS write, the orderId stays
+  /// here until the Firestore stream delivers the server-confirmed snapshot.
+  /// The card shows a spinner while this set contains the orderId so the
+  /// action buttons stay disabled during the 200-1500ms network round-trip
+  /// (on web, persistence is disabled so there is no instant local cache).
+  final Set<String> _confirmedTransitions = {};
+  final Map<String, Timer> _confirmedTransitionTimers = {};
+  /// Optimistic UI status overrides: immediately reflects new order status
+  /// on button tap, allowing background writes without blocking or freezing KDS.
+  final Map<String, String> _optimisticOrderStatuses = {};
+  final Set<String> _optimisticDismissedOrderIds = {};
+
+  Map<String, dynamic> _effectiveOrderData(DocumentSnapshot<Map<String, dynamic>> doc) {
+    final rawData = doc.data() ?? <String, dynamic>{};
+    final isDismissed = rawData['isKdsDismissed'] == true ||
+        _optimisticDismissedOrderIds.contains(doc.id);
+    final overrideStatus = _optimisticOrderStatuses[doc.id];
+    if (overrideStatus == null) {
+      if (isDismissed) {
+        return {
+          ...rawData,
+          'isKdsDismissed': true,
+        };
+      }
+      return rawData;
+    }
+    final normalized = AppConstants.normalizeStatus(overrideStatus);
+    final stage = PosOrderLifecycle.normalizeOrderStage(overrideStatus);
+    return {
+      ...rawData,
+      'status': normalized,
+      'orderStatus': stage,
+      if (isDismissed) 'isKdsDismissed': true,
+      if (normalized == AppConstants.statusPreparing)
+        'kitchenDecisionStatus': PosOrderLifecycle.kitchenDecisionAccepted,
+      if (normalized == AppConstants.statusPrepared)
+        'kitchenDecisionStatus': 'prepared',
+    };
+  }
   /// Current number of concurrent auto-accept writes in flight.
   /// Capped at [_maxConcurrentAutoAccepts] to prevent thundering-herd on reconnect.
   int _autoAcceptInFlight = 0;
@@ -255,6 +298,11 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         _alertedOrderIds.clear();
         _autoAcceptingOrderIds.clear();
         _processingOrders.clear();
+        _confirmedTransitions.clear(); // Reset optimistic UI state on stream reset
+        for (final timer in _confirmedTransitionTimers.values) {
+          timer.cancel();
+        }
+        _confirmedTransitionTimers.clear();
         _latestToCookDocs.clear();
         _previousOrderCount = -1;
         _isInitialStreamLoad = true; // H1 FIX: Next snapshot seeds silently
@@ -325,6 +373,11 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     _retryTimer?.cancel();
     _autoAcceptTimer?.cancel();
     _aggregatorConfigSubscription?.cancel();
+    for (final timer in _confirmedTransitionTimers.values) {
+      timer.cancel();
+    }
+    _confirmedTransitionTimers.clear();
+    _inFlightKdsTransitions.clear();
     super.dispose();
   }
 
@@ -406,6 +459,20 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     _alertedOrderIds.removeWhere((id) => !currentIds.contains(id));
     _autoAcceptingOrderIds.removeWhere((id) => !currentIds.contains(id));
     _processedAddOnRevisions.removeWhere((id, _) => !currentIds.contains(id));
+    // H3 FIX: Each new snapshot from Firestore represents server-confirmed
+    // state. Clear optimistic-UI locks so cards reflect the real status.
+    // We clear ALL confirmed transitions on each snapshot because if Firestore
+    // delivered any update, all in-flight writes have been sequenced.
+    if (_confirmedTransitions.isNotEmpty) {
+      _confirmedTransitions.removeWhere((id) {
+        if (currentIds.contains(id)) {
+          _confirmedTransitionTimers[id]?.cancel();
+          _confirmedTransitionTimers.remove(id);
+          return true;
+        }
+        return false;
+      });
+    }
 
     // H1 FIX: On initial load after stream recreation, seed the tracking
     // sets from the first snapshot WITHOUT triggering sounds or alerts.
@@ -459,14 +526,21 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
 
       if (newIds.isNotEmpty || hasNewAddOn) {
         bool hasAggregator = false;
+        bool hasImmediateOrder = hasNewAddOn;
         for (final doc in allDocs) {
-          if ((newIds.contains(doc.id) || hasNewAddOn) &&
-              doc.data()['isAggregatorOrder'] == true) {
-            hasAggregator = true;
-            break;
+          if (newIds.contains(doc.id)) {
+            final isFuture = PosOrderLifecycle.isFutureScheduled(doc.data(), now: _kdsNow);
+            if (!isFuture) {
+              hasImmediateOrder = true;
+              if (doc.data()['isAggregatorOrder'] == true) {
+                hasAggregator = true;
+              }
+            }
           }
         }
-        _playNewOrderSound(isAggregator: hasAggregator);
+        if (hasImmediateOrder) {
+          _playNewOrderSound(isAggregator: hasAggregator);
+        }
       }
     }
 
@@ -518,7 +592,11 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     final dueDocs = docs.where((doc) {
       final data = doc.data();
       return PosService.shouldAutoAcceptPending(data) &&
-          !_autoAcceptingOrderIds.contains(doc.id);
+          !_autoAcceptingOrderIds.contains(doc.id) &&
+          // H4 FIX: Skip orders that a chef is already manually accepting to
+          // prevent concurrent writes from the 2-second polling timer.
+          !_inFlightKdsTransitions.contains(doc.id) &&
+          _processingOrders[doc.id] != true;
     }).toList();
     if (dueDocs.isEmpty) return;
     _autoAcceptingOrderIds.addAll(dueDocs.map((doc) => doc.id));
@@ -543,6 +621,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
 
         _autoAcceptInFlight++;
         try {
+          OrderNotificationService.cancelPosAutoAcceptTimer(doc.id);
           await posService.acceptKitchenPendingOrder(
             orderId: doc.id,
             userScope: userScope,
@@ -568,7 +647,12 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     Map<String, dynamic>? orderData, {
     DocumentSnapshot<Map<String, dynamic>>? docSnapshot,
   }) async {
-    if (_printedKotOrderIds.contains(orderId)) return;
+    final int round = (orderData?['addOnRound'] as num?)?.toInt() ?? 1;
+    if (_printedKotOrderIds.contains(orderId) ||
+        PrintingService.hasRecentlyPrintedKot(orderId, round: round)) {
+      debugPrint('🖨️ [KDS] Skipping auto-print KOT for $orderId: already printed recently');
+      return;
+    }
     _printedKotOrderIds.add(orderId);
 
     try {
@@ -581,11 +665,10 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       }
 
       if (doc.exists && mounted) {
-        debugPrint('🖨️ [KDS] Auto-printing KOT for accepted order $orderId');
-        await PrintingService.printKOT(context, doc);
+        debugPrint('🖨️ [KDS] Auto-printing KOT for accepted order $orderId (R$round)');
+        await PrintingService.printKOT(context, doc, targetRound: round);
       }
     } catch (e) {
-      _printedKotOrderIds.remove(orderId);
       debugPrint('⚠️ [KDS] Error auto-printing KOT for $orderId: $e');
     }
   }
@@ -697,15 +780,64 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                       }
 
                       final allDocs = snapshot.data ?? const [];
+                      for (final doc in allDocs) {
+                        final rawStatus = doc.data()['status']?.toString();
+                        final opt = _optimisticOrderStatuses[doc.id];
+                        if (opt != null &&
+                            (rawStatus == opt ||
+                                (PosOrderLifecycle.isCancelled(doc.data()) &&
+                                    (opt == AppConstants.statusCancelled ||
+                                        opt == _kdsCancelOrderAction ||
+                                        opt == _kdsRejectPendingAction ||
+                                        opt == 'dismiss_cancelled' ||
+                                        opt == 'acknowledge_cancelled')))) {
+                          _optimisticOrderStatuses.remove(doc.id);
+                        }
+                        if (doc.data()['isKdsDismissed'] == true) {
+                          _optimisticDismissedOrderIds.remove(doc.id);
+                        }
+                      }
 
                       // Bucket orders
+                      // Cache effective order data once per doc for this build frame (P3 optimization)
+                      final effectiveDataCache = <String, Map<String, dynamic>>{};
+                      Map<String, dynamic> getEffective(QueryDocumentSnapshot<Map<String, dynamic>> d) {
+                        return effectiveDataCache.putIfAbsent(d.id, () => _effectiveOrderData(d));
+                      }
+
+                      // 1. Scheduled & Future Bulk Orders
+                      final scheduledDocs = allDocs.where((d) {
+                        final data = getEffective(d);
+                        if (data['kioskUnpaid'] == true) return false;
+                        if (!KdsData.isOrderForStation(data, _selectedStation)) return false;
+                        final os = PosService.getOrderStatus(data);
+                        if (os == AppConstants.statusCancelled ||
+                            os == AppConstants.statusServed ||
+                            os == 'completed') {
+                          return false;
+                        }
+                        if (data['kdsFiredEarly'] == true) return false;
+                        return PosOrderLifecycle.isFutureScheduled(data, now: _kdsNow);
+                      }).toList();
+
+                      // 2. To Cook Orders (Live cooking queue)
                       final toCookDocs = allDocs.where((d) {
-                        final data = d.data();
+                        final data = getEffective(d);
                         if (data['kioskUnpaid'] == true) return false;
                         if (!KdsData.isOrderForStation(data, _selectedStation)) return false;
                         final os = PosService.getOrderStatus(data);
                         if (os == AppConstants.statusCancelled) {
                           return _shouldShowCancelledTicket(data);
+                        }
+                        // Future scheduled orders stay in Scheduled tab until prep window arrives or fired early
+                        if (data['kdsFiredEarly'] != true &&
+                            PosOrderLifecycle.isFutureScheduled(data, now: _kdsNow)) {
+                          return false;
+                        }
+                        // If all dishes were pre-cooked from Central Kitchen and ready, they belong in Ready tab!
+                        if (data['isPreCooked'] == true &&
+                            (os == AppConstants.statusPrepared || data['status'] == AppConstants.statusPrepared)) {
+                          return false;
                         }
                         if (os == AppConstants.statusPending ||
                             os == AppConstants.statusPreparing ||
@@ -721,18 +853,25 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
 
                       _latestToCookDocs = toCookDocs;
 
+                      // 3. Ready Orders (Ready for packing / warming / pickup)
                       final readyDocs = allDocs
                           .where((d) {
-                            final data = d.data();
+                            final data = getEffective(d);
                             if (data['kioskUnpaid'] == true) return false;
                             if (!KdsData.isOrderForStation(data, _selectedStation)) return false;
+                            // Exclude future scheduled orders that haven't been fired early
+                            if (data['kdsFiredEarly'] != true &&
+                                PosOrderLifecycle.isFutureScheduled(data, now: _kdsNow)) {
+                              return false;
+                            }
                             return PosService.getOrderStatus(data) == AppConstants.statusPrepared;
                           })
                           .toList();
 
+                      // 4. Recall / History Orders
                       final servedDocs = allDocs
                           .where((d) {
-                            final data = d.data();
+                            final data = getEffective(d);
                             if (data['kioskUnpaid'] == true) return false;
                             if (!KdsData.isOrderForStation(data, _selectedStation)) return false;
                             final os = PosService.getOrderStatus(data);
@@ -757,6 +896,25 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                           })
                           .toList();
 
+                      // 5. Live Active Orders (For "All" Tab: excludes future scheduled!)
+                      final liveActiveDocs = allDocs.where((d) {
+                        final data = getEffective(d);
+                        if (data['kioskUnpaid'] == true) return false;
+                        if (!KdsData.isOrderForStation(data, _selectedStation)) return false;
+                        final os = PosService.getOrderStatus(data);
+
+                        if (os == AppConstants.statusServed || os == 'completed') return false;
+                        if (os == AppConstants.statusCancelled) {
+                          return _shouldShowCancelledTicket(data);
+                        }
+                        // Exclude future scheduled orders from live active queue!
+                        if (data['kdsFiredEarly'] != true &&
+                            PosOrderLifecycle.isFutureScheduled(data, now: _kdsNow)) {
+                          return false;
+                        }
+                        return true;
+                      }).toList();
+
                       final duplicateTableIds = _findDuplicateTableIds(allDocs);
                       _queueSnapshotEffects(allDocs, toCookDocs);
 
@@ -770,37 +928,35 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                         case _KdsTab.ready:
                           visibleDocs = readyDocs;
                           break;
+                        case _KdsTab.scheduled:
+                          visibleDocs = scheduledDocs;
+                          break;
                         case _KdsTab.recall:
                           visibleDocs = servedDocs;
                           break;
                         case _KdsTab.all:
-                          visibleDocs = allDocs.where((d) {
-                            final data = d.data();
-                            if (data['kioskUnpaid'] == true) return false;
-                            if (!KdsData.isOrderForStation(data, _selectedStation)) return false;
-                            final os = PosService.getOrderStatus(data);
-
-                            if (os == AppConstants.statusServed) return false;
-                            if (os == AppConstants.statusCancelled) {
-                              return _shouldShowCancelledTicket(data);
-                            }
-                            if (!PosOrderLifecycle.isDueForKitchen(data, now: _kdsNow)) {
-                              return false;
-                            }
-                            return os != 'completed';
-                          }).toList();
+                          visibleDocs = liveActiveDocs;
                           break;
                       }
 
-
-                      // Sort: oldest first (most urgent → top-left)
-                      visibleDocs.sort((a, b) {
-                        final ta = KdsData.dateTime(a.data()['timestamp']) ??
-                            DateTime.now();
-                        final tb = KdsData.dateTime(b.data()['timestamp']) ??
-                            DateTime.now();
-                        return ta.compareTo(tb);
-                      });
+                      // Sort: scheduled orders sort soonest first; other tabs sort oldest first
+                      if (_activeTab == _KdsTab.scheduled) {
+                        visibleDocs.sort((a, b) {
+                          final sa = PosOrderLifecycle.scheduledTimeFromData(a.data()) ??
+                              DateTime.now();
+                          final sb = PosOrderLifecycle.scheduledTimeFromData(b.data()) ??
+                              DateTime.now();
+                          return sa.compareTo(sb);
+                        });
+                      } else {
+                        visibleDocs.sort((a, b) {
+                          final ta = KdsData.dateTime(a.data()['timestamp']) ??
+                              DateTime.now();
+                          final tb = KdsData.dateTime(b.data()['timestamp']) ??
+                              DateTime.now();
+                          return ta.compareTo(tb);
+                        });
+                      }
 
                       final staleBannerDocs = allDocs.where((d) => PosOrderLifecycle.isStaleOrder(d.data(), threshold: const Duration(minutes: 30))).toList();
                       final staleBannerCount = staleBannerDocs.length;
@@ -813,7 +969,9 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                           _buildHeader(
                             toCookCount: toCookDocs.length,
                             readyCount: readyDocs.length,
-                            totalCount: allDocs.length,
+                            scheduledCount: scheduledDocs.length,
+                            totalCount: liveActiveDocs.length,
+                            recallCount: servedDocs.length,
                             allDocs: allDocs,
                             branchIds: effectiveBranchIds,
                           ),
@@ -944,7 +1102,9 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   Widget _buildHeader({
     required int toCookCount,
     required int readyCount,
+    required int scheduledCount,
     required int totalCount,
+    required int recallCount,
     required List<QueryDocumentSnapshot<Map<String, dynamic>>> allDocs,
     required List<String> branchIds,
   }) {
@@ -959,7 +1119,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       color: colors.surface,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final compact = constraints.maxWidth < 920;
+          final compact = constraints.maxWidth < 1060;
           final children = <Widget>[
             const SizedBox(width: 12),
             Icon(Icons.restaurant, size: 20, color: colors.textMuted),
@@ -979,9 +1139,14 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                 tab: _KdsTab.ready,
                 count: readyCount,
                 countColor: colors.info),
+            _buildTab(
+                label: 'Scheduled',
+                tab: _KdsTab.scheduled,
+                count: scheduledCount,
+                countColor: Colors.deepPurpleAccent),
             if (compact) const SizedBox(width: 16) else const Spacer(),
             _buildStationSelector(colors, isDark),
-            _buildRecallButton(),
+            _buildRecallButton(recallCount: recallCount),
             Tooltip(
               message: 'Review and resolve stale orders',
               child: InkWell(
@@ -1241,7 +1406,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   }
 
   Widget _buildStationSelector(AppThemeColors colors, bool isDark) {
-    const stations = ['All Stations', 'Kitchen', 'Grill', 'Bar', 'Pantry'];
+    const stations = ['All Stations', 'Kitchen', 'Grill', 'Fryer', 'Bar', 'Pantry'];
     final isFiltered = _selectedStation != 'All Stations';
     return PopupMenuButton<String>(
       tooltip: 'Filter by Kitchen Station',
@@ -1261,11 +1426,13 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                     ? Icons.local_bar_rounded
                     : s == 'Grill'
                         ? Icons.outdoor_grill_rounded
-                        : s == 'Pantry'
-                            ? Icons.bakery_dining_rounded
-                            : s == 'Kitchen'
-                                ? Icons.soup_kitchen_rounded
-                                : Icons.all_inclusive_rounded,
+                        : s == 'Fryer'
+                            ? Icons.lunch_dining_rounded
+                            : s == 'Pantry'
+                                ? Icons.bakery_dining_rounded
+                                : s == 'Kitchen'
+                                    ? Icons.soup_kitchen_rounded
+                                    : Icons.all_inclusive_rounded,
                 size: 16,
                 color: _selectedStation == s ? colors.primary : colors.textSecondary,
               ),
@@ -1302,11 +1469,13 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                   ? Icons.local_bar_rounded
                   : _selectedStation == 'Grill'
                       ? Icons.outdoor_grill_rounded
-                      : _selectedStation == 'Pantry'
-                          ? Icons.bakery_dining_rounded
-                          : _selectedStation == 'Kitchen'
-                              ? Icons.soup_kitchen_rounded
-                              : Icons.tune_rounded,
+                      : _selectedStation == 'Fryer'
+                          ? Icons.lunch_dining_rounded
+                          : _selectedStation == 'Pantry'
+                              ? Icons.bakery_dining_rounded
+                              : _selectedStation == 'Kitchen'
+                                  ? Icons.soup_kitchen_rounded
+                                  : Icons.tune_rounded,
               size: 16,
               color: isFiltered ? colors.primary : colors.textSecondary,
             ),
@@ -1327,7 +1496,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     );
   }
 
-  Widget _buildRecallButton() {
+  Widget _buildRecallButton({int recallCount = 0}) {
     final isActive = _activeTab == _KdsTab.recall;
     final colors = context.appColors;
     return GestureDetector(
@@ -1360,6 +1529,24 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                 color: isActive ? colors.primary : colors.textSecondary,
               ),
             ),
+            if (recallCount > 0) ...[
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: colors.textMuted,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  recallCount.toString(),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -1493,7 +1680,9 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
             Text(
               _activeTab == _KdsTab.all
                   ? 'No active orders'
-                  : 'Nothing to show',
+                  : _activeTab == _KdsTab.scheduled
+                      ? 'No scheduled or bulk orders'
+                      : 'Nothing to show',
               style: TextStyle(
                   fontSize: 18,
                   color: colors.textSecondary,
@@ -1508,7 +1697,9 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       builder: (context, constraints) {
         // Larger cards for clear visibility in kitchen environments
         int crossAxisCount = 3;
-        if (constraints.maxWidth > 1450) {
+        if (constraints.maxWidth > 1850) {
+          crossAxisCount = 5;
+        } else if (constraints.maxWidth > 1400) {
           crossAxisCount = 4;
         } else if (constraints.maxWidth < 600) {
           crossAxisCount = 1;
@@ -1550,9 +1741,11 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                               key: ValueKey(doc.id),
                               child: OdooKdsCard(
                                 orderDoc: doc,
+                                dataOverride: _effectiveOrderData(doc),
                                 isDuplicate: (doc.data()['tableId']?.toString().isNotEmpty ?? false) &&
                                     duplicateTableIds.contains(doc.data()['tableId']?.toString() ?? ''),
-                                isProcessing: _processingOrders[doc.id] ?? false,
+                                isProcessing: (_processingOrders[doc.id] ?? false) ||
+                                    _confirmedTransitions.contains(doc.id),
                                 now: _kdsNow,
                                 selectedStation: _selectedStation,
                                 isGrid: false, // Height is dynamically based on items length
@@ -1587,11 +1780,12 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     Set<String> duplicateTableIds,
   ) {
     final newOrders = docs.where((d) {
-      final data = d.data();
+      final data = _effectiveOrderData(d);
       final os = PosService.getOrderStatus(data);
       final isDismissed = data['isKdsDismissed'] == true;
 
-      if (os == AppConstants.statusCancelled) return !isDismissed;
+      // EC-KDS-3 FIX: Cancelled or dismissed orders must NOT appear in the New Orders column
+      if (os == AppConstants.statusCancelled || isDismissed) return false;
 
       if (os == AppConstants.statusPending ||
           data['status'] == AppConstants.statusNeedsAssignment ||
@@ -1603,21 +1797,21 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     }).toList();
 
     final preparing = docs.where((d) {
-      final data = d.data();
+      final data = _effectiveOrderData(d);
       final os = PosService.getOrderStatus(data);
       return os == AppConstants.statusPreparing;
     }).toList();
 
     final ready = docs
         .where((d) =>
-            PosService.getOrderStatus(d.data()) == AppConstants.statusPrepared)
+            PosService.getOrderStatus(_effectiveOrderData(d)) == AppConstants.statusPrepared)
         .toList();
     final columnCount = activeTab == _KdsTab.all
         ? 3
-        : activeTab == _KdsTab.ready
+        : (activeTab == _KdsTab.ready || activeTab == _KdsTab.scheduled)
             ? 1
             : 2;
-    final minWidth = columnCount * 300.0 + (columnCount - 1) * 12.0;
+    final minWidth = columnCount * 280.0 + (columnCount - 1) * 10.0;
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1634,6 +1828,13 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (activeTab == _KdsTab.scheduled)
+                    _listColumn(
+                        'Scheduled / Bulk Orders',
+                        docs,
+                        Colors.deepPurpleAccent,
+                        Icons.event_note_rounded,
+                        duplicateTableIds),
                   // If "Ready" tab is active, only show the Ready column
                   if (activeTab == _KdsTab.all ||
                       activeTab == _KdsTab.toCook) ...[
@@ -1730,9 +1931,11 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                           child: RepaintBoundary(
                             key: ValueKey('list_${doc.id}'),
                             child: OdooKdsCard(
-                              orderDoc: doc,
+                                orderDoc: doc,
+                                dataOverride: _effectiveOrderData(doc),
                               isDuplicate: isDup,
-                              isProcessing: _processingOrders[doc.id] ?? false,
+                              isProcessing: (_processingOrders[doc.id] ?? false) ||
+                                  _confirmedTransitions.contains(doc.id),
                               now: _kdsNow,
                               selectedStation: _selectedStation,
                               isGrid: false,
@@ -1806,7 +2009,9 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         Expanded(
           child: LayoutBuilder(builder: (context, constraints) {
             int cols = 3;
-            if (constraints.maxWidth > 1450) {
+            if (constraints.maxWidth > 1850) {
+              cols = 5;
+            } else if (constraints.maxWidth > 1400) {
               cols = 4;
             } else if (constraints.maxWidth < 600) {
               cols = 1;
@@ -1845,10 +2050,12 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                                 child: RepaintBoundary(
                                   key: ValueKey('recall_${doc.id}'),
                                   child: OdooKdsCard(
-                                    orderDoc: doc,
+                                orderDoc: doc,
+                                dataOverride: _effectiveOrderData(doc),
                                     isDuplicate: false,
                                     isProcessing:
-                                        _processingOrders[doc.id] ?? false,
+                                        (_processingOrders[doc.id] ?? false) ||
+                                            _confirmedTransitions.contains(doc.id),
                                     now: _kdsNow,
                                     selectedStation: _selectedStation,
                                     isGrid: false,
@@ -1885,84 +2092,102 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       builder: (ctx) => Dialog(
         backgroundColor: colors.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 450, maxHeight: 600),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Align(
-                alignment: Alignment.topRight,
-                child: IconButton(
-                  icon: const Icon(Icons.close, color: Color(0xFF888888)),
-                  onPressed: () {
-                    if (dialogOpen && ctx.mounted) {
-                      dialogOpen = false;
-                      Navigator.of(ctx).pop();
-                    }
-                  },
-                ),
-              ),
-              Flexible(
-                child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-                  stream: doc.reference.snapshots(),
-                  builder: (context, snapshot) {
-                    if (snapshot.hasError) {
-                      return Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          'Order details could not refresh. Close and reopen the ticket.',
-                          style: TextStyle(color: colors.textSecondary),
+        child: LayoutBuilder(
+          builder: (dialogCtx, constraints) {
+            final modalConstraints = ResponsiveHelper.dialogConstraints(
+              dialogCtx,
+              maxWidth: 650,
+              maxHeight: 700,
+              minWidth: 320,
+              minHeight: 300,
+            );
+            return StatefulBuilder(
+              builder: (ctx, setDialogState) {
+                return ConstrainedBox(
+                  constraints: modalConstraints,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Align(
+                        alignment: Alignment.topRight,
+                        child: IconButton(
+                          icon: const Icon(Icons.close, color: Color(0xFF888888)),
+                          onPressed: () {
+                            if (dialogOpen && ctx.mounted) {
+                              dialogOpen = false;
+                              Navigator.of(ctx).pop();
+                            }
+                          },
                         ),
-                      );
-                    }
-                    final liveDoc = snapshot.data;
-                    if (liveDoc == null) {
-                      return const Center(
-                        child: Padding(
-                          padding: EdgeInsets.all(24),
-                          child: CircularProgressIndicator(),
-                        ),
-                      );
-                    }
-                    if (!liveDoc.exists) {
-                      return Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          'This order is no longer available.',
-                          style: TextStyle(color: colors.textSecondary),
-                        ),
-                      );
-                    }
-                    return SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
-                      child: OdooKdsCard(
-                        key: ValueKey('detail_${doc.id}'),
-                        orderDoc: liveDoc,
-                        isDuplicate: false,
-                        isProcessing: _processingOrders[doc.id] ?? false,
-                        now: _kdsNow,
-                        selectedStation: _selectedStation,
-                        aggregatorConfigs: _aggregatorConfigs,
-                        onStatusUpdate: (newStatus) async {
-                          final didUpdate = await _updateOrderStatus(
-                            doc.id,
-                            newStatus,
-                            orderData: liveDoc.data() ?? doc.data(),
-                          );
-                          if (didUpdate && dialogOpen && ctx.mounted) {
-                            dialogOpen = false;
-                            Navigator.of(ctx).pop();
-                          }
-                        },
-                        onTap: () {},
-                        isGrid: false,
                       ),
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
+                      Flexible(
+                        child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                          stream: doc.reference.snapshots(),
+                          builder: (context, snapshot) {
+                            if (snapshot.hasError) {
+                              return Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: Text(
+                                  'Order details could not refresh. Close and reopen the ticket.',
+                                  style: TextStyle(color: colors.textSecondary),
+                                ),
+                              );
+                            }
+                            final liveDoc = snapshot.data;
+                            if (liveDoc == null) {
+                              return const Center(
+                                child: Padding(
+                                  padding: EdgeInsets.all(24),
+                                  child: CircularProgressIndicator(),
+                                ),
+                              );
+                            }
+                            if (!liveDoc.exists) {
+                              return Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: Text(
+                                  'This order is no longer available.',
+                                  style: TextStyle(color: colors.textSecondary),
+                                ),
+                              );
+                            }
+                            return SingleChildScrollView(
+                              padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
+                              child: OdooKdsCard(
+                                key: ValueKey('detail_${doc.id}'),
+                                orderDoc: liveDoc,
+                                isDuplicate: false,
+                                isProcessing: (_processingOrders[doc.id] ?? false) ||
+                                    _confirmedTransitions.contains(doc.id),
+                                now: _kdsNow,
+                                selectedStation: _selectedStation,
+                                aggregatorConfigs: _aggregatorConfigs,
+                                onStatusUpdate: (newStatus) async {
+                                  setDialogState(() {});
+                                  final didUpdate = await _updateOrderStatus(
+                                    doc.id,
+                                    newStatus,
+                                    orderData: liveDoc.data() ?? doc.data(),
+                                  );
+                                  if (ctx.mounted) setDialogState(() {});
+                                  if (didUpdate && dialogOpen && ctx.mounted) {
+                                    dialogOpen = false;
+                                    Navigator.of(ctx).pop();
+                                  }
+                                },
+                                onTap: () {},
+                                isGrid: false,
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            );
+          },
         ),
       ),
     ).then((_) {
@@ -1972,6 +2197,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
 
   void _checkDelayedAlerts(
       List<QueryDocumentSnapshot<Map<String, dynamic>>> docs) {
+    bool soundPlayed = false;
     for (final doc in docs) {
       final elapsed = KdsData.elapsedMinutes(
         doc.data()['timestamp'],
@@ -1980,8 +2206,10 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       if (elapsed >= KDSConfig.delayedAlertMinutes &&
           !_alertedOrderIds.contains(doc.id)) {
         _alertedOrderIds.add(doc.id);
-        _playNewOrderSound();
-        break;
+        if (!soundPlayed) {
+          _playNewOrderSound();
+          soundPlayed = true;
+        }
       }
     }
   }
@@ -2002,13 +2230,26 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     );
   }
 
+  // C1 FIX: Non-static instance field to avoid cross-tab/multi-window state leaks
+  final Set<String> _inFlightKdsTransitions = {};
+
   Future<bool> _updateOrderStatus(
     String orderId,
     String newStatus, {
     Map<String, dynamic>? orderData,
   }) async {
-    if (_processingOrders[orderId] == true) return false;
-    setState(() => _processingOrders[orderId] = true);
+    if (_inFlightKdsTransitions.contains(orderId) ||
+        _processingOrders[orderId] == true ||
+        _confirmedTransitions.contains(orderId)) {
+      debugPrint('🛡️ [KDS] Blocked duplicate transition click for $orderId (target: $newStatus)');
+      return false;
+    }
+    bool writeSucceeded = false;
+    _inFlightKdsTransitions.add(orderId);
+    _processingOrders[orderId] = true;
+    _autoAcceptingOrderIds.add(orderId);
+    OrderNotificationService.cancelPosAutoAcceptTimer(orderId);
+    if (mounted) setState(() {});
 
     // Capture context-dependent services synchronously before any await.
     final posService = context.read<PosService>();
@@ -2023,11 +2264,57 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     }
 
     try {
-      // Allow mutating the action to redirect stale-cancel into normal cancel.
       var effectiveStatus = newStatus;
       String? reason;
+      // Allow mutating the action to redirect stale-cancel into normal cancel.
+      if (effectiveStatus == _kdsFireNowAction) {
+        final isPreCooked = orderData?['isPreCooked'] == true;
+        final targetStatus = isPreCooked
+            ? AppConstants.statusPrepared
+            : AppConstants.statusPending;
+        await FirebaseFirestore.instance
+            .collection(AppConstants.collectionOrders)
+            .doc(orderId)
+            .update({
+          'kdsFiredEarly': true,
+          'status': targetStatus,
+          'orderStatus': PosOrderLifecycle.normalizeOrderStage(targetStatus),
+          'lastUpdated': FieldValue.serverTimestamp(),
+        });
+        if (PrinterConfigService.instance.autoPrintKotOnAccept && mounted) {
+          unawaited(_autoPrintKotForKdsOrder(orderId, orderData));
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(isPreCooked
+                ? 'Pre-cooked order moved to Ready tab!'
+                : '🔥 Order fired to active kitchen queue!'),
+            backgroundColor: Colors.deepOrange.shade700,
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 2),
+          ));
+        }
+        return true;
+      }
 
       if (effectiveStatus == _kdsForceStaleCancel) {
+        // SEC-3 FIX: Verify branch permission before allowing force cancellation
+        final orderBranchId = (orderData?['branchId'] ?? '').toString().trim();
+        final hasBranchAccess = userScope.isSuperAdmin ||
+            userScope.isDevAdmin ||
+            userScope.branchIds.isEmpty ||
+            orderBranchId.isEmpty ||
+            userScope.branchIds.contains(orderBranchId);
+        if (!hasBranchAccess) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Access denied: You do not have permission to force-cancel orders for this branch.'),
+              backgroundColor: Colors.red,
+            ));
+          }
+          return false;
+        }
+
         // Stale order: skip the reason dialog; use a hardcoded audit reason.
         // This is only shown after a 24 h+ age check in the card UI.
 
@@ -2086,20 +2373,49 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         }
       }
 
+      final canApprove = PosService.canApproveCancellation(userScope);
+      final isCancelAction = effectiveStatus == _kdsCancelOrderAction ||
+          effectiveStatus == _kdsRejectPendingAction ||
+          effectiveStatus == _kdsApproveCancellationAction ||
+          effectiveStatus == AppConstants.statusCancelled ||
+          effectiveStatus == 'cancelled';
+      final requestCancellationOnly = !canApprove &&
+          effectiveStatus == _kdsCancelOrderAction;
+      final isDismissAction = effectiveStatus == 'dismiss_cancelled' ||
+          effectiveStatus == 'acknowledge_cancelled';
+
+      if (isDismissAction ||
+          effectiveStatus == _kdsCancelOrderAction ||
+          effectiveStatus == _kdsRejectPendingAction) {
+        _optimisticDismissedOrderIds.add(orderId);
+      }
+
+      if (isDismissAction) {
+        _optimisticOrderStatuses.remove(orderId);
+      } else {
+        // Optimistically update KDS status immediately so the card moves with 0ms delay
+        _optimisticOrderStatuses[orderId] = (isCancelAction && !requestCancellationOnly)
+            ? AppConstants.statusCancelled
+            : effectiveStatus;
+      }
+      _processingOrders.remove(orderId);
+      if (mounted) setState(() {});
+
       final successMessage = await posService.transitionKdsOrder(
         orderId: orderId,
         action: effectiveStatus,
         reason: reason?.trim(),
         userScope: userScope,
+        requestCancellationOnly: requestCancellationOnly,
+        isManagerAuthorized: canApprove,
       );
 
       debugPrint('KDS: Updated $orderId -> $newStatus');
 
       // ── Auto-print KOT on manual Chef Accept ──
+      // EC-KDS-10 FIX: Only check normalizedEffective status, not newStatus
       final normalizedEffective = effectiveStatus.trim().toLowerCase();
-      final normalizedNew = newStatus.trim().toLowerCase();
       final isAcceptAction = normalizedEffective == AppConstants.statusPreparing ||
-          normalizedNew == AppConstants.statusPreparing ||
           normalizedEffective == 'preparing' ||
           normalizedEffective == 'accept' ||
           normalizedEffective == 'accepted';
@@ -2146,8 +2462,12 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
           duration: Duration(seconds: isBulk && isCancelAction ? 3 : 1),
         ));
       }
+      writeSucceeded = true;
       return true;
     } catch (e, stackTrace) {
+      _optimisticDismissedOrderIds.remove(orderId);
+      _optimisticOrderStatuses.remove(orderId);
+      if (mounted) setState(() {});
       debugPrint('⛔ KDS _updateOrderStatus error for $orderId (target: $newStatus): $e');
       AppLogger.error(
         'KDS: Failed to update order status',
@@ -2156,11 +2476,37 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         context: {'orderId': orderId, 'newStatus': newStatus},
       );
       if (mounted) {
-        showAppErrorDialog(context, Exception(PosService.displayKdsError(e)));
+        final isCurrentRoute = ModalRoute.of(context)?.isCurrent ?? true;
+        if (isCurrentRoute) {
+          showAppErrorDialog(context, Exception(PosService.displayKdsError(e)));
+        } else {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+            content: Text(PosService.displayKdsError(e)),
+            backgroundColor: Colors.red.shade700,
+            behavior: SnackBarBehavior.floating,
+          ));
+        }
       }
       return false;
     } finally {
-      if (mounted) setState(() => _processingOrders.remove(orderId));
+      _inFlightKdsTransitions.remove(orderId);
+      _processingOrders.remove(orderId);
+      if (writeSucceeded) {
+        // H3 FIX: Keep card in spinner state until the Firestore stream confirms.
+        // On web (no offline persistence), removing _processingOrders before the
+        // stream update arrives re-enables the button 200-1500ms early, causing
+        // "need to press twice" and duplicate writes. _confirmedTransitions bridges
+        // this gap and auto-expires after 3s as a safety net for slow networks.
+        _confirmedTransitions.add(orderId);
+        _confirmedTransitionTimers[orderId]?.cancel();
+        _confirmedTransitionTimers[orderId] = Timer(const Duration(seconds: 3), () {
+          _confirmedTransitionTimers.remove(orderId);
+          if (_confirmedTransitions.remove(orderId) && mounted) {
+            setState(() {});
+          }
+        });
+      }
+      if (mounted) setState(() {});
       // Release the Force Cancel guard so a retry is possible if the write failed.
       _staleCancellingOrderIds.remove(orderId);
     }
@@ -2290,6 +2636,7 @@ class OdooKdsCard extends StatefulWidget {
   final Future<void> Function(String status) onStatusUpdate;
   final VoidCallback onTap;
   final String selectedStation;
+  final Map<String, dynamic>? dataOverride;
 
   const OdooKdsCard({
     super.key,
@@ -2303,6 +2650,7 @@ class OdooKdsCard extends StatefulWidget {
     this.isGrid = false,
     this.aggregatorConfigs = const [],
     this.selectedStation = 'All Stations',
+    this.dataOverride,
   });
 
   @override
@@ -2318,7 +2666,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
   @override
   void initState() {
     super.initState();
-    _data = widget.orderDoc.data() ?? <String, dynamic>{};
+    _data = widget.dataOverride ?? widget.orderDoc.data() ?? <String, dynamic>{};
     _loadBumpedItems();
   }
 
@@ -2326,7 +2674,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
   void didUpdateWidget(OdooKdsCard old) {
     super.didUpdateWidget(old);
     final previousData = _data;
-    _data = widget.orderDoc.data() ?? <String, dynamic>{};
+    _data = widget.dataOverride ?? widget.orderDoc.data() ?? <String, dynamic>{};
     final prevItems = previousData['items'] as List? ?? previousData['orderItems'] as List?;
     final newItems = _data['items'] as List? ?? _data['orderItems'] as List?;
     final itemsChanged = !listEquals(prevItems, newItems) ||
@@ -2365,7 +2713,13 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     final itemsList = KdsData.mapList(_data['items'] ?? _data['orderItems']);
     for (int i = 0; i < itemsList.length; i++) {
       final item = itemsList[i];
-      if (KdsData.isItemCancelled(item)) continue;
+      if (KdsData.isItemCancelled(item)) {
+        // EC-KDS-5 FIX: Ensure cancelled items are never tracked as bumped
+        _bumpedItems.remove(i);
+        final lineId = _lineIdForItem(item);
+        if (lineId != null) _bumpedLineIds.remove(lineId);
+        continue;
+      }
       final isItemCompleted = item['kdsCompleted'] == true || item['completed'] == true;
       if (isItemCompleted) {
         _bumpedItems.add(i);
@@ -2391,10 +2745,15 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
   }
 
   String _itemSyncKey(int index, Map<String, dynamic> item) {
-    return _lineIdForItem(item) ?? 'index:$index';
+    final lineId = _lineIdForItem(item);
+    if (lineId != null) return lineId;
+    final itemName = (item['name'] ?? item['title'] ?? 'item').toString().trim();
+    return '${itemName}_index:$index';
   }
 
   bool _isItemBumped(int index, Map<String, dynamic> item) {
+    // EC-KDS-5 FIX: Cancelled items must NEVER show as bumped
+    if (KdsData.isItemCancelled(item)) return false;
     if (item['kdsCompleted'] == true || item['completed'] == true) return true;
     final lineId = _lineIdForItem(item);
     if (lineId != null) return _bumpedLineIds.contains(lineId);
@@ -2431,16 +2790,36 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
             userScope: userScope,
           );
     } catch (e) {
-      // Revert on failure
-      if (mounted) {
-        setState(() {
-          _loadBumpedItems();
-        });
-        showAppErrorDialog(
-          context,
-          Exception(
-              'Could not update dish status: ${PosService.displayDishStatusError(e)}'),
-        );
+      if (ConnectionUtils.isOfflineError(e)) {
+        // Edge-first resilience: preserve optimistic bump state during weak Wi-Fi or timeout.
+        // Never block line cooks with a modal error dialog.
+        AppLogger.warning('KDS: Item bump succeeded locally (weak Wi-Fi/offline, will sync automatically): $e');
+        if (mounted) {
+          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Dish marked ${!wasBumped ? "completed" : "active"} (offline mode — syncing in background)',
+                style: const TextStyle(fontSize: 12),
+              ),
+              duration: const Duration(seconds: 2),
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: const Color(0xFF333333),
+            ),
+          );
+        }
+      } else {
+        // Revert only on fatal/structural validation failure
+        if (mounted) {
+          setState(() {
+            _loadBumpedItems();
+          });
+          showAppErrorDialog(
+            context,
+            Exception(
+                'Could not update dish status: ${PosService.displayDishStatusError(e)}'),
+          );
+        }
       }
     } finally {
       if (mounted) {
@@ -2461,6 +2840,9 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     int elapsed;
     if (widget.isRecall && KdsData.dateTime(_data['servedAt']) != null) {
       elapsed = KdsData.elapsedMinutes(_data['servedAt'], now: widget.now);
+    } else if (_data['hasActiveAddOns'] == true && _data['lastUpdated'] != null) {
+      // EC-KDS-4 FIX: For add-on rounds, measure from lastUpdated instead of original timestamp
+      elapsed = KdsData.elapsedMinutes(_data['lastUpdated'], now: widget.now);
     } else {
       elapsed = KdsData.elapsedMinutes(_data['timestamp'], now: widget.now);
     }
@@ -2493,8 +2875,9 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     final bool isQrOrder = orderSource == 'qr_table' || source == 'qr_table';
     final hasActiveAddOns = _data['hasActiveAddOns'] == true;
     final addOnRound = KdsData.intValue(_data['addOnRound']);
-    final previousItemCount =
-        KdsData.intValue(_data['previousItemCount'], fallback: items.length);
+    final previousItemCount = hasActiveAddOns
+        ? KdsData.intValue(_data['previousItemCount'], fallback: 0)
+        : 0;
     final isOfflineQueued = _data['offlineSyncStatus'] == 'pending_upload' ||
         _data['requiresOrderNumberReconciliation'] == true;
 
@@ -2504,6 +2887,26 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     final awaitingChefDecision = PosService.requiresKitchenDecision(_data);
     final decisionSecondsRemaining =
         PosService.getKitchenDecisionSecondsRemaining(_data, now: widget.now);
+
+    final scheduledDateTime = PosOrderLifecycle.scheduledTimeFromData(_data);
+    final isFutureScheduled = PosOrderLifecycle.isFutureScheduled(_data, now: widget.now);
+    final bool isPreCooked = _data['isPreCooked'] == true;
+    final bool isBulkOrder = _data['bulkOrderId'] != null &&
+        _data['bulkOrderId'].toString().trim().isNotEmpty;
+
+    String scheduledCountdown = '';
+    if (scheduledDateTime != null) {
+      final diff = scheduledDateTime.difference(widget.now);
+      if (diff.isNegative) {
+        scheduledCountdown = 'Due now';
+      } else if (diff.inDays >= 1) {
+        scheduledCountdown = 'In ${diff.inDays}d';
+      } else if (diff.inHours >= 1) {
+        scheduledCountdown = 'In ${diff.inHours}h';
+      } else {
+        scheduledCountdown = 'In ${diff.inMinutes}m';
+      }
+    }
 
     final isNew = cardStatus == _KdsCardStatus.toCook &&
         (stage == AppConstants.statusPending ||
@@ -2529,6 +2932,9 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     } else if (widget.isDuplicate || hasActiveAddOns) {
       borderColor = const Color(0xFFE91E8C); // Magenta/Pink — add-on
       borderWidth = 2.5;
+    } else if (isFutureScheduled) {
+      borderColor = Colors.deepPurpleAccent;
+      borderWidth = 2.0;
     } else if (isNew) {
       borderColor = const Color(0xFF2196F3); // Blue — New order
       borderWidth = 2.5; // Slightly thicker to stand out
@@ -2551,6 +2957,10 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
       headerBg = isDark
           ? const Color(0xFFE91E8C).withValues(alpha: 0.2)
           : const Color(0xFFFCE4F0);
+    } else if (isFutureScheduled) {
+      headerBg = isDark
+          ? Colors.deepPurple.withValues(alpha: 0.18)
+          : const Color(0xFFF3E5F5);
     } else if (isNew) {
       headerBg =
           isDark ? Colors.blue.withValues(alpha: 0.2) : const Color(0xFFE3F2FD);
@@ -2562,18 +2972,9 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
       headerBg = colors.surfaceSubtle;
     }
 
-    return GestureDetector(
-      onTap: widget.onTap,
-      child: Container(
-        decoration: BoxDecoration(
-          color: colors.surface,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: borderColor, width: borderWidth),
-          boxShadow: colors.panelShadow(blur: 8, y: 3),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+    final cardBodyContent = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
             // ─── CARD HEADER (row 1): Table · Staff · Guests ─────────
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
@@ -2619,8 +3020,10 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                           source: source,
                           isQrOrder: isQrOrder,
                           guestCount: guestCount,
-                          isBulkOrder: _data['bulkOrderId'] != null &&
-                              _data['bulkOrderId'].toString().trim().isNotEmpty,
+                          isBulkOrder: isBulkOrder,
+                          isPreCooked: isPreCooked,
+                          isScheduled: isFutureScheduled,
+                          scheduledCountdown: scheduledCountdown,
                         ),
                       ),
                     ],
@@ -2773,26 +3176,109 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                 ),
               ),
 
-            // ─── DIVIDER ─────────────────────────────────────────────
-            Divider(height: 1, thickness: 1, color: colors.border),
+            if (scheduledDateTime != null && isFutureScheduled)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                child: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.deepPurple.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                        color: Colors.deepPurple.shade400.withValues(alpha: 0.3)),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(Icons.event_note_rounded, size: 14, color: Colors.deepPurple),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Scheduled for ${scheduledDateTime.day.toString().padLeft(2, '0')}/${scheduledDateTime.month.toString().padLeft(2, '0')}/${scheduledDateTime.year} ${scheduledDateTime.hour.toString().padLeft(2, '0')}:${scheduledDateTime.minute.toString().padLeft(2, '0')} ($scheduledCountdown). Tap "Fire to Kitchen Now" below to start prep immediately.',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.deepPurple.shade800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
 
-            // ─── ITEMS LIST ──────────────────────────────────────────
-            if (widget.isGrid)
-              Expanded(
-                child: _buildItemsList(items, cancelledItems, hasActiveAddOns,
-                    previousItemCount, stage),
-              )
-            else
-              _buildItemsList(items, cancelledItems, hasActiveAddOns,
-                  previousItemCount, stage),
+            if (isPreCooked)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                child: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.teal.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                        color: Colors.teal.shade400.withValues(alpha: 0.3)),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(Icons.inventory_2_outlined, size: 14, color: Colors.teal),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Pre-cooked dishes from Central Kitchen stored at branch. Warming & packing only (no raw cooking needed).',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.teal.shade800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
 
-            // ─── ACTION BUTTON ───────────────────────────────────────
-            GestureDetector(
-              onTap: () {}, // Prevent tap from reaching card's detail tap
-              child: _buildActionButton(),
-            ),
-          ],
-        ),
+        // ─── DIVIDER ─────────────────────────────────────────────
+        Divider(height: 1, thickness: 1, color: colors.border),
+
+        // ─── ITEMS LIST ──────────────────────────────────────────
+        if (widget.isGrid)
+          Expanded(
+            child: _buildItemsList(items, cancelledItems, hasActiveAddOns,
+                previousItemCount, stage),
+          )
+        else
+          _buildItemsList(items, cancelledItems, hasActiveAddOns,
+              previousItemCount, stage),
+      ],
+    );
+
+    final tappableBody = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: widget.onTap,
+      child: cardBodyContent,
+    );
+
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: borderColor, width: borderWidth),
+        boxShadow: colors.panelShadow(blur: 8, y: 3),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // ─── TAPPABLE BODY (Header + Items) ─────────────────────
+          if (widget.isGrid)
+            Expanded(child: tappableBody)
+          else
+            tappableBody,
+
+          // ─── ACTION BUTTON ───────────────────────────────────────
+          // Direct sibling: zero gesture competition, single-tap instant!
+          _buildActionButton(),
+        ],
       ),
     );
   }
@@ -2837,6 +3323,9 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     required bool isQrOrder,
     required int guestCount,
     required bool isBulkOrder,
+    bool isPreCooked = false,
+    bool isScheduled = false,
+    String scheduledCountdown = '',
   }) {
     final colors = context.appColors;
     return Align(
@@ -2848,6 +3337,46 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (isScheduled && scheduledCountdown.isNotEmpty)
+              Container(
+                margin: const EdgeInsets.only(right: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.deepPurple.withValues(alpha: 0.15),
+                  border:
+                      Border.all(color: Colors.deepPurple, width: 1.5),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  'SCHEDULED: $scheduledCountdown',
+                  style: const TextStyle(
+                    color: Colors.deepPurple,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ),
+            if (isPreCooked)
+              Container(
+                margin: const EdgeInsets.only(right: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.teal.withValues(alpha: 0.15),
+                  border:
+                      Border.all(color: Colors.teal, width: 1.5),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: const Text(
+                  'PRE-COOKED (CK)',
+                  style: TextStyle(
+                    color: Colors.teal,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ),
             if (isBulkOrder)
               Container(
                 margin: const EdgeInsets.only(right: 6),
@@ -3024,7 +3553,8 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
               child: InkWell(
                 onTap: () async {
                   try {
-                    await PrintingService.printKOT(context, widget.orderDoc);
+                    await PrintingService.printKOT(context, widget.orderDoc,
+                        forceReprint: true);
                     if (!mounted) return;
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
@@ -3096,16 +3626,23 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
         final isSyncingItem = _syncingItems.contains(syncKey);
         final isCurrentAddOn =
             !isItemCancelled && hasActiveAddOns && idx >= previousItemCount;
-        final isCut = isBumped || isOrderServed || isItemCancelled;
-        final canBumpItem = !isItemCancelled &&
-            !isCancelled &&
-            !isOrderServed &&
-            !isSyncingItem;
+        final isPreviousRoundDish =
+            hasActiveAddOns && previousItemCount > 0 && idx < previousItemCount;
+        final bool isPreparing = status == AppConstants.statusPreparing ||
+            status == AppConstants.statusPending;
+        final bool isDishServed = isOrderServed || (!isPreparing && isBumped);
+        final bool isCrossed = isPreviousRoundDish || isDishServed;
         final bool isStationFilterActive =
             widget.selectedStation != 'All Stations' &&
             widget.selectedStation != 'All';
         final bool isItemForSelectedStation = !isStationFilterActive ||
             KdsData.isItemForStation(item, widget.selectedStation);
+        final canBumpItem = !isItemCancelled &&
+            !isCancelled &&
+            !isOrderServed &&
+            !isSyncingItem &&
+            !isPreviousRoundDish &&
+            (!isStationFilterActive || isItemForSelectedStation);
         final String itemStationLabel = (item['station'] ??
                 item['kitchenStation'] ??
                 item['category'] ??
@@ -3132,9 +3669,10 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                       fontWeight: FontWeight.bold,
                       color: isItemCancelled
                           ? Colors.red.shade300
-                          : (isCut ? colors.textMuted : colors.textSecondary),
-                      decoration:
-                          isItemCancelled ? TextDecoration.lineThrough : null,
+                          : (isCrossed ? colors.textMuted : colors.textSecondary),
+                      decoration: (isCrossed || isItemCancelled)
+                          ? TextDecoration.lineThrough
+                          : null,
                     ),
                   ),
                 ),
@@ -3152,16 +3690,41 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                               : FontWeight.w600,
                           color: (isCancelled || isItemCancelled)
                               ? Colors.red.shade400
-                              : isCut
+                              : isCrossed
                                   ? colors.textMuted
                                   : isCurrentAddOn
                                       ? const Color(0xFFE91E8C)
                                       : colors.textPrimary,
-                          decoration: (isCut || isCancelled || isItemCancelled)
+                          decoration: (isCrossed || isCancelled || isItemCancelled)
                               ? TextDecoration.lineThrough
                               : null,
                         ),
                       ),
+                      if (item['isPreCooked'] == true)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 5, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: Colors.teal.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(
+                                color: Colors.teal.withValues(alpha: 0.35),
+                                width: 0.8,
+                              ),
+                            ),
+                            child: const Text(
+                              'PRE-COOKED (CENTRAL KITCHEN) - WARMING ONLY',
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.teal,
+                                letterSpacing: 0.3,
+                              ),
+                            ),
+                          ),
+                        ),
                       if (isStationFilterActive && isItemForSelectedStation)
                         Padding(
                           padding: const EdgeInsets.only(top: 2),
@@ -3192,8 +3755,8 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                           padding: const EdgeInsets.only(top: 1),
                           child: Text(
                             itemStationLabel.isNotEmpty
-                                ? '[Station: $itemStationLabel]'
-                                : '[Other Station]',
+                                ? '[Station: $itemStationLabel] (Other Station — Read Only)'
+                                : '[Other Station — Read Only]',
                             style: TextStyle(
                               fontSize: 11,
                               fontStyle: FontStyle.italic,
@@ -3343,6 +3906,15 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
   }
 
   Widget _buildTimerBadge(int elapsed) {
+    final String timeText;
+    if (elapsed >= 60) {
+      final hours = elapsed ~/ 60;
+      final mins = elapsed % 60;
+      timeText = mins > 0 ? '${hours}h $mins\'' : '${hours}h';
+    } else {
+      timeText = "$elapsed'";
+    }
+
     if (elapsed >= 10) {
       // Red urgent pill
       return Container(
@@ -3354,8 +3926,8 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
           children: [
             const Icon(Icons.schedule, size: 12, color: Colors.white),
             const SizedBox(width: 4),
-            Text("$elapsed'",
-                style: TextStyle(
+            Text(timeText,
+                style: const TextStyle(
                     fontSize: 12,
                     color: Colors.white,
                     fontWeight: FontWeight.bold)),
@@ -3372,7 +3944,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
           Icon(Icons.schedule, size: 14, color: iconColor),
           const SizedBox(width: 4),
           Text(
-            "$elapsed'",
+            timeText,
             style: TextStyle(
                 fontSize: 13, color: iconColor, fontWeight: FontWeight.w500),
           ),
@@ -3411,6 +3983,17 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
         PosService.hasPendingCancellationRequest(_data);
     if (hasPendingCancellation) {
       return _buildCancellationRequestActions(canApproveCancellation);
+    }
+
+    final isFutureScheduled = PosOrderLifecycle.isFutureScheduled(_data, now: widget.now);
+    if (!widget.isRecall && isFutureScheduled) {
+      final isPreCooked = _data['isPreCooked'] == true;
+      return _decisionBtn(
+        label: isPreCooked ? '🔥 Move to Ready / Warming' : '🔥 Fire to Kitchen Now',
+        icon: Icons.local_fire_department_rounded,
+        color: Colors.deepOrange.shade800,
+        action: _kdsFireNowAction,
+      );
     }
 
     // Determine aggregator rider mode for this order.
@@ -3466,7 +4049,9 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     // action labels and states across all order types (including aggregator handoffs).
 
     final canRequestCancellation =
-        !widget.isRecall && PosService.canCreateCancellationRequest(_data);
+        !widget.isRecall &&
+        !PosOrderLifecycle.isCancelled(_data) &&
+        (PosService.canCreateCancellationRequest(_data) || canApproveCancellation);
     if (action == null) {
       return canRequestCancellation
           ? _actionBtn(

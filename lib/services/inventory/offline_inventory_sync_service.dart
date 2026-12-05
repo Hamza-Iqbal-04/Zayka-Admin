@@ -402,12 +402,14 @@ class OfflineInventorySyncService extends ChangeNotifier {
           items: _mapList(payload['items']),
           createdBy: _str(payload['createdBy']),
           notes: _optionalStr(payload['notes']),
+          operationId: _optionalStr(payload['operationId']),
         );
         return;
       case 'central_kitchen.approve_dispatch':
         await CentralKitchenService().approveAndDispatch(
           transferId: _str(payload['transferId']),
           approvedBy: _str(payload['approvedBy']),
+          operationId: _optionalStr(payload['operationId']),
         );
         return;
       case 'central_kitchen.receive':
@@ -418,6 +420,7 @@ class OfflineInventorySyncService extends ChangeNotifier {
           receivedItems: payload['receivedItems'] is List
               ? _mapList(payload['receivedItems'])
               : null,
+          operationId: _optionalStr(payload['operationId']),
         );
         return;
       case 'central_kitchen.cancel':
@@ -425,6 +428,7 @@ class OfflineInventorySyncService extends ChangeNotifier {
           transferId: _str(payload['transferId']),
           cancelledBy: _str(payload['cancelledBy']),
           reason: _optionalStr(payload['reason']),
+          operationId: _optionalStr(payload['operationId']),
         );
         return;
       case 'central_kitchen.branch_request':

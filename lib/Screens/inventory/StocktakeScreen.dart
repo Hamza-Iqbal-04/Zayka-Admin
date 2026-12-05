@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:intl/intl.dart';
+import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
@@ -12,6 +13,7 @@ import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../main.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
 import '../../services/inventory/inventory_service.dart';
@@ -20,10 +22,18 @@ import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../utils/currency_formatter.dart';
+import '../../utils/responsive_helper.dart';
 import '../../utils/safe_firestore_value.dart';
 
 class StocktakeScreen extends StatefulWidget {
-  const StocktakeScreen({super.key});
+  final FirebaseFirestore? firestore;
+  final Stream<QuerySnapshot<Map<String, dynamic>>>? pendingApprovalsStream;
+
+  const StocktakeScreen({
+    super.key,
+    this.firestore,
+    this.pendingApprovalsStream,
+  });
 
   @override
   State<StocktakeScreen> createState() => _StocktakeScreenState();
@@ -386,8 +396,9 @@ class _StocktakeScreenState extends State<StocktakeScreen>
       return matchesSearch && matchesCategory;
     }).toList();
 
+    final horizontalPad = ResponsiveHelper.isCompactWithinLarge(context) ? 16.0 : 32.0;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 32),
+      padding: EdgeInsets.symmetric(horizontal: horizontalPad),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -405,9 +416,10 @@ class _StocktakeScreenState extends State<StocktakeScreen>
     final canApprove = userScope.isSuperAdmin ||
         userScope.isDevAdmin ||
         userScope.role == 'manager';
+    final compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 32),
+      padding: EdgeInsets.symmetric(horizontal: compactLarge ? 16 : 32),
       decoration: BoxDecoration(
         color: Theme.of(context).brightness == Brightness.dark
             ? Colors.white.withOpacity(0.01)
@@ -419,7 +431,7 @@ class _StocktakeScreenState extends State<StocktakeScreen>
         children: [
           _tabItem(0, 'Active Count', Icons.edit_note),
           if (canApprove) ...[
-            const SizedBox(width: 32),
+            SizedBox(width: compactLarge ? 20 : 32),
             _tabItem(1, 'Pending Approvals', Icons.rule),
           ],
         ],
@@ -486,17 +498,37 @@ class _StocktakeScreenState extends State<StocktakeScreen>
       return _buildSelectBranchPrompt();
     }
 
-    final query = FirebaseFirestore.instance
-        .collection(AppConstants.collectionStocktakes)
-        .where('status', isEqualTo: 'pending_approval');
+    Stream<QuerySnapshot<Map<String, dynamic>>> stream;
+    if (widget.pendingApprovalsStream != null) {
+      stream = widget.pendingApprovalsStream!;
+    } else {
+      bool firebaseReady = false;
+      try {
+        firebaseReady = Firebase.apps.isNotEmpty;
+      } catch (_) {
+        firebaseReady = false;
+      }
 
-    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: BranchQuerySnapshotHelper.streamByBranches(
+      if (!firebaseReady) {
+        return const Center(
+          child: Text('Approvals unavailable in offline/test environment'),
+        );
+      }
+
+      final query = (widget.firestore ?? FirebaseFirestore.instance)
+          .collection(AppConstants.collectionStocktakes)
+          .where('status', isEqualTo: 'pending_approval');
+
+      stream = BranchQuerySnapshotHelper.streamByBranches(
         baseQuery: query,
         branchIds: filterIds,
         isSuperAdmin: userScope.isSuperAdmin && branchIds.isEmpty,
         operation: 'Stocktake pending approvals',
-      ),
+      );
+    }
+
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: stream,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return _buildLoadErrorState(
@@ -1902,6 +1934,12 @@ class _StocktakeScreenState extends State<StocktakeScreen>
         : 'All Branches';
     final dateStr = DateFormat('dd MMM yyyy, HH:mm').format(DateTime.now());
 
+    Uint8List? logoBytes;
+    try {
+      final logoData = await rootBundle.load('assets/chowking.webp');
+      logoBytes = logoData.buffer.asUint8List();
+    } catch (_) {}
+
     final pdf = pw.Document();
     final font = await PdfGoogleFonts.nunitoSansRegular();
     final fontBold = await PdfGoogleFonts.nunitoSansBold();
@@ -1920,13 +1958,40 @@ class _StocktakeScreenState extends State<StocktakeScreen>
               children: [
                 pw.Row(
                   mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: pw.CrossAxisAlignment.center,
                   children: [
-                    pw.Text('Physical Stocktake Sheet',
-                        style: pw.TextStyle(font: fontBold, fontSize: 16)),
+                    pw.Row(
+                      crossAxisAlignment: pw.CrossAxisAlignment.center,
+                      children: [
+                        if (logoBytes != null) ...[
+                          pw.Container(
+                            width: 36,
+                            height: 36,
+                            child: pw.Image(
+                              pw.MemoryImage(logoBytes),
+                              fit: pw.BoxFit.contain,
+                            ),
+                          ),
+                          pw.SizedBox(width: 10),
+                        ],
+                        pw.Column(
+                          crossAxisAlignment: pw.CrossAxisAlignment.start,
+                          children: [
+                            pw.Text('Physical Stocktake Sheet',
+                                style: pw.TextStyle(font: fontBold, fontSize: 16)),
+                            pw.Text('Chowking Restaurant Management',
+                                style: pw.TextStyle(
+                                    font: font,
+                                    fontSize: 9,
+                                    color: PdfColors.grey700)),
+                          ],
+                        ),
+                      ],
+                    ),
                     pw.Text(dateStr,
                         style: pw.TextStyle(
                             font: font,
-                            fontSize: 12,
+                            fontSize: 11,
                             color: PdfColors.grey600)),
                   ],
                 ),
@@ -1987,6 +2052,11 @@ class _StocktakeScreenState extends State<StocktakeScreen>
                   children: [
                     pw.Text('Signature: ____________________________',
                         style: pw.TextStyle(font: font, fontSize: 12)),
+                    pw.Text('Powered by QORE ERP',
+                        style: pw.TextStyle(
+                            font: font,
+                            fontSize: 10,
+                            color: PdfColors.grey700)),
                     pw.Text(
                         'Page ${page + 1} of ${(items.length / rowsPerPage).ceil()}',
                         style: pw.TextStyle(
@@ -2062,9 +2132,14 @@ class _StocktakeScreenState extends State<StocktakeScreen>
             : Colors.white,
         border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
+      child: LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: constraints.maxWidth),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
           Row(
             children: [
               _actionBtn('Print Sheet', Icons.print, onTap: () {
@@ -2154,7 +2229,10 @@ class _StocktakeScreenState extends State<StocktakeScreen>
           ),
         ],
       ),
-    );
+    ),
+  ),
+),
+);
   }
 
   Widget _th(String text) => Padding(
@@ -2576,16 +2654,20 @@ class _StocktakeScreenState extends State<StocktakeScreen>
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(label,
-            style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-                color: Theme.of(context)
-                    .textTheme
-                    .bodyMedium
-                    ?.color
-                    ?.withOpacity(0.6),
-                letterSpacing: 0.5)),
+        Expanded(
+          child: Text(label,
+              style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.color
+                      ?.withOpacity(0.6),
+                  letterSpacing: 0.5),
+              overflow: TextOverflow.ellipsis),
+        ),
+        const SizedBox(width: 8),
         Text(value,
             style: TextStyle(
                 fontSize: isBold ? 18 : 13,
@@ -2751,6 +2833,15 @@ class _StocktakeScreenState extends State<StocktakeScreen>
     required String draftKey,
     required List<String> branchIds,
   }) async {
+    if (branchIds.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please select a branch before submitting stocktake.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
     if (branchIds.length > 1) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(

@@ -2182,7 +2182,8 @@ class UserScopeService with ChangeNotifier {
       }
       return cleaned
           .map((id) =>
-              byId[_branchLookupKey(id)] ?? byName[_branchLookupKey(id)] ?? id)
+              byId[_branchLookupKey(id)] ?? byName[_branchLookupKey(id)])
+          .whereType<String>()
           .toSet()
           .toList();
     } catch (e) {
@@ -2195,8 +2196,9 @@ class UserScopeService with ChangeNotifier {
       value.trim().toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '_');
 
   /// Starts (or restarts) a real-time listener on the Branch collection.
-  /// Merges all branch doc IDs with the user's explicit branchIds whenever
-  /// a branch is added or removed in Firestore.
+  /// Dynamically tracks existing branches in Firestore.
+  /// If branches are deleted from Firestore, they are immediately removed
+  /// from the user's active branch list.
   void _startBranchListener() {
     // Avoid duplicate listeners
     _branchSubscription?.cancel();
@@ -2204,9 +2206,20 @@ class UserScopeService with ChangeNotifier {
         .collection(AppConstants.collectionBranch)
         .snapshots()
         .listen((snapshot) {
-      final allIds = snapshot.docs.map((doc) => doc.id).toSet();
-      final combined = _explicitBranchIds.toSet()..addAll(allIds);
-      final newList = combined.toList();
+      final allExistingIds = snapshot.docs.map((doc) => doc.id).toSet();
+      // SuperAdmin and DevAdmin get access to all branches that actually exist in Firestore.
+      // Non-superadmins with explicit branch assignments are intersected with existing branches,
+      // so deleted/ghost branches are never displayed.
+      final List<String> newList;
+      if (isSuperAdmin || isDevAdmin) {
+        newList = allExistingIds.toList();
+      } else if (_explicitBranchIds.isNotEmpty) {
+        newList = allExistingIds
+            .where((id) => _explicitBranchIds.contains(id))
+            .toList();
+      } else {
+        newList = allExistingIds.toList();
+      }
       // Only notify if the set of branch IDs actually changed
       if (newList.length != _branchIds.length ||
           !newList.toSet().containsAll(_branchIds)) {

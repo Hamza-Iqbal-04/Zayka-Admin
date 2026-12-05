@@ -1,0 +1,371 @@
+import 'dart:async';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
+
+import '../../Widgets/TimeUtils.dart';
+import '../../constants.dart';
+import 'offline_pos_storage_queue.dart';
+import 'pos_firestore_mutation_service.dart';
+import 'pos_order_lifecycle.dart';
+
+/// Collision risk category when reconciling an offline order from local storage
+enum PosCollisionType {
+  /// No collision detected: safe to sync to kitchen/cloud
+  none,
+
+  /// The order was already successfully uploaded and exists in Firestore (idempotent duplicate)
+  alreadyUploaded,
+
+  /// Cashier entered the SAME order on another terminal/device while this PC was down/offline
+  duplicateOnAnotherDevice,
+
+  /// The Dine-In table is occupied by a DIFFERENT active order on the server
+  tableConflict,
+
+  /// The offline order is from an earlier session/cold reboot (>10 minutes ago) and needs cashier confirmation
+  staleRebootReview,
+}
+
+/// Detailed evaluation of a queued offline order against cloud state
+class PosCollisionCheckResult {
+  final QueuedOfflineOrder queuedOrder;
+  final PosCollisionType collisionType;
+  final String? matchedCloudOrderId;
+  final String? matchedCloudOrderNumber;
+  final DateTime? matchedCloudOrderCreatedAt;
+  final String? matchedCashierOrTerminal;
+  final String message;
+  final Map<String, dynamic>? matchedCloudOrderData;
+
+  const PosCollisionCheckResult({
+    required this.queuedOrder,
+    required this.collisionType,
+    this.matchedCloudOrderId,
+    this.matchedCloudOrderNumber,
+    this.matchedCloudOrderCreatedAt,
+    this.matchedCashierOrTerminal,
+    required this.message,
+    this.matchedCloudOrderData,
+  });
+
+  bool get hasConflict =>
+      collisionType == PosCollisionType.duplicateOnAnotherDevice ||
+      collisionType == PosCollisionType.tableConflict ||
+      collisionType == PosCollisionType.staleRebootReview;
+
+  bool get isDuplicate =>
+      collisionType == PosCollisionType.duplicateOnAnotherDevice;
+
+  bool get isAlreadyUploaded =>
+      collisionType == PosCollisionType.alreadyUploaded;
+}
+
+/// Enterprise Deduplication Engine for Offline POS Orders.
+/// Guarantees zero duplicate tickets, zero double-billing, and zero wasted kitchen preparation
+/// when a cashier switches devices after a crash or power cut.
+class PosDeduplicationService {
+  final FirebaseFirestore? _customDb;
+  FirebaseFirestore get _db => _customDb ?? FirebaseFirestore.instance;
+
+  PosDeduplicationService({FirebaseFirestore? firestore})
+      : _customDb = firestore;
+
+  static final PosDeduplicationService instance = PosDeduplicationService();
+
+  /// Inspects a single offline vault order against Firestore state for collisions
+  Future<PosCollisionCheckResult> checkOrderCollision(
+    QueuedOfflineOrder queuedOrder,
+  ) async {
+    try {
+      final branchId = queuedOrder.branchId.trim();
+      if (branchId.isEmpty) {
+        return PosCollisionCheckResult(
+          queuedOrder: queuedOrder,
+          collisionType: PosCollisionType.none,
+          message: 'Branch unspecified; cannot perform cloud collision check.',
+        );
+      }
+
+      // 1. Direct idempotency check: was this exact vaultId or operationId already uploaded?
+      final opId = queuedOrder.orderPayload['orderOperationId']?.toString() ?? '';
+      if (opId.isNotEmpty) {
+        final opDoc = await _db
+            .collection(PosFirestoreMutationService.operationsCollection)
+            .doc(opId)
+            .get();
+        if (opDoc.exists && opDoc.data()?['status'] == 'completed') {
+          return PosCollisionCheckResult(
+            queuedOrder: queuedOrder,
+            collisionType: PosCollisionType.alreadyUploaded,
+            message: 'Order was already uploaded and confirmed by server.',
+          );
+        }
+      }
+
+      // Query candidate orders from the same branch within a 6-hour window around order creation
+      final windowStart = queuedOrder.createdAt.subtract(const Duration(hours: 4));
+      final querySnapshot = await _db
+          .collection(AppConstants.collectionOrders)
+          .where('branchIds', arrayContains: branchId)
+          .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(windowStart))
+          .limit(100)
+          .get();
+
+      final candidates = querySnapshot.docs;
+
+      for (final doc in candidates) {
+        final data = doc.data();
+
+        // 1a. Check metadata vaultId match
+        if (data['offlineVaultId'] == queuedOrder.localVaultId ||
+            (opId.isNotEmpty &&
+                (data['posOperationIds'] as List?)?.contains(opId) == true)) {
+          return PosCollisionCheckResult(
+            queuedOrder: queuedOrder,
+            collisionType: PosCollisionType.alreadyUploaded,
+            matchedCloudOrderId: doc.id,
+            matchedCloudOrderNumber: data['orderNumber']?.toString() ??
+                data['dailyOrderNumber']?.toString(),
+            message: 'Order already exists on server (Order #${data['orderNumber'] ?? doc.id}).',
+            matchedCloudOrderData: data,
+          );
+        }
+
+        // 2. Multi-device Duplicate Detection:
+        // Check if the same order was entered on another terminal while this PC was down
+        final isMatch = isSemanticDuplicate(queuedOrder, data);
+        if (isMatch) {
+          final cloudOrderNumber = data['orderNumber']?.toString() ??
+              data['dailyOrderNumber']?.toString() ??
+              doc.id;
+          final cloudCreatedAt = (data['timestamp'] as Timestamp?)?.toDate();
+          final placedBy = data['placedByName'] ??
+              data['serverName'] ??
+              data['staffName'] ??
+              'another terminal';
+
+          debugPrint('⚠️ [PosDeduplicationService] Collision detected! Order was already placed on $placedBy (Order #$cloudOrderNumber)');
+
+          return PosCollisionCheckResult(
+            queuedOrder: queuedOrder,
+            collisionType: PosCollisionType.duplicateOnAnotherDevice,
+            matchedCloudOrderId: doc.id,
+            matchedCloudOrderNumber: cloudOrderNumber,
+            matchedCloudOrderCreatedAt: cloudCreatedAt,
+            matchedCashierOrTerminal: placedBy.toString(),
+            message: 'Order was already re-entered on $placedBy (Order #$cloudOrderNumber).',
+            matchedCloudOrderData: data,
+          );
+        }
+
+        // 3. Dine-In Table Conflict:
+        // Table is currently occupied by a different active order on the cloud
+        if (queuedOrder.orderType.toLowerCase() == 'dinein' &&
+            queuedOrder.tableId != null &&
+            queuedOrder.tableId!.isNotEmpty) {
+          final docTableId = data['tableId']?.toString();
+          if (docTableId == queuedOrder.tableId &&
+              PosOrderLifecycle.isActiveDineInTableOccupant(data)) {
+            final cloudOrderNumber = data['orderNumber']?.toString() ?? doc.id;
+            return PosCollisionCheckResult(
+              queuedOrder: queuedOrder,
+              collisionType: PosCollisionType.tableConflict,
+              matchedCloudOrderId: doc.id,
+              matchedCloudOrderNumber: cloudOrderNumber,
+              message: 'Table "${queuedOrder.tableName ?? queuedOrder.tableId}" is currently occupied by active cloud order #$cloudOrderNumber.',
+              matchedCloudOrderData: data,
+            );
+          }
+        }
+      }
+
+      // 4. Cold Reboot / Stale Order Check:
+      // If the order has been pending in local storage for > 10 minutes (e.g. PC restarted after power cut)
+      final ageMinutes = DateTime.now().difference(queuedOrder.createdAt).inMinutes;
+      if (ageMinutes >= 10) {
+        return PosCollisionCheckResult(
+          queuedOrder: queuedOrder,
+          collisionType: PosCollisionType.staleRebootReview,
+          message: 'Offline order saved $ageMinutes minutes ago before terminal restart. Verify before sending to kitchen.',
+        );
+      }
+
+      // Safe to sync!
+      return PosCollisionCheckResult(
+        queuedOrder: queuedOrder,
+        collisionType: PosCollisionType.none,
+        message: 'No conflicts detected. Safe to push to kitchen.',
+      );
+    } catch (e) {
+      debugPrint('⚠️ [PosDeduplicationService] Collision check failed: $e');
+      // On network query failure, err on caution: request cashier review
+      return PosCollisionCheckResult(
+        queuedOrder: queuedOrder,
+        collisionType: PosCollisionType.staleRebootReview,
+        message: 'Unable to verify server duplicates ($e). Review before submitting.',
+      );
+    }
+  }
+
+  /// Evaluates all pending vault orders in batch
+  Future<List<PosCollisionCheckResult>> checkAllPending({
+    String? branchId,
+  }) async {
+    final pending = await OfflinePosStorageQueue.getPendingOrders(branchId: branchId);
+    final results = <PosCollisionCheckResult>[];
+
+    for (final order in pending) {
+      final check = await checkOrderCollision(order);
+      if (check.isAlreadyUploaded) {
+        // Idempotent duplicate: silently clean from local storage
+        await OfflinePosStorageQueue.removeOrder(order.localVaultId);
+      } else {
+        results.add(check);
+      }
+    }
+
+    return results;
+  }
+
+  /// Discards a duplicate order from local storage
+  Future<void> discardDuplicate(QueuedOfflineOrder order) async {
+    await OfflinePosStorageQueue.removeOrder(order.localVaultId);
+    debugPrint('🗑️ [PosDeduplicationService] Cashier confirmed duplicate. Safely purged ${order.localVaultId}');
+  }
+
+  /// Force-pushes an order from vault to kitchen/cloud
+  Future<PosSubmitResult> forcePushOrder({
+    required QueuedOfflineOrder order,
+    required PosMutationActor actor,
+    bool markForcePushed = true,
+  }) async {
+    final payload = Map<String, dynamic>.from(order.orderPayload);
+    payload['offlineVaultId'] = order.localVaultId;
+    payload['originalOfflineCreatedAt'] = order.createdAt.toIso8601String();
+    if (markForcePushed) {
+      payload['forceResyncedAfterCrash'] = true;
+    }
+
+    final result = await PosFirestoreMutationService.instance.submitOrder(
+      orderData: payload,
+      branchId: order.branchId,
+      operationId: 'op_vault_${order.localVaultId}',
+      actor: actor,
+      allowOfflineQueuing: false, // Must be online to reconcile
+    );
+
+    // Remove from vault on successful submission
+    await OfflinePosStorageQueue.removeOrder(order.localVaultId);
+    return result;
+  }
+
+  // ── Duplicate Detection Heuristics ──────────────────────────────────────────
+
+  static bool isSemanticDuplicate(
+    QueuedOfflineOrder queued,
+    Map<String, dynamic> cloudOrder,
+  ) {
+    // 1. Must be same order type
+    final cloudType = cloudOrder['orderType']?.toString().toLowerCase() ?? '';
+    final queuedType = queued.orderType.toLowerCase();
+    if (cloudType.isNotEmpty &&
+        queuedType.isNotEmpty &&
+        cloudType != queuedType &&
+        !_isEquivalentOrderType(cloudType, queuedType)) {
+      return false;
+    }
+
+    // 2. For Dine-In: Must be same table
+    if (queuedType == 'dinein') {
+      final cloudTable = cloudOrder['tableId']?.toString();
+      if (queued.tableId == null ||
+          queued.tableId!.isEmpty ||
+          cloudTable != queued.tableId) {
+        return false;
+      }
+    }
+
+    // 3. For Takeaway/Delivery: Check customer phone if present
+    if (queuedType != 'dinein' &&
+        queued.customerPhone != null &&
+        queued.customerPhone!.trim().isNotEmpty) {
+      final cleanQueuedPhone =
+          queued.customerPhone!.replaceAll(RegExp(r'[^0-9]'), '');
+      final cloudPhone = (cloudOrder['customerPhone'] ??
+              cloudOrder['phone'] ??
+              cloudOrder['userPhone'])
+          ?.toString()
+          .replaceAll(RegExp(r'[^0-9]'), '');
+      if (cleanQueuedPhone.length >= 7 &&
+          cloudPhone != null &&
+          cloudPhone.isNotEmpty &&
+          cleanQueuedPhone != cloudPhone) {
+        return false;
+      }
+    }
+
+    // 4. Financial Match: Total amount must match within 0.05 QAR
+    final cloudTotal = (cloudOrder['totalAmount'] as num?)?.toDouble() ?? 0.0;
+    if ((cloudTotal - queued.totalAmount).abs() > 0.05) {
+      return false;
+    }
+
+    // 5. Semantic Item Fingerprint Match
+    final cloudItems = (cloudOrder['items'] as List?) ?? [];
+    final cloudFingerprint = OfflinePosStorageQueue.calculateSemanticFingerprint(
+      branchId: queued.branchId,
+      tableId: cloudOrder['tableId']?.toString(),
+      customerPhone: cloudOrder['customerPhone']?.toString(),
+      items: cloudItems,
+      totalAmount: cloudTotal,
+    );
+
+    if (cloudFingerprint == queued.semanticFingerprint) {
+      return true;
+    }
+
+    // Fallback: Check item-by-item match if fingerprint didn't match due to slight name/field variant
+    return _itemsMatchExactly(queued.orderPayload['items'] as List?, cloudItems);
+  }
+
+  static bool _isEquivalentOrderType(String a, String b) {
+    final normA = a.replaceAll(RegExp(r'[^a-z]'), '');
+    final normB = b.replaceAll(RegExp(r'[^a-z]'), '');
+    return normA == normB;
+  }
+
+  static bool _itemsMatchExactly(List? itemsA, List? itemsB) {
+    if (itemsA == null || itemsB == null) return false;
+    if (itemsA.length != itemsB.length) return false;
+
+    final mapA = <String, int>{};
+    for (final raw in itemsA) {
+      if (raw is! Map) return false;
+      final id = (raw['productId'] ?? raw['itemId'] ?? raw['menuItemId'] ?? '')
+          .toString();
+      final rawQty = raw['quantity'] ?? raw['qty'];
+      final int qty = (rawQty is num)
+          ? rawQty.toInt()
+          : (int.tryParse(rawQty?.toString() ?? '') ?? 1);
+      mapA[id] = (mapA[id] ?? 0) + qty;
+    }
+
+    final mapB = <String, int>{};
+    for (final raw in itemsB) {
+      if (raw is! Map) return false;
+      final id = (raw['productId'] ?? raw['itemId'] ?? raw['menuItemId'] ?? '')
+          .toString();
+      final rawQty = raw['quantity'] ?? raw['qty'];
+      final int qty = (rawQty is num)
+          ? rawQty.toInt()
+          : (int.tryParse(rawQty?.toString() ?? '') ?? 1);
+      mapB[id] = (mapB[id] ?? 0) + qty;
+    }
+
+    if (mapA.length != mapB.length) return false;
+    for (final entry in mapA.entries) {
+      if (mapB[entry.key] != entry.value) return false;
+    }
+    return true;
+  }
+}

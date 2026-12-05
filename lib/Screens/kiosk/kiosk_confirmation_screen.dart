@@ -4,6 +4,7 @@
 
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -11,6 +12,7 @@ import '../../Widgets/PrintingService.dart';
 import '../../constants.dart';
 import '../../providers/customer_kiosk_provider.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
+import '../../services/print/printer_config_service.dart';
 
 class KioskConfirmationScreen extends StatefulWidget {
   final KioskSettings settings;
@@ -73,6 +75,17 @@ class _KioskConfirmationScreenState extends State<KioskConfirmationScreen>
     final kiosk = context.read<CustomerKioskProvider>();
     final orderId = kiosk.lastOrderId;
     if (orderId == null || orderId.isEmpty) return;
+
+    // Suppress interactive OS / browser print dialog popups when running on kiosk without silent printer
+    final config = PrinterConfigService.instance;
+    final canPrintSilently = config.isAgentConnected ||
+        (config.isConfigured(PrinterSlot.receipt) &&
+            config.isSilentEnabled(PrinterSlot.receipt));
+    if (!canPrintSilently && kIsWeb) {
+      debugPrint(
+          'ℹ️ Kiosk: Silent printer not configured on web kiosk. Suppressing interactive print dialog.');
+      return;
+    }
 
     setState(() => _isPrinting = true);
     try {

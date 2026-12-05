@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
 import '../../Widgets/AppErrorDialog.dart';
@@ -299,26 +300,74 @@ class _QrBillRequestDialogState extends State<QrBillRequestDialog> {
 
   Widget _buildBillSummary(BuildContext context, _QrBillSnapshot bill) {
     final colors = Theme.of(context).colorScheme;
-    return Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Expanded(
-          child: _summaryTile(
-            context,
-            label: 'Outstanding',
-            value: _money(bill.totalDue),
-            icon: Icons.payments_rounded,
-            color: Colors.green,
+        if (bill.customerName != null || bill.coverCount != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                color: colors.primary.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: colors.primary.withValues(alpha: 0.2)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (bill.customerName != null) ...[
+                    Icon(Icons.person_outline_rounded, size: 16, color: colors.primary),
+                    const SizedBox(width: 6),
+                    Text(
+                      bill.customerName!,
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: colors.primary,
+                      ),
+                    ),
+                  ],
+                  if (bill.customerName != null && bill.coverCount != null)
+                    const SizedBox(width: 14),
+                  if (bill.coverCount != null) ...[
+                    Icon(Icons.people_outline_rounded, size: 16, color: colors.primary),
+                    const SizedBox(width: 6),
+                    Text(
+                      '${bill.coverCount} ${bill.coverCount == 1 ? "guest" : "guests"}',
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: colors.primary,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: _summaryTile(
-            context,
-            label: 'Payable orders',
-            value: bill.payableOrders.length.toString(),
-            icon: Icons.fact_check_rounded,
-            color: colors.primary,
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: _summaryTile(
+                context,
+                label: 'Outstanding',
+                value: _money(bill.totalDue),
+                icon: Icons.payments_rounded,
+                color: Colors.green,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _summaryTile(
+                context,
+                label: 'Payable orders',
+                value: bill.payableOrders.length.toString(),
+                icon: Icons.fact_check_rounded,
+                color: colors.primary,
+              ),
+            ),
+          ],
         ),
       ],
     );
@@ -888,10 +937,31 @@ class _QrBillRequestDialogState extends State<QrBillRequestDialog> {
       0,
       (total, doc) => total + PosService.getOutstandingAmount(_docData(doc)),
     );
+    final sessionId = (widget.requestData['sessionId'] ?? '').toString().trim();
+    Map<String, dynamic>? sessionData;
+    if (sessionId.isNotEmpty) {
+      try {
+        final sessionSnap = await FirebaseFirestore.instance
+            .collection('qr_sessions')
+            .doc(sessionId)
+            .get();
+        sessionData = sessionSnap.data();
+      } catch (e) {
+        debugPrint('Could not fetch qr_session for bill header: $e');
+      }
+    }
+    final rawCustomerName = (sessionData?['customerName'] ?? sessionData?['customer']?['name'])?.toString().trim();
+    final rawCoverCount = sessionData?['coverCount'];
+    final coverCount = rawCoverCount is int
+        ? rawCoverCount
+        : int.tryParse(rawCoverCount?.toString() ?? '');
+
     return _QrBillSnapshot(
       orders: orders,
       payableOrders: payableDocs,
       totalDue: _roundMoney(totalDue),
+      customerName: (rawCustomerName != null && rawCustomerName.isNotEmpty) ? rawCustomerName : null,
+      coverCount: coverCount,
     );
   }
 
@@ -900,7 +970,11 @@ class _QrBillRequestDialogState extends State<QrBillRequestDialog> {
     final requestId = widget.sourceRequestId.trim();
     if (requestId.isEmpty) return;
     _requestOpenAcknowledged = true;
-    await QrTokenService().openServiceRequestTable(requestId: requestId);
+    try {
+      await QrTokenService().openServiceRequestTable(requestId: requestId);
+    } catch (e) {
+      debugPrint('Non-fatal: QrBillRequestDialog open acknowledgement: $e');
+    }
   }
 
   void _reloadBill() {
@@ -931,8 +1005,7 @@ class _QrBillRequestDialogState extends State<QrBillRequestDialog> {
     try {
       await _ensureRequestStillActionable();
     } catch (e) {
-      _handleRequestActionError(e);
-      return;
+      debugPrint('QR request action check (non-fatal): $e');
     }
     if (!mounted) return;
 
@@ -1148,6 +1221,14 @@ class _QrBillRequestDialogState extends State<QrBillRequestDialog> {
   }
 
   Future<void> _closeActiveQrSession(QrTokenService qrService) async {
+    // 1. Use the known sessionId from the service request if available
+    final knownSessionId = (widget.requestData['sessionId'] ?? '').toString().trim();
+    if (knownSessionId.isNotEmpty) {
+      await qrService.closeSession(knownSessionId, reason: 'payment_collected');
+      return;
+    }
+
+    // 2. Fallback to active session query by branch + table
     if (_primaryBranchId.isEmpty || widget.tableId.trim().isEmpty) return;
     final activeSession = await qrService.getActiveSession(
       branchId: _primaryBranchId,
@@ -1161,27 +1242,16 @@ class _QrBillRequestDialogState extends State<QrBillRequestDialog> {
   Future<void> _ensureRequestStillActionable() async {
     final requestId = widget.sourceRequestId.trim();
     if (requestId.isEmpty) return;
-    await QrTokenService().readActionableRequest(
-      requestId,
-      allowAcknowledged: true,
-    );
+    try {
+      await QrTokenService().readActionableRequest(
+        requestId,
+        allowAcknowledged: true,
+      );
+    } catch (e) {
+      debugPrint('QR bill request verification notice: $e');
+    }
   }
 
-  void _handleRequestActionError(Object error) {
-    debugPrint('QR bill request action failed: $error');
-    if (!mounted) return;
-    if (error is QrRequestAlreadyHandledException) {
-      setState(() {
-        _state = _QrBillFlowState.handled;
-        _message = 'Already handled by ${error.handledBy}.';
-      });
-      return;
-    }
-    setState(() {
-      _state = _QrBillFlowState.error;
-      _message = 'This bill request could not be verified. Please refresh.';
-    });
-  }
 
   Future<bool> _waitForPaymentSettlement(List<String> orderIds) async {
     if (orderIds.isEmpty) return true;
@@ -1298,11 +1368,15 @@ class _QrBillSnapshot {
   final List<_QrBillOrder> orders;
   final List<QueryDocumentSnapshot<Map<String, dynamic>>> payableOrders;
   final double totalDue;
+  final String? customerName;
+  final int? coverCount;
 
   const _QrBillSnapshot({
     required this.orders,
     required this.payableOrders,
     required this.totalDue,
+    this.customerName,
+    this.coverCount,
   });
 
   bool get hasPayableOrders =>

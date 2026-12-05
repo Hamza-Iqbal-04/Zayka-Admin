@@ -396,15 +396,33 @@ class PerishableBatchUtils {
     double fallbackQuantity = 0,
     DateTime? fallbackExpiryDate,
     int? shelfLifeDaysSnapshot,
+    double? maxRestoreQuantity,
   }) {
     final batches = existing.map((e) => Map<String, dynamic>.from(e)).toList();
     final restored = <Map<String, dynamic>>[];
 
+    final totalAllocated = allocations.fold<double>(
+      0.0,
+      (sum, a) => a is Map ? sum + _safeDouble(a['quantity']) : sum,
+    );
+    double remainingAllowed = maxRestoreQuantity ?? double.infinity;
+    final double scale = (maxRestoreQuantity != null && totalAllocated > 0)
+        ? (maxRestoreQuantity / totalAllocated).clamp(0.0, 1.0)
+        : 1.0;
+
     for (final raw in allocations) {
       if (raw is! Map) continue;
       final allocation = Map<String, dynamic>.from(raw);
-      final qty = _safeDouble(allocation['quantity']);
+      final rawQty = _safeDouble(allocation['quantity']);
+      if (rawQty <= 0) continue;
+
+      final qty = maxRestoreQuantity != null
+          ? double.parse((rawQty * scale).clamp(0.0, remainingAllowed).toStringAsFixed(4))
+          : rawQty;
       if (qty <= 0) continue;
+      if (maxRestoreQuantity != null) {
+        remainingAllowed = max(0.0, remainingAllowed - qty);
+      }
       final batchId = (allocation['batchId'] ?? '').toString();
       var matched = false;
       for (final batch in batches) {

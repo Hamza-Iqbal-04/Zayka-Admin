@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../constants.dart';
 import '../inventory/inventory_service.dart';
@@ -388,6 +389,23 @@ class CustomerKioskService {
 
   Timer? _telemetryTimer;
 
+  Future<String> getOrCreateDeviceId(String branchId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      String? id = prefs.getString('kiosk_device_id');
+      if (id == null || id.isEmpty) {
+        final randomPart = (1000 + math.Random().nextInt(9000)).toString();
+        final timestampPart =
+            DateTime.now().millisecondsSinceEpoch.toRadixString(36);
+        id = 'kiosk_${branchId.isNotEmpty ? branchId : 'global'}_${timestampPart}_$randomPart';
+        await prefs.setString('kiosk_device_id', id);
+      }
+      return id;
+    } catch (_) {
+      return 'kiosk_${branchId.isNotEmpty ? branchId : 'global'}_default';
+    }
+  }
+
   void startTelemetryHeartbeat({
     required String branchId,
     required KioskSettings settings,
@@ -715,6 +733,37 @@ class CustomerKioskService {
       throw Exception('Cart is empty.');
     }
 
+    // Real-time pre-checkout stock validation check
+    for (final item in cartItems) {
+      if (item.productId.trim().isNotEmpty) {
+        try {
+          final docSnap = await _db
+              .collection(AppConstants.collectionMenuItems)
+              .doc(item.productId)
+              .get();
+          if (docSnap.exists) {
+            final data = docSnap.data();
+            if (data != null) {
+              final isOOS = OutOfStockResolver.isOutOfStockForAnyBranch(
+                    data,
+                    [branchId],
+                    ingredientTrackingEnabled: true,
+                  ) ||
+                  (data['isOutOfStock'] == true) ||
+                  (data['isAvailable'] == false) ||
+                  (data['availableForOrder'] == false);
+              if (isOOS) {
+                throw Exception(
+                    'Item "${item.name}" is currently sold out. Please remove it from your cart.');
+              }
+            }
+          }
+        } catch (e) {
+          if (e.toString().contains('sold out')) rethrow;
+        }
+      }
+    }
+
     final posItems = cartItems.map((i) => i.toPosCartItem()).toList();
     final subtotal = double.parse(
       posItems.fold(0.0, (acc, i) => acc + i.subtotal).toStringAsFixed(2),
@@ -740,6 +789,10 @@ class CustomerKioskService {
     final operationId =
         'kiosk_${branchId}_${DateTime.now().microsecondsSinceEpoch}';
 
+    final normalizedOrderType = orderType == KioskOrderType.dineIn
+        ? AppConstants.orderTypeDineIn
+        : AppConstants.orderTypeTakeaway;
+
     final orderData = <String, dynamic>{
       'branchIds': [branchId],
       'branchId': branchId,
@@ -749,8 +802,8 @@ class CustomerKioskService {
       'discountPercent': 0.0,
       'totalAmount': total,
       'itemCount': posItems.fold(0, (acc, i) => acc + i.quantity),
-      'Order_type': AppConstants.orderTypeTakeaway,
-      'orderType': AppConstants.orderTypeTakeaway,
+      'Order_type': normalizedOrderType,
+      'orderType': normalizedOrderType,
       'source': 'kiosk',
       'orderSource': 'kiosk',
       'posOrder': true,
@@ -818,7 +871,7 @@ class CustomerKioskService {
           branchId: branchId,
           operationId: operationId,
           actor: actor,
-          allowOfflineQueuing: false,
+          allowOfflineQueuing: isPaidAtKiosk,
         );
 
         if (isPaidAtKiosk && result.orderId.isNotEmpty) {

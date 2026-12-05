@@ -51,9 +51,141 @@ extension BulkOrderStatusX on BulkOrderStatus {
   }
 }
 
+// ─── Fulfillment Type ────────────────────────────────────────────────────────
+
+enum BulkOrderFulfillmentType {
+  dineInEvent,
+  pickup,
+  cateringDelivery,
+}
+
+extension BulkOrderFulfillmentTypeX on BulkOrderFulfillmentType {
+  String get firestoreValue {
+    switch (this) {
+      case BulkOrderFulfillmentType.dineInEvent:
+        return 'dine_in_event';
+      case BulkOrderFulfillmentType.pickup:
+        return 'pickup';
+      case BulkOrderFulfillmentType.cateringDelivery:
+        return 'catering_delivery';
+    }
+  }
+
+  String get displayLabel {
+    switch (this) {
+      case BulkOrderFulfillmentType.dineInEvent:
+        return 'Dine-In Event';
+      case BulkOrderFulfillmentType.pickup:
+        return 'Self-Pickup';
+      case BulkOrderFulfillmentType.cateringDelivery:
+        return 'Catering / Delivery';
+    }
+  }
+
+  String get displayName => displayLabel;
+
+  static BulkOrderFulfillmentType fromString(String? value) => fromValue(value);
+
+  static BulkOrderFulfillmentType fromValue(String? value) {
+    final normalized = (value ?? '').toLowerCase().replaceAll('_', '').replaceAll('-', '').replaceAll(' ', '');
+    switch (normalized) {
+      case 'pickup':
+      case 'selfpickup':
+        return BulkOrderFulfillmentType.pickup;
+      case 'cateringdelivery':
+      case 'delivery':
+      case 'catering':
+        return BulkOrderFulfillmentType.cateringDelivery;
+      default:
+        return BulkOrderFulfillmentType.dineInEvent;
+    }
+  }
+}
+
+// ─── Kitchen Prep Status ──────────────────────────────────────────────────────
+
+enum BulkOrderPrepStatus {
+  scheduled,
+  prepInProgress,
+  readyForEvent,
+  dispatched,
+}
+
+extension BulkOrderPrepStatusX on BulkOrderPrepStatus {
+  String get firestoreValue {
+    switch (this) {
+      case BulkOrderPrepStatus.scheduled:
+        return 'scheduled';
+      case BulkOrderPrepStatus.prepInProgress:
+        return 'prep_in_progress';
+      case BulkOrderPrepStatus.readyForEvent:
+        return 'ready_for_event';
+      case BulkOrderPrepStatus.dispatched:
+        return 'dispatched';
+    }
+  }
+
+  String get displayLabel {
+    switch (this) {
+      case BulkOrderPrepStatus.scheduled:
+        return 'Scheduled';
+      case BulkOrderPrepStatus.prepInProgress:
+        return 'Prep In Progress';
+      case BulkOrderPrepStatus.readyForEvent:
+        return 'Ready for Event';
+      case BulkOrderPrepStatus.dispatched:
+        return 'Dispatched';
+    }
+  }
+
+  String get displayName => displayLabel;
+
+  static BulkOrderPrepStatus fromString(String? value) => fromValue(value);
+
+  static BulkOrderPrepStatus fromValue(String? value) {
+    final normalized = (value ?? '').toLowerCase().replaceAll('_', '').replaceAll('-', '').replaceAll(' ', '');
+    switch (normalized) {
+      case 'prepinprogress':
+      case 'inprep':
+        return BulkOrderPrepStatus.prepInProgress;
+      case 'readyforevent':
+      case 'ready':
+        return BulkOrderPrepStatus.readyForEvent;
+      case 'dispatched':
+        return BulkOrderPrepStatus.dispatched;
+      default:
+        return BulkOrderPrepStatus.scheduled;
+    }
+  }
+}
+
+// ─── Cancellation & Refund Calculation ────────────────────────────────────────
+
+class BulkOrderRefundCalculation {
+  final double advanceDeposit;
+  final double cancellationFeePercentage;
+  final double cancellationFeeAmount;
+  final double refundableAmount;
+  final String policyExplanation;
+
+  const BulkOrderRefundCalculation({
+    required this.advanceDeposit,
+    required this.cancellationFeePercentage,
+    required this.cancellationFeeAmount,
+    required this.refundableAmount,
+    required this.policyExplanation,
+  });
+
+  double get feePercentage => cancellationFeePercentage;
+  String get policyTier => policyExplanation;
+}
+
 // ─── Line Item ─────────────────────────────────────────────────────────────────
 
 class BulkOrderLineItem {
+  /// Stable V2 fulfillment key. It survives quantity edits and lets transfers
+  /// target an exact event line instead of a free-text dish/order reference.
+  final String? lineId;
   final String menuItemId;
   final String menuItemName;
   final String categoryName;
@@ -63,6 +195,7 @@ class BulkOrderLineItem {
   final String? notes;
 
   const BulkOrderLineItem({
+    this.lineId,
     required this.menuItemId,
     required this.menuItemName,
     this.categoryName = '',
@@ -72,9 +205,31 @@ class BulkOrderLineItem {
     this.notes,
   });
 
+  BulkOrderLineItem copyWith({
+    String? lineId,
+    String? menuItemId,
+    String? menuItemName,
+    String? categoryName,
+    String? recipeId,
+    int? quantity,
+    double? unitPrice,
+    String? notes,
+  }) =>
+      BulkOrderLineItem(
+        lineId: lineId ?? this.lineId,
+        menuItemId: menuItemId ?? this.menuItemId,
+        menuItemName: menuItemName ?? this.menuItemName,
+        categoryName: categoryName ?? this.categoryName,
+        recipeId: recipeId ?? this.recipeId,
+        quantity: quantity ?? this.quantity,
+        unitPrice: unitPrice ?? this.unitPrice,
+        notes: notes ?? this.notes,
+      );
+
   double get subtotal => quantity * unitPrice;
 
   Map<String, dynamic> toMap() => {
+        if (lineId != null && lineId!.trim().isNotEmpty) 'lineId': lineId,
         'menuItemId': menuItemId,
         'menuItemName': menuItemName,
         'categoryName': categoryName,
@@ -84,16 +239,24 @@ class BulkOrderLineItem {
         if (notes != null && notes!.isNotEmpty) 'notes': notes,
       };
 
-  factory BulkOrderLineItem.fromMap(Map<String, dynamic> m) =>
-      BulkOrderLineItem(
-        menuItemId: m['menuItemId']?.toString() ?? '',
-        menuItemName: m['menuItemName']?.toString() ?? '',
-        categoryName: m['categoryName']?.toString() ?? '',
-        recipeId: m['recipeId']?.toString(),
-        quantity: _safeInt(m['quantity'], fallback: 1).clamp(1, 99999),
-        unitPrice: _safeDouble(m['unitPrice']),
-        notes: m['notes']?.toString(),
-      );
+  factory BulkOrderLineItem.fromMap(Map<String, dynamic> m) {
+    final rawLineId = m['lineId']?.toString().trim();
+    final menuItemId = m['menuItemId']?.toString() ?? '';
+    final fallbackLineId =
+        menuItemId.isNotEmpty ? 'line_$menuItemId' : 'line_item';
+    return BulkOrderLineItem(
+      lineId: (rawLineId != null && rawLineId.isNotEmpty)
+          ? rawLineId
+          : fallbackLineId,
+      menuItemId: menuItemId,
+      menuItemName: m['menuItemName']?.toString() ?? '',
+      categoryName: m['categoryName']?.toString() ?? '',
+      recipeId: m['recipeId']?.toString(),
+      quantity: _safeInt(m['quantity'], fallback: 1).clamp(1, 99999),
+      unitPrice: _safeDouble(m['unitPrice']),
+      notes: m['notes']?.toString(),
+    );
+  }
 }
 
 // ─── Ingredient Reservation ────────────────────────────────────────────────────
@@ -242,13 +405,27 @@ class BulkOrder {
   final DateTime eventDate;
   final String? tableId;
   final String? tableName;
+  final List<String> tableIds;
+  final List<String> tableNames;
+  final BulkOrderFulfillmentType fulfillmentType;
+  final String? deliveryAddress;
+  final String? deliveryPhone;
+  final DateTime? dispatchTime;
+  final String? driverNotes;
   final String? notes;
   final BulkOrderStatus status;
   final List<BulkOrderLineItem> lineItems;
   final List<BulkIngredientReservation> ingredientReservations;
   final List<BulkProcurementItem> procurementSchedule;
   final double totalAmount;
+  final double subtotalAmount;
+  final double taxAmount;
+  final double serviceFeeAmount;
+  final double discountAmount;
   final double advanceDeposit;
+  final String? depositPaymentMethod;
+  final String? depositRegisterSessionId;
+  final String? depositReceiptNumber;
   final String createdBy;
   final DateTime createdAt;
   final DateTime? confirmedAt;
@@ -263,6 +440,19 @@ class BulkOrder {
   final String? cancellationSource;
   final bool refundRequired;
   final String? refundStatus;
+  final double cancellationFeeAmount;
+  final double refundedAmount;
+  final String? refundMethod;
+  final DateTime? refundProcessedAt;
+  final String? refundProcessedBy;
+  final String? refundTxId;
+  final Map<String, double> transferredPortions;
+  final List<String> receivedTransferIds;
+  final String? cancellationDisposition;
+  final String? cancellationDispositionBy;
+  final DateTime? cancellationDispositionAt;
+  final int prepLeadTimeHours;
+  final BulkOrderPrepStatus kitchenPrepStatus;
 
   const BulkOrder({
     required this.id,
@@ -274,13 +464,27 @@ class BulkOrder {
     required this.eventDate,
     this.tableId,
     this.tableName,
+    this.tableIds = const [],
+    this.tableNames = const [],
+    this.fulfillmentType = BulkOrderFulfillmentType.dineInEvent,
+    this.deliveryAddress,
+    this.deliveryPhone,
+    this.dispatchTime,
+    this.driverNotes,
     this.notes,
     required this.status,
     required this.lineItems,
     required this.ingredientReservations,
     this.procurementSchedule = const [],
     required this.totalAmount,
+    this.subtotalAmount = 0.0,
+    this.taxAmount = 0.0,
+    this.serviceFeeAmount = 0.0,
+    this.discountAmount = 0.0,
     this.advanceDeposit = 0.0,
+    this.depositPaymentMethod,
+    this.depositRegisterSessionId,
+    this.depositReceiptNumber,
     required this.createdBy,
     required this.createdAt,
     this.confirmedAt,
@@ -295,7 +499,54 @@ class BulkOrder {
     this.cancellationSource,
     this.refundRequired = false,
     this.refundStatus,
+    this.cancellationFeeAmount = 0.0,
+    this.refundedAmount = 0.0,
+    this.refundMethod,
+    this.refundProcessedAt,
+    this.refundProcessedBy,
+    this.refundTxId,
+    this.transferredPortions = const {},
+    this.receivedTransferIds = const [],
+    this.cancellationDisposition,
+    this.cancellationDispositionBy,
+    this.cancellationDispositionAt,
+    this.prepLeadTimeHours = 4,
+    this.kitchenPrepStatus = BulkOrderPrepStatus.scheduled,
   });
+
+  List<String> get effectiveTableIds {
+    if (tableIds.isNotEmpty) return tableIds;
+    if (tableId != null && tableId!.trim().isNotEmpty) return [tableId!.trim()];
+    return const [];
+  }
+
+  List<String> get effectiveTableNames {
+    if (tableNames.isNotEmpty) return tableNames;
+    if (tableName != null && tableName!.trim().isNotEmpty) return [tableName!.trim()];
+    return const [];
+  }
+
+  bool get isMultiTable => effectiveTableIds.length > 1;
+
+  String get tableDisplayLabel {
+    if (effectiveTableNames.isNotEmpty) {
+      if (effectiveTableNames.length > 1) {
+        return '${effectiveTableNames.join(' + ')} (${effectiveTableNames.length} tables)';
+      }
+      return effectiveTableNames.first;
+    }
+    if (tableName != null && tableName!.trim().isNotEmpty) return tableName!;
+    return 'Unassigned';
+  }
+
+  double getTransferredPortions(String menuItemId) =>
+      transferredPortions[menuItemId] ?? 0.0;
+  bool get hasTransferredPortions =>
+      transferredPortions.values.any((q) => q > 0);
+  bool get needsCancellationDisposition =>
+      isCancelled &&
+      hasTransferredPortions &&
+      (cancellationDisposition == null || cancellationDisposition!.isEmpty);
 
   bool get isDraft => status == BulkOrderStatus.draft;
   bool get isConfirmed => status == BulkOrderStatus.confirmed;
@@ -310,6 +561,61 @@ class BulkOrder {
     return eventDay.isBefore(today);
   }
 
+  bool isPrepDue([DateTime? now]) {
+    if (!isConfirmed) return false;
+    final currentTime = now ?? TimeUtils.nowQatar();
+    final prepStartTime =
+        eventDate.subtract(Duration(hours: prepLeadTimeHours.clamp(1, 168)));
+    return currentTime.isAfter(prepStartTime);
+  }
+
+  BulkOrderRefundCalculation calculateCancellationRefund({
+    DateTime? cancelTime,
+    DateTime? referenceTime,
+    double defaultFeePercent = 0.20,
+  }) {
+    if (advanceDeposit <= 0) {
+      return const BulkOrderRefundCalculation(
+        advanceDeposit: 0.0,
+        cancellationFeePercentage: 0.0,
+        cancellationFeeAmount: 0.0,
+        refundableAmount: 0.0,
+        policyExplanation: 'No advance deposit was collected.',
+      );
+    }
+
+    final now = referenceTime ?? cancelTime ?? TimeUtils.nowQatar();
+    final hoursUntilEvent = eventDate.difference(now).inHours;
+
+    double feePct;
+    String policy;
+
+    if (hoursUntilEvent > 48) {
+      feePct = 0.0; // Free cancellation > 48h
+      policy = 'Full Refund (>48h notice)';
+    } else if (hoursUntilEvent >= 24) {
+      feePct = defaultFeePercent; // Standard partial fee 24-48h
+      policy = 'Partial Refund with 20% Prep/Reservation Fee (24h-48h notice)';
+    } else if (hoursUntilEvent > 0) {
+      feePct = 0.50; // Same-day / < 24h cancellation
+      policy = 'Late Cancellation with 50% Retained Deposit (<24h notice)';
+    } else {
+      feePct = 1.0; // Post-event or no-show
+      policy = '100% Forfeited Deposit (Post-Event / No-Show)';
+    }
+
+    final feeAmount = double.parse((advanceDeposit * feePct).toStringAsFixed(2));
+    final refundable = double.parse((advanceDeposit - feeAmount).clamp(0.0, double.infinity).toStringAsFixed(2));
+
+    return BulkOrderRefundCalculation(
+      advanceDeposit: advanceDeposit,
+      cancellationFeePercentage: feePct,
+      cancellationFeeAmount: feeAmount,
+      refundableAmount: refundable,
+      policyExplanation: policy,
+    );
+  }
+
   bool get hasIngredientReservations => ingredientReservations.isNotEmpty;
   bool get hasProcurementSchedule => procurementSchedule.isNotEmpty;
   bool get hasOverdueProcurement => procurementSchedule.any((p) => p.isOverdue);
@@ -317,13 +623,24 @@ class BulkOrder {
   int get pendingProcurementCount =>
       procurementSchedule.where((p) => !p.isProcured).length;
 
-  /// All immediate (non-deferred) reservations.
   List<BulkIngredientReservation> get immediateReservations =>
       ingredientReservations.where((r) => !r.isDeferred).toList();
 
-  /// All deferred (perishable, far-event) reservations.
   List<BulkIngredientReservation> get deferredReservations =>
       ingredientReservations.where((r) => r.isDeferred).toList();
+
+  double get effectiveSubtotal {
+    if (subtotalAmount > 0) return subtotalAmount;
+    return lineItems.fold<double>(0.0, (acc, item) => acc + item.subtotal);
+  }
+
+  double get calculatedTotal {
+    final sub = effectiveSubtotal;
+    return double.parse((sub + taxAmount + serviceFeeAmount - discountAmount)
+        .clamp(0.0, double.infinity)
+        .toStringAsFixed(2));
+  }
+
   double get paidAmount {
     final historyTotal = paymentHistory.fold<double>(
       0,
@@ -337,8 +654,134 @@ class BulkOrder {
   }
 
   double get remainingBalance {
-    final balance = totalAmount - paidAmount;
+    final effectiveTotal = totalAmount > 0 ? totalAmount : calculatedTotal;
+    final balance = effectiveTotal - paidAmount;
     return balance <= 0 ? 0 : double.parse(balance.toStringAsFixed(2));
+  }
+
+  BulkOrder copyWith({
+    String? id,
+    String? branchId,
+    String? eventName,
+    String? customerName,
+    String? customerPhone,
+    int? partySize,
+    DateTime? eventDate,
+    String? tableId,
+    String? tableName,
+    List<String>? tableIds,
+    List<String>? tableNames,
+    BulkOrderFulfillmentType? fulfillmentType,
+    String? deliveryAddress,
+    String? deliveryPhone,
+    DateTime? dispatchTime,
+    String? driverNotes,
+    String? notes,
+    BulkOrderStatus? status,
+    List<BulkOrderLineItem>? lineItems,
+    List<BulkIngredientReservation>? ingredientReservations,
+    List<BulkProcurementItem>? procurementSchedule,
+    double? totalAmount,
+    double? subtotalAmount,
+    double? taxAmount,
+    double? serviceFeeAmount,
+    double? discountAmount,
+    double? advanceDeposit,
+    String? depositPaymentMethod,
+    String? depositRegisterSessionId,
+    String? depositReceiptNumber,
+    String? createdBy,
+    DateTime? createdAt,
+    DateTime? confirmedAt,
+    DateTime? cancelledAt,
+    DateTime? fulfilledAt,
+    String? fulfilledOrderId,
+    String? confirmationStatus,
+    String? confirmationError,
+    List<Map<String, dynamic>>? paymentHistory,
+    String? cancellationReason,
+    String? cancelledBy,
+    String? cancellationSource,
+    bool? refundRequired,
+    String? refundStatus,
+    double? cancellationFeeAmount,
+    double? refundedAmount,
+    String? refundMethod,
+    DateTime? refundProcessedAt,
+    String? refundProcessedBy,
+    String? refundTxId,
+    Map<String, double>? transferredPortions,
+    List<String>? receivedTransferIds,
+    String? cancellationDisposition,
+    String? cancellationDispositionBy,
+    DateTime? cancellationDispositionAt,
+    int? prepLeadTimeHours,
+    BulkOrderPrepStatus? kitchenPrepStatus,
+  }) {
+    return BulkOrder(
+      id: id ?? this.id,
+      branchId: branchId ?? this.branchId,
+      eventName: eventName ?? this.eventName,
+      customerName: customerName ?? this.customerName,
+      customerPhone: customerPhone ?? this.customerPhone,
+      partySize: partySize ?? this.partySize,
+      eventDate: eventDate ?? this.eventDate,
+      tableId: tableId ?? this.tableId,
+      tableName: tableName ?? this.tableName,
+      tableIds: tableIds ?? this.tableIds,
+      tableNames: tableNames ?? this.tableNames,
+      fulfillmentType: fulfillmentType ?? this.fulfillmentType,
+      deliveryAddress: deliveryAddress ?? this.deliveryAddress,
+      deliveryPhone: deliveryPhone ?? this.deliveryPhone,
+      dispatchTime: dispatchTime ?? this.dispatchTime,
+      driverNotes: driverNotes ?? this.driverNotes,
+      notes: notes ?? this.notes,
+      status: status ?? this.status,
+      lineItems: lineItems ?? this.lineItems,
+      ingredientReservations:
+          ingredientReservations ?? this.ingredientReservations,
+      procurementSchedule: procurementSchedule ?? this.procurementSchedule,
+      totalAmount: totalAmount ?? this.totalAmount,
+      subtotalAmount: subtotalAmount ?? this.subtotalAmount,
+      taxAmount: taxAmount ?? this.taxAmount,
+      serviceFeeAmount: serviceFeeAmount ?? this.serviceFeeAmount,
+      discountAmount: discountAmount ?? this.discountAmount,
+      advanceDeposit: advanceDeposit ?? this.advanceDeposit,
+      depositPaymentMethod: depositPaymentMethod ?? this.depositPaymentMethod,
+      depositRegisterSessionId:
+          depositRegisterSessionId ?? this.depositRegisterSessionId,
+      depositReceiptNumber: depositReceiptNumber ?? this.depositReceiptNumber,
+      createdBy: createdBy ?? this.createdBy,
+      createdAt: createdAt ?? this.createdAt,
+      confirmedAt: confirmedAt ?? this.confirmedAt,
+      cancelledAt: cancelledAt ?? this.cancelledAt,
+      fulfilledAt: fulfilledAt ?? this.fulfilledAt,
+      fulfilledOrderId: fulfilledOrderId ?? this.fulfilledOrderId,
+      confirmationStatus: confirmationStatus ?? this.confirmationStatus,
+      confirmationError: confirmationError ?? this.confirmationError,
+      paymentHistory: paymentHistory ?? this.paymentHistory,
+      cancellationReason: cancellationReason ?? this.cancellationReason,
+      cancelledBy: cancelledBy ?? this.cancelledBy,
+      cancellationSource: cancellationSource ?? this.cancellationSource,
+      refundRequired: refundRequired ?? this.refundRequired,
+      refundStatus: refundStatus ?? this.refundStatus,
+      cancellationFeeAmount: cancellationFeeAmount ?? this.cancellationFeeAmount,
+      refundedAmount: refundedAmount ?? this.refundedAmount,
+      refundMethod: refundMethod ?? this.refundMethod,
+      refundProcessedAt: refundProcessedAt ?? this.refundProcessedAt,
+      refundProcessedBy: refundProcessedBy ?? this.refundProcessedBy,
+      refundTxId: refundTxId ?? this.refundTxId,
+      transferredPortions: transferredPortions ?? this.transferredPortions,
+      receivedTransferIds: receivedTransferIds ?? this.receivedTransferIds,
+      cancellationDisposition:
+          cancellationDisposition ?? this.cancellationDisposition,
+      cancellationDispositionBy:
+          cancellationDispositionBy ?? this.cancellationDispositionBy,
+      cancellationDispositionAt:
+          cancellationDispositionAt ?? this.cancellationDispositionAt,
+      prepLeadTimeHours: prepLeadTimeHours ?? this.prepLeadTimeHours,
+      kitchenPrepStatus: kitchenPrepStatus ?? this.kitchenPrepStatus,
+    );
   }
 
   static DateTime _parseTs(dynamic v) {
@@ -352,8 +795,19 @@ class BulkOrder {
         : raw is Map
             ? Map<String, dynamic>.from(raw)
             : <String, dynamic>{};
+    return BulkOrder.fromMap(
+      m,
+      doc.id,
+      doc.reference.parent.parent?.id,
+    );
+  }
 
-    final rawItems = m['lineItems'];
+  factory BulkOrder.fromMap(
+    Map<String, dynamic> m, [
+    String id = '',
+    String? parentBranchId,
+  ]) {
+    final rawItems = m['lineItems'] ?? m['items'];
     final lineItems = rawItems is List
         ? rawItems
             .whereType<Map>()
@@ -384,19 +838,38 @@ class BulkOrder {
             .toList(growable: false)
         : <Map<String, dynamic>>[];
 
+    final rawTableIds = m['tableIds'];
+    final parsedTableIds = rawTableIds is List
+        ? rawTableIds
+            .map((e) => e.toString().trim())
+            .where((s) => s.isNotEmpty)
+            .toList()
+        : <String>[];
+
+    final rawTableNames = m['tableNames'];
+    final parsedTableNames = rawTableNames is List
+        ? rawTableNames
+            .map((e) => e.toString().trim())
+            .where((s) => s.isNotEmpty)
+            .toList()
+        : <String>[];
+
+    final effectiveId = id.isNotEmpty ? id : (m['id']?.toString() ?? '');
+
     return BulkOrder(
-      id: doc.id,
+      id: effectiveId,
       branchId: (() {
         if (m['branchIds'] is List && (m['branchIds'] as List).isNotEmpty) {
-          final id = (m['branchIds'] as List).first.toString().trim();
-          if (id.isNotEmpty) return id;
+          final bId = (m['branchIds'] as List).first.toString().trim();
+          if (bId.isNotEmpty) return bId;
         }
         if (m['branchId'] != null) {
-          final id = m['branchId'].toString().trim();
-          if (id.isNotEmpty) return id;
+          final bId = m['branchId'].toString().trim();
+          if (bId.isNotEmpty) return bId;
         }
-        final parentBranchId = doc.reference.parent.parent?.id.trim() ?? '';
-        if (parentBranchId.isNotEmpty) return parentBranchId;
+        if (parentBranchId != null && parentBranchId.trim().isNotEmpty) {
+          return parentBranchId.trim();
+        }
         return '';
       })(),
       eventName: m['eventName']?.toString() ?? 'Event',
@@ -406,13 +879,28 @@ class BulkOrder {
       eventDate: _parseTs(m['eventDate']),
       tableId: m['tableId']?.toString(),
       tableName: m['tableName']?.toString(),
+      tableIds: parsedTableIds,
+      tableNames: parsedTableNames,
+      fulfillmentType:
+          BulkOrderFulfillmentTypeX.fromString(m['fulfillmentType']?.toString()),
+      deliveryAddress: m['deliveryAddress']?.toString(),
+      deliveryPhone: m['deliveryPhone']?.toString(),
+      dispatchTime: _safeDate(m['dispatchTime']),
+      driverNotes: m['driverNotes']?.toString(),
       notes: m['notes']?.toString(),
       status: BulkOrderStatusX.fromString(m['status']?.toString()),
       lineItems: lineItems,
       ingredientReservations: reservations,
       procurementSchedule: procurement,
       totalAmount: _safeDouble(m['totalAmount']),
+      subtotalAmount: _safeDouble(m['subtotalAmount'] ?? m['subtotal']),
+      taxAmount: _safeDouble(m['taxAmount'] ?? m['tax']),
+      serviceFeeAmount: _safeDouble(m['serviceFeeAmount'] ?? m['serviceFee']),
+      discountAmount: _safeDouble(m['discountAmount'] ?? m['discount']),
       advanceDeposit: _safeDouble(m['advanceDeposit']),
+      depositPaymentMethod: m['depositPaymentMethod']?.toString(),
+      depositRegisterSessionId: m['depositRegisterSessionId']?.toString(),
+      depositReceiptNumber: m['depositReceiptNumber']?.toString(),
       createdBy: m['createdBy']?.toString() ?? 'Staff',
       createdAt: _parseTs(m['createdAt']),
       confirmedAt: _safeDate(m['confirmedAt']),
@@ -427,6 +915,25 @@ class BulkOrder {
       cancellationSource: m['cancellationSource']?.toString(),
       refundRequired: m['refundRequired'] == true,
       refundStatus: m['refundStatus']?.toString(),
+      cancellationFeeAmount: _safeDouble(m['cancellationFeeAmount']),
+      refundedAmount: _safeDouble(m['refundedAmount']),
+      refundMethod: m['refundMethod']?.toString(),
+      refundProcessedAt: _safeDate(m['refundProcessedAt']),
+      refundProcessedBy: m['refundProcessedBy']?.toString(),
+      refundTxId: m['refundTxId']?.toString(),
+      transferredPortions: (m['transferredPortions'] as Map?)
+              ?.map((k, v) => MapEntry(k.toString(), _safeDouble(v))) ??
+          const {},
+      receivedTransferIds: (m['receivedTransferIds'] as List?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+      cancellationDisposition: m['cancellationDisposition']?.toString(),
+      cancellationDispositionBy: m['cancellationDispositionBy']?.toString(),
+      cancellationDispositionAt: _safeDate(m['cancellationDispositionAt']),
+      prepLeadTimeHours: _safeInt(m['prepLeadTimeHours'], fallback: 4),
+      kitchenPrepStatus:
+          BulkOrderPrepStatusX.fromString(m['kitchenPrepStatus']?.toString()),
     );
   }
 
@@ -440,6 +947,17 @@ class BulkOrder {
         'eventDate': Timestamp.fromDate(eventDate),
         if (tableId != null && tableId!.isNotEmpty) 'tableId': tableId,
         if (tableName != null && tableName!.isNotEmpty) 'tableName': tableName,
+        'tableIds': effectiveTableIds,
+        'tableNames': effectiveTableNames,
+        'fulfillmentType': fulfillmentType.firestoreValue,
+        if (deliveryAddress != null && deliveryAddress!.isNotEmpty)
+          'deliveryAddress': deliveryAddress,
+        if (deliveryPhone != null && deliveryPhone!.isNotEmpty)
+          'deliveryPhone': deliveryPhone,
+        if (dispatchTime != null)
+          'dispatchTime': Timestamp.fromDate(dispatchTime!),
+        if (driverNotes != null && driverNotes!.isNotEmpty)
+          'driverNotes': driverNotes,
         if (notes != null && notes!.isNotEmpty) 'notes': notes,
         'status': status.firestoreValue,
         'lineItems': lineItems.map((e) => e.toMap()).toList(),
@@ -448,7 +966,17 @@ class BulkOrder {
         'procurementSchedule':
             procurementSchedule.map((e) => e.toMap()).toList(),
         'totalAmount': totalAmount,
+        'subtotalAmount': subtotalAmount > 0 ? subtotalAmount : effectiveSubtotal,
+        'taxAmount': taxAmount,
+        'serviceFeeAmount': serviceFeeAmount,
+        'discountAmount': discountAmount,
         'advanceDeposit': advanceDeposit,
+        if (depositPaymentMethod != null)
+          'depositPaymentMethod': depositPaymentMethod,
+        if (depositRegisterSessionId != null)
+          'depositRegisterSessionId': depositRegisterSessionId,
+        if (depositReceiptNumber != null)
+          'depositReceiptNumber': depositReceiptNumber,
         'paidAmount': paidAmount,
         'balanceDue': remainingBalance,
         'paymentStatus': remainingBalance <= 0
@@ -463,8 +991,22 @@ class BulkOrder {
         if (cancellationSource != null) 'cancellationSource': cancellationSource,
         if (refundRequired) 'refundRequired': true,
         if (refundStatus != null) 'refundStatus': refundStatus,
+        'cancellationFeeAmount': cancellationFeeAmount,
+        'refundedAmount': refundedAmount,
+        if (refundMethod != null) 'refundMethod': refundMethod,
+        if (refundProcessedAt != null)
+          'refundProcessedAt': Timestamp.fromDate(refundProcessedAt!),
+        if (refundProcessedBy != null)
+          'refundProcessedBy': refundProcessedBy,
+        if (refundTxId != null) 'refundTxId': refundTxId,
+        if (transferredPortions.isNotEmpty)
+          'transferredPortions': transferredPortions,
+        if (receivedTransferIds.isNotEmpty)
+          'receivedTransferIds': receivedTransferIds,
         'paymentHistory':
             paymentHistory.map((e) => Map<String, dynamic>.from(e)).toList(),
+        'prepLeadTimeHours': prepLeadTimeHours,
+        'kitchenPrepStatus': kitchenPrepStatus.firestoreValue,
         'createdBy': createdBy,
         'createdAt': FieldValue.serverTimestamp(),
       };

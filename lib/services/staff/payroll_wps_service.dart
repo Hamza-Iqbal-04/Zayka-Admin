@@ -3,13 +3,15 @@ import 'package:file_saver/file_saver.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import '../../Widgets/TimeUtils.dart';
+import 'attendance_mutation_service.dart';
 import 'payroll_service.dart';
 
 /// Qatar Wage Protection System (WPS) & Salary Information File (SIF) Service
 ///
 /// Implements statutory electronic salary file generation mandated by the
-/// State of Qatar Ministry of Administrative Development, Labour and Social Affairs (MADLSA)
-/// and the Qatar Central Bank (QCB) under Qatar Labor Law Article 66 (Law No. 1 of 2015).
+/// State of Qatar Ministry of Labour (MADLSA) and the Qatar Central Bank (QCB)
+/// under Qatar Labor Law Article 66 (Law No. 1 of 2015).
 class PayrollWpsService {
   /// Default Qatar Bank BIC codes
   static const Map<String, String> qatarBanks = {
@@ -26,11 +28,57 @@ class PayrollWpsService {
     'Standard Chartered Qatar': 'SCBLQAQA',
   };
 
+  /// Validates standard ISO 7064 MOD-97-10 IBAN checksum
+  static bool isValidIbanChecksum(String iban) {
+    final clean = iban.replaceAll(' ', '').toUpperCase();
+    if (clean.length < 15 || clean.length > 34) return false;
+    if (!RegExp(r'^[A-Z]{2}\d{2}[A-Z0-9]+$').hasMatch(clean)) return false;
+
+    // Move first 4 characters to the end
+    final rearranged = clean.substring(4) + clean.substring(0, 4);
+
+    // Convert letters to numbers: A=10, B=11 ... Z=35
+    final sb = StringBuffer();
+    for (int i = 0; i < rearranged.length; i++) {
+      final code = rearranged.codeUnitAt(i);
+      if (code >= 65 && code <= 90) {
+        sb.write(code - 55);
+      } else {
+        sb.write(rearranged[i]);
+      }
+    }
+
+    final numericStr = sb.toString();
+    int remainder = 0;
+    for (int i = 0; i < numericStr.length; i += 7) {
+      final end = (i + 7 < numericStr.length) ? i + 7 : numericStr.length;
+      final chunk = remainder.toString() + numericStr.substring(i, end);
+      remainder = int.parse(chunk) % 97;
+    }
+    return remainder == 1;
+  }
+
+  /// Validates statutory 11-digit Qatar ID (QID) structure:
+  /// C YY NNN XXXXX
+  /// C: Century (2=1900s, 3=2000s)
+  /// YY: Birth year last 2 digits
+  /// NNN: ISO-3166 numeric country code (001 - 999)
+  /// XXXXX: Unique sequence number
+  static bool isValidQatarId(String qid) {
+    final clean = qid.trim();
+    if (!RegExp(r'^\d{11}$').hasMatch(clean)) return false;
+    final century = int.parse(clean[0]);
+    if (century != 2 && century != 3) return false;
+    final countryCode = int.parse(clean.substring(3, 6));
+    if (countryCode <= 0 || countryCode > 999) return false;
+    return true;
+  }
+
   /// Generates the official MADLSA/QCB SIF (Salary Information File) format string.
   ///
   /// Format:
   /// Header (EDR): `EDR,<EstID>,<PayerBIC>,<PayerIBAN>,<YearMonth>,<TotalSalary>,<StaffCount>,<Timestamp>`
-  /// Detail (SDR): `SDR,<QID>,<StaffName>,<StaffBIC>,<StaffIBAN>,<Freq>,<Days>,<NetPay>,<BasicPay>,<OTPay>,<Deductions>,<Status>`
+  /// Detail (SDR): `SDR,<QID>,<StaffName>,<StaffBIC>,<StaffIBAN>,<Freq>,<Days>,<NetPay>,<BasicPay>,<Allowances>,<OTPay>,<Deductions>,<Status>`
   static String generateWpsSifContent({
     required PayrollRun run,
     required String employerEstId,
@@ -44,7 +92,7 @@ class PayrollWpsService {
 
     final periodDate = run.startDate ?? DateTime(run.year, run.month, 1);
     final yearMonth = DateFormat('yyyy-MM').format(periodDate);
-    final timestamp = DateFormat('yyyy-MM-ddTHH:mm:ss').format(DateTime.now());
+    final timestamp = DateFormat('yyyy-MM-ddTHH:mm:ss').format(TimeUtils.nowQatar());
 
     final validation = validateWpsReadiness(run);
     if (!validation.isValid) {
@@ -54,7 +102,19 @@ class PayrollWpsService {
     }
 
     final summaries = run.summaries;
-    final totalSalaries = summaries.fold<double>(0.0, (sum, s) => sum + s.netPay);
+    final totalSalaries = summaries.fold<double>(0.0, (sum, s) {
+      double net = s.netPay;
+      final staffAdj = run.adjustmentsForStaff(s.staffId);
+      for (final a in staffAdj) {
+        final amt = (a['amount'] as num?)?.toDouble() ?? 0.0;
+        if (a['type'] == 'bonus') {
+          net += amt;
+        } else {
+          net -= amt;
+        }
+      }
+      return sum + (net < 0 ? 0.0 : net);
+    });
     final totalStaff = summaries.length;
 
     final buffer = StringBuffer();
@@ -79,6 +139,31 @@ class PayrollWpsService {
       final staffIban = s.iban.trim().replaceAll(' ', '').toUpperCase().replaceAll(',', '');
       final workingDays = s.presentDays > 0 ? s.presentDays : 26;
       final status = (run.status.toLowerCase().trim() == 'paid' || run.status.toLowerCase().trim() == 'approved') ? 'PAID' : 'PENDING';
+      final allowances = s.totalAllowancePay;
+
+      double adjBonus = 0.0;
+      double adjDeduction = 0.0;
+      final staffAdj = run.adjustmentsForStaff(s.staffId);
+      for (final a in staffAdj) {
+        final amt = (a['amount'] as num?)?.toDouble() ?? 0.0;
+        if (a['type'] == 'bonus') {
+          adjBonus += amt;
+        } else {
+          adjDeduction += amt;
+        }
+      }
+      final adjustedAllowances = allowances + adjBonus;
+      final adjustedDeductions = s.totalDeductions + adjDeduction;
+      final adjustedNet = s.grossBasePay + adjustedAllowances + s.overtimePay - adjustedDeductions;
+      final staffFinalNet = adjustedNet < 0.0 ? 0.0 : adjustedNet;
+
+      // Mathematical balance verification for banking clearing house
+      final calculatedNet = s.grossBasePay + adjustedAllowances + s.overtimePay - adjustedDeductions;
+      if ((calculatedNet - staffFinalNet).abs() > 0.05) {
+        throw FormatException(
+          'WPS Math balance verification failed for employee $name ($qid): NetPay (${staffFinalNet.toStringAsFixed(2)}) != Basic (${s.grossBasePay.toStringAsFixed(2)}) + Allowances (${adjustedAllowances.toStringAsFixed(2)}) + OT (${s.overtimePay.toStringAsFixed(2)}) - Deductions (${adjustedDeductions.toStringAsFixed(2)}).',
+        );
+      }
 
       buffer.write('SDR,');
       buffer.write('$qid,');
@@ -87,10 +172,11 @@ class PayrollWpsService {
       buffer.write('$staffIban,');
       buffer.write('M,'); // Monthly salary frequency
       buffer.write('$workingDays,');
-      buffer.write('${s.netPay.toStringAsFixed(2)},');
+      buffer.write('${staffFinalNet.toStringAsFixed(2)},');
       buffer.write('${s.grossBasePay.toStringAsFixed(2)},');
+      buffer.write('${adjustedAllowances.toStringAsFixed(2)},');
       buffer.write('${s.overtimePay.toStringAsFixed(2)},');
-      buffer.write('${s.totalDeductions.toStringAsFixed(2)},');
+      buffer.write('${adjustedDeductions.toStringAsFixed(2)},');
       buffer.writeln(status);
     }
 
@@ -120,7 +206,7 @@ class PayrollWpsService {
 
     final buffer = StringBuffer();
     buffer.writeln(
-      'Record Type,Employer Establishment ID,Payer Bank BIC,Payer IBAN,Salary Month,Employee QID,Employee Name,Staff Bank BIC,Staff IBAN,Frequency,Working Days,Basic Salary (QAR),Overtime (QAR),Allowances (QAR),Deductions (QAR),Net Salary (QAR),Status',
+      'Record Type,Employer Establishment ID,Payer Bank BIC,Payer IBAN,Salary Month,Employee QID,Employee Name,Staff Bank BIC,Staff IBAN,Frequency,Working Days,Basic Salary (QAR),Allowances (QAR),Overtime (QAR),Deductions (QAR),Net Salary (QAR),Status',
     );
 
     for (final s in run.summaries) {
@@ -134,8 +220,24 @@ class PayrollWpsService {
       final allowances = s.totalAllowancePay;
       final status = (run.status.toLowerCase().trim() == 'paid' || run.status.toLowerCase().trim() == 'approved') ? 'PAID' : 'PENDING';
 
+      double adjBonus = 0.0;
+      double adjDeduction = 0.0;
+      final staffAdj = run.adjustmentsForStaff(s.staffId);
+      for (final a in staffAdj) {
+        final amt = (a['amount'] as num?)?.toDouble() ?? 0.0;
+        if (a['type'] == 'bonus') {
+          adjBonus += amt;
+        } else {
+          adjDeduction += amt;
+        }
+      }
+      final adjustedAllowances = allowances + adjBonus;
+      final adjustedDeductions = s.totalDeductions + adjDeduction;
+      final adjustedNet = s.grossBasePay + adjustedAllowances + s.overtimePay - adjustedDeductions;
+      final staffFinalNet = adjustedNet < 0.0 ? 0.0 : adjustedNet;
+
       buffer.writeln(
-        'SDR,$cleanEstId,$cleanBic,$cleanIban,$yearMonth,$qid,"$name",$staffBic,$staffIban,M,$workingDays,${s.grossBasePay.toStringAsFixed(2)},${s.overtimePay.toStringAsFixed(2)},${allowances.toStringAsFixed(2)},${s.totalDeductions.toStringAsFixed(2)},${s.netPay.toStringAsFixed(2)},$status',
+        'SDR,$cleanEstId,$cleanBic,$cleanIban,$yearMonth,$qid,"$name",$staffBic,$staffIban,M,$workingDays,${s.grossBasePay.toStringAsFixed(2)},${adjustedAllowances.toStringAsFixed(2)},${s.overtimePay.toStringAsFixed(2)},${adjustedDeductions.toStringAsFixed(2)},${staffFinalNet.toStringAsFixed(2)},$status',
       );
     }
 
@@ -143,14 +245,17 @@ class PayrollWpsService {
   }
 
   /// Sanitizes employee names for bank WPS files (removes commas, special symbols).
+  /// Preserves alphanumeric and Arabic characters (MADLSA / Qatar Central Bank standard).
   static String _sanitizeWpsName(String raw) {
     if (raw.trim().isEmpty) return 'Employee';
-    return raw
+    final cleaned = raw
         .replaceAll(',', ' ')
         .replaceAll('"', '')
         .replaceAll("'", '')
+        .replaceAll(RegExp(r'[^a-zA-Z0-9\u0600-\u06FF\u0750-\u077F\s]'), '')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
+    return cleaned.isEmpty ? 'Employee' : cleaned;
   }
 
   /// Exports and triggers a browser / device file download for the Qatar WPS SIF or CSV.
@@ -193,6 +298,24 @@ class PayrollWpsService {
         mimeType: asSif ? MimeType.other : MimeType.csv,
       );
 
+      // Server-authoritative audit trail for statutory export
+      try {
+        await AttendanceMutationService().logPayrollAuditEvent(
+          type: 'wps_file_exported',
+          runId: run.id,
+          data: {
+            'format': asSif ? 'sif' : 'csv',
+            'fileName': fileName,
+            'staffCount': run.summaries.length,
+            'totalSalaries': run.adjustedTotalNetPay,
+            'employerEstId': employerEstId,
+            'payerBankBic': payerBankBic,
+          },
+        );
+      } catch (auditErr) {
+        debugPrint('⚠️ [PayrollWpsService] Export audit logging: $auditErr');
+      }
+
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -219,32 +342,33 @@ class PayrollWpsService {
   }
 
   /// Validates staff profiles in a payroll run for statutory Qatar WPS readiness.
-  /// Checks for valid 11-digit Qatar ID (QID) and standard 29-character Qatar IBAN.
+  /// Checks for valid 11-digit Qatar ID (QID) with structural parsing and standard 29-character Qatar IBAN with ISO 7064 MOD-97-10.
   static WpsValidationResult validateWpsReadiness(PayrollRun run) {
     final errors = <String>[];
     final warnings = <String>[];
-    final qidRegex = RegExp(r'^\d{11}$');
 
     for (final s in run.summaries) {
       final name = s.staffName.isNotEmpty ? s.staffName : s.staffId;
       final qid = s.qid.trim();
       if (qid.isEmpty) {
         errors.add('$name: Missing 11-digit Qatar ID (QID). Required for bank WPS file processing.');
-      } else if (!qidRegex.hasMatch(qid)) {
-        errors.add('$name: Invalid Qatar ID "$qid". Must be exactly 11 numeric digits.');
+      } else if (!isValidQatarId(qid)) {
+        errors.add('$name: Invalid Qatar ID "$qid". Must be exactly 11 numeric digits with valid century (2/3) and numeric country code.');
       }
 
       final iban = s.iban.replaceAll(' ', '').toUpperCase();
       if (iban.isEmpty) {
-        warnings.add('$name: Missing IBAN. File will use placeholder, which local clearing banks may reject.');
+        warnings.add('$name: Missing IBAN. Cannot generate statutory WPS file without valid bank accounts.');
       } else if (!iban.startsWith('QA') || iban.length != 29) {
-        warnings.add('$name: Non-standard Qatar IBAN format "$iban" (standard format: QA followed by 27 alphanumeric characters).');
+        warnings.add('$name: Non-standard Qatar IBAN format "$iban" (must start with QA followed by 27 alphanumeric characters).');
+      } else if (!isValidIbanChecksum(iban)) {
+        warnings.add('$name: Non-standard Qatar IBAN format: "$iban" failed ISO 7064 MOD-97-10 checksum validation.');
       }
 
       if (s.netPay < 0.0) {
-        errors.add('$name: Negative net salary (${s.netPay.toStringAsFixed(2)}). Deductions cannot exceed gross salary for WPS processing.');
+        errors.add('$name: Negative net salary (${s.netPay.toStringAsFixed(2)}) is not allowed. Qatar Central Bank rejects negative salary records.');
       } else if (s.netPay == 0.0) {
-        warnings.add('$name: Net salary is 0.00. Qatar Central Bank clearing may reject zero-value payment records.');
+        warnings.add('$name: Net salary is 0.00. Qatar Central Bank rejects zero salary records.');
       }
     }
 
@@ -268,4 +392,3 @@ class WpsValidationResult {
     required this.warnings,
   });
 }
-

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../../services/staff/offline_attendance_sync_service.dart';
 import '../../core/ConnectionUtils.dart';
 
 class OfflineAttendanceBanner extends StatelessWidget {
@@ -14,18 +15,102 @@ class OfflineAttendanceBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     ConnectivityService? connectivity;
+    OfflineAttendanceSyncService? syncService;
     try {
       connectivity = context.watch<ConnectivityService>();
     } catch (_) {
       connectivity = null;
     }
+    try {
+      syncService = context.watch<OfflineAttendanceSyncService>();
+    } catch (_) {
+      syncService = null;
+    }
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    // 1. Reconciling in progress: "Syncing X queued attendance actions..." (OFF-03)
+    if (syncService != null && syncService.isReconciling) {
+      final count = syncService.pendingCount;
+      final text = count > 0
+          ? 'Syncing $count queued attendance actions…'
+          : 'Syncing queued attendance actions…';
+      return Container(
+        width: double.infinity,
+        margin: EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        decoration: BoxDecoration(
+          color: const Color(0xFF3B82F6).withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFF3B82F6).withValues(alpha: 0.3)),
+        ),
+        child: Row(
+          children: [
+            const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Color(0xFF2563EB),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                text,
+                style: TextStyle(
+                  color: isDark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8),
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // 2. Just completed sync: "All synced ✓" (OFF-03)
+    if (syncService != null && syncService.justSynced) {
+      return Container(
+        width: double.infinity,
+        margin: EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        decoration: BoxDecoration(
+          color: const Color(0xFF22C55E).withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFF22C55E).withValues(alpha: 0.3)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.check_circle_rounded, color: Color(0xFF16A34A), size: 18),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'All queued attendance records synced successfully ✓',
+                style: TextStyle(
+                  color: isDark ? const Color(0xFF86EFAC) : const Color(0xFF15803D),
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // 3. Online and idle: hide banner
     if (connectivity == null || connectivity.isOnline) {
       return const SizedBox.shrink();
     }
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    // 4. Device is offline: show warning + pending queue depth (OFF-03)
     final textColor = isDark ? const Color(0xFFF87171) : const Color(0xFFB91C1C);
+    final count = syncService?.pendingCount ?? 0;
+    final offlineMsg = count > 0
+        ? 'Device is offline ($count actions queued). Clock-ins and leave approvals will automatically sync once connection is restored.'
+        : 'Device is offline. Attendance modifications, clock-ins, and leave approvals will not sync until connection is restored.';
 
     return Container(
       width: double.infinity,
@@ -42,7 +127,7 @@ class OfflineAttendanceBanner extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              'Device is offline. Attendance modifications, clock-ins, and leave approvals will not sync until connection is restored.',
+              offlineMsg,
               style: TextStyle(
                 color: textColor,
                 fontWeight: FontWeight.w700,

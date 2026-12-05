@@ -38,6 +38,12 @@ class ZReportService {
     required double expectedCashBalance,
     required double variance,
     required String closedBy,
+    double cashDrops = 0.0,
+    double paidOuts = 0.0,
+    double paidIns = 0.0,
+    String? managerPinApprovedBy,
+    int voidedItemsCount = 0,
+    double voidedItemsTotal = 0.0,
     String? notes,
   }) async {
     await _loadFonts();
@@ -45,12 +51,21 @@ class ZReportService {
     final config = PrinterConfigService.instance;
     final is58 = config.paperSize == ThermalPaperSize.roll58;
     final rollWidth = (is58 ? 48.0 : 72.0) * PdfPageFormat.mm;
-    final rollHeight = (is58 ? 200.0 : 260.0) * PdfPageFormat.mm;
+    final notesLen = (notes ?? '').trim().length;
+    final extraHeightMm = notesLen > 0 ? (notesLen / 25.0).ceil() * 5.0 : 0.0;
+    final baseHeightMm = is58 ? 240.0 : 290.0;
+    final rollHeight = (baseHeightMm + extraHeightMm) * PdfPageFormat.mm;
     final pageFormat = PdfPageFormat(rollWidth, rollHeight);
 
     final jobName = 'ZReport_${session.id.substring(0, session.id.length > 8 ? 8 : session.id.length)}.pdf';
 
     Future<Uint8List> layoutBuilder(PdfPageFormat format) async {
+      Uint8List? logoBytes;
+      try {
+        final logoData = await rootBundle.load('assets/chowking.webp');
+        logoBytes = logoData.buffer.asUint8List();
+      } catch (_) {}
+
       final pdf = pw.Document();
       final arabicFont = _cachedArabicFont;
       final regularFont = _cachedRegularFont;
@@ -110,7 +125,13 @@ class ZReportService {
       final cashSales = metrics?.totalCashSales ?? 0.0;
       final cardSales = metrics?.totalCardSales ?? 0.0;
       final onlineSales = metrics?.totalOnlineSales ?? 0.0;
+      final totalRefunds = metrics?.totalRefunds ?? 0.0;
+      final effectiveDrops = cashDrops > 0.01 ? cashDrops : (metrics?.totalCashDrops ?? session.totalCashDrops);
+      final effectivePaidOuts = paidOuts > 0.01 ? paidOuts : (metrics?.totalPaidOuts ?? session.totalPaidOuts);
+      final effectivePaidIns = paidIns > 0.01 ? paidIns : (metrics?.totalPaidIns ?? session.totalPaidIns);
+      final effectiveManagerOverride = managerPinApprovedBy ?? session.overriddenBy;
       final totalGross = metrics?.totalSales ?? 0.0;
+      final walletSales = (totalGross - (cashSales + cardSales + onlineSales)).clamp(0.0, double.infinity);
 
       pdf.addPage(
         pw.Page(
@@ -120,8 +141,16 @@ class ZReportService {
             return pw.Column(
               crossAxisAlignment: pw.CrossAxisAlignment.center,
               children: [
+                if (logoBytes != null) ...[
+                  pw.Container(
+                    height: 38,
+                    width: 38,
+                    margin: const pw.EdgeInsets.only(bottom: 4),
+                    child: pw.Image(pw.MemoryImage(logoBytes), fit: pw.BoxFit.contain),
+                  ),
+                ],
                 // Header
-                pw.Text('=== Z-REPORT / تقرير الإغلاق ===', style: fontSubtitle),
+                pw.Text('=== CHOWKING Z-REPORT / تقرير الإغلاق ===', style: fontSubtitle),
                 pw.SizedBox(height: 2),
                 pw.Text('REGISTER SHIFT SUMMARY', style: fontTitle),
                 pw.SizedBox(height: 2),
@@ -146,6 +175,10 @@ class ZReportService {
                 row('Cash Sales:', money(cashSales)),
                 row('Card Sales:', money(cardSales)),
                 row('Online / Delivery:', money(onlineSales)),
+                if (walletSales > 0.01)
+                  row('Wallet Sales / Points Redeemed:', money(walletSales)),
+                if (totalRefunds > 0.01)
+                  row('Total Refunds Paid:', money(totalRefunds), color: PdfColors.red900),
                 divider(),
                 row('TOTAL GROSS SALES:', money(totalGross), bold: true),
                 row('Total Completed Orders:', '$totalOrders'),
@@ -153,7 +186,7 @@ class ZReportService {
                   row('Cancelled / Voided Orders:', '$totalCancelled', bold: true),
                 divider(),
 
-                // Cash Till Balancing
+                // Cash Till Balancing - Petpooja Benchmark
                 pw.Align(
                   alignment: pw.Alignment.centerLeft,
                   child: pw.Text('CASH TILL RECONCILIATION', style: fontBold),
@@ -161,6 +194,14 @@ class ZReportService {
                 pw.SizedBox(height: 2),
                 row('Opening Cash Float:', money(session.openingBalance)),
                 row('+ Cash Inflow from Sales:', money(cashSales)),
+                if (effectivePaidIns > 0.01)
+                  row('+ Cash Injections (Paid In):', money(effectivePaidIns)),
+                if (effectiveDrops > 0.01)
+                  row('- Safe Drops (Cash Drops):', money(effectiveDrops), color: PdfColors.red900),
+                if (effectivePaidOuts > 0.01)
+                  row('- Petty Cash (Paid Outs):', money(effectivePaidOuts), color: PdfColors.red900),
+                if (totalRefunds > 0.01)
+                  row('- Cash Outflow (Refunds):', money(totalRefunds), color: PdfColors.red900),
                 divider(),
                 row('Expected Cash in Till:', money(expectedCashBalance), bold: true),
                 row('Counted Physical Cash:', money(closingBalance), bold: true),
@@ -175,6 +216,16 @@ class ZReportService {
                       ? (variance < 0 ? PdfColors.red900 : PdfColors.green900)
                       : PdfColors.black,
                 ),
+
+                if (effectiveManagerOverride != null && effectiveManagerOverride.trim().isNotEmpty) ...[
+                  row('Manager PIN Override:', effectiveManagerOverride, bold: true, color: PdfColors.red900),
+                ],
+
+                if (voidedItemsCount > 0) ...[
+                  divider(),
+                  row('Post-KOT Voids (Item Count):', '$voidedItemsCount items', bold: true, color: PdfColors.red900),
+                  row('Post-KOT Voided Revenue:', money(voidedItemsTotal), bold: true, color: PdfColors.red900),
+                ],
 
                 if (notes != null && notes.trim().isNotEmpty) ...[
                   divider(),
@@ -209,6 +260,9 @@ class ZReportService {
                 ),
                 pw.SizedBox(height: 8),
                 pw.Text('*** END OF SHIFT REPORT ***', style: fontSmall),
+                pw.SizedBox(height: 4),
+                pw.Text('Powered by QORE ERP',
+                    style: fontSmall.copyWith(color: PdfColors.grey700)),
               ],
             );
           },

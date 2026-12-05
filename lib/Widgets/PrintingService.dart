@@ -16,6 +16,7 @@ import '../services/pos/bulk_order_model.dart';
 import '../services/pos/pos_order_lifecycle.dart';
 import '../services/print/printer_config_service.dart';
 import '../utils/order_address_formatter.dart';
+import '../utils/safe_web_map.dart';
 
 /// Internal job definition for FIFO sequential printing
 class _PrintJob {
@@ -67,6 +68,90 @@ class PrintingService {
   static final Map<String, _CachedBranch> _branchCache = {};
   static final Map<String, _CachedSourceConfig> _sourceConfigCache = {};
   static final Map<String, pw.ImageProvider> _receiptImageCache = {};
+
+  // ── Central Print Deduplication Ledger (Petpooja-Grade Idempotency) ────────
+  static final Map<String, DateTime> _recentPrintJobs = {};
+  static final Set<String> _inFlightKotJobs = {};
+  static final Map<String, DateTime> _recentReceiptJobs = {};
+  static final Set<String> _inFlightReceiptJobs = {};
+
+  // Petpooja-grade dedup window — must exceed the KDS auto-accept deadline
+  // (20s from order creation) plus any network/processing lag so that the
+  // 2-second polling timer and the notification 15s timer cannot both fire
+  // a KOT after the POS-submit print already ran.
+  static const Duration defaultKotDebounceWindow = Duration(seconds: 60);
+  static const Duration defaultReceiptDebounceWindow = Duration(seconds: 4);
+
+  /// Key format: KOT_{orderId}_R{round}
+  static String getKotJobKey(String orderId, {int? round}) {
+    final cleanId = orderId.trim();
+    final effectiveRound = (round != null && round > 1) ? round : 1;
+    return 'KOT_${cleanId}_R$effectiveRound';
+  }
+
+  /// Checks if a KOT print was dispatched within the debounce window
+  static bool hasRecentlyPrintedKot(String orderId, {int? round, Duration? window}) {
+    if (orderId.trim().isEmpty) return false;
+    final key = getKotJobKey(orderId, round: round);
+    if (_inFlightKotJobs.contains(key)) return true;
+    final lastTime = _recentPrintJobs[key];
+    if (lastTime == null) return false;
+    final effectiveWindow = window ?? defaultKotDebounceWindow;
+    final isRecent = DateTime.now().difference(lastTime) < effectiveWindow;
+    if (!isRecent) {
+      _recentPrintJobs.remove(key);
+    }
+    return isRecent;
+  }
+
+  /// Manually or automatically records a KOT print into the central deduplication ledger
+  static void recordKotPrinted(String orderId, {int? round}) {
+    if (orderId.trim().isEmpty) return;
+    final key = getKotJobKey(orderId, round: round);
+    _recentPrintJobs[key] = DateTime.now();
+    _pruneExpiredPrintJobs();
+  }
+
+  /// Clears the recent print record so a re-print or retry can occur if needed
+  static void clearKotPrintedRecord(String orderId, {int? round}) {
+    if (orderId.trim().isEmpty) return;
+    final key = getKotJobKey(orderId, round: round);
+    _recentPrintJobs.remove(key);
+  }
+
+  /// Checks if a Receipt print was dispatched within the debounce window or is in flight
+  static bool hasRecentlyPrintedReceipt(String orderId, {Duration? window}) {
+    final cleanId = orderId.trim();
+    if (cleanId.isEmpty) return false;
+    if (_inFlightReceiptJobs.contains(cleanId)) return true;
+    final lastTime = _recentReceiptJobs[cleanId];
+    if (lastTime == null) return false;
+    final effectiveWindow = window ?? defaultReceiptDebounceWindow;
+    final isRecent = DateTime.now().difference(lastTime) < effectiveWindow;
+    if (!isRecent) {
+      _recentReceiptJobs.remove(cleanId);
+    }
+    return isRecent;
+  }
+
+  static void recordReceiptPrinted(String orderId) {
+    final cleanId = orderId.trim();
+    if (cleanId.isEmpty) return;
+    _recentReceiptJobs[cleanId] = DateTime.now();
+  }
+
+  static void clearReceiptPrintedRecord(String orderId) {
+    final cleanId = orderId.trim();
+    if (cleanId.isEmpty) return;
+    _recentReceiptJobs.remove(cleanId);
+  }
+
+  static void _pruneExpiredPrintJobs() {
+    if (_recentPrintJobs.length <= 100) return;
+    final now = DateTime.now();
+    _recentPrintJobs.removeWhere((_, time) =>
+        now.difference(time) > const Duration(minutes: 5));
+  }
 
   // ── Sequential FIFO Print Queue ─────────────────────────────────────────────
   static final List<_PrintJob> _printQueue = [];
@@ -255,7 +340,7 @@ class PrintingService {
               return pw.Column(
                 crossAxisAlignment: pw.CrossAxisAlignment.center,
                 children: [
-                  pw.Text('QORE POS TEST PRINT',
+                  pw.Text('CHOWKING POS TEST PRINT',
                       style: pw.TextStyle(
                           fontSize: 14, fontWeight: pw.FontWeight.bold)),
                   pw.SizedBox(height: 4),
@@ -281,6 +366,9 @@ class PrintingService {
                   pw.Text('*** TEST OK ***',
                       style: pw.TextStyle(
                           fontSize: 10, fontWeight: pw.FontWeight.bold)),
+                  pw.SizedBox(height: 6),
+                  pw.Text('Powered by QORE ERP',
+                      style: const pw.TextStyle(fontSize: 8)),
                 ],
               );
             },
@@ -326,7 +414,7 @@ class PrintingService {
     if (_cachedLogo == null && !_logoLoadAttempted) {
       _logoLoadAttempted = true;
       try {
-        _cachedLogo = await rootBundle.load("assets/mitranlogo.jpg");
+        _cachedLogo = await rootBundle.load("assets/chowking.webp");
         debugPrint("✅ Logo loaded successfully");
       } catch (e) {
         debugPrint(
@@ -431,7 +519,7 @@ class PrintingService {
 
   static Future<DocumentSnapshot> _resolvePrintableOrderDoc(
       DocumentSnapshot orderDoc) async {
-    final initialData = orderDoc.data() as Map<String, dynamic>?;
+    final initialData = _safeMap(orderDoc.data());
     if (_hasPrintableOrderNumber(initialData)) {
       return orderDoc;
     }
@@ -440,7 +528,7 @@ class PrintingService {
       await Future.delayed(const Duration(milliseconds: 500));
       final refreshed =
           await orderDoc.reference.get().timeout(AppConstants.firestoreTimeout);
-      final refreshedData = refreshed.data() as Map<String, dynamic>?;
+      final refreshedData = _safeMap(refreshed.data());
       if (_hasPrintableOrderNumber(refreshedData)) {
         return refreshed;
       }
@@ -538,14 +626,27 @@ class PrintingService {
   }
 
   static Future<void> printReceipt(
-      BuildContext context, DocumentSnapshot orderDoc) async {
+      BuildContext context, DocumentSnapshot orderDoc,
+      {bool forceReprint = false}) async {
+    final cleanId = orderDoc.id.trim();
+    if (!forceReprint && cleanId.isNotEmpty) {
+      if (_inFlightReceiptJobs.contains(cleanId) ||
+          hasRecentlyPrintedReceipt(cleanId)) {
+        debugPrint(
+            '🖨️ [PrintingService] Suppressed duplicate receipt print for order $cleanId');
+        return;
+      }
+    }
+    if (cleanId.isNotEmpty) {
+      _inFlightReceiptJobs.add(cleanId);
+      recordReceiptPrinted(cleanId);
+    }
+
     try {
       await _loadAssets();
       final resolvedOrderDoc = await _resolvePrintableOrderDoc(orderDoc);
       final rawData = resolvedOrderDoc.data();
-      final order = rawData is Map
-          ? rawData.map((key, value) => MapEntry(key.toString(), value))
-          : <String, dynamic>{};
+      final order = _safeMap(rawData);
       final isDuplicate = (order['receiptPrinted'] == true) ||
           (order['printCount'] is num && (order['printCount'] as num) > 0);
       final branchData = await _branchDataForOrder(order);
@@ -557,12 +658,10 @@ class PrintingService {
         sourceConfig: sourceConfig,
       );
 
-      // Order receipts must use only the order branch logo. If it is missing
-      // or broken, the receipt falls back to text branding instead of a global
-      // bundled logo from another branch/brand.
+      // Order receipts use Chowking logo fallback if branch logo is missing
       final logoImage = await _branchLogoImage(
         branchData,
-        fallbackToAsset: false,
+        fallbackToAsset: true,
       );
 
       await _dispatchPrintJob(
@@ -1500,6 +1599,9 @@ class PrintingService {
                         align: pw.TextAlign.center,
                       ),
                     ],
+                    pw.SizedBox(height: 5),
+                    text('Powered by QORE ERP',
+                        size: 7.5, bold: false, align: pw.TextAlign.center),
                   ],
                 );
               },
@@ -1524,6 +1626,10 @@ class PrintingService {
       debugPrint('Error printing receipt: $e $st');
       if (context.mounted) {
         showAppErrorDialog(context, Exception('Print Error: $e'));
+      }
+    } finally {
+      if (cleanId.isNotEmpty) {
+        _inFlightReceiptJobs.remove(cleanId);
       }
     }
   }
@@ -2060,7 +2166,10 @@ class PrintingService {
 
       payments.add(_ReceiptPayment(
         method: isWallet
-            ? 'Wallet'
+            ? (rawMethod.toLowerCase().contains('point') ||
+                    (walletPoints != null && walletPoints > 0)
+                ? 'Wallet Points'
+                : 'Wallet')
             : _prettyText(rawMethod),
         label: label,
         amount: amount,
@@ -2096,8 +2205,11 @@ class PrintingService {
 
       if (amount > 0 || method.isNotEmpty) {
         payments.add(_ReceiptPayment(
-          method: isWallet && !method.toLowerCase().contains('wallet')
-              ? 'Wallet'
+          method: isWallet
+              ? (method.toLowerCase().contains('point') ||
+                      (walletPoints != null && walletPoints > 0)
+                  ? 'Wallet Points'
+                  : 'Wallet')
               : _prettyText(method.isEmpty ? 'payment' : method),
           label: '',
           amount: amount,
@@ -2229,16 +2341,20 @@ class PrintingService {
   }
 
   static Map<String, dynamic> _safeMap(dynamic value) {
-    if (value is Map<String, dynamic>) return Map<String, dynamic>.from(value);
-    if (value is Map) {
-      return value.map((key, item) => MapEntry(key.toString(), item));
+    if (value == null) return <String, dynamic>{};
+    final resolved = dartifyJsObject(value);
+    if (resolved is Map<String, dynamic>) return Map<String, dynamic>.from(resolved);
+    if (resolved is Map) {
+      return resolved.map((key, item) => MapEntry(key.toString(), item));
     }
     return <String, dynamic>{};
   }
 
   static List<dynamic> _safeList(dynamic value) {
-    if (value is List) return value;
-    if (value is Iterable) return value.toList();
+    if (value == null) return const [];
+    final resolved = dartifyJsObject(value);
+    if (resolved is List) return resolved;
+    if (resolved is Iterable) return resolved.toList();
     return const [];
   }
 
@@ -2397,22 +2513,37 @@ class PrintingService {
   /// Print Kitchen Order Ticket (KOT)
   /// Simplified ticket: items + quantities only, no prices, larger fonts
   static Future<void> printKOT(
-      BuildContext context, DocumentSnapshot orderDoc, {int? targetRound}) async {
+      BuildContext context, DocumentSnapshot orderDoc, {
+      int? targetRound,
+      bool forceReprint = false,
+  }) async {
+    final Map<String, dynamic> order = _safeMap(orderDoc.data());
+    final int docRound = (order['addOnRound'] as num?)?.toInt() ?? 1;
+    final int effectiveRound = targetRound != null && targetRound > 1
+        ? targetRound
+        : (docRound > 1 ? docRound : 1);
+    final jobKey = getKotJobKey(orderDoc.id, round: effectiveRound);
+
+    // ── Petpooja-Grade Deduplication Guard ─────────────────────────────────
+    if (!forceReprint &&
+        (_inFlightKotJobs.contains(jobKey) ||
+            hasRecentlyPrintedKot(orderDoc.id, round: effectiveRound))) {
+      debugPrint(
+          '🖨️ [PrintingService] Suppressed duplicate KOT print for order ${orderDoc.id} (R$effectiveRound). Already printed in last 60s.');
+      return;
+    }
+    _inFlightKotJobs.add(jobKey);
+    recordKotPrinted(orderDoc.id, round: effectiveRound);
+
     try {
+
       await _loadAssets();
       pw.Font? regularFont = _cachedRegularFont;
       pw.Font? arabicFont = _cachedArabicFont;
 
-      final Map<String, dynamic> order =
-          Map<String, dynamic>.from(orderDoc.data() as Map);
       final String dailyOrderNumber =
           OrderNumberHelper.getDisplayNumber(order, orderId: orderDoc.id)
               .replaceAll('#', '');
-
-      final int docRound = (order['addOnRound'] as num?)?.toInt() ?? 1;
-      final int effectiveRound = targetRound != null && targetRound > 1
-          ? targetRound
-          : (docRound > 1 ? docRound : 1);
       final bool isRoundTicket = effectiveRound > 1 || order['hasActiveAddOns'] == true;
 
       final branchData = await _branchDataForOrder(order);
@@ -2439,19 +2570,19 @@ class PrintingService {
           jobName: 'Order_${_safeFilePart(dailyOrderNumber)}_KOT$roundSuffix$timestampSuffix.pdf',
           slot: PrinterSlot.kitchen,
           onLayout: (PdfPageFormat format) async {
-        final List<dynamic> rawItems = (order['items'] ?? []) as List<dynamic>;
+        final List<dynamic> rawItems = _safeList(order['items']);
         final List<dynamic> rawCancelled =
-            (order['cancelledItems'] ?? []) as List<dynamic>;
+            _safeList(order['cancelledItems']);
 
         // Combine active and cancelled items
         final List<Map<String, dynamic>> combinedItems = [
           ...rawItems.map((e) {
-            final m = Map<String, dynamic>.from(e as Map);
+            final m = _safeMap(e);
             final bool cancelled = PosOrderLifecycle.isItemCancelled(m);
             return {...m, 'isCancelled': cancelled};
           }),
           ...rawCancelled.map((e) =>
-              {...Map<String, dynamic>.from(e as Map), 'isCancelled': true}),
+              {..._safeMap(e), 'isCancelled': true}),
         ];
 
         final items = combinedItems.map((m) {
@@ -2648,11 +2779,10 @@ class PrintingService {
                                                         : PdfColors.black),
                                             textDirection:
                                                 pw.TextDirection.rtl),
-                                      if (item['addons'] is Iterable &&
-                                          (item['addons'] as Iterable).isNotEmpty)
-                                        ...(item['addons'] as Iterable).map((addon) {
-                                          if (addon is Map) {
-                                            final a = Map<String, dynamic>.from(addon);
+                                      if (_safeList(item['addons']).isNotEmpty)
+                                        ..._safeList(item['addons']).map((addon) {
+                                          final a = _safeMap(addon);
+                                          if (a.isNotEmpty) {
                                             final String aName = a['name'] ?? a['title'] ?? '';
                                             final String aNameAr =
                                                 a['name_ar'] ?? a['nameAr'] ?? '';
@@ -2764,7 +2894,7 @@ class PrintingService {
                     pw.SizedBox(height: 12),
                     pw.Center(
                         child: pw.Text(
-                            'Total Items: ${items.fold<int>(0, (total, i) => total + ((i['qty'] as int?) ?? 1))}',
+                            'Total Items: ${items.fold<int>(0, (total, i) => total + ((i['qty'] as num?)?.toInt() ?? int.tryParse(i['qty']?.toString() ?? '') ?? 1))}',
                             style: fontSmall)),
                   ]);
             }));
@@ -2776,6 +2906,8 @@ class PrintingService {
       if (context.mounted) {
         showAppErrorDialog(context, Exception("KOT Print Error: $e"));
       }
+    } finally {
+      _inFlightKotJobs.remove(jobKey);
     }
   }
 
@@ -2796,8 +2928,8 @@ class PrintingService {
             final String formattedDate =
                 DateFormat('dd/MM/yyyy hh:mm a').format(order.eventDate);
 
-            String branchName = "MITRAN Restaurant";
-            String branchNameAr = "مطعم ميت ران";
+            String branchName = "Chowking Restaurant";
+            String branchNameAr = "مطعم تشاوكينغ";
             String branchPhone = "";
             String branchAddress = "Doha, Qatar";
 
@@ -2806,8 +2938,7 @@ class PrintingService {
               branchNameAr = branchData['name_ar'] ?? branchNameAr;
               branchPhone = branchData['phone'] ?? "";
 
-              final addressMap =
-                  branchData['address'] as Map<String, dynamic>? ?? {};
+              final addressMap = _safeMap(branchData['address']);
               final street = addressMap['street'] ?? '';
               final city = addressMap['city'] ?? '';
               branchAddress = (street.isNotEmpty || city.isNotEmpty)
@@ -3030,6 +3161,14 @@ class PrintingService {
                             crossAxisAlignment: pw.CrossAxisAlignment.center,
                             children: [
                               pw.Text("Thank you!", style: fontBold),
+                            ]),
+                        pw.SizedBox(height: 4),
+                        pw.Row(
+                            mainAxisAlignment: pw.MainAxisAlignment.center,
+                            children: [
+                              pw.Text("Powered by QORE ERP",
+                                  style: const pw.TextStyle(
+                                      fontSize: 8, color: PdfColors.grey700)),
                             ]),
                       ]);
                 }));

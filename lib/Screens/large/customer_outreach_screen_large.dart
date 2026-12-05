@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:csv/csv.dart';
 import 'package:file_saver/file_saver.dart';
@@ -22,6 +23,7 @@ import '../../services/core/feature_access_matrix.dart';
 import '../../services/wallet/wallet_service.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/currency_formatter.dart';
+import '../../utils/responsive_helper.dart';
 import '../../Widgets/large_kpi_card.dart';
 
 class CustomerOutreachScreenLarge extends StatefulWidget {
@@ -263,29 +265,14 @@ class _CustomerOutreachScreenLargeState
         .orderBy('timestamp', descending: true)
         .limit(_orderLimit);
 
-    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
-    if (branchIds.isEmpty) {
-      final snap = await base.get();
-      for (final doc in snap.docs) {
-        docsById[doc.id] = doc;
-      }
-    } else {
-      try {
-        for (var i = 0; i < branchIds.length; i += 10) {
-          final chunk =
-              branchIds.sublist(i, (i + 10).clamp(0, branchIds.length));
-          final snap =
-              await base.where('branchIds', arrayContainsAny: chunk).get();
-          for (final doc in snap.docs) {
-            docsById[doc.id] = doc;
-          }
-        }
-      } catch (e) {
-        debugPrint('Unable to load branch-filtered outreach orders: $e');
-      }
-    }
+    final docs = await BranchQuerySnapshotHelper.getByBranches(
+      baseQuery: base,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin && branchIds.isEmpty,
+      operation: 'Customer outreach orders',
+    );
 
-    return docsById.values.map((doc) {
+    return docs.map((doc) {
       final data = Map<String, dynamic>.from(doc.data());
       data['docId'] = doc.id;
       return data;
@@ -536,6 +523,18 @@ class _CustomerOutreachScreenLargeState
     final branchFilter = context.watch<BranchFilterService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
     final colors = context.appColors;
+
+    final canOutreach = userScope.isSuperAdmin ||
+        userScope.isDevAdmin ||
+        userScope.can(Permissions.canManageCustomerOutreach) ||
+        userScope.can(Permissions.canManagePromotions);
+    if (!canOutreach) {
+      return Scaffold(
+        backgroundColor: Colors.transparent,
+        body: _unauthorizedState(colors),
+      );
+    }
+
     final walletEnabled = const FeatureAccessRequirement(
       label: 'Wallet',
       anyOf: [FeatureKey('finance', 'wallet')],
@@ -1299,8 +1298,11 @@ class _CustomerOutreachScreenLargeState
                 side: BorderSide(color: colors.border),
               ),
               child: ConstrainedBox(
-                constraints:
-                    const BoxConstraints(maxWidth: 760, maxHeight: 780),
+                constraints: ResponsiveHelper.dialogConstraints(
+                  context,
+                  maxWidth: 760,
+                  maxHeight: 740,
+                ),
                 child: Padding(
                   padding: const EdgeInsets.all(22),
                   child: SingleChildScrollView(
@@ -3241,11 +3243,15 @@ class _CustomerOutreachScreenLargeState
         if (snap.docs.length < 450) break;
       }
 
+      final currentDoc = await campaignRef.get();
+      final currentData = currentDoc.data() ?? {};
       await campaignRef.update({
         'status': 'cancelled',
         'cancelledRecipientCount': cancelled,
         'cancelledAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
+        if (currentData['sentCount'] == null) 'sentCount': 0,
+        if (currentData['failedCount'] == null) 'failedCount': 0,
       });
 
       if (!mounted) return;
@@ -3398,8 +3404,7 @@ class _CustomerOutreachScreenLargeState
       };
 
       var batch = FirebaseFirestore.instance.batch();
-      var operations = 1;
-      batch.set(campaignRef, campaignData);
+      var operations = 0;
       for (final customer in recipients) {
         if (operations >= 450) {
           await batch.commit();
@@ -3442,6 +3447,14 @@ class _CustomerOutreachScreenLargeState
             });
         operations++;
       }
+      if (operations >= 450) {
+        await batch.commit();
+        batch = FirebaseFirestore.instance.batch();
+        operations = 0;
+      }
+      // Commit parent campaign in final batch so Cloud Functions'
+      // onDocumentCreated trigger only fires AFTER all recipient documents are written.
+      batch.set(campaignRef, campaignData);
       await batch.commit();
 
       if (!mounted) return;
@@ -3526,13 +3539,32 @@ class _CustomerOutreachScreenLargeState
     _CustomerProfile? customer,
     _PromoOffer? offer,
   ) {
-    final name = customer?.firstName ?? 'there';
+    final name = customer?.name.isNotEmpty == true ? customer!.name : 'Customer';
+    final firstName = customer?.firstName ?? 'there';
     final offerText = offer?.shortDescription ?? 'our latest offer';
     final code = offer?.code ?? '';
     return template
         .replaceAll('{name}', name)
+        .replaceAll('{customerName}', name)
+        .replaceAll('{firstName}', firstName)
         .replaceAll('{offer}', offerText)
-        .replaceAll('{code}', code.isEmpty ? 'today' : code);
+        .replaceAll('{code}', code.isEmpty ? 'today' : code)
+        .replaceAll('{branch}', 'Zayka')
+        .replaceAll('{points}', 'loyalty points');
+  }
+
+  static String _sanitizeCsvCell(dynamic value) {
+    if (value == null) return '';
+    final s = value.toString();
+    if (s.startsWith('=') ||
+        s.startsWith('+') ||
+        s.startsWith('-') ||
+        s.startsWith('@') ||
+        s.startsWith('\t') ||
+        s.startsWith('\r')) {
+      return "'$s";
+    }
+    return s;
   }
 
   Future<void> _exportAudienceCsv(List<_CustomerProfile> customers) async {
@@ -3550,25 +3582,26 @@ class _CustomerOutreachScreenLargeState
         'Opted Out',
       ],
       ...customers.map((customer) => [
-            customer.name,
-            customer.phone,
-            customer.email,
+            _sanitizeCsvCell(customer.name),
+            _sanitizeCsvCell(customer.phone),
+            _sanitizeCsvCell(customer.email),
             customer.orderCount,
             customer.totalSpend.toStringAsFixed(2),
             customer.lastOrderAt == null
                 ? ''
                 : DateFormat('yyyy-MM-dd HH:mm').format(customer.lastOrderAt!),
-            customer.couponCodes.join('|'),
-            customer.branchIds.join('|'),
+            _sanitizeCsvCell(customer.couponCodes.join('|')),
+            _sanitizeCsvCell(customer.branchIds.join('|')),
             customer.canReceiveAny ? 'Yes' : 'No',
             customer.optedOut ? 'Yes' : 'No',
           ]),
     ];
     final csv = const ListToCsvConverter().convert(rows);
+    final bytes = Uint8List.fromList([0xEF, 0xBB, 0xBF, ...utf8.encode(csv)]);
     await FileSaver.instance.saveFile(
       name:
           'customer_outreach_${DateFormat('yyyyMMdd_HHmm').format(TimeUtils.nowQatar())}.csv',
-      bytes: Uint8List.fromList(csv.codeUnits),
+      bytes: bytes,
       mimeType: MimeType.csv,
     );
   }
@@ -3589,6 +3622,46 @@ class _CustomerOutreachScreenLargeState
           Text('Adjust date range, branch, or segment filters.',
               style: TextStyle(color: colors.textMuted)),
         ],
+      ),
+    );
+  }
+
+  Widget _unauthorizedState(AppThemeColors colors) {
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
+    return Center(
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 560),
+        padding: EdgeInsets.all(compact ? 20 : 32),
+        decoration: _panelDecoration(colors),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                color: colors.warning.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Icon(Icons.lock_person_outlined, color: colors.warning, size: 28),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Access Restricted',
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontSize: 20,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'You do not have permission to manage Customer Outreach or inspect audience contact information. Contact an administrator to request access.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: colors.textMuted, fontSize: 13, height: 1.4),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -3764,6 +3837,10 @@ class _CustomerOutreachScreenLargeState
     final branchKeys = branchIds.map(_branchMatchKey).toSet();
     final docBranches = <String>{
       ..._stringList(data['branchIds']),
+      if (data['branchId'] != null && data['branchId'].toString().trim().isNotEmpty)
+        data['branchId'].toString().trim(),
+      if (data['branch'] != null && data['branch'].toString().trim().isNotEmpty)
+        data['branch'].toString().trim(),
     };
     if (docBranches.isEmpty) return includeGlobal;
     return docBranches.any((branchId) => branchKeys.contains(
@@ -3783,11 +3860,41 @@ class _CustomerOutreachScreenLargeState
   static DateTime? _safeDate(dynamic value) {
     if (value is Timestamp) return TimeUtils.getRestaurantTime(value.toDate());
     if (value is DateTime) return TimeUtils.getRestaurantTime(value);
+    if (value is num) {
+      final ms = value > 1000000000000 ? value.toInt() : (value * 1000).toInt();
+      return TimeUtils.getRestaurantTime(DateTime.fromMillisecondsSinceEpoch(ms));
+    }
     if (value is String) {
       final parsed = DateTime.tryParse(value);
       return parsed == null ? null : TimeUtils.getRestaurantTime(parsed);
     }
     return null;
+  }
+
+  static DateTime? _extractOrderDate(Map<String, dynamic> data) {
+    final candidates = [
+      data['timestamp'],
+      data['createdAt'],
+      data['createdAtMs'],
+      data['orderDate'],
+      data['date'],
+      data['time'],
+    ];
+    for (final c in candidates) {
+      if (c == null) continue;
+      final d = _safeDate(c);
+      if (d != null) return d;
+    }
+    return null;
+  }
+
+  static List<String> _extractBranchIds(Map<String, dynamic> data) {
+    final result = <String>{
+      ..._stringList(data['branchIds']),
+    };
+    final bId = (data['branchId'] ?? data['branch'] ?? '').toString().trim();
+    if (bId.isNotEmpty) result.add(bId);
+    return result.toList();
   }
 
   static double _safeDouble(dynamic value) {
@@ -3907,9 +4014,14 @@ class _CustomerOutreachScreenLargeState
   }
 
   static String _cleanPhone(String value) {
-    final cleaned = value.replaceAll(RegExp(r'[^0-9+]'), '');
-    if (cleaned.length < 7) return '';
-    return cleaned;
+    var cleaned = value.replaceAll(RegExp(r'[^0-9+]'), '');
+    if (cleaned.startsWith('00')) cleaned = '+${cleaned.substring(2)}';
+    final digits = cleaned.replaceAll(RegExp(r'[^0-9]'), '');
+    if (!cleaned.startsWith('+') && digits.length == 8) return '+974$digits';
+    if (!cleaned.startsWith('+') && digits.length == 11 && digits.startsWith('974')) return '+$digits';
+    if (cleaned.startsWith('+') && digits.length >= 7) return cleaned;
+    if (digits.length >= 8) return '+$digits';
+    return '';
   }
 
   static String _cleanEmail(String value) {
@@ -4982,20 +5094,23 @@ class _CustomerProfile {
       );
     }
 
-    orderCount++;
-    final status = (order['status'] ?? '').toString().toLowerCase();
-    if (status != AppConstants.statusCancelled &&
-        status != AppConstants.statusRefunded) {
+    final isRevenue = AppConstants.isRevenueOrder(order);
+    if (isRevenue) {
+      orderCount++;
       totalSpend += _CustomerOutreachScreenLargeState._safeDouble(
-        order['totalAmount'] ?? order['grandTotal'] ?? order['amount'],
+        order['totalAmount'] ??
+            order['grandTotal'] ??
+            order['total'] ??
+            order['finalAmount'] ??
+            order['amount'],
       );
     }
-    final ts = _CustomerOutreachScreenLargeState._safeDate(order['timestamp']);
+    final ts = _CustomerOutreachScreenLargeState._extractOrderDate(order);
     if (ts != null && (lastOrderAt == null || ts.isAfter(lastOrderAt!))) {
       lastOrderAt = ts;
     }
     branchIds.addAll(
-      _CustomerOutreachScreenLargeState._stringList(order['branchIds']),
+      _CustomerOutreachScreenLargeState._extractBranchIds(order),
     );
     final coupon =
         (order['couponCode'] ?? order['coupon_code'] ?? '').toString().trim();

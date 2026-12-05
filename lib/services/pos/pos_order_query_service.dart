@@ -74,65 +74,66 @@ class PosOrderQueryService {
         const [],
       );
     }
+    if (queries.length == 1) {
+      return queries.first.snapshots().map((snapshot) {
+        return List<QueryDocumentSnapshot<Map<String, dynamic>>>.from(
+          snapshot.docs,
+        );
+      });
+    }
 
-    // BROADCAST: Multiple listeners (e.g. KDS StreamBuilder + StaleOrdersPanel
-    // bottomsheet StreamBuilder) must be able to subscribe simultaneously.
-    // A broadcast controller allows this without throwing
-    // "Bad state: Stream has already been listened to."
-    // The onCancel hook still cancels all underlying Firestore subscriptions
-    // when the last listener unsubscribes.
-    final controller =
-        StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>>.broadcast();
-    final latestSnapshots = <int, QuerySnapshot<Map<String, dynamic>>>{};
-    final failedQueryIndexes = <int>{};
-    final subscriptions =
-        <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
+    return Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>.multi(
+      (controller) {
+        final latestSnapshots = <int, QuerySnapshot<Map<String, dynamic>>>{};
+        final failedQueryIndexes = <int>{};
+        final subscriptions =
+            <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
 
-    void emitMerged() {
-      final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
-      for (final snapshot in latestSnapshots.values) {
-        for (final doc in snapshot.docs) {
-          byId[doc.id] = doc;
+        void emitMerged() {
+          final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+          for (final snapshot in latestSnapshots.values) {
+            for (final doc in snapshot.docs) {
+              byId[doc.id] = doc;
+            }
+          }
+          if (!controller.isClosed) {
+            controller.add(byId.values.toList(growable: false));
+          }
         }
-      }
-      if (!controller.isClosed) {
-        controller.add(byId.values.toList(growable: false));
-      }
-    }
 
-    for (var i = 0; i < queries.length; i++) {
-      subscriptions.add(
-        queries[i].snapshots().listen(
-          (snapshot) {
-            latestSnapshots[i] = snapshot;
-            failedQueryIndexes.remove(i);
-            emitMerged();
-          },
-          onError: (Object error, StackTrace stackTrace) {
-            failedQueryIndexes.add(i);
-            debugPrint('$debugLabel query $i failed: $error');
-            if (latestSnapshots.isNotEmpty) {
-              emitMerged();
-              return;
-            }
-            if (failedQueryIndexes.length == queries.length &&
-                !controller.isClosed) {
-              controller.addError(error, stackTrace);
-            }
-          },
-        ),
-      );
-    }
+        for (var i = 0; i < queries.length; i++) {
+          final queryIndex = i;
+          subscriptions.add(
+            queries[queryIndex].snapshots().listen(
+              (snapshot) {
+                latestSnapshots[queryIndex] = snapshot;
+                failedQueryIndexes.remove(queryIndex);
+                emitMerged();
+              },
+              onError: (Object error, StackTrace stackTrace) {
+                failedQueryIndexes.add(queryIndex);
+                debugPrint('$debugLabel query $queryIndex failed: $error');
+                if (latestSnapshots.isNotEmpty) {
+                  emitMerged();
+                  return;
+                }
+                if (failedQueryIndexes.length == queries.length &&
+                    !controller.isClosed) {
+                  controller.addError(error, stackTrace);
+                }
+              },
+            ),
+          );
+        }
 
-    // NOTE: onCancel fires when the last listener unsubscribes on a broadcast
-    // controller, which is the correct lifecycle for cleanup.
-    controller.onCancel = () async {
-      for (final subscription in subscriptions) {
-        await subscription.cancel();
-      }
-    };
-
-    return controller.stream;
+        controller.onCancel = () async {
+          for (final subscription in subscriptions) {
+            await subscription.cancel();
+          }
+        };
+      },
+      isBroadcast: true,
+    );
   }
 
   static Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>

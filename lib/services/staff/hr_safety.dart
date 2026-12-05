@@ -109,9 +109,27 @@ class HrSafety {
     }
   }
 
+  // In-memory cache for feature config to avoid Firestore round-trip on every action (resolves ARCH-06)
+  static Map<String, dynamic>? _cachedFeatureConfig;
+  static DateTime? _cachedFeatureConfigTime;
+  static const Duration _cacheTtl = Duration(seconds: 10);
+
+  /// Clears or updates the cached feature configuration.
+  static void updateCachedFeatureConfig(Map<String, dynamic>? config) {
+    _cachedFeatureConfig = config != null ? Map<String, dynamic>.from(config) : null;
+    _cachedFeatureConfigTime = config != null ? DateTime.now() : null;
+  }
+
   static Future<Map<String, dynamic>> _loadFeatureConfig(
     FirebaseFirestore db,
   ) async {
+    final now = DateTime.now();
+    if (_cachedFeatureConfig != null &&
+        _cachedFeatureConfigTime != null &&
+        now.difference(_cachedFeatureConfigTime!) < _cacheTtl) {
+      return _cachedFeatureConfig!;
+    }
+
     try {
       final snap = await db
           .collection(AppFeatureService.configCollection)
@@ -124,11 +142,16 @@ class HrSafety {
           reason: 'feature_config_missing',
         );
       }
-      return data;
+      _cachedFeatureConfig = Map<String, dynamic>.from(data);
+      _cachedFeatureConfigTime = now;
+      return _cachedFeatureConfig!;
     } on HrFeatureDisabledException {
       rethrow;
     } catch (e, stack) {
       debugPrint('HR feature config read failed: $e\n$stack');
+      if (_cachedFeatureConfig != null) {
+        return _cachedFeatureConfig!;
+      }
       throw const HrFeatureDisabledException(
         'Feature configuration could not be verified. Please refresh and try again.',
         reason: 'feature_config_unavailable',

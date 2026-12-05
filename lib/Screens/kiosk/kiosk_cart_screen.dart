@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../../providers/customer_kiosk_provider.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
 import '../../services/kiosk/kiosk_image_cache_manager.dart';
+import 'kiosk_numeric_pin_pad.dart';
 import 'kiosk_payment_dialog.dart';
 
 class KioskCartScreen extends StatefulWidget {
@@ -35,6 +36,104 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
   void dispose() {
     _tableController.dispose();
     super.dispose();
+  }
+
+  void _openTableNumberKeypad() {
+    String current = _tableController.text;
+    final isAr = context.read<CustomerKioskProvider>().isArabic;
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return Directionality(
+              textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
+              child: Dialog(
+                backgroundColor: Colors.transparent,
+                child: Container(
+                  constraints: const BoxConstraints(maxWidth: 380),
+                  padding: const EdgeInsets.all(24),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(28),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Colors.black26,
+                        blurRadius: 30,
+                        offset: Offset(0, 10),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        isAr ? 'رقم الطاولة أو بطاقة الاستلام' : 'Table / Tent Number',
+                        style: const TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w900,
+                          color: Color(0xFF111827),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Container(
+                        width: double.infinity,
+                        height: 56,
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF9FAFB),
+                          borderRadius: BorderRadius.circular(16),
+                          border:
+                              Border.all(color: const Color(0xFFFFBC0D), width: 2),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          current.isEmpty
+                              ? (isAr ? 'المس الأرقام بالأسفل' : 'Tap digits below')
+                              : current,
+                          style: TextStyle(
+                            fontSize: current.isEmpty ? 15 : 28,
+                            fontWeight: FontWeight.w900,
+                            color: current.isEmpty
+                                ? const Color(0xFF9CA3AF)
+                                : const Color(0xFFDA291C),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      KioskNumericPinPad(
+                        isDark: false,
+                        onDigitPressed: (digit) {
+                          if (current.length < 4) {
+                            setDialogState(() => current += digit);
+                          }
+                        },
+                        onDeletePressed: () {
+                          if (current.isNotEmpty) {
+                            setDialogState(() =>
+                                current = current.substring(0, current.length - 1));
+                          }
+                        },
+                        onClearPressed: () {
+                          setDialogState(() => current = '');
+                        },
+                        onSubmitPressed: () {
+                          setState(() {
+                            _tableController.text = current;
+                          });
+                          context.read<CustomerKioskProvider>().setTableNumber(current);
+                          Navigator.of(ctx).pop();
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   void _proceedToPayment(BuildContext context) {
@@ -66,6 +165,7 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
           ),
         ),
       );
+      _openTableNumberKeypad();
       return;
     }
 
@@ -127,7 +227,9 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
 
                           // ── Order Summary & Checkout Panel ──
                           SizedBox(
-                            width: 360,
+                            width: MediaQuery.sizeOf(context).width < 1100
+                                ? 310
+                                : 360,
                             child: _buildOrderSummaryPanel(
                                 kiosk, isAr, currency),
                           ),
@@ -363,19 +465,30 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
           // Table Number / Tent Input (if Dine In)
           if (isDineIn) ...[
             const SizedBox(height: 16),
-            TextField(
-              controller: _tableController,
-              keyboardType: TextInputType.number,
-              onChanged: (val) => kiosk.setTableNumber(val),
-              decoration: InputDecoration(
-                labelText: isAr ? 'رقم الطاولة أو بطاقة الاستلام' : 'Table / Tent Number',
-                hintText: isAr ? 'مثال: 12' : 'e.g. 12',
-                prefixIcon: const Icon(Icons.table_restaurant_rounded),
-                filled: true,
-                fillColor: const Color(0xFFF9FAFB),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+            InkWell(
+              onTap: _openTableNumberKeypad,
+              borderRadius: BorderRadius.circular(16),
+              child: IgnorePointer(
+                child: TextField(
+                  controller: _tableController,
+                  readOnly: true,
+                  decoration: InputDecoration(
+                    labelText: isAr
+                        ? 'رقم الطاولة أو بطاقة الاستلام'
+                        : 'Table / Tent Number',
+                    hintText: isAr
+                        ? 'انقر للمس لوحة الأرقام'
+                        : 'Tap to enter table number',
+                    prefixIcon: const Icon(Icons.table_restaurant_rounded),
+                    suffixIcon: const Icon(Icons.dialpad_rounded,
+                        color: Color(0xFFFFBC0D)),
+                    filled: true,
+                    fillColor: const Color(0xFFF9FAFB),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(16),
+                      borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                    ),
+                  ),
                 ),
               ),
             ),

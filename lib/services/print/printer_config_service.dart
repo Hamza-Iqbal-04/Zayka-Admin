@@ -52,7 +52,7 @@ class PrinterConfigService extends ChangeNotifier {
   bool _silentPrintReceipt = false;
   bool _silentPrintKitchen = false;
   bool _autoPrintKotOnAccept = true;
-  bool _autoPrintKotOnPosSubmit = true;
+  bool _autoPrintKotOnPosSubmit = false;
   bool _autoPrintReceiptOnPayment = true;
   bool _autoPrintReceiptOnAccept = false;
   bool _autoKickDrawerOnPayment = true;
@@ -185,7 +185,7 @@ class PrinterConfigService extends ChangeNotifier {
       _silentPrintReceipt = _prefs?.getBool(_keySilentReceipt) ?? false;
       _silentPrintKitchen = _prefs?.getBool(_keySilentKitchen) ?? false;
       _autoPrintKotOnAccept = _prefs?.getBool(_keyAutoKotAccept) ?? true;
-      _autoPrintKotOnPosSubmit = _prefs?.getBool(_keyAutoKotPos) ?? true;
+      _autoPrintKotOnPosSubmit = _prefs?.getBool(_keyAutoKotPos) ?? false;
       _autoPrintReceiptOnPayment =
           _prefs?.getBool(_keyAutoReceiptPayment) ?? true;
       _autoPrintReceiptOnAccept =
@@ -332,7 +332,8 @@ class PrinterConfigService extends ChangeNotifier {
   }) async {
     final target = printerName ?? getPrinterName(PrinterSlot.receipt);
     if (target == null || target.trim().isEmpty) {
-      debugPrint('⚠️ [PrinterConfigService] No receipt printer configured for cash drawer kick');
+      debugPrint(
+          '⚠️ [PrinterConfigService] No receipt printer configured for cash drawer kick');
       return false;
     }
 

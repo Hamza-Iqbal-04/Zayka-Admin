@@ -18,6 +18,7 @@ import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../Widgets/large_kpi_card.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../utils/responsive_helper.dart';
 
 class StaffManagementScreenLarge extends StatefulWidget {
   const StaffManagementScreenLarge({super.key});
@@ -34,7 +35,6 @@ class _StaffManagementScreenLargeState
   @override
   void dispose() {
     _searchController.dispose();
-    _staffDirectoryActionLocks.clear();
     super.dispose();
   }
 
@@ -164,70 +164,79 @@ class _StaffManagementScreenLargeState
     return Scaffold(
       backgroundColor:
           Colors.transparent, // ✅ Allow parent Settings screen to show through
-      body: Column(
-        children: [
-          // ── Scrollable body ──────────────────────────────────────
-          Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(32),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (showStaffMetrics) ...[
-                    _MetricBentoGrid(
-                      primaryColor: primaryColor,
-                      activeStaffStream: _activeStaffStream!,
-                      totalStaffStream: _totalStaffStream!,
-                      clockedInTodayStream: _clockedInTodayStream,
-                      shiftsTodayStream: _shiftsTodayStream,
-                      attendanceEnabled: attendanceEnabled,
-                    ),
-                    const SizedBox(height: 32),
-                  ],
-                  Row(
+      body: LayoutBuilder(
+        builder: (context, bodyConstraints) {
+          final pagePadding =
+              ResponsiveHelper.contentPaddingValue(bodyConstraints.maxWidth);
+          return Column(
+            children: [
+              // ── Scrollable body ──────────────────────────────────────
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.all(pagePadding),
+                  child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        flex: 12,
-                        child: Column(
-                          children: [
-                            _StaffDirectoryTable(
-                              userScope: userScope,
-                              branchFilter: branchFilter,
-                              searchQuery: currentSearchQuery,
-                              searchController: _searchController,
-                              primaryColor: primaryColor,
-                              staffService: staffService,
-                              staffStream: _staffStream!,
-                              driversStream: _driversStream!,
-                              attendanceStream: _attendanceStream,
-                              filterBranchIds: filterBranchIds,
-                              activeDriverStream: _activeDriverStream!,
-                              totalDriverStream: _totalDriverStream!,
-                              attendanceEnabled: attendanceEnabled,
-                              payrollSalaryEnabled: payrollSalaryEnabled,
-                              onSearchChanged: (q) =>
-                                  setState(() => _searchQuery = q),
-                            ),
-                            if (attendanceEnabled && _shiftsStream != null) ...[
-                              const SizedBox(height: 32),
-                              _ShiftSchedulingSection(
+                      if (showStaffMetrics) ...[
+                        _MetricBentoGrid(
+                          primaryColor: primaryColor,
+                          activeStaffStream: _activeStaffStream!,
+                          totalStaffStream: _totalStaffStream!,
+                          clockedInTodayStream: _clockedInTodayStream,
+                          shiftsTodayStream: _shiftsTodayStream,
+                          attendanceEnabled: attendanceEnabled,
+                        ),
+                        SizedBox(height: bodyConstraints.maxWidth < 960 ? 20 : 32),
+                      ],
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            flex: 12,
+                            child: Column(
+                              children: [
+                                _StaffDirectoryTable(
+                                  userScope: userScope,
+                                  branchFilter: branchFilter,
+                                  searchQuery: currentSearchQuery,
+                                  searchController: _searchController,
                                   primaryColor: primaryColor,
                                   staffService: staffService,
-                                  shiftsStream: _shiftsStream!,
+                                  staffStream: _staffStream!,
+                                  driversStream: _driversStream!,
+                                  attendanceStream: _attendanceStream,
                                   filterBranchIds: filterBranchIds,
-                                  userEmail: userScope.userEmail),
-                            ],
-                          ],
-                        ),
+                                  activeDriverStream: _activeDriverStream!,
+                                  totalDriverStream: _totalDriverStream!,
+                                  attendanceEnabled: attendanceEnabled,
+                                  payrollSalaryEnabled: payrollSalaryEnabled,
+                                  onSearchChanged: (q) =>
+                                      setState(() => _searchQuery = q),
+                                ),
+                                if (attendanceEnabled && _shiftsStream != null) ...[
+                                  SizedBox(
+                                      height: bodyConstraints.maxWidth < 960
+                                          ? 20
+                                          : 32),
+                                  _ShiftSchedulingSection(
+                                      primaryColor: primaryColor,
+                                      staffService: staffService,
+                                      shiftsStream: _shiftsStream!,
+                                      filterBranchIds: filterBranchIds,
+                                      userEmail: userScope.userEmail),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                ],
+                ),
               ),
-            ),
-          ),
-        ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -362,6 +371,9 @@ class _MetricBentoGrid extends StatelessWidget {
                     final shifts = shiftsSnap.data ?? 0;
                     final activeProgress =
                         total > 0 ? active / total : (active > 0 ? 1.0 : 0.0);
+                    final effectiveBase = total > 0
+                        ? total
+                        : (active > 0 ? active : (shifts > 0 ? shifts : 1));
 
                     final metrics = <LargeKpiMetric>[
                       LargeKpiMetric(
@@ -380,7 +392,9 @@ class _MetricBentoGrid extends StatelessWidget {
                               clockedSnap.hasError ? 'Unavailable' : 'On shift',
                           icon: Icons.login,
                           color: Colors.green,
-                          progress: (clockedIn / 50).clamp(0.0, 1.0).toDouble(),
+                          progress: (clockedIn / effectiveBase)
+                              .clamp(0.0, 1.0)
+                              .toDouble(),
                         ),
                       if (attendanceEnabled && shiftsTodayStream != null)
                         LargeKpiMetric(
@@ -390,7 +404,9 @@ class _MetricBentoGrid extends StatelessWidget {
                               shiftsSnap.hasError ? 'Unavailable' : 'Scheduled',
                           icon: Icons.schedule,
                           color: Colors.blue,
-                          progress: (shifts / 50).clamp(0.0, 1.0).toDouble(),
+                          progress: (shifts / effectiveBase)
+                              .clamp(0.0, 1.0)
+                              .toDouble(),
                         ),
                       if (attendanceEnabled)
                         const LargeKpiMetric(
@@ -425,7 +441,7 @@ class _MetricBentoGrid extends StatelessWidget {
 // =============================================================================
 // STAFF DIRECTORY TABLE — Live from Firestore with search, edit, delete
 // =============================================================================
-class _StaffDirectoryTable extends StatelessWidget {
+class _StaffDirectoryTable extends StatefulWidget {
   final UserScopeService userScope;
   final BranchFilterService branchFilter;
   final String searchQuery;
@@ -458,6 +474,55 @@ class _StaffDirectoryTable extends StatelessWidget {
       required this.payrollSalaryEnabled,
       required this.searchController,
       required this.onSearchChanged});
+
+  @override
+  State<_StaffDirectoryTable> createState() => _StaffDirectoryTableState();
+}
+
+class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
+  int _currentPage = 0;
+  static const int _pageSize = 50;
+  final Set<String> _actionLocks = <String>{};
+
+  bool _tryLockStaffDirectoryAction(String key) {
+    if (_actionLocks.contains(key)) return false;
+    _actionLocks.add(key);
+    return true;
+  }
+
+  void _unlockStaffDirectoryAction(String key) {
+    _actionLocks.remove(key);
+  }
+
+  @override
+  void didUpdateWidget(covariant _StaffDirectoryTable oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.searchQuery != widget.searchQuery) {
+      _currentPage = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _actionLocks.clear();
+    super.dispose();
+  }
+
+  UserScopeService get userScope => widget.userScope;
+  BranchFilterService get branchFilter => widget.branchFilter;
+  String get searchQuery => widget.searchQuery;
+  Color get primaryColor => widget.primaryColor;
+  StaffService get staffService => widget.staffService;
+  Stream<QuerySnapshot> get staffStream => widget.staffStream;
+  Stream<QuerySnapshot> get driversStream => widget.driversStream;
+  Stream<QuerySnapshot>? get attendanceStream => widget.attendanceStream;
+  List<String> get filterBranchIds => widget.filterBranchIds;
+  Stream<int> get activeDriverStream => widget.activeDriverStream;
+  Stream<int> get totalDriverStream => widget.totalDriverStream;
+  bool get attendanceEnabled => widget.attendanceEnabled;
+  bool get payrollSalaryEnabled => widget.payrollSalaryEnabled;
+  TextEditingController get searchController => widget.searchController;
+  ValueChanged<String> get onSearchChanged => widget.onSearchChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -602,9 +667,11 @@ class _StaffDirectoryTable extends StatelessWidget {
                   );
                 }
                 if (!staffSnapshot.hasData) {
-                  return const Padding(
-                    padding: EdgeInsets.all(32),
-                    child: _LargeStateView(
+                  return Padding(
+                    padding: EdgeInsets.all(
+                      ResponsiveHelper.isCompactWithinLarge(context) ? 20 : 32,
+                    ),
+                    child: const _LargeStateView(
                       icon: Icons.groups_2_outlined,
                       title: 'Loading team directory',
                       message:
@@ -674,7 +741,9 @@ class _StaffDirectoryTable extends StatelessWidget {
 
                 if (filtered.isEmpty) {
                   return Padding(
-                      padding: const EdgeInsets.all(32),
+                      padding: EdgeInsets.all(
+                        ResponsiveHelper.isCompactWithinLarge(context) ? 20 : 32,
+                      ),
                       child: Center(
                           child: Text('No team members found.',
                               style: TextStyle(color: theme.hintColor))));
@@ -708,9 +777,13 @@ class _StaffDirectoryTable extends StatelessWidget {
                       if (attendanceSnapshot.connectionState ==
                               ConnectionState.waiting &&
                           !attendanceSnapshot.hasData) {
-                        return const Padding(
-                          padding: EdgeInsets.all(32),
-                          child: _LargeStateView(
+                        return Padding(
+                          padding: EdgeInsets.all(
+                            ResponsiveHelper.isCompactWithinLarge(context)
+                                ? 20
+                                : 32,
+                          ),
+                          child: const _LargeStateView(
                             icon: Icons.badge_outlined,
                             title: 'Loading live attendance',
                             message:
@@ -732,9 +805,31 @@ class _StaffDirectoryTable extends StatelessWidget {
                           final sId = data['staffId'] as String? ??
                               data['staffEmail'] as String? ??
                               '';
-                          if (sId.isNotEmpty &&
-                              !attendanceDataMap.containsKey(sId)) {
-                            attendanceDataMap[sId] = data;
+                          if (sId.isNotEmpty) {
+                            final existing = attendanceDataMap[sId];
+                            if (existing == null) {
+                              attendanceDataMap[sId] = data;
+                            } else {
+                              // Prioritize active clock-in (clockOut == null) over finished session
+                              final existingIsActive =
+                                  existing['clockOut'] == null;
+                              final newIsActive = data['clockOut'] == null;
+                              if (!existingIsActive && newIsActive) {
+                                attendanceDataMap[sId] = data;
+                              } else if (existingIsActive == newIsActive) {
+                                // Prefer the session with the latest clockIn timestamp
+                                final existingCi =
+                                    (existing['clockIn'] as Timestamp?)
+                                        ?.toDate();
+                                final newCi =
+                                    (data['clockIn'] as Timestamp?)?.toDate();
+                                if (newCi != null &&
+                                    (existingCi == null ||
+                                        newCi.isAfter(existingCi))) {
+                                  attendanceDataMap[sId] = data;
+                                }
+                              }
+                            }
                           }
                         }
                       }
@@ -762,9 +857,16 @@ class _StaffDirectoryTable extends StatelessWidget {
     required bool isDark,
     required Color glassBorder,
   }) {
-    // If the list is huge, we cap it at 100 for safety since shrinkWrap is essentially used.
-    // In a future update, this should be fully virtualized with a CustomScrollView or pagination.
-    final displayList = filtered.length > 100 ? filtered.sublist(0, 100) : filtered;
+    final totalItems = filtered.length;
+    final totalPages = totalItems > 0 ? (totalItems / _pageSize).ceil() : 1;
+    if (_currentPage >= totalPages) {
+      _currentPage = (totalPages - 1).clamp(0, 9999);
+    }
+    final startIndex = _currentPage * _pageSize;
+    final endIndex = (startIndex + _pageSize).clamp(0, totalItems);
+    final displayList = totalItems > 0
+        ? filtered.sublist(startIndex, endIndex)
+        : <_TeamEntry>[];
     
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -778,14 +880,54 @@ class _StaffDirectoryTable extends StatelessWidget {
               entry.isDriver,
               glassBorder,
             )),
-        if (filtered.length > 100)
+        if (totalItems > _pageSize)
           Padding(
-            padding: const EdgeInsets.all(16),
-            child: Center(
-              child: Text(
-                'Showing 100 of ${filtered.length} staff members. Use search to find others.',
-                style: TextStyle(color: Theme.of(context).hintColor, fontSize: 12),
-              ),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Showing ${totalItems == 0 ? 0 : startIndex + 1}–$endIndex of $totalItems staff members',
+                  style: TextStyle(
+                    color: Theme.of(context).hintColor,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                Row(
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _currentPage > 0
+                          ? () => setState(() => _currentPage--)
+                          : null,
+                      icon: const Icon(Icons.chevron_left, size: 16),
+                      label: const Text('Previous'),
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        textStyle: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      'Page ${_currentPage + 1} of $totalPages',
+                      style: const TextStyle(
+                          fontSize: 11, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(width: 12),
+                    OutlinedButton.icon(
+                      onPressed: _currentPage < totalPages - 1
+                          ? () => setState(() => _currentPage++)
+                          : null,
+                      icon: const Icon(Icons.chevron_right, size: 16),
+                      label: const Text('Next'),
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        textStyle: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
       ],
@@ -1049,16 +1191,17 @@ class _StaffDirectoryTable extends StatelessWidget {
                           icon: Icon(Icons.edit_square,
                               size: 18, color: Colors.grey[400]),
                           onPressed: () => _showEditDialog(context, data, id)),
-                      IconButton(
-                          visualDensity: VisualDensity.compact,
-                          tooltip: 'Deactivate Staff',
-                          icon: Icon(Icons.delete_outline,
-                              size: 18, color: Colors.red[300]),
-                          onPressed: () => _confirmDelete(
-                              context,
-                              id,
-                              _safeString(data['name'],
-                                  fallback: 'this staff member'))),
+                      if (data['role'] != 'super_admin' || userScope.isSuperAdmin)
+                        IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: 'Deactivate Staff',
+                            icon: Icon(Icons.delete_outline,
+                                size: 18, color: Colors.red[300]),
+                            onPressed: () => _confirmDelete(
+                                context,
+                                id,
+                                _safeString(data['name'],
+                                    fallback: 'this staff member'))),
                     ]))),
           ),
         ],
@@ -1095,6 +1238,16 @@ class _StaffDirectoryTable extends StatelessWidget {
         context,
         Exception('Developer administrator accounts cannot be edited here.'),
         title: 'Notice',
+      );
+      return;
+    }
+    if ((data['role'] == 'super_admin' || data['role'] == 'Super Admin') &&
+        !userScope.isSuperAdmin) {
+      _unlockStaffDirectoryAction(lockKey);
+      showAppErrorDialog(
+        context,
+        Exception('Only Super Administrators can edit a Super Admin account.'),
+        title: 'Permission Denied',
       );
       return;
     }
@@ -1155,6 +1308,19 @@ class _StaffDirectoryTable extends StatelessWidget {
         }
         return;
       }
+      if (data != null &&
+          (data['role'] == 'super_admin' || data['role'] == 'Super Admin') &&
+          !userScope.isSuperAdmin) {
+        if (context.mounted) {
+          showAppErrorDialog(
+            context,
+            Exception(
+                'Only Super Administrators can deactivate a Super Admin account.'),
+            title: 'Permission Denied',
+          );
+        }
+        return;
+      }
       if (!context.mounted) return;
       await showDialog(
           context: context,
@@ -1174,17 +1340,18 @@ class _StaffDirectoryTable extends StatelessWidget {
                           Text('Cancel', style: TextStyle(color: Colors.grey))),
                   ElevatedButton(
                     onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
                       Navigator.pop(ctx);
                       try {
                         await staffService.deactivateStaff(
                             staffId, userScope.userEmail);
-                        if (ctx.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                        if (context.mounted) {
+                          messenger.showSnackBar(SnackBar(
                               content: Text('✅ $name has been deactivated'),
                               backgroundColor: Colors.green));
                         }
                       } catch (e) {
-                        if (ctx.mounted) {
+                        if (context.mounted) {
                           showAppErrorDialog(context, e);
                         }
                       }
@@ -1289,7 +1456,11 @@ class _StaffDirectoryTable extends StatelessWidget {
                 contentPadding: EdgeInsets.zero,
                 titlePadding: EdgeInsets.zero,
                 content: SizedBox(
-                  width: 380,
+                  width: ResponsiveHelper.dialogConstraints(
+                    context,
+                    maxWidth: 380,
+                    maxHeight: 560,
+                  ).maxWidth,
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -1474,8 +1645,8 @@ class _StaffDirectoryTable extends StatelessWidget {
                   ),
                 ),
                 actions: [
-                  // Delete stale record (only when clocked in — safety valve)
-                  if (isClockedIn)
+                  // Delete stale record (only for super admin when clocked in — safety valve per firestore.rules)
+                  if (isClockedIn && userScope.isSuperAdmin)
                     TextButton(
                       onPressed: () async {
                         final confirm = await showDialog<bool>(
@@ -1499,8 +1670,14 @@ class _StaffDirectoryTable extends StatelessWidget {
                           ),
                         );
                         if (confirm == true && ctx.mounted) {
-                          await activeRecord!.reference.delete();
-                          if (ctx.mounted) Navigator.pop(ctx);
+                          try {
+                            await activeRecord!.reference.delete();
+                            if (ctx.mounted) Navigator.pop(ctx);
+                          } catch (e) {
+                            if (ctx.mounted) {
+                              await showAttendanceErrorDialog(ctx, e);
+                            }
+                          }
                         }
                       },
                       child: Text('Delete Record',
@@ -1687,9 +1864,11 @@ class _ShiftSchedulingSection extends StatelessWidget {
               );
             }
             if (!snapshot.hasData) {
-              return const Padding(
-                  padding: EdgeInsets.all(32),
-                  child: Center(child: CircularProgressIndicator()));
+              return Padding(
+                  padding: EdgeInsets.all(
+                    ResponsiveHelper.isCompactWithinLarge(context) ? 20 : 32,
+                  ),
+                  child: const Center(child: CircularProgressIndicator()));
             }
 
             final shifts = snapshot.data!.docs.where((doc) {
@@ -1698,30 +1877,58 @@ class _ShiftSchedulingSection extends StatelessWidget {
             }).toList();
             if (shifts.isEmpty) {
               return Padding(
-                  padding: const EdgeInsets.all(32),
+                  padding: EdgeInsets.all(
+                    ResponsiveHelper.isCompactWithinLarge(context) ? 20 : 32,
+                  ),
                   child: Center(
                       child: Text('No shifts scheduled for these branches.',
                           style:
                               TextStyle(color: Theme.of(context).hintColor))));
             }
 
-            // Group shifts by staffId
+            // Group shifts by staffEmail fallback to staffId to avoid duplicate rows
             final Map<String, Map<int, Map<String, dynamic>>> grouped = {};
             final Map<String, String> staffNames = {};
             final Map<String, String> staffEmails = {};
-            final Map<String, List<String>> staffBranches = {};
+            final Map<String, String> staffIds = {};
+            final Map<String, Set<String>> staffBranches = {};
             for (final doc in shifts) {
               final data = doc.data() as Map<String, dynamic>;
-              final sId = data['staffId'] as String? ??
-                  data['staffEmail'] as String? ??
-                  'unknown';
-              final email = data['staffEmail'] as String? ?? '';
+              final email =
+                  (data['staffEmail'] as String? ?? '').trim().toLowerCase();
+              final rawStaffId = (data['staffId'] as String? ?? '').trim();
+              final groupKey = email.isNotEmpty
+                  ? email
+                  : (rawStaffId.isNotEmpty ? rawStaffId : 'unknown');
+
               final day = data['dayOfWeek'] as int? ?? 1;
-              staffNames[sId] = data['staffName'] as String? ?? email;
-              staffEmails[sId] = email;
-              staffBranches[sId] = List<String>.from(data['branchIds'] ?? []);
-              grouped.putIfAbsent(sId, () => {});
-              grouped[sId]![day] = {...data, '_docId': doc.id};
+              final name = (data['staffName'] as String? ?? '').trim();
+
+              if (name.isNotEmpty &&
+                  (staffNames[groupKey] == null ||
+                      staffNames[groupKey] == email ||
+                      staffNames[groupKey] == rawStaffId)) {
+                staffNames[groupKey] = name;
+              } else if (staffNames[groupKey] == null) {
+                staffNames[groupKey] = email.isNotEmpty
+                    ? email
+                    : (rawStaffId.isNotEmpty ? rawStaffId : 'Staff');
+              }
+
+              if (email.isNotEmpty) {
+                staffEmails[groupKey] = email;
+              }
+              if (rawStaffId.isNotEmpty && staffIds[groupKey] == null) {
+                staffIds[groupKey] = rawStaffId;
+              }
+
+              staffBranches.putIfAbsent(groupKey, () => <String>{});
+              final branches =
+                  (data['branchIds'] as List?)?.map((e) => e.toString()) ?? [];
+              staffBranches[groupKey]!.addAll(branches);
+
+              grouped.putIfAbsent(groupKey, () => {});
+              grouped[groupKey]![day] = {...data, '_docId': doc.id};
             }
 
             return Table(children: [
@@ -1773,10 +1980,10 @@ class _ShiftSchedulingSection extends StatelessWidget {
                         return _shiftCell(
                             context,
                             dayData,
-                            entry.key,
+                            staffIds[entry.key] ?? entry.key,
                             staffNames[entry.key] ?? '',
                             staffEmails[entry.key] ?? '',
-                            staffBranches[entry.key] ?? [],
+                            staffBranches[entry.key]?.toList() ?? [],
                             i + 1,
                             glassBorder);
                       }),
@@ -1937,645 +2144,6 @@ class _TeamEntry {
       {required this.data, required this.id, required this.isDriver});
 }
 
-final Set<String> _staffDirectoryActionLocks = <String>{};
-
-bool _tryLockStaffDirectoryAction(String key) {
-  if (_staffDirectoryActionLocks.contains(key)) return false;
-  _staffDirectoryActionLocks.add(key);
-  return true;
-}
-
-void _unlockStaffDirectoryAction(String key) {
-  _staffDirectoryActionLocks.remove(key);
-}
-
-class _AttendanceSidebar extends StatelessWidget {
-  final Color primaryColor;
-  final Stream<QuerySnapshot> attendanceStream;
-
-  const _AttendanceSidebar({
-    required this.primaryColor,
-    required this.attendanceStream,
-  });
-
-  @override
-  Widget build(BuildContext context) => const SizedBox.shrink();
-
-  void _showAttendanceDetailDialog(
-      BuildContext context,
-      Map<String, dynamic> data,
-      String docId,
-      Color cardBg,
-      Color glassBorder,
-      bool isDark,
-      Color primaryColor) {
-    final branchFilter = context.read<BranchFilterService>();
-    final name = data['staffName'] ?? 'Unknown';
-    final staffEmail = data['staffEmail'] ?? '';
-    final status = data['status'] as String? ?? 'present';
-    final clockIn = data['clockIn'] as Timestamp?;
-    final clockOut = data['clockOut'] as Timestamp?;
-    final scheduledStart = data['scheduledStart'] ?? '';
-    final notes = data['notes'] ?? '';
-    final date = data['date'] ?? '';
-    final branchIds = List<String>.from(data['branchIds'] ?? []);
-
-    // Resolve branch names
-    final List<String> branchNames =
-        branchIds.map((id) => branchFilter.branchNames[id] ?? id).toList();
-
-    final lateMin = (data['lateMinutes'] as num?)?.toInt() ?? 0;
-    final isLate = status == 'late' || status == 'very_late' || lateMin > 0;
-    final isClockedOut = clockOut != null;
-
-    // Calculate hours worked
-    String hoursWorked = '—';
-    Duration? duration;
-    if (clockIn != null) {
-      final clockInDt = clockIn.toDate();
-      final clockOutDt =
-          isClockedOut ? clockOut.toDate() : TimeUtils.nowQatar();
-      duration = clockOutDt.difference(clockInDt);
-      final h = duration.inHours;
-      final m = duration.inMinutes.remainder(60);
-      hoursWorked = '${h}h ${m}m';
-    }
-
-    String statusLabel = 'Punctuality: On Time';
-    Color statusColor = Colors.green;
-
-    if (isClockedOut) {
-      statusLabel = 'Shift Complete';
-      statusColor = Colors.grey;
-    } else if (status == 'very_late' || lateMin > 30) {
-      statusLabel = 'Punctuality Alert: VERY LATE (+$lateMin min)';
-      statusColor = Colors.red;
-    } else if (isLate) {
-      statusLabel = 'Punctuality Alert: LATE (+$lateMin min)';
-      statusColor = Colors.orange;
-    } else if (status == 'early') {
-      statusLabel = 'Punctuality: Early Arrival';
-      statusColor = Colors.blue;
-    }
-
-    showDialog(
-      context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: cardBg,
-        elevation: 0,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        child: Container(
-          width: 520,
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Header with Profile & Status
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: 56,
-                    height: 56,
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(colors: [
-                        primaryColor,
-                        primaryColor.withOpacity(0.8)
-                      ]),
-                      borderRadius: BorderRadius.circular(16),
-                      boxShadow: [
-                        BoxShadow(
-                            color: primaryColor.withOpacity(0.2),
-                            blurRadius: 12,
-                            offset: const Offset(0, 4))
-                      ],
-                    ),
-                    child: Center(
-                        child: Text(
-                      name.isNotEmpty ? name[0].toUpperCase() : 'U',
-                      style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 24,
-                          fontWeight: FontWeight.bold),
-                    )),
-                  ),
-                  const SizedBox(width: 20),
-                  Expanded(
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                        Text(name,
-                            style: TextStyle(
-                                fontSize: 22,
-                                fontWeight: FontWeight.w900,
-                                color: Theme.of(context)
-                                    .textTheme
-                                    .bodyLarge
-                                    ?.color,
-                                letterSpacing: -0.5)),
-                        const SizedBox(height: 4),
-                        Text(staffEmail,
-                            style: TextStyle(
-                                fontSize: 13,
-                                color: Theme.of(context).hintColor,
-                                fontWeight: FontWeight.w500)),
-                      ])),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: statusColor.withOpacity(0.08),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: statusColor.withOpacity(0.2)),
-                    ),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                              color: statusColor, shape: BoxShape.circle)),
-                      const SizedBox(width: 8),
-                      Text(statusLabel.toUpperCase(),
-                          style: TextStyle(
-                              color: statusColor,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: 0.5)),
-                    ]),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 32),
-
-              // Date & Assignments
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color:
-                      isDark ? Colors.white.withOpacity(0.05) : Colors.grey[50],
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: glassBorder),
-                ),
-                child: Column(children: [
-                  Row(children: [
-                    Icon(Icons.calendar_month, size: 18, color: primaryColor),
-                    const SizedBox(width: 12),
-                    Text('Record Date',
-                        style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: Theme.of(context).hintColor)),
-                    const Spacer(),
-                    Text(date.isNotEmpty ? date : 'Today',
-                        style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w800,
-                            color:
-                                Theme.of(context).textTheme.bodyLarge?.color)),
-                  ]),
-                  Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      child: Divider(color: glassBorder)),
-                  Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Icon(Icons.storefront, size: 18, color: primaryColor),
-                    const SizedBox(width: 12),
-                    Text('Assigned Branches',
-                        style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: Theme.of(context).hintColor)),
-                    const Spacer(),
-                    Expanded(
-                        child: Text(branchNames.join(', '),
-                            textAlign: TextAlign.right,
-                            style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: primaryColor))),
-                  ]),
-                ]),
-              ),
-              const SizedBox(height: 32),
-
-              // Timeline
-              Row(
-                children: [
-                  _buildTimeBlock(
-                    context: context,
-                    label: 'SHIFT START',
-                    time: clockIn != null ? _formatTime(clockIn.toDate()) : '—',
-                    icon: Icons.login_rounded,
-                    color: Colors.green,
-                    isActive: clockIn != null,
-                  ),
-                  Expanded(
-                    child: Column(children: [
-                      Container(
-                        height: 4,
-                        margin: const EdgeInsets.symmetric(horizontal: 16),
-                        decoration: BoxDecoration(
-                          color: Theme.of(context).dividerColor,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                        child: FractionallySizedBox(
-                          alignment: Alignment.centerLeft,
-                          widthFactor: isClockedOut ? 1.0 : 0.6,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(colors: [
-                                Colors.green,
-                                isClockedOut ? Colors.red : Colors.blue
-                              ]),
-                              borderRadius: BorderRadius.circular(2),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Text(hoursWorked,
-                          style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w900,
-                              color: Theme.of(context)
-                                  .textTheme
-                                  .bodyLarge
-                                  ?.color)),
-                      Text(isClockedOut ? 'TOTAL DURATION' : 'ACTIVE DURATION',
-                          style: TextStyle(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w900,
-                              color: Theme.of(context).hintColor,
-                              letterSpacing: 1)),
-                    ]),
-                  ),
-                  _buildTimeBlock(
-                    context: context,
-                    label: 'SHIFT END',
-                    time: isClockedOut
-                        ? _formatTime(clockOut.toDate())
-                        : 'PENDING',
-                    icon: Icons.logout_rounded,
-                    color: isClockedOut ? Colors.red : Colors.grey,
-                    isActive: isClockedOut,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 32),
-
-              // KPI Grid
-              GridView.count(
-                shrinkWrap: true,
-                crossAxisCount: 2,
-                crossAxisSpacing: 16,
-                mainAxisSpacing: 16,
-                childAspectRatio: 3.5,
-                children: [
-                  _kpiCard(
-                      context,
-                      'Scheduled',
-                      scheduledStart.isNotEmpty ? scheduledStart : 'Open',
-                      Icons.history,
-                      glassBorder,
-                      isDark),
-                  _kpiCard(
-                      context,
-                      'Punctuality',
-                      isLate ? '+$lateMin min' : 'On Time',
-                      Icons.timer_outlined,
-                      glassBorder,
-                      isDark,
-                      color: statusColor),
-                  _kpiCard(
-                      context,
-                      'Overtime',
-                      duration != null && duration.inHours >= 8
-                          ? '${duration.inHours - 8}h ${duration.inMinutes.remainder(60)}m'
-                          : 'Standard',
-                      Icons.more_time,
-                      glassBorder,
-                      isDark),
-                  _kpiCard(
-                      context,
-                      'System ID',
-                      docId.substring(0, 8).toUpperCase(),
-                      Icons.qr_code,
-                      glassBorder,
-                      isDark,
-                      isFaded: true),
-                ],
-              ),
-
-              if (notes.isNotEmpty) ...[
-                const SizedBox(height: 24),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                      color: Colors.amber.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.amber.withOpacity(0.2))),
-                  child: Row(children: [
-                    Icon(Icons.note_alt_outlined,
-                        color: Colors.amber, size: 20),
-                    const SizedBox(width: 12),
-                    Expanded(
-                        child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                          Text('MANAGER NOTES',
-                              style: TextStyle(
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w900,
-                                  color: Colors.amber,
-                                  letterSpacing: 1)),
-                          const SizedBox(height: 4),
-                          Text(notes,
-                              style: TextStyle(
-                                  fontSize: 13,
-                                  color: Colors.amber.shade900,
-                                  fontWeight: FontWeight.w600,
-                                  height: 1.4)),
-                        ])),
-                  ]),
-                ),
-              ],
-
-              const SizedBox(height: 40),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _showEditTimingsDialog(context, docId, data);
-                      },
-                      icon: Icon(Icons.update),
-                      label: Text('OVERRIDE TIMES',
-                          style: TextStyle(
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: 1,
-                              fontSize: 12)),
-                      style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 20),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(16)),
-                          side: BorderSide(color: glassBorder)),
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor:
-                            Theme.of(context).brightness == Brightness.dark
-                                ? Colors.white
-                                : Colors.black,
-                        foregroundColor:
-                            Theme.of(context).brightness == Brightness.dark
-                                ? Colors.black
-                                : Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 20),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16)),
-                        elevation: 0,
-                      ),
-                      child: const Text('CLOSE',
-                          style: TextStyle(
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: 1,
-                              fontSize: 12)),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _showEditTimingsDialog(
-      BuildContext context, String docId, Map<String, dynamic> data) {
-    Timestamp? clockInTs = data['clockIn'] as Timestamp?;
-    Timestamp? clockOutTs = data['clockOut'] as Timestamp?;
-
-    TimeOfDay? clockInTime =
-        clockInTs != null ? TimeOfDay.fromDateTime(clockInTs.toDate()) : null;
-    TimeOfDay? clockOutTime =
-        clockOutTs != null ? TimeOfDay.fromDateTime(clockOutTs.toDate()) : null;
-
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(builder: (context, setState) {
-        return AlertDialog(
-          backgroundColor: cardBg,
-          title: Text('Override Timings'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                title: Text('Clock In Time'),
-                subtitle: Text(clockInTime?.format(context) ?? 'Not Set'),
-                trailing: Icon(Icons.edit),
-                onTap: () async {
-                  final t = await showTimePicker(
-                      context: context,
-                      initialTime: clockInTime ?? TimeOfDay.now());
-                  if (t != null) setState(() => clockInTime = t);
-                },
-              ),
-              ListTile(
-                title: Text('Clock Out Time'),
-                subtitle: Text(clockOutTime?.format(context) ?? 'Not Set'),
-                trailing: Icon(Icons.edit),
-                onTap: () async {
-                  final t = await showTimePicker(
-                      context: context,
-                      initialTime: clockOutTime ?? TimeOfDay.now());
-                  if (t != null) setState(() => clockOutTime = t);
-                },
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx), child: Text('Cancel')),
-            ElevatedButton(
-              onPressed: () async {
-                final now = TimeUtils.nowQatar();
-                DateTime? newClockIn;
-                DateTime? newClockOut;
-
-                if (clockInTime != null) {
-                  final baseDate = clockInTs?.toDate() ?? now;
-                  newClockIn = DateTime(baseDate.year, baseDate.month,
-                      baseDate.day, clockInTime!.hour, clockInTime!.minute);
-                }
-                if (clockOutTime != null) {
-                  final baseDate = clockOutTs?.toDate() ?? newClockIn ?? now;
-                  newClockOut = DateTime(baseDate.year, baseDate.month,
-                      baseDate.day, clockOutTime!.hour, clockOutTime!.minute);
-                  
-                  // Handle cross-day shifts
-                  if (newClockIn != null && newClockOut.isBefore(newClockIn)) {
-                    newClockOut = newClockOut.add(const Duration(days: 1));
-                  }
-                }
-
-                try {
-                  await FirebaseFirestore.instance
-                      .collection('attendance')
-                      .doc(docId)
-                      .update({
-                    if (newClockIn != null)
-                      'clockIn': Timestamp.fromDate(newClockIn),
-                    if (newClockOut != null)
-                      'clockOut': Timestamp.fromDate(newClockOut),
-                    'overriddenByAdmin': true,
-                    'overriddenAt': FieldValue.serverTimestamp(),
-                  });
-                  if (context.mounted) {
-                    Navigator.pop(ctx);
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                        content: Text('Timings overridden successfully'),
-                        backgroundColor: Colors.green));
-                  }
-                } catch (e) {
-                  if (context.mounted) {
-                    showAppErrorDialog(
-                      context,
-                      Exception('Failed to override times: $e'),
-                    );
-                  }
-                }
-              },
-              child: Text('Save'),
-            ),
-          ],
-        );
-      }),
-    );
-  }
-
-  Widget _kpiCard(BuildContext context, String label, String value,
-      IconData icon, Color glassBorder, bool isDark,
-      {Color? color, bool isFaded = false}) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      decoration: BoxDecoration(
-        color: isDark ? Colors.white.withOpacity(0.02) : Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: glassBorder),
-      ),
-      child: Row(children: [
-        Icon(icon, size: 16, color: color ?? Colors.grey[400]),
-        const SizedBox(width: 12),
-        Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text(label.toUpperCase(),
-                  style: TextStyle(
-                      fontSize: 8,
-                      fontWeight: FontWeight.w900,
-                      color: Colors.grey[400],
-                      letterSpacing: 1)),
-              Text(value,
-                  style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                      color: isFaded
-                          ? theme.hintColor
-                          : (color ?? theme.textTheme.bodyLarge?.color))),
-            ]),
-      ]),
-    );
-  }
-
-  Widget _buildTimeBlock(
-      {required BuildContext context,
-      required String label,
-      required String time,
-      required IconData icon,
-      required Color color,
-      required bool isActive}) {
-    return Column(children: [
-      Container(
-        width: 48,
-        height: 48,
-        decoration: BoxDecoration(
-          color: isActive
-              ? color.withOpacity(0.08)
-              : (Theme.of(context).brightness == Brightness.dark
-                  ? Colors.white.withOpacity(0.05)
-                  : Colors.grey[100]),
-          shape: BoxShape.circle,
-          border: Border.all(
-              color: isActive
-                  ? color.withOpacity(0.2)
-                  : Theme.of(context).dividerColor,
-              width: 2),
-        ),
-        child: Icon(icon,
-            color:
-                isActive ? color : Theme.of(context).hintColor.withOpacity(0.5),
-            size: 22),
-      ),
-      const SizedBox(height: 12),
-      Text(time,
-          style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w900,
-              color: isActive
-                  ? Theme.of(context).textTheme.bodyLarge?.color
-                  : Theme.of(context).hintColor.withOpacity(0.5))),
-      const SizedBox(height: 4),
-      Text(label,
-          style: TextStyle(
-              fontSize: 9,
-              fontWeight: FontWeight.w900,
-              color: Theme.of(context).hintColor,
-              letterSpacing: 1)),
-    ]);
-  }
-
-  Widget _buildDetailRow(
-      BuildContext context, String label, String value, IconData icon,
-      {Color? valueColor}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(children: [
-        Icon(icon,
-            size: 16, color: Theme.of(context).hintColor.withOpacity(0.5)),
-        const SizedBox(width: 12),
-        Text(label,
-            style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: Theme.of(context).hintColor)),
-        const Spacer(),
-        Text(value,
-            style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: valueColor ??
-                    Theme.of(context).textTheme.bodyLarge?.color)),
-      ]),
-    );
-  }
-
-  Widget _buildDivider(BuildContext context) =>
-      Divider(height: 1, color: Theme.of(context).dividerColor);
-}
 
 String _formatTime(DateTime dt) {
   final h = dt.hour > 12 ? dt.hour - 12 : (dt.hour == 0 ? 12 : dt.hour);
@@ -2824,15 +2392,22 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
   /// Fetches per-day shift documents from Firestore and updates _daySchedule
   /// so the 7-day grid reflects the REAL stored times, not the global defaults.
   Future<void> _loadShiftTimes(String staffId) async {
-    if (staffId.isEmpty) {
+    final email = _emailC.text.trim().toLowerCase();
+    if (staffId.isEmpty && email.isEmpty) {
       if (mounted) setState(() => _shiftsLoaded = true);
       return;
     }
     try {
-      final snap = await FirebaseFirestore.instance
+      var snap = await FirebaseFirestore.instance
           .collection('shifts')
-          .where('staffId', isEqualTo: staffId)
+          .where('staffEmail', isEqualTo: email)
           .get();
+      if (snap.docs.isEmpty && staffId.isNotEmpty) {
+        snap = await FirebaseFirestore.instance
+            .collection('shifts')
+            .where('staffId', isEqualTo: staffId)
+            .get();
+      }
       if (!mounted) return;
       setState(() {
         for (final doc in snap.docs) {
@@ -2923,7 +2498,11 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
       title: Text(isEditing ? 'Edit Staff Member' : 'Add New Staff',
           style: const TextStyle(fontWeight: FontWeight.w800)),
       content: SizedBox(
-          width: 680,
+          width: ResponsiveHelper.dialogConstraints(
+            context,
+            maxWidth: 680,
+            maxHeight: 680,
+          ).maxWidth,
           child: SingleChildScrollView(
               child: Form(
                   key: _formKey,
@@ -3007,14 +2586,25 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                         const SizedBox(height: 16),
                         Row(children: [
                           if (effectivePayrollSalaryEnabled) ...[
-                            Expanded(
-                              child: TextFormField(
-                                controller: _salaryC,
-                                decoration: _dec('Salary (QAR)', Icons.payments),
-                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            if (context.read<UserScopeService>().isSuperAdmin) ...[
+                              Expanded(
+                                child: TextFormField(
+                                  controller: _salaryC,
+                                  decoration: _dec('Salary (QAR)', Icons.payments),
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 16),
+                              const SizedBox(width: 16),
+                            ] else if (isEditing) ...[
+                              Expanded(
+                                child: InputDecorator(
+                                  decoration: _dec('Salary (QAR)', Icons.payments),
+                                  child: Text('••••••',
+                                      style: TextStyle(color: Theme.of(context).hintColor)),
+                                ),
+                              ),
+                              const SizedBox(width: 16),
+                            ],
                           ],
                           Expanded(
                             child: InkWell(
@@ -3048,45 +2638,37 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                         ]),
                         const SizedBox(height: 16),
                         // --- Role ---
-                        DropdownButtonFormField<String>(
+                        Builder(builder: (ctx) {
+                          final isSuperAdminUser = ctx.read<UserScopeService>().isSuperAdmin;
+                          final roleOptions = <DropdownMenuItem<String>>[
+                            if (isSuperAdminUser)
+                              const DropdownMenuItem(
+                                  value: 'super_admin',
+                                  child: Text('Super Admin')),
+                            const DropdownMenuItem(
+                                value: 'branch_admin',
+                                child: Text('Branch Admin')),
+                            const DropdownMenuItem(
+                                value: 'manager', child: Text('Manager')),
+                            const DropdownMenuItem(
+                                value: 'server', child: Text('Server')),
+                            const DropdownMenuItem(
+                                value: 'driver', child: Text('Driver')),
+                          ];
+                          final fallbackRole = isSuperAdminUser && _role == 'super_admin'
+                              ? 'super_admin'
+                              : (_role == 'super_admin' ? 'branch_admin' : _role);
+                          return DropdownButtonFormField<String>(
                             value: SafeDropdown.value(
-                              _role,
-                              SafeDropdown.uniqueItems(
-                                const <DropdownMenuItem<String>>[
-                                  DropdownMenuItem(
-                                      value: 'super_admin',
-                                      child: Text('Super Admin')),
-                                  DropdownMenuItem(
-                                      value: 'branch_admin',
-                                      child: Text('Branch Admin')),
-                                  DropdownMenuItem(
-                                      value: 'manager', child: Text('Manager')),
-                                  DropdownMenuItem(
-                                      value: 'server', child: Text('Server')),
-                                  DropdownMenuItem(
-                                      value: 'driver', child: Text('Driver')),
-                                ],
-                              ),
+                              fallbackRole,
+                              SafeDropdown.uniqueItems(roleOptions),
                               fallback: 'server',
                             ),
                             decoration: _dec('Role', Icons.work),
-                            items: SafeDropdown.uniqueItems(
-                              const <DropdownMenuItem<String>>[
-                                DropdownMenuItem(
-                                    value: 'super_admin',
-                                    child: Text('Super Admin')),
-                                DropdownMenuItem(
-                                    value: 'branch_admin',
-                                    child: Text('Branch Admin')),
-                                DropdownMenuItem(
-                                    value: 'manager', child: Text('Manager')),
-                                DropdownMenuItem(
-                                    value: 'server', child: Text('Server')),
-                                DropdownMenuItem(
-                                    value: 'driver', child: Text('Driver')),
-                              ],
-                            ),
-                            onChanged: (v) => setState(() => _role = v!)),
+                            items: SafeDropdown.uniqueItems(roleOptions),
+                            onChanged: (v) => setState(() => _role = v!),
+                          );
+                        }),
                         // --- Driver-specific fields ---
                         if (_role == 'driver') ...[
                           const SizedBox(height: 16),
@@ -3201,8 +2783,17 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                                 return Center(
                                     child: CircularProgressIndicator());
                               }
+                              final userScope = context.read<UserScopeService>();
+                              final allDocs = snapshot.data!.docs;
+                              final allowedDocs = userScope.isSuperAdmin
+                                  ? allDocs
+                                  : allDocs
+                                      .where((doc) => userScope
+                                          .branchIds
+                                          .contains(doc.id))
+                                      .toList();
                               return ListView(
-                                  children: snapshot.data!.docs.map((doc) {
+                                  children: allowedDocs.map((doc) {
                                 final branchData = _safeMap(doc.data());
                                 final name = _safeString(branchData['name'],
                                     fallback: doc.id);
@@ -3321,9 +2912,12 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
     }
     setState(() => _saving = true);
     bool authCreated = false;
+    bool firestoreCreated = false;
     final String email = _emailC.text.trim().toLowerCase();
     final String password = _passwordC.text.trim();
     final authService = context.read<AuthService>();
+    final userScope = context.read<UserScopeService>();
+    final canEditSalary = userScope.isSuperAdmin;
 
     try {
       final featureService = context.read<AppFeatureService>();
@@ -3353,7 +2947,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
         'role': _role,
         'qid': _qidC.text.trim(),
         'passportNumber': _passportC.text.trim(),
-        if (effectivePayrollSalaryEnabled)
+        if (effectivePayrollSalaryEnabled && canEditSalary)
           'salary': double.tryParse(_salaryC.text.trim()) ?? 0,
         'roleFields': {
           if (_role == 'driver') ...{
@@ -3389,11 +2983,13 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
 
         // ✅ ATOMIC STEP 2: Create Firestore record
         await widget.staffService.addStaff(data, widget.currentUserEmail);
+        firestoreCreated = true;
       }
 
       // ✅ ATOMIC STEP 3: Write shift documents only when Attendance is enabled.
       if (effectiveAttendanceEnabled) {
-        await _saveShifts(email, email, _nameC.text.trim(), _selectedBranches);
+        final effectiveStaffId = widget.staffId ?? email;
+        await _saveShifts(effectiveStaffId, email, _nameC.text.trim(), _selectedBranches);
       }
 
       if (mounted) {
@@ -3410,7 +3006,16 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
         try {
           await authService.deleteStaffAuth(email, password);
         } catch (rollbackError) {
-          debugPrint('❌ Critical: Rollback failed: $rollbackError');
+          debugPrint('❌ Critical: Auth Rollback failed: $rollbackError');
+        }
+      }
+      if (firestoreCreated && !isEditing) {
+        debugPrint(
+            '⚠️ Shift save failed, rolling back Firestore staff document for $email');
+        try {
+          await FirebaseFirestore.instance.collection('staff').doc(email).delete();
+        } catch (rollbackError) {
+          debugPrint('❌ Critical: Firestore Rollback failed: $rollbackError');
         }
       }
 
@@ -3440,10 +3045,30 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
     }
   }
 
-  // ── Writes / updates shift documents in the `shifts` collection ──────────
+  // ── Writes / updates shift documents in the `shifts` collection atomically ──────────
   Future<void> _saveShifts(String staffId, String staffEmail, String staffName,
       List<String> branchIds) async {
     final db = FirebaseFirestore.instance;
+
+    // Single query for all existing shifts for this staff member (by email or staffId)
+    var existingSnap = await db
+        .collection('shifts')
+        .where('staffEmail', isEqualTo: staffEmail)
+        .get();
+    if (existingSnap.docs.isEmpty && staffId != staffEmail) {
+      existingSnap = await db
+          .collection('shifts')
+          .where('staffId', isEqualTo: staffId)
+          .get();
+    }
+
+    final Map<int, DocumentReference> existingByDow = {};
+    for (final doc in existingSnap.docs) {
+      final dow = (doc.data()['dayOfWeek'] as num?)?.toInt();
+      if (dow != null) existingByDow[dow] = doc.reference;
+    }
+
+    final batch = db.batch();
     for (int dow = 1; dow <= 7; dow++) {
       final entry = _daySchedule[dow]!;
       final isOff = entry['isOff'] as bool;
@@ -3454,27 +3079,23 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
       final endStr =
           '${end.hour.toString().padLeft(2, '0')}:${end.minute.toString().padLeft(2, '0')}';
 
-      // Check if a shift already exists for this staff + day
-      final existing = await db
-          .collection('shifts')
-          .where('staffId', isEqualTo: staffId)
-          .where('dayOfWeek', isEqualTo: dow)
-          .limit(1)
-          .get();
-
-      if (existing.docs.isNotEmpty) {
-        await existing.docs.first.reference.update({
+      final existingRef = existingByDow[dow];
+      if (existingRef != null) {
+        batch.update(existingRef, {
+          'staffId': staffId,
+          'staffEmail': staffEmail,
+          'staffName': staffName,
           'isOff': isOff,
           'startTime': startStr,
           'endTime': endStr,
           'branchIds': branchIds,
-          'shiftType': 'morning', // Use a valid shift type default
-          'employmentType':
-              _employmentType, // Store employment status separately
+          'shiftType': 'morning',
+          'employmentType': _employmentType,
           'lastUpdated': FieldValue.serverTimestamp(),
         });
       } else {
-        await db.collection('shifts').add({
+        final newDoc = db.collection('shifts').doc();
+        batch.set(newDoc, {
           'staffId': staffId,
           'staffEmail': staffEmail,
           'staffName': staffName,
@@ -3482,15 +3103,15 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
           'dayOfWeek': dow,
           'startTime': startStr,
           'endTime': endStr,
-          'shiftType': 'morning', // Use a valid shift type default
-          'employmentType':
-              _employmentType, // Store employment status separately
+          'shiftType': 'morning',
+          'employmentType': _employmentType,
           'isOff': isOff,
           'createdAt': FieldValue.serverTimestamp(),
           'createdBy': widget.currentUserEmail,
         });
       }
     }
+    await batch.commit();
 
     // Sync today's schedule immediately if they are actively clocked in or have a record for today
     final todayDow = TimeUtils.nowQatar().weekday;
@@ -3798,7 +3419,8 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                           : Builder(builder: (_) {
                               final startMins = start.hour * 60 + start.minute;
                               final endMins = end.hour * 60 + end.minute;
-                              final diff = endMins - startMins;
+                              var diff = endMins - startMins;
+                              if (diff < 0) diff += 24 * 60;
                               final hrs = diff ~/ 60;
                               final mins = diff % 60;
                               final label = diff > 0
@@ -3962,7 +3584,11 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       title: Text(isEditing ? 'Edit Shift' : 'Add Shift'),
       content: SizedBox(
-          width: 400,
+          width: ResponsiveHelper.dialogConstraints(
+            context,
+            maxWidth: 400,
+            maxHeight: 560,
+          ).maxWidth,
           child: SingleChildScrollView(
               child: Form(
                   key: _formKey,
@@ -4177,15 +3803,44 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
         if (isEditing)
           TextButton(
               onPressed: () async {
-                Navigator.pop(context);
-                await widget.staffService.deleteShift(widget.shiftDocId!);
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                final messenger = ScaffoldMessenger.of(context);
+                final nav = Navigator.of(context);
+                final confirm = await showDialog<bool>(
+                  context: context,
+                  builder: (c) => AlertDialog(
+                    title: const Text('Delete Shift?'),
+                    content: const Text(
+                        'Are you sure you want to delete this scheduled shift? This action cannot be undone.'),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(c, false),
+                        child: const Text('Cancel'),
+                      ),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.red),
+                        onPressed: () => Navigator.pop(c, true),
+                        child: const Text('Delete',
+                            style: TextStyle(color: Colors.white)),
+                      ),
+                    ],
+                  ),
+                );
+                if (confirm != true || !mounted) return;
+                try {
+                  await widget.staffService.deleteShift(widget.shiftDocId!);
+                  nav.pop();
+                  messenger.showSnackBar(const SnackBar(
                       content: Text('Shift deleted'),
                       backgroundColor: Colors.orange));
+                } catch (e) {
+                  if (context.mounted) {
+                    await showAttendanceErrorDialog(context, e,
+                        title: 'Delete Failed');
+                  }
                 }
               },
-              child: Text('Delete', style: TextStyle(color: Colors.red))),
+              child: const Text('Delete', style: TextStyle(color: Colors.red))),
         TextButton(
             onPressed: () => Navigator.pop(context),
             child: Text('Cancel', style: TextStyle(color: Colors.grey))),
@@ -4235,8 +3890,12 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
           // If we allow changing staff during edit, we'd add staffId/staffEmail here
         });
       } else {
+        final effectiveStaffId =
+            (_selectedStaffId != null && _selectedStaffId!.isNotEmpty)
+                ? _selectedStaffId!
+                : _emailC.text.trim();
         await widget.staffService.addShift(
-          staffId: _selectedStaffId!,
+          staffId: effectiveStaffId,
           staffEmail: _emailC.text.trim(),
           staffName: _nameC.text.trim(),
           branchIds: normalizedBranches,
@@ -4407,14 +4066,43 @@ class _StaffAttendanceRegularizeDialogState
   Future<void> _save() async {
     if (_saving) return;
     if (_selectedDocId == null) return;
+    if (_selectedRecord?['payrollLocked'] == true) {
+      showAppErrorDialog(
+          context,
+          Exception(
+              'This attendance record is payroll-locked and cannot be modified.'));
+      return;
+    }
     if (_reasonCtrl.text.trim().isEmpty) {
       showAppErrorDialog(context, Exception('Reason is required'));
       return;
     }
     setState(() => _saving = true);
     try {
-      final baseDate = (_selectedRecord!['clockIn'] as Timestamp?)?.toDate() ??
-          TimeUtils.nowQatar();
+      DateTime baseDate;
+      final ciTs = _selectedRecord!['clockIn'] as Timestamp?;
+      if (ciTs != null) {
+        baseDate = ciTs.toDate();
+      } else {
+        final dateStr = _selectedRecord!['date'] as String?;
+        final dateTs = _selectedRecord!['date'] is Timestamp
+            ? _selectedRecord!['date'] as Timestamp
+            : null;
+        final createdAtTs = _selectedRecord!['createdAt'] as Timestamp?;
+        if (dateStr != null &&
+            RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(dateStr)) {
+          final parts = dateStr.split('-');
+          baseDate = DateTime(int.parse(parts[0]), int.parse(parts[1]),
+              int.parse(parts[2]));
+        } else if (dateTs != null) {
+          baseDate = dateTs.toDate();
+        } else if (createdAtTs != null) {
+          baseDate = createdAtTs.toDate();
+        } else {
+          baseDate = TimeUtils.nowQatar();
+        }
+      }
+
       DateTime? newCi;
       DateTime? newCo;
       if (_newClockIn != null) {
@@ -4424,6 +4112,10 @@ class _StaffAttendanceRegularizeDialogState
       if (_newClockOut != null) {
         newCo = DateTime(baseDate.year, baseDate.month, baseDate.day,
             _newClockOut!.hour, _newClockOut!.minute);
+        // Fix overnight shift: if clock-out is before clock-in, add 1 day
+        if (newCi != null && newCo.isBefore(newCi)) {
+          newCo = newCo.add(const Duration(days: 1));
+        }
       }
       await widget.staffService.regularizeRecord(
         docId: _selectedDocId!,
@@ -4485,7 +4177,11 @@ class _StaffAttendanceRegularizeDialogState
         ),
       ]),
       content: SizedBox(
-        width: 560,
+        width: ResponsiveHelper.dialogConstraints(
+          context,
+          maxWidth: 560,
+          maxHeight: 620,
+        ).maxWidth,
         child: _loading
             ? const SizedBox(
                 height: 120, child: Center(child: CircularProgressIndicator()))
@@ -4517,6 +4213,7 @@ class _StaffAttendanceRegularizeDialogState
                             final rec = _records[i];
                             final isSelected = _selectedDocId == rec['_docId'];
                             final status = rec['status'] as String? ?? '';
+                            final isLocked = rec['payrollLocked'] == true;
                             return ListTile(
                               dense: true,
                               selected: isSelected,
@@ -4529,10 +4226,41 @@ class _StaffAttendanceRegularizeDialogState
                                   shape: BoxShape.circle,
                                 ),
                               ),
-                              title: Text(rec['date'] as String? ?? '',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 13)),
+                              title: Row(
+                                children: [
+                                  Text(rec['date'] as String? ?? '',
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 13)),
+                                  if (isLocked) ...[
+                                    const SizedBox(width: 8),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.amber.withOpacity(0.15),
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(
+                                            color:
+                                                Colors.amber.withOpacity(0.4)),
+                                      ),
+                                      child: const Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(Icons.lock,
+                                              size: 10, color: Colors.amber),
+                                          SizedBox(width: 3),
+                                          Text('LOCKED',
+                                              style: TextStyle(
+                                                  fontSize: 8,
+                                                  fontWeight: FontWeight.w900,
+                                                  color: Colors.amber)),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
                               subtitle: Text(
                                   '${_fmtTs(rec['clockIn'] as Timestamp?)} → ${_fmtTs(rec['clockOut'] as Timestamp?)}',
                                   style: TextStyle(
@@ -4553,6 +4281,33 @@ class _StaffAttendanceRegularizeDialogState
                       const SizedBox(height: 20),
                       const Divider(),
                       const SizedBox(height: 12),
+                      if (_selectedRecord!['payrollLocked'] == true) ...[
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.amber.withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                                color: Colors.amber.withOpacity(0.3)),
+                          ),
+                          child: const Row(
+                            children: [
+                              Icon(Icons.lock, size: 16, color: Colors.amber),
+                              SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'This record is payroll-locked and cannot be modified.',
+                                  style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.amber),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
                       Text('EDITING: ${_selectedRecord!['date']}',
                           style: TextStyle(
                               fontSize: 10,
@@ -4583,7 +4338,9 @@ class _StaffAttendanceRegularizeDialogState
                                     Text(s.toUpperCase().replaceAll('_', ' '))),
                           ),
                         ),
-                        onChanged: (v) => setState(() => _newStatus = v!),
+                        onChanged: _selectedRecord!['payrollLocked'] == true
+                            ? null
+                            : (v) => setState(() => _newStatus = v!),
                       ),
                       const SizedBox(height: 12),
                       Row(children: [
@@ -4591,19 +4348,24 @@ class _StaffAttendanceRegularizeDialogState
                             child: _AttTimePicker(
                           label: 'Clock In',
                           time: _newClockIn,
-                          onPick: (t) => setState(() => _newClockIn = t),
+                          onPick: _selectedRecord!['payrollLocked'] == true
+                              ? (_) {}
+                              : (t) => setState(() => _newClockIn = t),
                         )),
                         const SizedBox(width: 12),
                         Expanded(
                             child: _AttTimePicker(
                           label: 'Clock Out',
                           time: _newClockOut,
-                          onPick: (t) => setState(() => _newClockOut = t),
+                          onPick: _selectedRecord!['payrollLocked'] == true
+                              ? (_) {}
+                              : (t) => setState(() => _newClockOut = t),
                         )),
                       ]),
                       const SizedBox(height: 12),
                       TextField(
                         controller: _reasonCtrl,
+                        enabled: _selectedRecord!['payrollLocked'] != true,
                         decoration: const InputDecoration(
                           labelText: 'Reason for edit (required)',
                           border: OutlineInputBorder(),
@@ -4622,7 +4384,9 @@ class _StaffAttendanceRegularizeDialogState
             child: const Text('Cancel', style: TextStyle(color: Colors.grey))),
         if (_selectedRecord != null)
           ElevatedButton(
-            onPressed: _saving ? null : _save,
+            onPressed: (_saving || _selectedRecord!['payrollLocked'] == true)
+                ? null
+                : _save,
             style: ElevatedButton.styleFrom(
                 backgroundColor: teal, foregroundColor: Colors.white),
             child: _saving

@@ -58,8 +58,13 @@ functions/.secret.*
 # Service account keys (should never be in repo)
 *-serviceaccount.json
 *-service-account.json
+sendit-service-account.json
+**/sendit-service-account.json
 serviceAccountKey.json
 **/serviceAccountKey.json
+functions/*.json
+!functions/package.json
+!functions/package-lock.json
 
 # Local configuration that might contain secrets
 local.properties
@@ -72,16 +77,13 @@ key.properties
 *.keystore
 upload-keystore.jks
 
-# Node modules
-node_modules/
-**/node_modules/
-
-# macOS AppleDouble files
-._*
-**/._*
-
-# Personal documents and resumes
-*Resume*
-*Interview*
-scorq_resume.pdf
-*Questions_List.md
+# Temporary and cache files
+.firebase/
+build_output.txt
+build_log.txt
+is_it_working.txt
+*.bak
+lib/OTP Bot.txt
+OTP Bot.txt
+out.txt
+*.flutter-plugins-dependencies

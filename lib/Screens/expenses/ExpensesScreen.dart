@@ -1474,8 +1474,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       }).toList(),
     );
 
+    final compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
     return Container(
-      padding: const EdgeInsets.all(32),
+      padding: EdgeInsets.all(compactLarge ? 18 : 32),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
@@ -1494,7 +1495,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
                 chartWidget,
-                const SizedBox(width: 48),
+                SizedBox(width: compactLarge ? 20 : 48),
                 Expanded(child: legendWidget),
               ],
             ),

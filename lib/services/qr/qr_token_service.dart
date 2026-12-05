@@ -305,8 +305,9 @@ class QrTokenService {
     if (!snap.exists) throw StateError('Request not found.');
     final data = snap.data() ?? <String, dynamic>{};
     final status = (data['status'] ?? '').toString();
-    final isActionable =
-        status == 'pending' || (allowAcknowledged && status == 'acknowledged');
+    final isActionable = status == 'pending' ||
+        status == 'open' ||
+        (allowAcknowledged && (status == 'acknowledged' || status == 'open'));
     if (!isActionable) {
       throw QrRequestAlreadyHandledException(handledByLabel(data));
     }

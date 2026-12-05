@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
+import 'pos_money.dart';
 
 class PosOrderLifecycle {
   static const String stageCompleted = 'completed';
@@ -7,6 +8,7 @@ class PosOrderLifecycle {
   static const String paymentPaid = 'paid';
   static const String paymentUnpaid = 'unpaid';
   static const String paymentRefunded = 'refunded';
+  static const String paymentPartial = 'partial';
   static const String kitchenDecisionPending = 'pending';
   static const String kitchenDecisionAccepted = 'accepted';
   static const String kitchenDecisionAutoAccepted = 'auto_accepted';
@@ -34,6 +36,7 @@ class PosOrderLifecycle {
         return AppConstants.statusRiderAssigned;
       case 'pickedup':
       case AppConstants.statusPickedUp:
+        return AppConstants.statusPickedUp;
       case AppConstants.statusPaid:
       case AppConstants.statusCollected:
       case AppConstants.statusDelivered:
@@ -41,6 +44,8 @@ class PosOrderLifecycle {
         return stageCompleted;
       case AppConstants.statusCancelled:
       case AppConstants.statusRefunded:
+      case 'dismiss_cancelled':
+      case 'acknowledge_cancelled':
         return stageCancelled;
       default:
         return AppConstants.statusPending;
@@ -61,6 +66,8 @@ class PosOrderLifecycle {
         rawStatus == 'voided' ||
         rawStatus == 'rejected' ||
         rawStatus == 'forcecleared' ||
+        rawStatus == 'dismiss_cancelled' ||
+        rawStatus == 'acknowledge_cancelled' ||
         normalizedStatus == AppConstants.statusCancelled ||
         normalizedStatus == AppConstants.statusRefunded) {
       return stageCancelled;
@@ -87,12 +94,19 @@ class PosOrderLifecycle {
         rawOrderStage == AppConstants.statusPickedUp ||
         rawOrderStage == AppConstants.statusNeedsAssignment;
 
-    // If the food has physically left the restaurant, forcefully return completed stage.
-    // This fixes KDS issues where a rider marks an order pickedUp or delivered, but 
-    // the orderStatus is still stuck on 'preparing', causing it to never leave the screen.
-    if (normalizedStatus == AppConstants.statusPickedUp ||
-        normalizedStatus == AppConstants.statusDelivered ||
-        normalizedStatus == AppConstants.statusCollected) {
+    final isDeliveryOrder =
+        orderTypeFromData(data) == AppConstants.orderTypeDelivery;
+
+    // Delivery orders in transit (picked up by rider) remain active transit orders
+    // until delivered to customer.
+    if (isDeliveryOrder && normalizedStatus == AppConstants.statusPickedUp) {
+      return AppConstants.statusPickedUp;
+    }
+
+    // Terminal completion: physically delivered to customer or collected at counter
+    if (normalizedStatus == AppConstants.statusDelivered ||
+        normalizedStatus == AppConstants.statusCollected ||
+        (!isDeliveryOrder && normalizedStatus == AppConstants.statusPickedUp)) {
       return stageCompleted;
     }
 
@@ -119,17 +133,18 @@ class PosOrderLifecycle {
   static String paymentStatusFromData(Map<String, dynamic> data) {
     // Financial Invariant: If an order has a non-zero paid amount and the total exceeds
     // the paid amount by more than 1 cent (e.g. after adding an add-on round or partial payment),
-    // the order has an unpaid outstanding balance and CANNOT be considered fully paid.
+    // the order has an unpaid outstanding balance and is considered partially paid.
     final total = totalAmountFromData(data);
     final paid = paidAmountFromData(data);
     if (paid > 0 && total > paid + 0.01) {
-      return paymentUnpaid;
+      return paymentPartial;
     }
 
     final explicit = data['paymentStatus']?.toString().toLowerCase();
     if (explicit == paymentPaid ||
         explicit == paymentUnpaid ||
-        explicit == paymentRefunded) {
+        explicit == paymentRefunded ||
+        explicit == paymentPartial) {
       return explicit!;
     }
 
@@ -152,6 +167,10 @@ class PosOrderLifecycle {
 
   static bool isPaymentCaptured(Map<String, dynamic> data) {
     return paymentStatusFromData(data) == paymentPaid;
+  }
+
+  static bool isPartiallyPaid(Map<String, dynamic> data) {
+    return paymentStatusFromData(data) == paymentPartial;
   }
 
   static bool isCompleted(Map<String, dynamic> data) {
@@ -192,12 +211,12 @@ class PosOrderLifecycle {
       data['outstandingAmount'],
       data['amountDue'],
     ]);
-    if (explicitBalance > 0) return explicitBalance;
+    if (explicitBalance > 0) return PosMoney.fromDouble(explicitBalance).toDouble();
 
-    final total = totalAmountFromData(data);
-    final paid = paidAmountFromData(data);
+    final total = PosMoney.fromDouble(totalAmountFromData(data));
+    final paid = PosMoney.fromDouble(paidAmountFromData(data));
     final due = total - paid;
-    return due > 0 ? _roundMoney(due) : 0.0;
+    return due.isPositive ? due.toDouble() : 0.0;
   }
 
   static double totalAmountFromData(Map<String, dynamic> data) {
@@ -217,18 +236,19 @@ class PosOrderLifecycle {
       data['collectedAmount'],
       data['receivedAmount'],
     ]);
-    if (explicit > 0) return explicit;
+    if (explicit > 0) return PosMoney.fromDouble(explicit).toDouble();
 
     final history = data['paymentHistory'];
     if (history is Iterable) {
-      return _roundMoney(
-        history.fold<double>(0, (runningTotal, payment) {
-          if (payment is! Map) return runningTotal;
-          return runningTotal + _money(payment['amount']);
-        }),
-      );
+      var sum = PosMoney.zero();
+      for (final payment in history) {
+        if (payment is Map) {
+          sum += PosMoney.fromDouble(_money(payment['amount']));
+        }
+      }
+      return sum.toDouble();
     }
-    return 0;
+    return 0.0;
   }
 
   static List<String> branchIdsFromData(Map<String, dynamic> data) {
@@ -301,10 +321,36 @@ class PosOrderLifecycle {
     Map<String, dynamic> data,
     String newStatus,
   ) {
-    final stage = normalizeOrderStage(newStatus);
-    return isPaymentCaptured(data) &&
-        orderTypeFromData(data) == AppConstants.orderTypeDineIn &&
-        stage == AppConstants.statusServed;
+    final normalized =
+        AppConstants.normalizeStatus(newStatus).toLowerCase();
+    final orderType = orderTypeFromData(data);
+    final isPaid = isPaymentCaptured(data);
+
+    // If payment has not been captured yet, the order cannot auto-complete!
+    if (!isPaid) return false;
+
+    // Delivery orders must NEVER auto-complete on kitchen bump!
+    // Handing over food to the rider or expo does not mean the customer received it.
+    // The rider must physically deliver it at the doorstep (status: delivered).
+    if (AppConstants.isDeliveryOrder(orderType)) {
+      return normalized == AppConstants.statusDelivered;
+    }
+
+    // Dine-In orders: if prepaid, once the food is served to the table,
+    // food fulfillment is complete and the order completes (table transitions to dirty).
+    if (AppConstants.isDineInOrder(orderType)) {
+      return normalized == AppConstants.statusServed || normalized == 'served';
+    }
+
+    // Takeaway / Pickup / Walk-in: if prepaid, bumping to served or collected completes it.
+    if (AppConstants.isPickupOrder(orderType) ||
+        orderType == AppConstants.orderTypeWalkIn ||
+        orderType == AppConstants.orderTypeTakeaway) {
+      return normalized == AppConstants.statusServed ||
+          normalized == AppConstants.statusCollected;
+    }
+
+    return normalized == AppConstants.statusServed;
   }
 
   static bool isActiveDineInTableOccupant(
@@ -324,18 +370,21 @@ class PosOrderLifecycle {
       return false;
     }
     final stage = stageFromData(data);
-    final isPaid = isPaymentCaptured(data);
     if (isCancelled(data)) return false;
-    if (stage == stageCompleted) {
-      final explicitFlag = data['_hadExplicitOrderStatus'];
-      final hasExplicitOrderStage = explicitFlag is bool
-          ? explicitFlag
-          : (data['orderStatus']?.toString().trim() ?? '').isNotEmpty;
-      return isPaid &&
-          !hasExplicitOrderStage &&
-          !_hasServedOrClosedMarker(data);
+    if (stage == stageCompleted || stage == 'completed') return false;
+
+    final isPaid = isPaymentCaptured(data);
+
+    // If served: if paid (prepaid dine-in), food fulfillment is done and bill is paid,
+    // so it releases table to dirty for bussing/cleaning!
+    // If unpaid (postpaid dine-in), guests are dining and still owe money,
+    // so table remains occupied.
+    if (stage == AppConstants.statusServed || stage == 'served') {
+      return !isPaid;
     }
-    if (stage == AppConstants.statusServed) return !isPaid;
+
+    // Ongoing food prep (pending, preparing, prepared) ALWAYS occupies the table
+    // even if prepaid, because guests are seated waiting for their food.
     if (stage == AppConstants.statusPending ||
         stage == AppConstants.statusPreparing ||
         stage == AppConstants.statusPrepared) {
@@ -344,24 +393,18 @@ class PosOrderLifecycle {
 
     final normalizedStatus =
         AppConstants.normalizeStatus(data['status']?.toString()).toLowerCase();
+    if (normalizedStatus == AppConstants.statusPaid ||
+        normalizedStatus == 'completed') {
+      return false;
+    }
+    if (normalizedStatus == AppConstants.statusServed) {
+      return !isPaid;
+    }
+
     return normalizedStatus.isNotEmpty &&
         !AppConstants.isTerminalStatus(normalizedStatus);
   }
 
-  static bool _hasServedOrClosedMarker(Map<String, dynamic> data) {
-    for (final key in const [
-      'servedAt',
-      'completedAt',
-      'collectedAt',
-      'deliveredAt',
-      'closedAt',
-    ]) {
-      final value = data[key];
-      if (value is Timestamp || value is DateTime || value is num) return true;
-      if (value is String && value.trim().isNotEmpty) return true;
-    }
-    return false;
-  }
 
   static bool _matchesTableReference(
     Map<String, dynamic> data, {
@@ -549,20 +592,46 @@ class PosOrderLifecycle {
     }
   }
 
+  /// Checks whether an order is scheduled for the future and not yet within the
+  /// kitchen preparation window.
+  /// If [kdsFiredEarly] is true, it is immediately considered due and NOT future-scheduled.
+  static bool isFutureScheduled(
+    Map<String, dynamic> data, {
+    DateTime? now,
+    Duration prepWindow = const Duration(minutes: 60),
+  }) {
+    if (data['kdsFiredEarly'] == true) return false;
+    final scheduled = scheduledTimeFromData(data);
+    if (scheduled == null) return false;
+
+    final current = now ?? DateTime.now();
+    final isBulk = data['bulkOrderId'] != null &&
+        data['bulkOrderId'].toString().trim().isNotEmpty;
+    // Bulk orders receive a 2-hour prep window by default; standard scheduled orders receive 60 minutes.
+    final effectiveWindow = isBulk ? const Duration(hours: 2) : prepWindow;
+    final threshold = scheduled.subtract(effectiveWindow);
+    return current.isBefore(threshold);
+  }
+
   /// Checks whether an order is due for kitchen preparation based on its scheduled
   /// time and a preparation lead-time window.
   /// Instant/immediate orders have no scheduled time and are always due (`true`).
-  /// Future scheduled/bulk orders are due only when `now >= scheduledTime - prepWindow`.
+  /// Future scheduled/bulk orders are due only when `now >= scheduledTime - prepWindow`
+  /// or when staff explicitly tapped "Fire to Kitchen Now" (`kdsFiredEarly == true`).
   static bool isDueForKitchen(
     Map<String, dynamic> data, {
     DateTime? now,
     Duration prepWindow = const Duration(minutes: 60),
   }) {
+    if (data['kdsFiredEarly'] == true) return true;
     final scheduled = scheduledTimeFromData(data);
     if (scheduled == null) return true;
 
     final current = now ?? DateTime.now();
-    final threshold = scheduled.subtract(prepWindow);
+    final isBulk = data['bulkOrderId'] != null &&
+        data['bulkOrderId'].toString().trim().isNotEmpty;
+    final effectiveWindow = isBulk ? const Duration(hours: 2) : prepWindow;
+    final threshold = scheduled.subtract(effectiveWindow);
     return !current.isBefore(threshold);
   }
 
@@ -604,7 +673,7 @@ class PosOrderLifecycle {
 
   static double _roundMoney(double value) {
     if (!value.isFinite) return 0;
-    return (value * 100).roundToDouble() / 100;
+    return PosMoney.fromDouble(value).toDouble();
   }
 
   // ── Stale Order Detection ─────────────────────────────────────────────────
@@ -676,9 +745,16 @@ class PosOrderLifecycle {
     }
 
     final lastActivity = lastActivityAt(data);
+    final reference = now ?? DateTime.now().toUtc();
+
+    // A scheduled / bulk order whose event time is in the future is never stale.
+    final scheduled = scheduledTimeFromData(data);
+    if (scheduled != null && scheduled.isAfter(reference)) {
+      return false;
+    }
+
     // No timestamps at all → treat as stale so the table can be cleaned.
     if (lastActivity == null) return true;
-    final reference = now ?? DateTime.now().toUtc();
     return reference.difference(lastActivity) >= threshold;
   }
 
@@ -719,8 +795,28 @@ class PosOrderLifecycle {
     if (raw is num) {
       return DateTime.fromMillisecondsSinceEpoch(raw.toInt(), isUtc: true);
     }
+    if (raw is Map) {
+      final seconds = raw['seconds'] ?? raw['_seconds'];
+      if (seconds is num) {
+        return DateTime.fromMillisecondsSinceEpoch((seconds * 1000).toInt(), isUtc: true);
+      }
+    }
     if (raw is String) {
-      return DateTime.tryParse(raw);
+      final parsed = DateTime.tryParse(raw);
+      if (parsed != null) return parsed;
+      try {
+        final parts = raw.split(RegExp(r'[-/]'));
+        if (parts.length == 3) {
+          final p0 = int.tryParse(parts[0]) ?? 0;
+          final p1 = int.tryParse(parts[1]) ?? 0;
+          final p2 = int.tryParse(parts[2]) ?? 0;
+          if (p0 > 1000) {
+            return DateTime(p0, p1, p2);
+          } else if (p2 > 1000) {
+            return DateTime(p2, p1, p0);
+          }
+        }
+      } catch (_) {}
     }
     // Firestore Timestamp-like JS object on web
     try {
@@ -857,5 +953,64 @@ class PosOrderLifecycle {
       default:
         return null;
     }
+  }
+
+  /// Calculates breakdown of tender totals by payment method from atomic tender records
+  static Map<String, double> tenderBreakdownFromData(Map<String, dynamic> data) {
+    var cash = PosMoney.zero();
+    var card = PosMoney.zero();
+    var online = PosMoney.zero();
+    var wallet = PosMoney.zero();
+
+    final tenders = data['tenders'] ?? data['payments'];
+    if (tenders is Iterable) {
+      for (final t in tenders) {
+        if (t is! Map) continue;
+        final method = (t['method'] ?? 'cash').toString().toLowerCase();
+        final applied = PosMoney.fromDouble(_money(t['appliedAmount'] ?? t['amount']));
+        if (method.contains('cash')) {
+          cash += applied;
+        } else if (method.contains('card')) {
+          card += applied;
+        } else if (method.contains('wallet')) {
+          wallet += applied;
+        } else {
+          online += applied;
+        }
+      }
+    }
+    return {
+      'cash': cash.toDouble(),
+      'card': card.toDouble(),
+      'online': online.toDouble(),
+      'wallet': wallet.toDouble(),
+    };
+  }
+
+  /// Creates a structured, immutable audit log entry for Post-KOT voided items
+  static Map<String, dynamic> createVoidAuditLog({
+    required String orderId,
+    required String branchId,
+    required Map<String, dynamic> item,
+    required String reasonCode,
+    required String managerPinAuthorizedBy,
+    required String cashierId,
+    required bool wasteTracked,
+  }) {
+    return {
+      'orderId': orderId,
+      'branchId': branchId,
+      'lineId': item['lineId'] ?? item['productId'],
+      'itemName': item['name'],
+      'itemPrice': _money(item['price']),
+      'itemQuantity': item['quantity'] ?? 1,
+      'itemTotal': _money(item['total']),
+      'reasonCode': reasonCode,
+      'authorizedByManager': managerPinAuthorizedBy,
+      'cashierId': cashierId,
+      'wasteTracked': wasteTracked,
+      'voidedAt': DateTime.now().toIso8601String(),
+      'type': 'post_kot_item_void',
+    };
   }
 }
