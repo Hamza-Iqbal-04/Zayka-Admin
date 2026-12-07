@@ -21,16 +21,15 @@
 
 const { logger } = require("firebase-functions");
 const {
-    getCachedToken,
-    setCachedToken,
-    invalidateCachedToken,
     executeRequest,
     createAxiosInstance,
     AggregatorApiError,
     validateOrderFields,
+    resolveAggregatorBaseUrl,
+    getKeetaAccessToken,
+    buildKeetaSignature,
     toPositiveNumber,
     toStr,
-    normalizeBaseUrl,
 } = require("./baseAggregatorClient");
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -38,9 +37,6 @@ const {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const AGGREGATOR_ID = "keeta";
-
-const PRODUCTION_BASE_URL = "https://open-api.keeta.com";
-const SANDBOX_BASE_URL = "https://sandbox.open-api.keeta.com";
 
 /** Keeta order statuses → Zayka statuses */
 const KEETA_STATUS_MAP = {
@@ -61,125 +57,99 @@ const REQUIRED_ORDER_FIELDS = ["keetaOrderId", "shopId", "paymentDetails.payAmou
 // ─────────────────────────────────────────────────────────────────────────────
 
 function _resolveBaseUrl(environment, baseUrlOverride) {
-    if (normalizeBaseUrl(baseUrlOverride)) return normalizeBaseUrl(baseUrlOverride);
-    return environment === "production" ? PRODUCTION_BASE_URL : SANDBOX_BASE_URL;
+    return resolveAggregatorBaseUrl(AGGREGATOR_ID, environment, baseUrlOverride);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Auth — OAuth2 Client Credentials
+// Auth — OAuth2 Client Credentials + Open Platform Signing
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Fetch or return a cached OAuth2 Bearer token.
- *
- * Keeta token endpoint:
- *   POST /open/api/v1/oauth/token
- *   Body: { grant_type: "client_credentials", app_id: ..., app_secret: ... }
- *
- * @param {string} appId       - Mapped from orderApiConfig.apiKey
- * @param {string} appSecret   - Mapped from orderApiConfig.apiSecret
- * @param {string} baseUrl
- * @returns {Promise<string>} Bearer token
- */
-async function _getAccessToken(appId, appSecret, baseUrl) {
-    const cacheKey = `${AGGREGATOR_ID}:${appId}`;
-    const cached = getCachedToken(cacheKey);
-    if (cached) return cached.token;
+async function _getAccessToken(appId, appSecret, baseUrl, opts = {}) {
+    return getKeetaAccessToken({
+        apiKey: appId,
+        apiSecret: appSecret,
+        baseUrl,
+        apiProfile: opts.apiProfile,
+        authPath: opts.authPath,
+        forceRefresh: opts.forceRefresh === true,
+    });
+}
 
-    logger.info(`[KeetaClient] Fetching new OAuth2 token`);
-
-    const axiosInstance = createAxiosInstance(baseUrl);
-
-    const response = await executeRequest(
-        AGGREGATOR_ID,
-        "getAccessToken",
-        () => axiosInstance.post("/open/api/v1/oauth/token", {
-            grant_type: "client_credentials",
-            app_id: appId,
-            app_secret: appSecret,
-        }),
-        { maxRetries: 2 }
-    );
-
-    const data = response.data?.data || response.data;
-    const token = data?.access_token || data?.token || data?.accessToken;
-    if (!token) {
-        throw new AggregatorApiError(
-            "Keeta OAuth token response missing access_token",
-            "auth", null, false
-        );
-    }
-
-    const ttl = typeof data?.expires_in === "number" ? data.expires_in : 7200;
-    setCachedToken(cacheKey, token, ttl);
-    logger.info(`[KeetaClient] Token cached, expires in ${ttl}s`);
-    return token;
+function _buildKeetaOpenRequest(baseUrl, path, apiKey, apiSecret, token, body) {
+    const signedBody = {
+        appId: toStr(apiKey),
+        accessToken: token,
+        timestamp: Math.floor(Date.now() / 1000),
+        ...body,
+    };
+    signedBody.sig = buildKeetaSignature(`${baseUrl}${path}`, signedBody, apiSecret);
+    return signedBody;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Public API — fetchNewOrders
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Poll Keeta for new/pending orders.
- *
- * Endpoint: GET /open/api/v1/order/list
- * Params:   { shopId, status: "pending", pageSize: 50 }
- *
- * @param {string} apiKey       - Keeta appId
- * @param {string} apiSecret    - Keeta appSecret
- * @param {string} storeId      - Keeta shopId
- * @param {string} environment
- * @param {string} baseUrlOverride
- * @returns {Promise<object[]>}
- */
-async function fetchNewOrders(apiKey, apiSecret, storeId, environment = "sandbox", baseUrlOverride = "") {
+async function fetchNewOrders(apiKey, apiSecret, storeId, environment = "sandbox", baseUrlOverride = "", opts = {}) {
     const baseUrl = _resolveBaseUrl(environment, baseUrlOverride);
     logger.info(`[KeetaClient] Polling orders for shop ${storeId} (${environment})`);
 
-    let token;
-    try {
-        token = await _getAccessToken(apiKey, apiSecret, baseUrl);
-    } catch (err) {
-        logger.error("[KeetaClient] Auth failed:", err.message);
-        throw err;
-    }
-
+    let auth = await _getAccessToken(apiKey, apiSecret, baseUrl, opts);
     const axiosInstance = createAxiosInstance(baseUrl);
+    const pageSize = 50;
+    const maxPages = 4;
 
-    let response;
-    try {
-        response = await executeRequest(
+    const allOrders = [];
+    for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
+        const response = await executeRequest(
             AGGREGATOR_ID,
             "fetchNewOrders",
-            () => axiosInstance.get("/open/api/v1/order/list", {
-                headers: { Authorization: `Bearer ${token}` },
-                params: {
-                    shopId: storeId,
-                    status: "pending",
-                    pageSize: 50,
-                    pageNum: 1,
+            () => {
+                if (auth.profile === "open_platform") {
+                    const path = toStr(opts.ordersPath, "/api/open/order/list");
+                    const signedBody = _buildKeetaOpenRequest(baseUrl, path, apiKey, apiSecret, auth.token, {
+                        shopId: storeId,
+                        status: "pending",
+                        pageSize,
+                        pageNum,
+                    });
+                    return axiosInstance.post(path, signedBody, {
+                        headers: { Authorization: `Bearer ${auth.token}` },
+                    });
+                }
+                const path = toStr(opts.ordersPath, "/open/api/v1/order/list");
+                return axiosInstance.get(path, {
+                    headers: { Authorization: `Bearer ${auth.token}` },
+                    params: {
+                        shopId: storeId,
+                        status: "pending",
+                        pageSize,
+                        pageNum,
+                    },
+                });
+            },
+            {
+                tokenCacheKey: auth.cacheKey,
+                onAuthRefresh: async () => {
+                    auth = await _getAccessToken(apiKey, apiSecret, baseUrl, { ...opts, forceRefresh: true });
                 },
-            })
+            }
         );
-    } catch (err) {
-        if (err.type === "auth") invalidateCachedToken(`${AGGREGATOR_ID}:${apiKey}`);
-        throw err;
+
+        const data = response.data?.data || response.data;
+        const batch = Array.isArray(data?.list)
+            ? data.list
+            : Array.isArray(data?.orders)
+                ? data.orders
+                : Array.isArray(data)
+                    ? data
+                    : [];
+        allOrders.push(...batch);
+        if (batch.length < pageSize) break;
     }
 
-    // Keeta wraps responses in { code: 0, data: { list: [], total: N } }
-    const data = response.data?.data || response.data;
-    const orders = Array.isArray(data?.list)
-        ? data.list
-        : Array.isArray(data?.orders)
-            ? data.orders
-            : Array.isArray(data)
-                ? data
-                : [];
-
-    // Validate each order — drop malformed ones with a warning
     const validOrders = [];
-    for (const order of orders) {
+    for (const order of allOrders) {
         const missing = validateOrderFields(order, REQUIRED_ORDER_FIELDS);
         if (missing.length > 0) {
             logger.warn(`[KeetaClient] Dropping order missing fields: ${missing.join(", ")}`, { orderId: order?.keetaOrderId });
@@ -188,145 +158,97 @@ async function fetchNewOrders(apiKey, apiSecret, storeId, environment = "sandbox
         validOrders.push(order);
     }
 
-    logger.info(`[KeetaClient] Fetched ${orders.length} orders, ${validOrders.length} valid`);
+    logger.info(`[KeetaClient] Fetched ${allOrders.length} orders, ${validOrders.length} valid`);
     return validOrders;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Public API — acceptOrder
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Accept a Keeta order.
- *
- * Endpoint: POST /open/api/v1/order/accept
- * Body: { orderId, shopId, estimatedPrepTime }
- *
- * @param {string} apiKey
- * @param {string} apiSecret
- * @param {string} storeId
- * @param {string} orderId
- * @param {string} environment
- * @param {string} baseUrlOverride
- * @returns {Promise<{success: boolean, message: string}>}
- */
-async function acceptOrder(apiKey, apiSecret, storeId, orderId, environment = "sandbox", baseUrlOverride = "") {
+async function _postKeetaOrderAction({ apiKey, apiSecret, storeId, environment, baseUrlOverride, label, openPath, legacyPath, payload, opts = {} }) {
     const baseUrl = _resolveBaseUrl(environment, baseUrlOverride);
-    const token = await _getAccessToken(apiKey, apiSecret, baseUrl);
+    let auth = await _getAccessToken(apiKey, apiSecret, baseUrl, opts);
     const axiosInstance = createAxiosInstance(baseUrl);
 
-    try {
-        await executeRequest(
-            AGGREGATOR_ID,
-            "acceptOrder",
-            () => axiosInstance.post("/open/api/v1/order/accept", {
-                orderId,
-                shopId: storeId,
-                estimatedPrepTime: 15,      // minutes
-                estimatedPickupTime: 20,    // minutes
-            }, {
-                headers: { Authorization: `Bearer ${token}` },
-            }),
-            { maxRetries: 2 }
-        );
-        logger.info(`[KeetaClient] Order ${orderId} accepted`);
-        return { success: true, message: "Order accepted in Keeta" };
-    } catch (err) {
-        if (err.type === "auth") invalidateCachedToken(`${AGGREGATOR_ID}:${apiKey}`);
-        logger.error(`[KeetaClient] Accept failed for order ${orderId}:`, err.message);
-        throw err;
-    }
+    await executeRequest(
+        AGGREGATOR_ID,
+        label,
+        () => {
+            if (auth.profile === "open_platform") {
+                const body = _buildKeetaOpenRequest(baseUrl, openPath, apiKey, apiSecret, auth.token, payload);
+                return axiosInstance.post(openPath, body, { headers: { Authorization: `Bearer ${auth.token}` } });
+            }
+            return axiosInstance.post(legacyPath, payload, { headers: { Authorization: `Bearer ${auth.token}` } });
+        },
+        {
+            maxRetries: 2,
+            tokenCacheKey: auth.cacheKey,
+            onAuthRefresh: async () => {
+                auth = await _getAccessToken(apiKey, apiSecret, baseUrl, { ...opts, forceRefresh: true });
+            },
+        }
+    );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Public API — rejectOrder
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Reject/cancel a Keeta order.
- *
- * Endpoint: POST /open/api/v1/order/cancel
- * Body: { orderId, shopId, cancelReason, cancelReasonCode }
- *
- * @param {string} apiKey
- * @param {string} apiSecret
- * @param {string} storeId
- * @param {string} orderId
- * @param {string} reason
- * @param {string} environment
- * @param {string} baseUrlOverride
- * @returns {Promise<{success: boolean, message: string}>}
- */
-async function rejectOrder(apiKey, apiSecret, storeId, orderId, reason, environment = "sandbox", baseUrlOverride = "") {
-    const baseUrl = _resolveBaseUrl(environment, baseUrlOverride);
-    const token = await _getAccessToken(apiKey, apiSecret, baseUrl);
-    const axiosInstance = createAxiosInstance(baseUrl);
-
-    try {
-        await executeRequest(
-            AGGREGATOR_ID,
-            "rejectOrder",
-            () => axiosInstance.post("/open/api/v1/order/cancel", {
-                orderId,
-                shopId: storeId,
-                cancelReason: toStr(reason, "Cancelled by merchant").slice(0, 200),
-                cancelReasonCode: "merchant_cancel",
-            }, {
-                headers: { Authorization: `Bearer ${token}` },
-            }),
-            { maxRetries: 2 }
-        );
-        logger.info(`[KeetaClient] Order ${orderId} rejected. Reason: ${reason}`);
-        return { success: true, message: "Order rejected in Keeta" };
-    } catch (err) {
-        if (err.type === "auth") invalidateCachedToken(`${AGGREGATOR_ID}:${apiKey}`);
-        logger.error(`[KeetaClient] Reject failed for order ${orderId}:`, err.message);
-        throw err;
-    }
+async function acceptOrder(apiKey, apiSecret, storeId, orderId, environment = "sandbox", baseUrlOverride = "", opts = {}) {
+    await _postKeetaOrderAction({
+        apiKey,
+        apiSecret,
+        storeId,
+        environment,
+        baseUrlOverride,
+        label: "acceptOrder",
+        openPath: "/api/open/order/confirm",
+        legacyPath: "/open/api/v1/order/accept",
+        payload: {
+            orderId,
+            shopId: storeId,
+            estimatedPrepTime: 15,
+            estimatedPickupTime: 20,
+        },
+        opts,
+    });
+    logger.info(`[KeetaClient] Order ${orderId} accepted`);
+    return { success: true, message: "Order accepted in Keeta" };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Public API — markReady
-// ─────────────────────────────────────────────────────────────────────────────
+async function rejectOrder(apiKey, apiSecret, storeId, orderId, reason, environment = "sandbox", baseUrlOverride = "", opts = {}) {
+    await _postKeetaOrderAction({
+        apiKey,
+        apiSecret,
+        storeId,
+        environment,
+        baseUrlOverride,
+        label: "rejectOrder",
+        openPath: "/api/open/order/cancel",
+        legacyPath: "/open/api/v1/order/cancel",
+        payload: {
+            orderId,
+            shopId: storeId,
+            cancelReason: toStr(reason, "Cancelled by merchant").slice(0, 200),
+            cancelReasonCode: "merchant_cancel",
+        },
+        opts,
+    });
+    logger.info(`[KeetaClient] Order ${orderId} rejected. Reason: ${reason}`);
+    return { success: true, message: "Order rejected in Keeta" };
+}
 
-/**
- * Mark a Keeta order as ready for pickup by the rider.
- *
- * Endpoint: POST /open/api/v1/order/ready
- * Body: { orderId, shopId }
- *
- * @param {string} apiKey
- * @param {string} apiSecret
- * @param {string} storeId
- * @param {string} orderId
- * @param {string} environment
- * @param {string} baseUrlOverride
- * @returns {Promise<{success: boolean, message: string}>}
- */
-async function markReady(apiKey, apiSecret, storeId, orderId, environment = "sandbox", baseUrlOverride = "") {
-    const baseUrl = _resolveBaseUrl(environment, baseUrlOverride);
-    const token = await _getAccessToken(apiKey, apiSecret, baseUrl);
-    const axiosInstance = createAxiosInstance(baseUrl);
-
-    try {
-        await executeRequest(
-            AGGREGATOR_ID,
-            "markReady",
-            () => axiosInstance.post("/open/api/v1/order/ready", {
-                orderId,
-                shopId: storeId,
-            }, {
-                headers: { Authorization: `Bearer ${token}` },
-            }),
-            { maxRetries: 2 }
-        );
-        logger.info(`[KeetaClient] Order ${orderId} marked ready`);
-        return { success: true, message: "Order marked ready in Keeta" };
-    } catch (err) {
-        if (err.type === "auth") invalidateCachedToken(`${AGGREGATOR_ID}:${apiKey}`);
-        logger.error(`[KeetaClient] markReady failed for order ${orderId}:`, err.message);
-        throw err;
-    }
+async function markReady(apiKey, apiSecret, storeId, orderId, environment = "sandbox", baseUrlOverride = "", opts = {}) {
+    await _postKeetaOrderAction({
+        apiKey,
+        apiSecret,
+        storeId,
+        environment,
+        baseUrlOverride,
+        label: "markReady",
+        openPath: "/api/open/order/prepare",
+        legacyPath: "/open/api/v1/order/ready",
+        payload: {
+            orderId,
+            shopId: storeId,
+        },
+        opts,
+    });
+    logger.info(`[KeetaClient] Order ${orderId} marked ready`);
+    return { success: true, message: "Order marked ready in Keeta" };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

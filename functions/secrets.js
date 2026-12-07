@@ -1,6 +1,5 @@
 const { HttpsError, logger: functionsLogger } = require('firebase-functions/v2/https');
 const { logger } = require('firebase-functions');
-const { SecretManagerServiceClient } = require('@google-cloud/secret-manager');
 const admin = require('firebase-admin');
 
 /**
@@ -23,7 +22,7 @@ exports.uploadServiceAccountKey = async (request) => {
   if (!request.auth || !request.auth.uid) {
     throw new HttpsError('unauthenticated', 'Must be authenticated to upload credentials.');
   }
-  // Verify devadmin role from the registry staff collection
+  // 2. Verify devadmin role from the registry staff collection
   const registryDb = admin.firestore();
   const authEmail = (request.auth.token?.email || '').toString().trim().toLowerCase();
   const staffCandidates = [authEmail, request.auth.uid].filter(Boolean);
@@ -76,6 +75,7 @@ exports.uploadServiceAccountKey = async (request) => {
     throw new HttpsError('invalid-argument', 'projectId does not match the registered client record.');
   }
 
+  const { SecretManagerServiceClient } = require('@google-cloud/secret-manager');
   const client = new SecretManagerServiceClient();
   const gcpProject = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || admin.app().options.projectId;
   const parent = `projects/${gcpProject}`;

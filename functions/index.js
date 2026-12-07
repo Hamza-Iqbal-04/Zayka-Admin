@@ -3,10 +3,19 @@ const { onRequest, onCall, HttpsError } = require("firebase-functions/v2/https")
 const { onSchedule } = require("firebase-functions/v2/scheduler"); // <--- V2 Scheduler
 const { setGlobalOptions } = require("firebase-functions/v2"); // <--- Import Global Options
 const { getFirestore, FieldValue, GeoPoint } = require("firebase-admin/firestore");
-const { CloudTasksClient } = require("@google-cloud/tasks");
 const { logger } = require("firebase-functions");
 const admin = require("firebase-admin");
 const { DateTime } = require("luxon"); // <--- Timezone handling
+const { lookupCallableStaffData } = require("./staffLookup");
+
+let _cloudTasksClient = null;
+function getCloudTasksClient() {
+    if (!_cloudTasksClient) {
+        const { CloudTasksClient } = require("@google-cloud/tasks");
+        _cloudTasksClient = new CloudTasksClient();
+    }
+    return _cloudTasksClient;
+}
 const {
     validateTimezone,
     evaluateBranchSchedule,
@@ -23,6 +32,7 @@ const {
     getIntegrationConfig,
     loadRafeeqCredentials,
     loadRafeeqCredentialsAsync,
+    invalidateRafeeqCredentialsCache,
     publicConfigSnapshot,
     resolveDispatchMode,
 } = require("./integrations/rafeeqClient");
@@ -30,6 +40,12 @@ const {
     RafeeqPayloadValidationError,
     buildRafeeqOrderPayload,
 } = require("./integrations/rafeeqMapper");
+const {
+    isCompanyWalletBillingEnabledForBranch,
+    resolveRafeeqDeliveryFee,
+    deductDeliveryFeeForDispatch,
+    creditRefundForCancelledDispatch,
+} = require("./companyWalletFunctions");
 const {
     SERVER_FEATURE_GATES,
     normalizeServerFeatureMap,
@@ -46,16 +62,41 @@ setGlobalOptions({ maxInstances: 10, memory: '512MiB' });
 admin.initializeApp();
 const db = admin.firestore();
 
+const CONFIG_CACHE_TTL_MS = 30 * 1000;
+let _appFeaturesCache = null;
+
+async function loadRawAppFeaturesDoc() {
+    const now = Date.now();
+    if (_appFeaturesCache && (now - _appFeaturesCache.fetchedAt) < CONFIG_CACHE_TTL_MS) {
+        return _appFeaturesCache.data;
+    }
+    const snap = await db.collection('config').doc('app_features').get();
+    if (!snap.exists) {
+        _appFeaturesCache = null;
+        return null;
+    }
+    const data = snap.data() || {};
+    _appFeaturesCache = { data, fetchedAt: now };
+    return data;
+}
+
+function isSenditEntitled(appFeatures) {
+    if (!appFeatures || typeof appFeatures !== 'object') return false;
+    return !!(
+        appFeatures.features?.delivery?.sendit_integration === true ||
+        appFeatures.delivery?.sendit_integration === true
+    );
+}
+
 async function loadServerFeatureMapForAction(action = 'server_action') {
     try {
-        const snap = await db.collection('config').doc('app_features').get();
-        if (!snap.exists) {
+        const data = await loadRawAppFeaturesDoc();
+        if (!data) {
             throw new HttpsError('failed-precondition', 'Feature configuration is temporarily unavailable. Please retry.', {
                 reason: 'feature_config_unavailable',
                 action,
             });
         }
-        const data = snap.data() || {};
         return normalizeServerFeatureMap(data);
     } catch (error) {
         if (error instanceof HttpsError) throw error;
@@ -104,39 +145,43 @@ async function qrRecipeStockControlEnabled(functionName = 'qr_recipe_stock_check
     return serverFeatureAllowsAll(features, SERVER_FEATURE_GATES.recipeStockControlAll);
 }
 
-// Initialize Sendit DB connection (Project B) using environment credentials or service account
-let dbSendit = null;
-try {
-    const fs = require('fs');
-    const path = require('path');
-    const saPath = process.env.SENDIT_SERVICE_ACCOUNT_PATH || path.join(__dirname, 'sendit-service-account.json');
-    if (process.env.SENDIT_SERVICE_ACCOUNT_KEY) {
-        const senditServiceAccount = JSON.parse(process.env.SENDIT_SERVICE_ACCOUNT_KEY);
-        let senditApp = admin.apps.find(app => app.name === 'sendit') || admin.initializeApp({
-            credential: admin.credential.cert(senditServiceAccount)
-        }, 'sendit');
-        dbSendit = senditApp.firestore();
-        logger.log("Successfully initialized Sendit Firebase App connection via ENV key.");
-    } else if (fs.existsSync(saPath)) {
-        const rawContent = fs.readFileSync(saPath, 'utf8').trim();
-        if (rawContent && rawContent.startsWith('{')) {
-            const senditServiceAccount = JSON.parse(rawContent);
-            if (senditServiceAccount && senditServiceAccount.client_email) {
-                let senditApp;
-                if (admin.apps.some(app => app.name === 'sendit')) {
-                    senditApp = admin.app('sendit');
-                } else {
-                    senditApp = admin.initializeApp({
-                        credential: admin.credential.cert(senditServiceAccount)
-                    }, 'sendit');
+// Lazily initialize Sendit DB connection (Project B) ONLY when Sendit routing is invoked
+let _dbSendit = null;
+let _dbSenditInitAttempted = false;
+function getDbSendit() {
+    if (_dbSendit) return _dbSendit;
+    if (_dbSenditInitAttempted) return null;
+    _dbSenditInitAttempted = true;
+    try {
+        const fs = require('fs');
+        const path = require('path');
+        const saPath = process.env.SENDIT_SERVICE_ACCOUNT_PATH || path.join(__dirname, 'sendit-service-account.json');
+        if (process.env.SENDIT_SERVICE_ACCOUNT_KEY) {
+            const senditServiceAccount = JSON.parse(process.env.SENDIT_SERVICE_ACCOUNT_KEY);
+            const senditApp = admin.apps.find(app => app.name === 'sendit') || admin.initializeApp({
+                credential: admin.credential.cert(senditServiceAccount)
+            }, 'sendit');
+            _dbSendit = senditApp.firestore();
+            logger.log("Successfully initialized Sendit Firebase App connection via ENV key.");
+        } else if (fs.existsSync(saPath)) {
+            const rawContent = fs.readFileSync(saPath, 'utf8').trim();
+            if (rawContent && rawContent.startsWith('{')) {
+                const senditServiceAccount = JSON.parse(rawContent);
+                if (senditServiceAccount && senditServiceAccount.client_email) {
+                    const senditApp = admin.apps.some(app => app.name === 'sendit')
+                        ? admin.app('sendit')
+                        : admin.initializeApp({
+                            credential: admin.credential.cert(senditServiceAccount)
+                        }, 'sendit');
+                    _dbSendit = senditApp.firestore();
+                    logger.log("Successfully initialized Sendit Firebase App connection.");
                 }
-                dbSendit = senditApp.firestore();
-                logger.log("Successfully initialized Sendit Firebase App connection.");
             }
         }
+    } catch (e) {
+        logger.warn("Sendit Firebase App connection skipped:", e.message);
     }
-} catch (e) {
-    console.warn("Sendit Firebase App connection skipped:", e.message);
+    return _dbSendit;
 }
 
 // --- CONFIGURATION ---
@@ -164,38 +209,7 @@ const TWILIO_ENABLE_MMS = (process.env.TWILIO_ENABLE_MMS || "false").toLowerCase
 const SENDGRID_FROM_NAME = process.env.SENDGRID_FROM_NAME || "Zayka";
 
 async function loadCallableStaffData(auth) {
-    if (!auth) return null;
-    const candidates = [
-        auth.token?.email,
-        auth.token?.phone_number,
-        auth.uid,
-    ]
-        .filter((value) => value !== undefined && value !== null)
-        .map((value) => value.toString().trim())
-        .filter(Boolean);
-
-    for (const collectionName of ["staff", "Staff"]) {
-        for (const id of [...new Set(candidates)]) {
-            const snap = await db.collection(collectionName).doc(id).get();
-            if (snap.exists) return { id: snap.id, ref: snap.ref, data: snap.data() || {} };
-        }
-    }
-
-    const email = (auth.token?.email || "").toString().trim();
-    if (email) {
-        for (const collectionName of ["staff", "Staff"]) {
-            const snap = await db.collection(collectionName)
-                .where("email", "==", email)
-                .limit(1)
-                .get();
-            if (!snap.empty) {
-                const doc = snap.docs[0];
-                return { id: doc.id, ref: doc.ref, data: doc.data() || {} };
-            }
-        }
-    }
-
-    return null;
+    return lookupCallableStaffData(db, auth);
 }
 
 async function assertCanManageRafeeqIntegration(request) {
@@ -252,6 +266,8 @@ const MAX_SEARCH_RETRIES = parseInt(process.env.MAX_SEARCH_RETRIES, 10) || 5;  /
  * Dynamically fetch Rider Auto-Assignment settings from Firestore config documents.
  * Priority: order override > config/rider_assignment_settings > config/rider_assignment > settings/rider_assignment > settings/rider_assignment_config > defaults.
  */
+const _riderAssignConfigCache = new Map();
+
 async function getRiderAssignmentConfig(branchId = null, orderData = null) {
     const defaults = {
         autoAssignEnabled: true,
@@ -263,45 +279,52 @@ async function getRiderAssignmentConfig(branchId = null, orderData = null) {
     };
 
     try {
+        const cacheKey = branchId ? String(branchId) : '__global__';
+        const now = Date.now();
         let configData = null;
 
-        // 1. If branchId is provided, check for branch-specific config document first
-        if (branchId) {
-            const branchDocRefs = [
-                db.collection('config').doc(`rider_assignment_settings_branch_${branchId}`),
-                db.collection('settings').doc(`rider_assignment_${branchId}`),
-                db.collection('Branch').doc(branchId).collection('config').doc('rider_assignment'),
-            ];
-            for (const docRef of branchDocRefs) {
-                const snap = await docRef.get();
-                if (snap.exists && snap.data()) {
-                    configData = snap.data();
-                    break;
+        const cached = _riderAssignConfigCache.get(cacheKey);
+        if (cached && (now - cached.fetchedAt) < CONFIG_CACHE_TTL_MS) {
+            configData = cached.data ? { ...cached.data } : null;
+        } else {
+            // 1. If branchId is provided, check branch-specific config docs in parallel
+            if (branchId) {
+                const branchDocRefs = [
+                    db.collection('config').doc(`rider_assignment_settings_branch_${branchId}`),
+                    db.collection('settings').doc(`rider_assignment_${branchId}`),
+                    db.collection('Branch').doc(branchId).collection('config').doc('rider_assignment'),
+                ];
+                const branchSnaps = await Promise.all(branchDocRefs.map((ref) => ref.get()));
+                const branchMatch = branchSnaps.find((snap) => snap.exists && snap.data());
+                if (branchMatch) {
+                    configData = branchMatch.data();
                 }
             }
-        }
 
-        // 2. Fall back to global config (with branchOverrides map support)
-        if (!configData) {
-            const docRefs = [
-                db.collection('config').doc('rider_assignment_settings'),
-                db.collection('config').doc('rider_assignment'),
-                db.collection('settings').doc('rider_assignment'),
-                db.collection('settings').doc('rider_assignment_config'),
-            ];
-
-            for (const docRef of docRefs) {
-                const snap = await docRef.get();
-                if (snap.exists && snap.data()) {
-                    const data = snap.data();
+            // 2. Fall back to global config docs in parallel (with branchOverrides map support)
+            if (!configData) {
+                const docRefs = [
+                    db.collection('config').doc('rider_assignment_settings'),
+                    db.collection('config').doc('rider_assignment'),
+                    db.collection('settings').doc('rider_assignment'),
+                    db.collection('settings').doc('rider_assignment_config'),
+                ];
+                const globalSnaps = await Promise.all(docRefs.map((ref) => ref.get()));
+                const globalMatch = globalSnaps.find((snap) => snap.exists && snap.data());
+                if (globalMatch) {
+                    const data = globalMatch.data();
                     if (branchId && data.branchOverrides && data.branchOverrides[branchId]) {
                         configData = { ...data, ...data.branchOverrides[branchId] };
                     } else {
                         configData = data;
                     }
-                    break;
                 }
             }
+
+            _riderAssignConfigCache.set(cacheKey, {
+                data: configData ? { ...configData } : null,
+                fetchedAt: now,
+            });
         }
 
         // 3. Allow direct payload overrides from orderData
@@ -448,52 +471,28 @@ function isAggregatorOrder(data) {
     return AGGREGATOR_SOURCES.has(source);
 }
 
-async function isConfiguredAggregatorOrder(data) {
-    if (data?.isAggregatorOrder === true || data?.aggregatorSource || data?.aggregatorId || data?.aggregatorName) return true;
-    const source = normalizeOrderSource(data?.source || data?.Order_source || data?.orderSource || data?.platform);
-    if (!source || source === 'pos' || source === 'app' || source === 'website' || source === 'qr_table' || source === 'whatsapp') {
-        return false;
-    }
-    try {
-        const direct = await db.collection('aggregators').doc(source).get();
-        if (direct.exists) return direct.data()?.isActive !== false;
-        const query = await db.collection('aggregators')
-            .where('sourceKey', '==', source)
-            .limit(1)
-            .get();
-        if (!query.empty) return query.docs[0].data()?.isActive !== false;
-    } catch (error) {
-        logger.warn(`Could not resolve aggregator config for source ${source}`, error);
-    }
-    return AGGREGATOR_SOURCES.has(source);
-}
-
-async function aggregatorUsesAggregatorRider(data) {
-    if (!(await isConfiguredAggregatorOrder(data))) return false;
-    if (data?.usingAggregatorRider === false) return false;
-    if (data?.usingAggregatorRider === true) return true;
-
-    const explicitMode = data?.aggregatorRiderMode || data?.riderMode;
-    if (explicitMode) {
-        return normalizeRiderMode(explicitMode) === 'aggregator';
-    }
-
-    const config = await resolveAggregatorConfig(data);
-    const branchRate = resolveAggregatorBranchRate(data, config);
-    const riderMode = normalizeRiderMode(branchRate?.riderMode || config?.riderMode);
-    return riderMode === 'aggregator';
-}
+const AGGREGATOR_CONFIG_CACHE_TTL_MS = 60 * 1000;
+const _aggregatorConfigCache = new Map();
 
 async function resolveAggregatorConfig(data) {
     const source = normalizeOrderSource(data?.aggregatorSource || data?.source || data?.Order_source || data?.orderSource || data?.platform);
     if (!source || source === 'pos' || source === 'app' || source === 'website' || source === 'qr_table' || source === 'whatsapp') {
         return null;
     }
+
+    const now = Date.now();
+    const cached = _aggregatorConfigCache.get(source);
+    if (cached && (now - cached.fetchedAt) < AGGREGATOR_CONFIG_CACHE_TTL_MS) {
+        return cached.value;
+    }
+
+    let resolved = null;
     try {
         const direct = await db.collection('aggregators').doc(source).get();
-        if (direct.exists && direct.data()?.isActive === false) return null;
         if (direct.exists) {
-            return { id: direct.id, source, ...direct.data() };
+            resolved = direct.data()?.isActive === false ? null : { id: direct.id, source, ...direct.data() };
+            _aggregatorConfigCache.set(source, { value: resolved, fetchedAt: now });
+            return resolved;
         }
         const query = await db.collection('aggregators')
             .where('sourceKey', '==', source)
@@ -501,15 +500,17 @@ async function resolveAggregatorConfig(data) {
             .get();
         if (!query.empty) {
             const doc = query.docs[0];
-            if (doc.data()?.isActive === false) return null;
-            return { id: doc.id, source, ...doc.data() };
+            resolved = doc.data()?.isActive === false ? null : { id: doc.id, source, ...doc.data() };
+            _aggregatorConfigCache.set(source, { value: resolved, fetchedAt: now });
+            return resolved;
         }
     } catch (error) {
         logger.warn(`Could not load aggregator config for ${source}`, error);
     }
+
     if (AGGREGATOR_SOURCES.has(source)) {
         const labels = { snoonu: 'Snoonu', talabat: 'Talabat', rafeeq: 'Rafeeq', rafeq: 'Rafeeq', keeta: 'Keeta', keta: 'Keeta' };
-        return {
+        resolved = {
             id: source,
             source,
             name: labels[source] || source.toUpperCase(),
@@ -521,7 +522,31 @@ async function resolveAggregatorConfig(data) {
             riderMode: 'aggregator',
         };
     }
-    return null;
+    _aggregatorConfigCache.set(source, { value: resolved, fetchedAt: now });
+    return resolved;
+}
+
+async function isConfiguredAggregatorOrder(data) {
+    if (data?.isAggregatorOrder === true || data?.aggregatorSource || data?.aggregatorId || data?.aggregatorName) return true;
+    const config = await resolveAggregatorConfig(data);
+    return config !== null;
+}
+
+async function aggregatorUsesAggregatorRider(data) {
+    const hasExplicitAggTag = data?.isAggregatorOrder === true || Boolean(data?.aggregatorSource || data?.aggregatorId || data?.aggregatorName);
+    const config = await resolveAggregatorConfig(data);
+    if (!hasExplicitAggTag && !config) return false;
+    if (data?.usingAggregatorRider === false) return false;
+    if (data?.usingAggregatorRider === true) return true;
+
+    const explicitMode = data?.aggregatorRiderMode || data?.riderMode;
+    if (explicitMode) {
+        return normalizeRiderMode(explicitMode) === 'aggregator';
+    }
+
+    const branchRate = resolveAggregatorBranchRate(data, config);
+    const riderMode = normalizeRiderMode(branchRate?.riderMode || config?.riderMode);
+    return riderMode === 'aggregator';
 }
 
 function numberOrZero(value, max = Number.POSITIVE_INFINITY) {
@@ -1247,17 +1272,47 @@ function queueMenuAvailabilityNotifications(batch, menuItemId, beforeData, paylo
     }
 }
 
-async function recomputeMenuItemAvailability(menuItemId) {
+async function recomputeMenuItemAvailability(menuItemId, sharedContext = null) {
     const menuRef = db.collection('menu_items').doc(menuItemId);
     const menuSnap = await menuRef.get();
     if (!menuSnap.exists) return { skipped: true, reason: 'missing_menu_item' };
 
     const menuData = menuSnap.data() || {};
-    const branchIds = await resolveMenuAvailabilityBranchIds(menuData);
+    let branchIds;
+    const directBranches = normalizeIdList(menuData?.branchIds);
+    if (directBranches.length > 0) {
+        branchIds = directBranches;
+    } else if (menuData?.isGlobal === true || menuData?.availableToAllBranches === true) {
+        if (sharedContext) {
+            if (!sharedContext.allBranchIds) {
+                sharedContext.allBranchIds = await allBranchIdsForAvailability();
+            }
+            branchIds = sharedContext.allBranchIds;
+        } else {
+            branchIds = await allBranchIdsForAvailability();
+        }
+    } else {
+        branchIds = [];
+    }
+
     const recipe = await resolveRecipeForMenuItem(menuItemId, menuData);
+
+    const resolveBranches = async () => {
+        if (!sharedContext) return fetchBranchDataMap(branchIds);
+        const cache = sharedContext.branchDataCache || (sharedContext.branchDataCache = {});
+        const missing = branchIds.filter((id) => !Object.prototype.hasOwnProperty.call(cache, id));
+        if (missing.length > 0) {
+            const loaded = await fetchBranchDataMap(missing);
+            Object.assign(cache, loaded);
+        }
+        const subset = {};
+        for (const id of branchIds) subset[id] = cache[id] || {};
+        return subset;
+    };
+
     const [ingredientMap, branchDataMap] = await Promise.all([
         fetchIngredientsForRecipe(recipe?.data),
-        fetchBranchDataMap(branchIds),
+        resolveBranches(),
     ]);
 
     const computedAvailability = {};
@@ -1328,19 +1383,33 @@ async function recomputeMenuItemAvailability(menuItemId) {
     };
 }
 
-async function recomputeMenuItems(menuItemIds) {
+async function recomputeMenuItems(menuItemIds, options = {}) {
     const uniqueIds = [...new Set(menuItemIds.filter(Boolean))];
     let updated = 0;
     let skipped = 0;
     const errors = [];
-    for (const menuItemId of uniqueIds) {
-        try {
-            const result = await recomputeMenuItemAvailability(menuItemId);
-            if (result.skipped) skipped += 1;
-            else updated += 1;
-        } catch (error) {
-            errors.push({ menuItemId, message: error?.message || String(error) });
-            logger.error(`[MenuAvailability] Failed to recompute ${menuItemId}`, error);
+    const sharedContext = options.sharedContext || { branchDataCache: {}, allBranchIds: null };
+    const concurrency = Math.max(1, Number(options.concurrency || 10));
+
+    for (const chunk of chunkArray(uniqueIds, concurrency)) {
+        const results = await Promise.all(
+            chunk.map(async (menuItemId) => {
+                try {
+                    return { menuItemId, result: await recomputeMenuItemAvailability(menuItemId, sharedContext) };
+                } catch (error) {
+                    return { menuItemId, error };
+                }
+            })
+        );
+        for (const entry of results) {
+            if (entry.error) {
+                errors.push({ menuItemId: entry.menuItemId, message: entry.error?.message || String(entry.error) });
+                logger.error(`[MenuAvailability] Failed to recompute ${entry.menuItemId}`, entry.error);
+            } else if (entry.result?.skipped) {
+                skipped += 1;
+            } else {
+                updated += 1;
+            }
         }
     }
     return { requested: uniqueIds.length, updated, skipped, errors };
@@ -1348,15 +1417,23 @@ async function recomputeMenuItems(menuItemIds) {
 
 async function menuItemIdsForRecipeIds(recipeIds) {
     const result = new Set();
-    for (const recipeId of [...new Set(recipeIds.filter(Boolean))]) {
-        const snap = await db.collection('menu_items').where('recipeId', '==', recipeId).get();
-        snap.docs.forEach((doc) => result.add(doc.id));
+    const uniqueRecipeIds = [...new Set(recipeIds.filter(Boolean))];
+    for (const chunk of chunkArray(uniqueRecipeIds, 10)) {
+        const snaps = await Promise.all(
+            chunk.map((recipeId) => db.collection('menu_items').where('recipeId', '==', recipeId).get())
+        );
+        for (const snap of snaps) {
+            snap.docs.forEach((doc) => result.add(doc.id));
+        }
     }
     return [...result];
 }
 
 async function menuItemIdsUsingIngredient(ingredientId) {
-    const recipesSnap = await db.collection('recipes').get();
+    // Use indexed ingredientIds array field instead of scanning the entire recipes collection.
+    const recipesSnap = await db.collection('recipes')
+        .where('ingredientIds', 'array-contains', ingredientId)
+        .get();
     const recipeIds = [];
     const menuIds = new Set();
     recipesSnap.docs.forEach((doc) => {
@@ -1426,14 +1503,34 @@ exports.syncMenuItemComputedAvailability = onDocumentWritten(
     }
 );
 
+function relevantRecipeAvailabilityData(data) {
+    const source = data || {};
+    return {
+        isActive: source.isActive !== false,
+        linkedMenuItemId: (source.linkedMenuItemId || '').toString().trim(),
+        servings: safeStockNumber(source.servings || source.yieldServings || 1),
+        ingredients: recipeIngredientLines(source).map((line) => ({
+            ingredientId: (line?.ingredientId || '').toString().trim(),
+            ingredientName: (line?.ingredientName || '').toString().trim(),
+            unit: (line?.unit || '').toString().trim(),
+            quantity: safeStockNumber(line?.quantity),
+        })),
+    };
+}
+
 exports.syncRecipeComputedAvailability = onDocumentWritten(
     { document: 'recipes/{recipeId}', region: FIRESTORE_TRIGGER_REGION, timeoutSeconds: 300, memory: '256MiB' },
     async (event) => {
-        if (!(await serverFunctionFeatureEnabled('syncRecipeComputedAvailability'))) return null;
-        const menuIds = new Set();
         const beforeData = event.data?.before?.exists ? event.data.before.data() : null;
         const afterData = event.data?.after?.exists ? event.data.after.data() : null;
+        if (!beforeData && !afterData) return null;
+        if (beforeData && afterData &&
+            stableJson(relevantRecipeAvailabilityData(beforeData)) === stableJson(relevantRecipeAvailabilityData(afterData))) {
+            return null;
+        }
+        if (!(await serverFunctionFeatureEnabled('syncRecipeComputedAvailability'))) return null;
 
+        const menuIds = new Set();
         const beforeLinked = (beforeData?.linkedMenuItemId || '').toString().trim();
         const afterLinked = (afterData?.linkedMenuItemId || '').toString().trim();
         if (beforeLinked) menuIds.add(beforeLinked);
@@ -1541,9 +1638,27 @@ exports.refreshMenuAvailabilityMaterializedView = onSchedule(
     { region: GCP_LOCATION, schedule: 'every 2 hours', timeZone: 'Asia/Qatar', timeoutSeconds: 300, memory: '512MiB' },
     async () => {
         if (!(await serverFunctionFeatureEnabled('refreshMenuAvailabilityMaterializedView'))) return null;
-        const snap = await db.collection('menu_items').get();
-        const result = await recomputeMenuItems(snap.docs.map((doc) => doc.id));
-        logger.log('[MenuAvailability] scheduled refresh complete', result);
+        const sharedContext = { branchDataCache: {}, allBranchIds: null };
+        const totals = { requested: 0, updated: 0, skipped: 0, errorCount: 0 };
+        let lastDoc = null;
+
+        while (true) {
+            let query = db.collection('menu_items').select().limit(200);
+            if (lastDoc) query = query.startAfter(lastDoc);
+            const snap = await query.get();
+            if (snap.empty) break;
+
+            const result = await recomputeMenuItems(snap.docs.map((doc) => doc.id), { sharedContext, concurrency: 10 });
+            totals.requested += result.requested;
+            totals.updated += result.updated;
+            totals.skipped += result.skipped;
+            totals.errorCount += result.errors.length;
+
+            if (snap.size < 200) break;
+            lastDoc = snap.docs[snap.docs.length - 1];
+        }
+
+        logger.log('[MenuAvailability] scheduled refresh complete', totals);
         return null;
     }
 );
@@ -1796,7 +1911,7 @@ exports.rafeeqRunDiagnosticsSuite = onCall(
             if (!integrationConfig.defaultLocationId) missingConfig.push("defaultLocationId");
             if (!integrationConfig.baseUrl) missingConfig.push("baseUrl");
 
-            const branchSnap = await db.collection("Branches").get();
+            const branchSnap = await db.collection("Branch").get();
             const unmappedBranches = [];
             branchSnap.docs.forEach((doc) => {
                 const bId = doc.id;
@@ -1829,13 +1944,14 @@ exports.rafeeqRunDiagnosticsSuite = onCall(
                 { path: "POST /api/v1/orders/", method: "POST", label: "Create Delivery Order", authHeader: "r_client_id, r_client_secret" },
                 { path: "GET /api/v1/orders/", method: "GET", label: "List Orders", authHeader: "r_client_id, r_client_secret" },
                 { path: "GET /api/v1/orders/{id}", method: "GET", label: "Get Order Details", authHeader: "r_client_id, r_client_secret" },
-                { path: "GET /track/{id}", method: "GET", label: "Track Delivery Order", authHeader: "r_client_id, r_client_secret" },
-                { path: "POST /api/v1/orders/cancel/{id}", method: "POST", label: "Cancel Delivery Order", authHeader: "r_client_id, r_client_secret" },
+                { path: "GET /api/v1/orders/{id}/track", method: "GET", label: "Track Delivery Order", authHeader: "r_client_id, r_client_secret" },
+                { path: "POST /api/v1/orders/lms/cancel", method: "POST", label: "Cancel Delivery Order", authHeader: "r_client_id, r_client_secret" },
+                { path: "PATCH /api/v1/orders/{id}", method: "PATCH", label: "Update Delivery Order", authHeader: "r_client_id, r_client_secret" },
             ];
             return {
                 status: "PASS",
                 httpStatus: 200,
-                summary: "All 5 core API endpoints conform to official Rafeeq REST specification.",
+                summary: "All 6 core API endpoints conform to official Rafeeq REST specification.",
                 request: { endpoints: endpointsTested },
                 response: { status: "verified", count: endpointsTested.length, specDocument: "lib/rafeeq.txt" },
             };
@@ -1864,11 +1980,11 @@ exports.rafeeqRunDiagnosticsSuite = onCall(
                 ],
             };
 
-            const payload = buildRafeeqOrderPayload({
-                orderId: mockAppOrder.id,
-                orderData: mockAppOrder,
-                integrationConfig,
-            });
+            const payload = buildRafeeqOrderPayload(
+                mockAppOrder.id,
+                mockAppOrder,
+                integrationConfig
+            );
 
             const missingFields = [];
             if (!payload.location_id) missingFields.push("location_id");
@@ -1931,11 +2047,11 @@ exports.rafeeqRunDiagnosticsSuite = onCall(
                 items: [{ name: "Diagnostic Test Burger", price: 10.0, quantity: 1 }],
             };
 
-            const payload = buildRafeeqOrderPayload({
-                orderId: testOrderId,
-                orderData: mockAppOrder,
-                integrationConfig,
-            });
+            const payload = buildRafeeqOrderPayload(
+                testOrderId,
+                mockAppOrder,
+                integrationConfig
+            );
 
             const placeRes = await client.placeOrder(payload);
             const externalOrderId = cleanRafeeqString(placeRes?.id || placeRes?.order_id || placeRes?.orderId || testOrderId);
@@ -1988,7 +2104,17 @@ exports.rafeeqRunDiagnosticsSuite = onCall(
                 timestamp: new Date().toISOString(),
             };
 
-            const mappedFields = rafeeqStatusUpdateFields(mockWebhookPayload);
+            const simCanonicalMap = {
+                "driver-assigned": "driver_assigned",
+                "delivery-started": "delivery_started",
+                "completed": "completed",
+                "cancelled": "cancelled",
+            };
+            const mappedFields = rafeeqStatusUpdateFields({
+                canonicalStatus: simCanonicalMap[targetEvent] || "completed",
+                webhookPayload: mockWebhookPayload,
+                source: "diagnostics",
+            });
 
             return {
                 status: "PASS",
@@ -2047,9 +2173,10 @@ exports.setRafeeqApiKeys = onCall(
 
         const clientId = cleanRafeeqString(request.data?.clientId);
         const clientSecret = cleanRafeeqString(request.data?.clientSecret);
+        const webhookSecret = cleanRafeeqString(request.data?.webhookSecret);
 
-        if (!clientId && !clientSecret) {
-            throw new HttpsError("invalid-argument", "Provide clientId, clientSecret, or both");
+        if (!clientId && !clientSecret && !webhookSecret) {
+            throw new HttpsError("invalid-argument", "Provide clientId, clientSecret, webhookSecret, or any combination");
         }
 
         const docRef = db.doc(RAFEEQ_CREDENTIALS_DOC);
@@ -2062,8 +2189,14 @@ exports.setRafeeqApiKeys = onCall(
         };
         if (clientId) updates.clientId = clientId;
         if (clientSecret) updates.clientSecret = clientSecret;
+        if (webhookSecret) updates.webhookSecret = webhookSecret;
+        if (request.data?.allowProduction !== undefined) {
+            updates.allowProduction = request.data.allowProduction === true;
+        }
 
         await docRef.set({ ...existingData, ...updates }, { merge: true });
+        invalidateRafeeqCredentialsCache();
+        invalidateRafeeqConfigCache();
 
         function mask(str) {
             if (!str || str.length <= 4) return "****";
@@ -2074,6 +2207,7 @@ exports.setRafeeqApiKeys = onCall(
             success: true,
             hasClientId: !!(clientId || cleanRafeeqString(existingData.clientId)),
             hasClientSecret: !!(clientSecret || cleanRafeeqString(existingData.clientSecret)),
+            hasWebhookSecret: !!(webhookSecret || cleanRafeeqString(existingData.webhookSecret)),
             clientIdPreview: clientId ? mask(clientId) : null,
             source: "firestore_ui",
         };
@@ -2094,6 +2228,7 @@ exports.getRafeeqApiKeyStatus = onCall(
 
         const firestoreClientId = cleanRafeeqString(firestoreData.clientId);
         const firestoreClientSecret = cleanRafeeqString(firestoreData.clientSecret);
+        const firestoreWebhookSecret = cleanRafeeqString(firestoreData.webhookSecret);
         const effectiveCreds = await loadRafeeqCredentialsAsync();
 
         function mask(str) {
@@ -2107,18 +2242,22 @@ exports.getRafeeqApiKeyStatus = onCall(
             secretManager: {
                 hasClientId: secretCreds.hasClientId,
                 hasClientSecret: secretCreds.hasClientSecret,
+                hasWebhookSecret: secretCreds.hasWebhookSecret,
                 isComplete: secretCreds.isComplete,
             },
             firestoreUi: {
                 hasClientId: firestoreClientId.length > 0,
                 hasClientSecret: firestoreClientSecret.length > 0,
+                hasWebhookSecret: firestoreWebhookSecret.length > 0,
                 isComplete: firestoreClientId.length > 0 && firestoreClientSecret.length > 0,
                 clientIdPreview: mask(firestoreClientId),
                 clientSecretPreview: mask(firestoreClientSecret),
+                webhookSecretPreview: mask(firestoreWebhookSecret),
                 updatedAt: firestoreData.updatedAt || null,
             },
             effective: {
                 isComplete: effectiveCreds.isComplete,
+                hasWebhookSecret: effectiveCreds.hasWebhookSecret === true,
                 source: effectiveCreds.source || "unknown",
             },
         };
@@ -2226,25 +2365,43 @@ function isRafeeqOrder(data) {
     return source === "rafeeq";
 }
 
-async function loadRafeeqAggregatorConfig() {
-    const direct = await db.collection("aggregators").doc("rafeeq").get();
-    if (direct.exists) return { id: direct.id, ...(direct.data() || {}) };
+let _rafeeqAggregatorConfigCache = null;
+function invalidateRafeeqConfigCache() {
+    _rafeeqAggregatorConfigCache = null;
+    _aggregatorConfigCache.delete("rafeeq");
+}
 
-    const bySource = await db.collection("aggregators")
-        .where("sourceKey", "==", "rafeeq")
-        .limit(1)
-        .get();
-    if (!bySource.empty) {
-        const doc = bySource.docs[0];
-        return { id: doc.id, ...(doc.data() || {}) };
+async function loadRafeeqAggregatorConfig() {
+    const now = Date.now();
+    if (_rafeeqAggregatorConfigCache && (now - _rafeeqAggregatorConfigCache.fetchedAt) < AGGREGATOR_CONFIG_CACHE_TTL_MS) {
+        return _rafeeqAggregatorConfigCache.data;
     }
-    return {
-        id: "rafeeq",
-        name: "Rafeeq",
-        sourceKey: "rafeeq",
-        isActive: true,
-        apiIntegration: {},
-    };
+
+    let result = null;
+    const direct = await db.collection("aggregators").doc("rafeeq").get();
+    if (direct.exists) {
+        result = { id: direct.id, ...(direct.data() || {}) };
+    } else {
+        const bySource = await db.collection("aggregators")
+            .where("sourceKey", "==", "rafeeq")
+            .limit(1)
+            .get();
+        if (!bySource.empty) {
+            const doc = bySource.docs[0];
+            result = { id: doc.id, ...(doc.data() || {}) };
+        } else {
+            result = {
+                id: "rafeeq",
+                name: "Rafeeq",
+                sourceKey: "rafeeq",
+                isActive: true,
+                apiIntegration: {},
+            };
+        }
+    }
+
+    _rafeeqAggregatorConfigCache = { data: result, fetchedAt: now };
+    return result;
 }
 
 function extractRafeeqExternalOrderId(response) {
@@ -2390,6 +2547,7 @@ function rafeeqStatusUpdateFields({
         fields.orderStatus = STATUS.DELIVERED;
         fields.deliveredAt = now;
         fields.aggregatorDeliveredAt = now;
+        fields["externalDelivery.deliveredAt"] = now;
         fields["timestamps.delivered"] = now;
     } else if (canonicalStatus === "cancelled") {
         fields["externalDelivery.cancelledAt"] = now;
@@ -2405,12 +2563,23 @@ function rafeeqStatusUpdateFields({
 }
 
 async function appendRafeeqEvent(orderRef, type, payload = {}) {
-    await orderRef.collection("delivery_events").add({
-        provider: "rafeeq",
-        type,
-        payload: safeFirestoreValue(payload),
-        createdAt: FieldValue.serverTimestamp(),
-    });
+    const safePayload = safeFirestoreValue(payload);
+    await Promise.all([
+        orderRef.collection("delivery_events").add({
+            provider: "rafeeq",
+            type,
+            payload: safePayload,
+            createdAt: FieldValue.serverTimestamp(),
+        }),
+        orderRef.collection("RafeeqEvents").add({
+            provider: "rafeeq",
+            type,
+            source: "action",
+            payload: safePayload,
+            createdAt: FieldValue.serverTimestamp(),
+            timestamp: FieldValue.serverTimestamp(),
+        }),
+    ]);
 }
 
 function assertRafeeqDispatchPreconditions(orderId, orderData, integrationConfig) {
@@ -2432,15 +2601,22 @@ async function assertAggregatorRafeeqDispatch(orderId, orderData) {
     }
 }
 
-function assertLastMileOverflowDispatch(orderId, orderData, integrationConfig) {
+function isLastMileOverflowAllowed(orderData, integrationConfig) {
     const targetBranchId = primaryBranchId(orderData);
     const branchFallback = integrationConfig.branchFallback || {};
     const fallbackEnabled = targetBranchId && branchFallback[targetBranchId] !== undefined
         ? branchFallback[targetBranchId]
         : (integrationConfig.fallbackEnabled === true);
+    return {
+        allowed: fallbackEnabled === true,
+        reason: fallbackEnabled ? "enabled" : "Rafeeq Last Mile fallback is disabled for this branch",
+    };
+}
 
-    if (!fallbackEnabled) {
-        throw new HttpsError("failed-precondition", "Rafeeq Last Mile fallback is disabled for this branch");
+function assertLastMileOverflowDispatch(orderId, orderData, integrationConfig) {
+    const check = isLastMileOverflowAllowed(orderData, integrationConfig);
+    if (!check.allowed) {
+        throw new HttpsError("failed-precondition", check.reason);
     }
 }
 
@@ -2452,7 +2628,7 @@ async function createRafeeqDeliveryForOrder({
 }) {
     const aggregatorConfig = await loadRafeeqAggregatorConfig();
     const integrationConfig = getIntegrationConfig(aggregatorConfig);
-    const credentials = loadRafeeqCredentials();
+    const credentials = await loadRafeeqCredentialsAsync();
     if (!credentials.isComplete) {
         throw new HttpsError("failed-precondition", "Rafeeq credentials are not configured");
     }
@@ -2465,22 +2641,22 @@ async function createRafeeqDeliveryForOrder({
         const orderData = snap.data() || {};
         const lockResult = assertRafeeqDispatchPreconditions(orderId, orderData, integrationConfig);
 
-        if (integrationConfig.walletBillingEnabled !== false) {
-            const bId = primaryBranchId(orderData) || cleanRafeeqString(orderData.branchId || orderData.branch_id);
-            if (bId) {
-                const walletSnap = await transaction.get(db.collection("company_wallets").doc(`branch_wallet_${bId}`));
-                const currentBalance = walletSnap.exists ? (Number(walletSnap.data()?.balance) || 0) : 0;
-                if (currentBalance <= 0) {
-                    throw new HttpsError(
-                        "failed-precondition",
-                        `Qore Delivery Wallet balance is insufficient (${currentBalance.toFixed(2)} QAR). Please top up your wallet in Settings → Qore Delivery.`
-                    );
-                }
+        const bId = primaryBranchId(orderData) || cleanRafeeqString(orderData.branchId || orderData.branch_id);
+        const billingEnabled = isCompanyWalletBillingEnabledForBranch(integrationConfig, bId);
+        const dispatchFee = resolveRafeeqDeliveryFee(aggregatorConfig, integrationConfig, bId);
+
+        if (billingEnabled && bId) {
+            const walletSnap = await transaction.get(db.collection("company_wallets").doc(`branch_wallet_${bId}`));
+            const currentBalance = walletSnap.exists ? (Number(walletSnap.data()?.balance) || 0) : 0;
+            const minimumRequired = dispatchFee > 0 ? dispatchFee : 0.01;
+            if (currentBalance < minimumRequired) {
+                throw new HttpsError(
+                    "failed-precondition",
+                    `Qore Delivery Wallet balance (${currentBalance.toFixed(2)} QAR) is insufficient` +
+                    (dispatchFee > 0 ? ` for ${dispatchFee.toFixed(2)} QAR dispatch fee.` : ". Please top up your wallet in Settings -> Qore Delivery.")
+                );
             }
         }
-
-        // Ownership lock is asserted in assertRafeeqDispatchPreconditions, 
-        // so no duplicate external delivery or internal rider can exist at this point.
 
         let payload;
         try {
@@ -2508,7 +2684,7 @@ async function createRafeeqDeliveryForOrder({
             rafeeqStatus: "requesting",
             updatedAt: FieldValue.serverTimestamp(),
         };
-        
+
         if (lockResult && lockResult.isStaleSenditLock) {
             rafeeqUpdate.senditDispatching = false;
             rafeeqUpdate.senditStartedAt = FieldValue.delete();
@@ -2517,9 +2693,11 @@ async function createRafeeqDeliveryForOrder({
         transaction.update(orderRef, rafeeqUpdate);
 
         return {
-            alreadyCreated: false,
             payload,
             orderData,
+            branchId: bId,
+            billingEnabled,
+            dispatchFee,
             locationId: cleanRafeeqString(payload.location_id),
             merchantOrderId: cleanRafeeqString(payload.order?.merchant_order_id),
             integrationConfig,
@@ -2527,20 +2705,12 @@ async function createRafeeqDeliveryForOrder({
         };
     });
 
-    if (reservation.alreadyCreated) {
-        return {
-            success: true,
-            alreadyCreated: true,
-            externalOrderId: reservation.externalOrderId,
-            status: reservation.status,
-        };
-    }
-
     try {
         const client = createRafeeqClient({
             baseUrl: reservation.integrationConfig.baseUrl,
             environment: reservation.integrationConfig.environment,
             credentials: reservation.credentials,
+            allowProduction: reservation.integrationConfig.allowProduction,
         });
         const response = await client.placeOrder(reservation.payload);
         const externalOrderId = extractRafeeqExternalOrderId(response);
@@ -2549,6 +2719,18 @@ async function createRafeeqDeliveryForOrder({
                 code: "missing_external_order_id",
                 status: 0,
                 response,
+            });
+        }
+
+        if (reservation.billingEnabled && reservation.branchId && reservation.dispatchFee > 0) {
+            await deductDeliveryFeeForDispatch({
+                db,
+                FieldValue,
+                logger,
+                branchId: reservation.branchId,
+                orderId,
+                feeAmount: reservation.dispatchFee,
+                description: `Rafeeq dispatch fee (#${externalOrderId})`,
             });
         }
 
@@ -2600,19 +2782,34 @@ async function applyRafeeqUpdateTx({ orderRef, canonicalStatus, orderResult = nu
         const data = doc.data();
         const external = data.externalDelivery || {};
         
-        // Determine incoming timestamp (fallback to now)
+        // Determine incoming timestamp safely (fallback to now on missing/malformed timestamps)
+        const parseValidMs = (rawTs) => {
+            if (!rawTs) return NaN;
+            if (typeof rawTs === "number") return Number.isFinite(rawTs) ? rawTs : NaN;
+            const ms = Date.parse(String(rawTs));
+            return Number.isFinite(ms) ? ms : NaN;
+        };
         let incomingTime = Date.now();
         if (webhookPayload && webhookPayload.timestamp) {
-            incomingTime = new Date(webhookPayload.timestamp).getTime();
+            const parsedWebhookMs = parseValidMs(webhookPayload.timestamp);
+            if (Number.isFinite(parsedWebhookMs)) incomingTime = parsedWebhookMs;
         } else {
-            // Extract accepted_at, pickedup_at, delivered_at if available in orderResult
             const orderInfo = flattenRafeeqObject(orderResult);
-            if (canonicalStatus === "completed" && orderInfo.delivered_at) incomingTime = new Date(orderInfo.delivered_at).getTime();
-            else if (canonicalStatus === "picked_up" && orderInfo.pickedup_at) incomingTime = new Date(orderInfo.pickedup_at).getTime();
-            else if (canonicalStatus === "driver_assigned" && orderInfo.accepted_at) incomingTime = new Date(orderInfo.accepted_at).getTime();
+            if (canonicalStatus === "completed" && orderInfo.delivered_at) {
+                const ms = parseValidMs(orderInfo.delivered_at);
+                if (Number.isFinite(ms)) incomingTime = ms;
+            } else if ((canonicalStatus === "delivery_started" || canonicalStatus === "picked_up") && orderInfo.pickedup_at) {
+                const ms = parseValidMs(orderInfo.pickedup_at);
+                if (Number.isFinite(ms)) incomingTime = ms;
+            } else if (canonicalStatus === "driver_assigned" && orderInfo.accepted_at) {
+                const ms = parseValidMs(orderInfo.accepted_at);
+                if (Number.isFinite(ms)) incomingTime = ms;
+            }
         }
 
-        const lastEventTime = external.lastEventTimestamp ? external.lastEventTimestamp.toDate().getTime() : 0;
+        const lastEventTime = external.lastEventTimestamp && typeof external.lastEventTimestamp.toDate === "function"
+            ? external.lastEventTimestamp.toDate().getTime()
+            : 0;
         
         // Idempotency and ordering protection
         if (incomingTime < lastEventTime) {
@@ -2627,6 +2824,26 @@ async function applyRafeeqUpdateTx({ orderRef, canonicalStatus, orderResult = nu
         }
 
         const updates = rafeeqStatusUpdateFields({ canonicalStatus, orderResult, trackResult, webhookPayload, source });
+        const prevDriver = external.driver || {};
+        const nextDriver = updates["externalDelivery.driver"] || {};
+        const stateUnchanged =
+            cleanRafeeqString(external.status) === cleanRafeeqString(updates["externalDelivery.status"]) &&
+            cleanRafeeqString(external.orderStatusText) === cleanRafeeqString(updates["externalDelivery.orderStatusText"]) &&
+            cleanRafeeqString(external.driverStatusText) === cleanRafeeqString(updates["externalDelivery.driverStatusText"]) &&
+            cleanRafeeqString(prevDriver.id) === cleanRafeeqString(nextDriver.id) &&
+            cleanRafeeqString(prevDriver.name) === cleanRafeeqString(nextDriver.name) &&
+            cleanRafeeqString(prevDriver.phone) === cleanRafeeqString(nextDriver.phone) &&
+            cleanRafeeqString(prevDriver.latitude) === cleanRafeeqString(nextDriver.latitude) &&
+            cleanRafeeqString(prevDriver.longitude) === cleanRafeeqString(nextDriver.longitude);
+
+        if (source === "scheduled" && stateUnchanged) {
+            return { status: canonicalStatus, unchanged: true };
+        }
+
+        if (canonicalStatus === "cancelled" && normalizeStatus(data.status || data.orderStatus || "") !== STATUS.DELIVERED) {
+            updates.status = STATUS.CANCELLED;
+            updates.orderStatus = STATUS.CANCELLED;
+        }
         updates["externalDelivery.lastEventTimestamp"] = new Date(incomingTime);
         updates["externalDelivery.lastPayloadHash"] = payloadStr;
         
@@ -2653,6 +2870,8 @@ async function syncRafeeqDeliveryForOrder({
     orderRef,
     orderData,
     syncSource = "manual",
+    preloadedAggregatorConfig = null,
+    preloadedCredentials = null,
 }) {
     const externalDelivery = orderData.externalDelivery || {};
     const externalOrderId = cleanRafeeqString(externalDelivery.externalOrderId || orderData.rafeeqOrderId);
@@ -2660,11 +2879,14 @@ async function syncRafeeqDeliveryForOrder({
         throw new HttpsError("failed-precondition", "This order has not been sent to Rafeeq yet");
     }
 
-    const aggregatorConfig = await loadRafeeqAggregatorConfig();
+    const aggregatorConfig = preloadedAggregatorConfig || await loadRafeeqAggregatorConfig();
     const integrationConfig = getIntegrationConfig(aggregatorConfig);
+    const credentials = preloadedCredentials || await loadRafeeqCredentialsAsync();
     const client = createRafeeqClient({
         baseUrl: integrationConfig.baseUrl,
         environment: integrationConfig.environment,
+        credentials,
+        allowProduction: integrationConfig.allowProduction,
     });
 
     const orderResult = await client.getOrder(externalOrderId);
@@ -2784,10 +3006,17 @@ exports.rafeeqCancelDelivery = onCall(
 
             const aggregatorConfig = await loadRafeeqAggregatorConfig();
             const integrationConfig = getIntegrationConfig(aggregatorConfig);
+            const credentials = await loadRafeeqCredentialsAsync();
             const client = createRafeeqClient({
                 baseUrl: integrationConfig.baseUrl,
                 environment: integrationConfig.environment,
+                credentials,
+                allowProduction: integrationConfig.allowProduction,
             });
+            const priorStatus = cleanRafeeqString(orderData.externalDelivery?.status || orderData.rafeeqStatus).toLowerCase();
+            if (["completed", "cancelled"].includes(priorStatus)) {
+                throw new HttpsError("failed-precondition", `Cannot cancel Rafeeq delivery in status: ${priorStatus}`);
+            }
             const response = await client.cancelOrder(externalOrderId, comment);
             await orderRef.update({
                 "externalDelivery.status": "cancel_requested",
@@ -2800,6 +3029,17 @@ exports.rafeeqCancelDelivery = onCall(
                 updatedAt: FieldValue.serverTimestamp(),
             });
             await appendRafeeqEvent(orderRef, "cancel_requested", { externalOrderId, comment, response });
+            const refundableBranch = primaryBranchId(orderData) || cleanRafeeqString(orderData.branchId || orderData.branch_id);
+            if (refundableBranch && ["requesting", "created", "driver_assigned", "driver_arrived"].includes(priorStatus)) {
+                await creditRefundForCancelledDispatch({
+                    db,
+                    FieldValue,
+                    logger,
+                    branchId: refundableBranch,
+                    orderId,
+                    reason: `Refund for cancelled Rafeeq delivery (#${externalOrderId})`,
+                }).catch((e) => logger.warn(`[Rafeeq] Dispatch fee refund skipped for ${orderId}:`, e?.message || e));
+            }
             return { success: true, externalOrderId, status: "cancel_requested" };
         } catch (error) {
             logger.error(`[Rafeeq] Cancel delivery failed for ${orderId}`, {
@@ -2845,11 +3085,19 @@ exports.rafeeqUpdateDelivery = onCall(
                 throw new HttpsError("failed-precondition", "This order has not been sent to Rafeeq yet");
             }
 
+            const currentExtStatus = cleanRafeeqString(orderData.externalDelivery?.status || orderData.rafeeqStatus).toLowerCase();
+            if (["cancelled", "cancel_requested", "completed"].includes(currentExtStatus)) {
+                throw new HttpsError("failed-precondition", `Cannot update Rafeeq delivery in status: ${currentExtStatus}`);
+            }
+
             const aggregatorConfig = await loadRafeeqAggregatorConfig();
             const integrationConfig = getIntegrationConfig(aggregatorConfig);
+            const credentials = await loadRafeeqCredentialsAsync();
             const client = createRafeeqClient({
                 baseUrl: integrationConfig.baseUrl,
                 environment: integrationConfig.environment,
+                credentials,
+                allowProduction: integrationConfig.allowProduction,
             });
             const response = await client.updateOrder(externalOrderId, fields);
             await orderRef.update({
@@ -2913,6 +3161,61 @@ exports.rafeeqWebhook = onRequest({ region: GCP_LOCATION }, async (req, res) => 
     }
 
     try {
+        // Verify Rafeeq webhook authenticity when webhookSecret is configured or explicitly required.
+        const creds = await loadRafeeqCredentialsAsync();
+        const webhookSecret = cleanRafeeqString(creds?.webhookSecret || process.env.RAFEEQ_WEBHOOK_SECRET);
+        const requireSecret = process.env.RAFEEQ_REQUIRE_WEBHOOK_SECRET === "true";
+
+        if (!webhookSecret && requireSecret) {
+            logger.error("[Rafeeq] Webhook secret required but not configured.");
+            res.status(401).json({ ok: false, error: "webhook_security_unconfigured" });
+            return;
+        }
+
+        if (webhookSecret) {
+            const crypto = require("crypto");
+            const sigHeader = cleanRafeeqString(
+                req.headers["x-rafeeq-signature"] ||
+                req.headers["x-signature"] ||
+                req.headers["x-webhook-signature"]
+            );
+            const tokenHeader = cleanRafeeqString(
+                req.headers["x-webhook-token"] ||
+                (req.headers.authorization && String(req.headers.authorization).startsWith("Bearer ")
+                    ? String(req.headers.authorization).slice(7)
+                    : "")
+            );
+
+            let authorized = false;
+            const timingEqual = (a, b) => {
+                if (!a || !b) return false;
+                const bufA = Buffer.from(String(a), "utf8");
+                const bufB = Buffer.from(String(b), "utf8");
+                return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+            };
+
+            if (sigHeader) {
+                const rawBuffer = Buffer.isBuffer(req.rawBody)
+                    ? req.rawBody
+                    : Buffer.from(typeof req.body === "string" ? req.body : JSON.stringify(req.body || {}), "utf8");
+                const expectedHex = crypto.createHmac("sha256", webhookSecret).update(rawBuffer).digest("hex");
+                const expectedB64 = crypto.createHmac("sha256", webhookSecret).update(rawBuffer).digest("base64");
+                authorized = timingEqual(sigHeader, expectedHex) || timingEqual(sigHeader, expectedB64);
+            } else if (tokenHeader) {
+                authorized = timingEqual(tokenHeader, webhookSecret);
+            } else if (req.headers.authorization && String(req.headers.authorization).startsWith("Basic ")) {
+                const decoded = Buffer.from(String(req.headers.authorization).slice(6), "base64").toString("utf8");
+                const pass = decoded.includes(":") ? decoded.split(":").slice(1).join(":") : decoded;
+                authorized = timingEqual(pass, webhookSecret);
+            }
+
+            if (!authorized) {
+                logger.warn("[Rafeeq] Unauthorized webhook request rejected.");
+                res.status(401).json({ ok: false, error: "unauthorized_webhook" });
+                return;
+            }
+        }
+
         const payload = readRafeeqWebhookPayload(req);
         const externalOrderId = cleanRafeeqString(
             payload.order_id ||
@@ -2928,11 +3231,17 @@ exports.rafeeqWebhook = onRequest({ region: GCP_LOCATION }, async (req, res) => 
             return;
         }
 
-        const snapshot = await db.collection("Orders")
+        let snapshot = await db.collection("Orders")
             .where("externalDelivery.provider", "==", "rafeeq")
             .where("externalDelivery.externalOrderId", "==", externalOrderId)
             .limit(1)
             .get();
+        if (snapshot.empty) {
+            snapshot = await db.collection("Orders")
+                .where("rafeeqOrderId", "==", externalOrderId)
+                .limit(1)
+                .get();
+        }
         if (snapshot.empty) {
             logger.warn(`[Rafeeq] Webhook order not found for external id ${externalOrderId}`);
             res.status(202).json({ ok: true, ignored: "order_not_found" });
@@ -2974,17 +3283,41 @@ exports.rafeeqActiveDeliverySync = onSchedule(
         timeZone: "Asia/Qatar",
     },
     async () => {
-        const snapshot = await db.collection("Orders")
-            .where("externalDelivery.provider", "==", "rafeeq")
-            .where("externalDelivery.status", "in", RAFEEQ_ACTIVE_DELIVERY_STATUSES)
-            .limit(25)
-            .get();
+        const [snapshot, aggregatorConfig, credentials] = await Promise.all([
+            db.collection("Orders")
+                .where("externalDelivery.provider", "==", "rafeeq")
+                .where("externalDelivery.status", "in", RAFEEQ_ACTIVE_DELIVERY_STATUSES)
+                .limit(25)
+                .get(),
+            loadRafeeqAggregatorConfig(),
+            loadRafeeqCredentialsAsync(),
+        ]);
 
-        const results = await Promise.allSettled(snapshot.docs.map((doc) => syncRafeeqDeliveryForOrder({
+        if (snapshot.empty) return null;
+
+        const nowMs = Date.now();
+        const freshnessWindowMs = 3 * 60 * 1000;
+        const docsToSync = snapshot.docs.filter((doc) => {
+            const ext = doc.data()?.externalDelivery || {};
+            const lastWebhookMs = ext.lastWebhookAt && typeof ext.lastWebhookAt.toDate === "function"
+                ? ext.lastWebhookAt.toDate().getTime()
+                : 0;
+            const lastSyncMs = ext.lastSyncAt && typeof ext.lastSyncAt.toDate === "function"
+                ? ext.lastSyncAt.toDate().getTime()
+                : 0;
+            const mostRecentMs = Math.max(lastWebhookMs, lastSyncMs);
+            return !mostRecentMs || (nowMs - mostRecentMs) >= freshnessWindowMs;
+        });
+
+        if (docsToSync.length === 0) return null;
+
+        const results = await Promise.allSettled(docsToSync.map((doc) => syncRafeeqDeliveryForOrder({
             orderId: doc.id,
             orderRef: doc.ref,
             orderData: doc.data() || {},
             syncSource: "scheduled",
+            preloadedAggregatorConfig: aggregatorConfig,
+            preloadedCredentials: credentials,
         })));
         const failed = results.filter((result) => result.status === "rejected");
         if (failed.length) {
@@ -3006,14 +3339,24 @@ exports.rafeeqAutoDispatchOnPrepared = onDocumentUpdated(
         const afterStatus = normalizeStatus(afterData.status || afterData.orderStatus || "");
         if (beforeStatus === afterStatus || afterStatus !== STATUS.PREPARED) return null;
         if (cleanRafeeqString(afterData.externalDelivery?.externalOrderId || afterData.rafeeqOrderId)) return null;
+        if (afterData.riderId) return null;
+
+        const isDelivery = normalizeOrderType(afterData.Order_type || afterData.orderType || afterData.type) === ORDER_TYPE.DELIVERY;
+        if (!isDelivery) return null;
 
         try {
             const aggregatorConfig = await loadRafeeqAggregatorConfig();
             const integrationConfig = getIntegrationConfig(aggregatorConfig);
             if (integrationConfig.enabled !== true) return null;
 
+            const orderBranchIds = Array.isArray(afterData.branchIds) ? afterData.branchIds : (afterData.branchId ? [afterData.branchId] : []);
+            const effectiveDispatchMode = resolveDispatchMode(integrationConfig, orderBranchIds);
+            if (effectiveDispatchMode !== "on_prepared") return null;
+
             let isTarget = isRafeeqOrder(afterData);
-            if (!isTarget) {
+            if (isTarget) {
+                if (!(await aggregatorUsesAggregatorRider(afterData))) return null;
+            } else {
                 const source = normalizeOrderSource(
                     afterData?.aggregatorSource ||
                     afterData?.source ||
@@ -3022,19 +3365,13 @@ exports.rafeeqAutoDispatchOnPrepared = onDocumentUpdated(
                     afterData?.platform
                 );
                 const isDirectOrder = !AGGREGATOR_SOURCES.has(source);
-                const isDelivery = normalizeOrderType(afterData.orderType) === "delivery";
-                if (isDirectOrder && isDelivery) {
-                    if (await aggregatorUsesAggregatorRider(afterData)) {
-                        isTarget = true;
-                    }
+                if (isDirectOrder) {
+                    isTarget = true;
+                } else if (await aggregatorUsesAggregatorRider(afterData)) {
+                    isTarget = true;
                 }
             }
             if (!isTarget) return null;
-
-            const orderBranchIds = Array.isArray(afterData.branchIds) ? afterData.branchIds : (afterData.branchId ? [afterData.branchId] : []);
-            const effectiveDispatchMode = resolveDispatchMode(integrationConfig, orderBranchIds);
-            if (effectiveDispatchMode !== "on_prepared") return null;
-            if (!(await aggregatorUsesAggregatorRider(afterData))) return null;
 
             await createRafeeqDeliveryForOrder({
                 orderId: event.params.orderId,
@@ -3457,7 +3794,42 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
             return null;
         }
 
-        // Fetch dynamic rider assignment configuration
+        // Fast zero-read guards BEFORE loading rider assignment config (saves 7+ reads per non-delivery/self-write/assigned update)
+        // --- GUARD 4: Skip Cloud Function self-writes (prevents re-trigger loop) ---
+        if (afterData._cloudFunctionUpdate === true) {
+            return null;
+        }
+
+        // --- GUARD 2: Skip Exchange Orders ---
+        if (afterData.isExchange === true) {
+            return null;
+        }
+
+        // --- GUARD 3: Already has rider ---
+        if (afterData.riderId && afterData.riderId !== '') {
+            return null;
+        }
+
+        // --- GUARD 1: Only Delivery Orders ---
+        const rawOrderType = afterData.Order_type || afterData.orderType || afterData.type || '';
+        let orderType = normalizeOrderType(rawOrderType);
+
+        // Fallback: if type is unknown, check other delivery indicators
+        if (orderType === 'unknown') {
+            const isAggregator = !!(afterData.isAggregatorOrder || afterData.aggregatorSource || afterData.aggregatorName);
+            const hasDeliveryAddress = !!(afterData.deliveryAddress || afterData.deliveryLocation || afterData.address);
+            const hasDeliveryProvider = !!afterData.deliveryProvider;
+
+            if (isAggregator || hasDeliveryAddress || hasDeliveryProvider) {
+                orderType = ORDER_TYPE.DELIVERY;
+            }
+        }
+
+        if (orderType !== ORDER_TYPE.DELIVERY) {
+            return null;
+        }
+
+        // Fetch dynamic rider assignment configuration (only after confirming eligible unassigned delivery update)
         const targetBranchId = primaryBranchId(afterData);
         const assignConfig = await getRiderAssignmentConfig(targetBranchId, afterData);
         const currentTimeout = assignConfig.assignmentTimeoutSeconds || ASSIGNMENT_TIMEOUT_SECONDS;
@@ -3488,47 +3860,9 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
 
         logger.log(`[${orderId}] DIAG_INVOKE ts=${_diagInvocationTs} beforeStatus=${beforeData.status ?? 'undefined'} afterStatus=${afterData.status ?? 'undefined'} statusMatchesTrigger=${statusMatchesTrigger} manualTrigger=${manualTrigger} configuredTrigger=${configuredTrigger} timeout=${currentTimeout}s maxTried=${currentMaxTried}`);
 
-        // --- GUARD 1: Only Delivery Orders ---
-        const rawOrderType = afterData.Order_type || afterData.orderType || afterData.type || '';
-        let orderType = normalizeOrderType(rawOrderType);
-
-        // Fallback: if type is unknown, check other delivery indicators
-        if (orderType === 'unknown') {
-            const isAggregator = !!(afterData.isAggregatorOrder || afterData.aggregatorSource || afterData.aggregatorName);
-            const hasDeliveryAddress = !!(afterData.deliveryAddress || afterData.deliveryLocation || afterData.address);
-            const hasDeliveryProvider = !!afterData.deliveryProvider;
-
-            if (isAggregator || hasDeliveryAddress || hasDeliveryProvider) {
-                orderType = ORDER_TYPE.DELIVERY;
-            }
-        }
-
-        if (orderType !== ORDER_TYPE.DELIVERY) {
-            logger.log(`[${orderId}] DIAG_EXIT guard=1_not_delivery rawOrderType=${rawOrderType} resolvedOrderType=${orderType}`);
-            return null;
-        }
-
         // --- GUARD 1B: Only aggregator-rider orders skip own-rider auto-assignment.
         if (await aggregatorUsesAggregatorRider(afterData)) {
             logger.log(`[${orderId}] DIAG_EXIT guard=1b_aggregator_rider source=${afterData.source || afterData.aggregatorSource || 'unknown'}`);
-            return null;
-        }
-
-        // --- GUARD 2: Skip Exchange Orders ---
-        if (afterData.isExchange === true) {
-            logger.log(`[${orderId}] DIAG_EXIT guard=2_exchange_order`);
-            return null;
-        }
-
-        // --- GUARD 3: Already has rider ---
-        if (afterData.riderId && afterData.riderId !== '') {
-            logger.log(`[${orderId}] DIAG_EXIT guard=3_rider_already_set riderId=${afterData.riderId}`);
-            return null;
-        }
-
-        // --- GUARD 4: Skip Cloud Function self-writes (prevents re-trigger loop) ---
-        if (afterData._cloudFunctionUpdate === true) {
-            logger.log(`[${orderId}] DIAG_EXIT guard=4_cloud_function_self_write`);
             return null;
         }
 
@@ -3593,13 +3927,12 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
             // Always load the sendit aggregator config from Firestore first,
             // regardless of the app_features flag. This way if deliveryProvider
             // is explicitly 'sendit' we can still route correctly.
-            const senditConfigDoc = await db.collection('aggregators').doc('sendit').get();
+            const [senditConfigDoc, appFeatures] = await Promise.all([
+                db.collection('aggregators').doc('sendit').get(),
+                loadRawAppFeaturesDoc(),
+            ]);
             let senditConfig = senditConfigDoc.exists ? senditConfigDoc.data() : null;
-
-            const appFeaturesDoc = await db.collection('config').doc('app_features').get();
-            const appFeatures = appFeaturesDoc.exists ? appFeaturesDoc.data() : {};
-            const senditEntitled = !!(appFeatures.delivery &&
-                appFeatures.delivery.sendit_integration === true);
+            const senditEntitled = isSenditEntitled(appFeatures);
 
             let useSendit = false;
 
@@ -3637,7 +3970,8 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
             }
 
             if (useSendit) {
-                if (!dbSendit) {
+                const senditDb = getDbSendit();
+                if (!senditDb) {
                     logger.error(`[${orderId}] Sendit integration requested but dbSendit is not initialized!`);
                     return markOrderForManualAssignment(orderId, 'Sendit DB connection failed');
                 }
@@ -3702,7 +4036,7 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
                 };
 
                 try {
-                    await dbSendit.collection('dispatch_requests').doc(orderId).set(dispatchReqData);
+                    await senditDb.collection('dispatch_requests').doc(orderId).set(dispatchReqData);
                     logger.log(`[${orderId}] [Sendit] ✅ dispatch_requests written — Sendit functions will handle rider assignment.`);
                 } catch (err) {
                     logger.error(`[${orderId}] [Sendit] ❌ Failed to write dispatch_requests:`, err);
@@ -4432,8 +4766,11 @@ exports.autoManageAttendance = onSchedule("every 5 minutes", async (event) => {
         const shiftsSnap = await db.collection('shifts')
             .where('dayOfWeek', 'in', [todayDow, previousDow])
             .where('isOff', '==', false)
+            .limit(500)
             .get();
 
+        // Collect all overdue shift candidates in memory first, then batch-prefetch attendance docs via db.getAll
+        const absentCandidates = [];
         for (const shiftDoc of shiftsSnap.docs) {
             const sd = shiftDoc.data();
             if (sd.isOff === null || sd.isOff === true) continue;
@@ -4464,39 +4801,83 @@ exports.autoManageAttendance = onSchedule("every 5 minutes", async (event) => {
 
             const targetDateStr = shiftDate.toFormat('yyyy-MM-dd');
             const attendanceDocId = `attendance_${safeDocIdSegment(staffId)}_${targetDateStr}`;
-            const docRef = db.collection('attendance').doc(attendanceDocId);
-
-            await db.runTransaction(async (transaction) => {
-                const doc = await transaction.get(docRef);
-                if (doc.exists) return;
-
-                const staffSnap = await transaction.get(db.collection('staff').doc(safeDocIdSegment(staffId)));
-                if (staffSnap.exists && staffSnap.data()?.isActive === false) return;
-
-                transaction.set(docRef, {
-                    staffId,
-                    staffEmail: sd.staffEmail || staffId,
-                    staffName: sd.staffName || '',
-                    branchIds: normalizedBranchIds,
-                    date: targetDateStr,
-                    clockIn: null,
-                    clockOut: null,
-                    status: 'absent',
-                    lateMinutes: 0,
-                    earlyLeaveMinutes: 0,
-                    overtimeMinutes: 0,
-                    totalHoursWorked: 0.0,
-                    scheduledStart: startTimeStr,
-                    scheduledEnd: endTimeStr,
-                    shiftId: shiftDoc.id,
-                    isApproved: true,
-                    approvedBy: 'system_auto',
-                    note: `Auto-marked absent: no clock-in after ${autoAbsentAfterMinutes} min.`,
-                    createdAt: FieldValue.serverTimestamp(),
-                    isAutoAbsent: true,
-                });
-                logger.log(`🔴 [AutoAbsent] Marked ${staffId} absent for date: ${targetDateStr}`);
+            absentCandidates.push({
+                shiftDoc,
+                sd,
+                staffId,
+                startTimeStr,
+                endTimeStr,
+                normalizedBranchIds,
+                targetDateStr,
+                attendanceDocId,
+                docRef: db.collection('attendance').doc(attendanceDocId),
             });
+        }
+
+        if (absentCandidates.length > 0) {
+            const missingAbsentCandidates = [];
+            for (const chunk of chunkArray(absentCandidates, 100)) {
+                const snaps = await db.getAll(...chunk.map((c) => c.docRef));
+                snaps.forEach((snap, idx) => {
+                    if (!snap.exists) {
+                        missingAbsentCandidates.push(chunk[idx]);
+                    }
+                });
+            }
+
+            // Prefetch staff records in chunks so inactive staff never start a write transaction
+            if (missingAbsentCandidates.length > 0) {
+                const uniqueStaffRefs = [];
+                const seenStaffIds = new Set();
+                for (const c of missingAbsentCandidates) {
+                    const staffKey = safeDocIdSegment(c.staffId);
+                    if (!seenStaffIds.has(staffKey)) {
+                        seenStaffIds.add(staffKey);
+                        uniqueStaffRefs.push({ key: staffKey, ref: db.collection('staff').doc(staffKey) });
+                    }
+                }
+                const inactiveStaff = new Set();
+                for (const chunk of chunkArray(uniqueStaffRefs, 100)) {
+                    const staffSnaps = await db.getAll(...chunk.map((item) => item.ref));
+                    staffSnaps.forEach((s) => {
+                        if (s.exists && s.data()?.isActive === false) {
+                            inactiveStaff.add(s.id);
+                        }
+                    });
+                }
+
+                for (const c of missingAbsentCandidates) {
+                    if (inactiveStaff.has(safeDocIdSegment(c.staffId))) continue;
+                    await db.runTransaction(async (transaction) => {
+                        const doc = await transaction.get(c.docRef);
+                        if (doc.exists) return;
+
+                        transaction.set(c.docRef, {
+                            staffId: c.staffId,
+                            staffEmail: c.sd.staffEmail || c.staffId,
+                            staffName: c.sd.staffName || '',
+                            branchIds: c.normalizedBranchIds,
+                            date: c.targetDateStr,
+                            clockIn: null,
+                            clockOut: null,
+                            status: 'absent',
+                            lateMinutes: 0,
+                            earlyLeaveMinutes: 0,
+                            overtimeMinutes: 0,
+                            totalHoursWorked: 0.0,
+                            scheduledStart: c.startTimeStr,
+                            scheduledEnd: c.endTimeStr,
+                            shiftId: c.shiftDoc.id,
+                            isApproved: true,
+                            approvedBy: 'system_auto',
+                            note: `Auto-marked absent: no clock-in after ${autoAbsentAfterMinutes} min.`,
+                            createdAt: FieldValue.serverTimestamp(),
+                            isAutoAbsent: true,
+                        });
+                        logger.log(`🔴 [AutoAbsent] Marked ${c.staffId} absent for date: ${c.targetDateStr}`);
+                    });
+                }
+            }
         }
 
         const maxOpenHours = 24;
@@ -5023,18 +5404,19 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION, serviceAccount
 
         // --- SENDIT SPECIFIC HANDLER ---
         if (orderData.deliveryProvider === 'sendit') {
-            if (!dbSendit) {
+            const senditDb = getDbSendit();
+            if (!senditDb) {
                 logger.error(`[${sanitizedOrderId}] [Sendit] dbSendit not initialized. Moving to manual.`);
                 await markOrderForManualAssignment(sanitizedOrderId, 'Sendit DB connection failed');
                 return res.status(200).json({ message: 'Sendit DB Connection Failed' });
             }
 
-            const assignRefSendit = dbSendit.collection('rider_assignments').doc(sanitizedOrderId);
+            const assignRefSendit = senditDb.collection('rider_assignments').doc(sanitizedOrderId);
             const assignDocSendit = await assignRefSendit.get();
 
             if (!assignDocSendit.exists) {
                 logger.log(`[${sanitizedOrderId}] [Sendit] Assignment doc missing - checking if rider is already assigned`);
-                const senditOrderDoc = await dbSendit.collection('Orders').doc(sanitizedOrderId).get();
+                const senditOrderDoc = await senditDb.collection('Orders').doc(sanitizedOrderId).get();
                 if (senditOrderDoc.exists && senditOrderDoc.data().riderId) {
                     const senditOrderData = senditOrderDoc.data();
                     await orderRef.update({
@@ -5106,8 +5488,8 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION, serviceAccount
                 }
 
                 // Lock next rider and update assignment in Sendit DB
-                const riderLocked = await dbSendit.runTransaction(async (transaction) => {
-                    const riderRef = dbSendit.collection('staff').doc(nextRider.riderId);
+                const riderLocked = await senditDb.runTransaction(async (transaction) => {
+                    const riderRef = senditDb.collection('staff').doc(nextRider.riderId);
                     const riderDoc = await transaction.get(riderRef);
 
                     if (!riderDoc.exists) return false;
@@ -5158,8 +5540,8 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION, serviceAccount
                 );
 
                 if (nextRider) {
-                    const riderLocked = await dbSendit.runTransaction(async (transaction) => {
-                        const riderRef = dbSendit.collection('staff').doc(nextRider.riderId);
+                    const riderLocked = await senditDb.runTransaction(async (transaction) => {
+                        const riderRef = senditDb.collection('staff').doc(nextRider.riderId);
                         const riderDoc = await transaction.get(riderRef);
 
                         if (!riderDoc.exists) return false;
@@ -5918,7 +6300,12 @@ async function findNextSenditRider(assignmentData, orderId, branchId) {
         logger.log(`[${orderId}] [Sendit] Searching for riders in Sendit staff: isAvailable=true, status=online`);
         let candidateDocs = [];
         try {
-            const driversSnapshot = await dbSendit.collection('staff')
+            const senditDb = getDbSendit();
+            if (!senditDb) {
+                logger.warn(`[${orderId}] [Sendit] dbSendit not initialized.`);
+                return null;
+            }
+            const driversSnapshot = await senditDb.collection('staff')
                 .where('staffType', '==', 'driver')
                 .where('isAvailable', '==', true)
                 .where('status', '==', 'online')
@@ -5992,8 +6379,9 @@ async function findNextSenditRider(assignmentData, orderId, branchId) {
 async function unlockSenditRider(riderId, orderId) {
     if (!riderId || riderId === 'RETRY_SEARCH') return;
     try {
-        if (dbSendit) {
-            await dbSendit.collection('staff').doc(riderId).update({
+        const senditDb = getDbSendit();
+        if (senditDb) {
+            await senditDb.collection('staff').doc(riderId).update({
                 'isAvailable': true,
                 'status': 'online',
                 'currentOfferOrderId': FieldValue.delete()
@@ -6010,13 +6398,13 @@ async function triggerLastMileFallback(orderId, orderData) {
         const aggregatorConfig = await loadRafeeqAggregatorConfig();
         const integrationConfig = getIntegrationConfig(aggregatorConfig);
 
-        const check = assertLastMileOverflowDispatch(orderId, orderData, integrationConfig);
-        if (check && check.allowed === false) {
+        const check = isLastMileOverflowAllowed(orderData, integrationConfig);
+        if (!check.allowed) {
             logger.log(`[${orderId}] [Rafeeq Last Mile Fallback] Skipped: ${check.reason}`);
             return false;
         }
 
-        if (!loadRafeeqCredentials().isComplete) {
+        if (!(await loadRafeeqCredentialsAsync()).isComplete) {
             logger.warn(`[${orderId}] [Rafeeq Last Mile Fallback] Credentials not configured.`);
             return false;
         }
@@ -6045,15 +6433,12 @@ async function triggerLastMileFallback(orderId, orderData) {
 
 async function triggerSenditFallback(orderId, orderData) {
     try {
-        const appFeaturesDoc = await db.collection('config').doc('app_features').get();
-        const appFeatures = appFeaturesDoc.exists ? appFeaturesDoc.data() : {};
-        const senditEntitled = appFeatures.features &&
-            appFeatures.features.delivery &&
-            appFeatures.features.delivery.sendit_integration === true;
+        const [appFeatures, senditConfigDoc] = await Promise.all([
+            loadRawAppFeaturesDoc(),
+            db.collection('aggregators').doc('sendit').get(),
+        ]);
+        if (!isSenditEntitled(appFeatures)) return false;
 
-        if (!senditEntitled) return false;
-
-        const senditConfigDoc = await db.collection('aggregators').doc('sendit').get();
         if (!senditConfigDoc.exists) return false;
 
         const senditConfig = senditConfigDoc.data();
@@ -6067,7 +6452,8 @@ async function triggerSenditFallback(orderId, orderData) {
 
         if (!fallbackEnabled) return false;
 
-        if (!dbSendit) {
+        const senditDb = getDbSendit();
+        if (!senditDb) {
             logger.error(`[${orderId}] Sendit fallback requested but dbSendit is not initialized!`);
             return false;
         }
@@ -6091,14 +6477,14 @@ async function triggerSenditFallback(orderId, orderData) {
             _sourceProjectId: GCP_PROJECT_ID, // lets Project B sync status back to us
         };
         delete senditOrderData._cloudFunctionUpdate;
-        await dbSendit.collection('Orders').doc(orderId).set(senditOrderData, { merge: true });
+        await senditDb.collection('Orders').doc(orderId).set(senditOrderData, { merge: true });
 
         // 4. Find available Sendit rider
         const nextSenditRider = await findNextSenditRider(null, orderId, targetBranchId);
 
         if (!nextSenditRider) {
             logger.warn(`[${orderId}] [Sendit Fallback] No riders available. Starting search retry.`);
-            await dbSendit.collection('rider_assignments').doc(orderId).set({
+            await senditDb.collection('rider_assignments').doc(orderId).set({
                 orderId: orderId,
                 branchIds: [targetBranchId],
                 riderId: 'RETRY_SEARCH',
@@ -6116,9 +6502,9 @@ async function triggerSenditFallback(orderId, orderData) {
         logger.log(`[${orderId}] [Sendit Fallback] Found nearest rider: ${nextSenditRider.riderId}`);
 
         // 5. Lock rider and create assignment doc in Project B
-        const transactionResult = await dbSendit.runTransaction(async (transaction) => {
-            const riderRef = dbSendit.collection('staff').doc(nextSenditRider.riderId);
-            const assignRefSendit = dbSendit.collection('rider_assignments').doc(orderId);
+        const transactionResult = await senditDb.runTransaction(async (transaction) => {
+            const riderRef = senditDb.collection('staff').doc(nextSenditRider.riderId);
+            const assignRefSendit = senditDb.collection('rider_assignments').doc(orderId);
 
             const riderDoc = await transaction.get(riderRef);
             if (!riderDoc.exists) return { success: false, reason: 'Rider deleted' };
@@ -6155,7 +6541,7 @@ async function triggerSenditFallback(orderId, orderData) {
 
         if (!transactionResult.success) {
             logger.warn(`[${orderId}] [Sendit Fallback] Rider unavailable: ${transactionResult.reason}. Retrying search...`);
-            await dbSendit.collection('rider_assignments').doc(orderId).set({
+            await senditDb.collection('rider_assignments').doc(orderId).set({
                 orderId: orderId,
                 branchIds: [targetBranchId],
                 riderId: 'RETRY_SEARCH',
@@ -6410,7 +6796,7 @@ async function findNextRider(assignmentData, orderId, branchId) {
 
 async function createAssignmentTask(orderId, riderId, delayInSeconds) {
     try {
-        const client = new CloudTasksClient();
+        const client = getCloudTasksClient();
         const queuePath = client.queuePath(GCP_PROJECT_ID, GCP_LOCATION, QUEUE_NAME);
         const task = {
             httpRequest: {
@@ -6436,7 +6822,7 @@ async function createAssignmentTask(orderId, riderId, delayInSeconds) {
 
 async function createKitchenResponseTask(orderId, delayInSeconds) {
     try {
-        const client = new CloudTasksClient();
+        const client = getCloudTasksClient();
         const queuePath = client.queuePath(GCP_PROJECT_ID, GCP_LOCATION, QUEUE_NAME);
         const task = {
             httpRequest: {
@@ -7788,28 +8174,35 @@ exports.processMarketingCampaign = onDocumentCreated(
                 }
 
                 const batch = db.batch();
-                for (const doc of recipientSnap.docs) {
-                    const recipient = doc.data() || {};
-                    const channelStates = { ...(recipient.channels || {}) };
-                    const result = await processMarketingRecipient(
-                        campaign,
-                        recipient,
-                        requestedChannels,
-                        channelStates,
+                for (const docChunk of chunkArray(recipientSnap.docs, 10)) {
+                    const processedChunk = await Promise.all(
+                        docChunk.map(async (doc) => {
+                            const recipient = doc.data() || {};
+                            const channelStates = { ...(recipient.channels || {}) };
+                            const result = await processMarketingRecipient(
+                                campaign,
+                                recipient,
+                                requestedChannels,
+                                channelStates,
+                            );
+                            return { doc, recipient, result };
+                        })
                     );
 
-                    totals.sent += result.sent;
-                    totals.skipped += result.skipped;
-                    totals.failed += result.failed;
-                    totals.processed += 1;
+                    for (const { doc, recipient, result } of processedChunk) {
+                        totals.sent += result.sent;
+                        totals.skipped += result.skipped;
+                        totals.failed += result.failed;
+                        totals.processed += 1;
 
-                    batch.update(doc.ref, {
-                        channels: result.channelStates,
-                        status: result.status,
-                        providerResults: result.providerResults,
-                        sentAt: result.sent > 0 ? FieldValue.serverTimestamp() : recipient.sentAt || null,
-                        updatedAt: FieldValue.serverTimestamp(),
-                    });
+                        batch.update(doc.ref, {
+                            channels: result.channelStates,
+                            status: result.status,
+                            providerResults: result.providerResults,
+                            sentAt: result.sent > 0 ? FieldValue.serverTimestamp() : recipient.sentAt || null,
+                            updatedAt: FieldValue.serverTimestamp(),
+                        });
+                    }
                 }
                 await batch.commit();
             }
@@ -8976,11 +9369,13 @@ exports.qrUpdateSession = onCall({ region: 'us-central1', maxInstances: 20 }, as
  * Output: { orderId, orderNumber }
  */
 exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, async (request) => {
-    await requireServerFunctionFeature('submitQrOrder');
+    const { features: qrFeatures } = await requireServerFunctionFeature('submitQrOrder');
     if (!request.auth) {
         throw new HttpsError('unauthenticated', 'Authentication required to place an order. Please refresh the page.');
     }
-    const recipeStockEnabled = await qrRecipeStockControlEnabled('submitQrOrder');
+    const recipeStockEnabled = qrFeatures
+        ? serverFeatureAllowsAll(qrFeatures, SERVER_FEATURE_GATES.recipeStockControlAll)
+        : false;
     const { sessionId } = request.data || {};
     const orderNotes = cleanQrText(request.data?.orderNotes ?? request.data?.notes, 500);
     const rawCustomer = request.data?.customer || {};
@@ -9968,18 +10363,34 @@ exports.qrServiceRequestAction = onCall({ region: 'us-central1' }, async (reques
 });
 
 /**
- * batchResolveServiceRequests — Resolves all active service requests for a session or table.
- * Input: { sessionId?, tableId?, branchId, resolution? }
+ * batchResolveServiceRequests — Resolves active service requests for a session or table.
+ * Enforces assertQrStaffForBranch; resolves branchId from qr_sessions/{sessionId} when omitted.
+ * Input: { sessionId?, tableId?, branchId?, requestIds?, reason?, resolution? }
  */
 exports.batchResolveServiceRequests = onCall({ region: 'us-central1' }, async (request) => {
     await requireServerFunctionFeature('batchResolveServiceRequests');
     const sessionId = cleanQrText(request.data?.sessionId, 120);
     const tableId = cleanQrText(request.data?.tableId, 120);
-    const branchId = cleanQrText(request.data?.branchId, 120);
-    const resolution = cleanQrText(request.data?.resolution || 'batch_resolved', 160);
+    let branchId = cleanQrText(request.data?.branchId, 120);
+    const requestIds = Array.isArray(request.data?.requestIds)
+        ? request.data.requestIds.map((id) => cleanQrText(id, 120)).filter(Boolean)
+        : null;
+    const resolution = cleanQrText(request.data?.resolution || request.data?.reason || 'batch_resolved', 160);
 
-    if (!branchId || (!sessionId && !tableId)) {
-        throw new HttpsError('invalid-argument', 'branchId and (sessionId or tableId) are required');
+    if (!sessionId && !tableId) {
+        throw new HttpsError('invalid-argument', 'sessionId or tableId is required');
+    }
+
+    if (!branchId && sessionId) {
+        const sessionSnap = await db.collection('qr_sessions').doc(sessionId).get();
+        if (sessionSnap.exists) {
+            const sData = sessionSnap.data() || {};
+            branchId = cleanQrText(sData.branchId || (Array.isArray(sData.branchIds) ? sData.branchIds[0] : ''), 120);
+        }
+    }
+
+    if (!branchId) {
+        throw new HttpsError('invalid-argument', 'branchId is required');
     }
 
     const actor = await assertQrStaffForBranch(request, branchId, 'batch_resolve_service_requests');
@@ -9994,12 +10405,18 @@ exports.batchResolveServiceRequests = onCall({ region: 'us-central1' }, async (r
         query = query.where('tableId', '==', tableId);
     }
 
-    const snap = await query.limit(100).get();
-    if (snap.empty) return { success: true, resolved: 0 };
+    const snap = await query.limit(200).get();
+    if (snap.empty) return { success: true, resolved: 0, resolvedCount: 0 };
+
+    const docsToResolve = requestIds && requestIds.length > 0
+        ? snap.docs.filter((d) => requestIds.includes(d.id))
+        : snap.docs;
+
+    if (docsToResolve.length === 0) return { success: true, resolved: 0, resolvedCount: 0 };
 
     const batch = db.batch();
     const now = FieldValue.serverTimestamp();
-    snap.docs.forEach((doc) => {
+    docsToResolve.forEach((doc) => {
         batch.update(doc.ref, {
             status: 'resolved',
             resolvedAt: now,
@@ -10011,8 +10428,8 @@ exports.batchResolveServiceRequests = onCall({ region: 'us-central1' }, async (r
     });
     await batch.commit();
 
-    logger.log(`[QR] Batch resolved ${snap.size} service requests for session=${sessionId || ''} table=${tableId || ''}`);
-    return { success: true, resolved: snap.size };
+    logger.log(`[QR] Batch resolved ${docsToResolve.length} service requests for session=${sessionId || ''} table=${tableId || ''}`);
+    return { success: true, resolved: docsToResolve.length, resolvedCount: docsToResolve.length };
 });
 
 /**
@@ -10760,49 +11177,6 @@ exports.onMenuItemWrite = onDocumentWritten(
     }
 );
 
-/**
- * batchResolveServiceRequests — Bulk-resolve service requests for a session.
- * Input: { sessionId, requestIds?, reason }
- * Output: { resolvedCount }
- */
-exports.batchResolveServiceRequests = onCall({ region: 'us-central1' }, async (request) => {
-    await requireServerFunctionFeature('batchResolveServiceRequests');
-    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required');
-
-    const { sessionId, requestIds, reason } = request.data || {};
-    if (!sessionId) throw new HttpsError('invalid-argument', 'sessionId is required');
-
-    const resolveReason = cleanQrText(reason || 'session_closed', 80);
-    const resolvedBy = request.auth.token?.email || request.auth.uid;
-
-    let query = db.collection('qr_service_requests')
-        .where('sessionId', '==', sessionId)
-        .where('status', 'in', ['pending', 'acknowledged']);
-
-    const snap = await query.limit(200).get();
-    if (snap.empty) return { resolvedCount: 0 };
-
-    const docsToResolve = Array.isArray(requestIds) && requestIds.length > 0
-        ? snap.docs.filter(d => requestIds.includes(d.id))
-        : snap.docs;
-
-    if (docsToResolve.length === 0) return { resolvedCount: 0 };
-
-    const batch = db.batch();
-    const now = FieldValue.serverTimestamp();
-    docsToResolve.forEach(doc => {
-        batch.update(doc.ref, {
-            status: 'resolved',
-            resolvedAt: now,
-            resolvedBy,
-            resolution: resolveReason,
-        });
-    });
-    await batch.commit();
-
-    return { resolvedCount: docsToResolve.length };
-});
-
 require("./recoveredFunctions").registerRecoveredFunctions(exports, {
     admin,
     db,
@@ -10904,10 +11278,7 @@ exports.aggregatorPollOrders = onSchedule(
             const configs = await loadAggregatorConfigs();
             logger.info(`[ScheduledPoll] Found ${configs.length} active integrations to poll`);
             const results = await Promise.allSettled(
-                configs.map(async (config) => {
-                    const resolved = await resolveCredentials(config);
-                    return pollAggregatorOrders(resolved);
-                })
+                configs.map((config) => pollAggregatorOrders(config, { respectInterval: true }))
             );
             const errors = results.filter((r) => r.status === "rejected");
             if (errors.length > 0) {
@@ -10925,18 +11296,34 @@ exports.aggregatorTestConnection = onCall(
     async (request) => {
         await assertCanManageAggregatorIntegration(request);
         const aggregatorId = request.data?.aggregatorId;
-        if (!aggregatorId) {
-            throw new HttpsError("invalid-argument", "aggregatorId is required");
+        const configOverride = request.data?.configOverride;
+        if (!aggregatorId && !configOverride) {
+            throw new HttpsError("invalid-argument", "aggregatorId or configOverride is required");
         }
         try {
-            const doc = await db.collection("aggregators").doc(aggregatorId).get();
-            if (!doc.exists) {
+            const doc = aggregatorId ? await db.collection("aggregators").doc(aggregatorId).get() : null;
+            if ((!doc || !doc.exists) && !configOverride) {
                 throw new HttpsError("not-found", "Aggregator configuration not found");
             }
-            const config = { id: doc.id, ...doc.data() };
-            const result = await testCredentials(config);
+            const baseConfig = doc && doc.exists ? { id: doc.id, ...doc.data() } : { id: aggregatorId || "preview" };
+            const overrideApi = configOverride?.orderApiConfig && typeof configOverride.orderApiConfig === "object"
+                ? configOverride.orderApiConfig
+                : null;
+            const mergedConfig = configOverride
+                ? {
+                    ...baseConfig,
+                    ...configOverride,
+                    id: baseConfig.id,
+                    orderApiConfig: {
+                        ...(baseConfig.orderApiConfig || {}),
+                        ...(overrideApi || {}),
+                    },
+                }
+                : baseConfig;
+            const result = await testCredentials(mergedConfig);
             return result;
         } catch (error) {
+            if (error instanceof HttpsError) throw error;
             logger.error(`[TestConnection] Failed for ${aggregatorId}:`, error);
             throw new HttpsError("internal", error.message || String(error));
         }
@@ -11049,7 +11436,11 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
         }
 
         const sourceKey = source;
-        const configDoc = await db.collection("aggregators").doc(sourceKey).get();
+        let configDoc = await db.collection("aggregators").doc(sourceKey).get();
+        if (!configDoc.exists) {
+            const bySource = await db.collection("aggregators").where("sourceKey", "==", sourceKey).limit(1).get();
+            if (!bySource.empty) configDoc = bySource.docs[0];
+        }
         if (!configDoc.exists) {
             res.status(404).json({ ok: false, error: "aggregator_config_not_found" });
             return;
@@ -11060,12 +11451,12 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
         config = await resolveCredentials(config);
         const orderApi = config.orderApiConfig || {};
 
-        // 2. Strict HMAC SHA256 Signature Verification (Fail-Closed)
-        const webhookSecret = orderApi.webhookSecret || orderApi.apiSecret || orderApi.apiKey;
+        // 2. Strict HMAC SHA256 Signature Verification (dedicated webhookSecret only)
+        const webhookSecret = orderApi.webhookSecret ? String(orderApi.webhookSecret).trim() : "";
         const isProduction = process.env.NODE_ENV === "production" || orderApi.environment === "production";
 
         if (!webhookSecret && isProduction) {
-            logger.error(`[WebhookSecurity] Missing webhook secret in production for ${sourceKey}. Rejecting request.`);
+            logger.error(`[WebhookSecurity] Missing webhookSecret in production for ${sourceKey}. Rejecting request.`);
             res.status(401).json({ ok: false, error: "webhook_security_unconfigured" });
             return;
         }
@@ -11082,15 +11473,18 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
                 return;
             }
 
-            // 3. Anti-Replay Timestamp Validation (Max 300 seconds skew)
+            // 3. Anti-Replay Timestamp Validation (Max 300 seconds skew; handle Unix seconds or ms)
             const rawTimestamp = req.headers["x-timestamp"] ||
                 req.headers["x-talabat-timestamp"] ||
                 req.headers["x-keeta-timestamp"] ||
                 payload.timestamp;
 
             if (rawTimestamp) {
-                const reqTime = typeof rawTimestamp === "number" ? rawTimestamp : Date.parse(rawTimestamp);
-                if (!isNaN(reqTime) && Math.abs(Date.now() - reqTime) > 300000) {
+                const numericTs = Number(rawTimestamp);
+                const reqTime = Number.isFinite(numericTs) && numericTs > 0
+                    ? (numericTs < 1e12 ? numericTs * 1000 : numericTs)
+                    : Date.parse(String(rawTimestamp));
+                if (Number.isFinite(reqTime) && Math.abs(Date.now() - reqTime) > 300000) {
                     logger.warn(`[WebhookSecurity] Replay attack detected from ${sourceKey}. Clock skew: ${Date.now() - reqTime}ms`);
                     res.status(403).json({ ok: false, error: "timestamp_out_of_bounds" });
                     return;
@@ -11183,17 +11577,18 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
                 };
                 t.create(orderRef, orderDoc);
             } else {
-                // Lifecycle Event (Cancellation / Status Update)
-                if (eventType === "ORDER_CANCELLED" || mapped.orderStatus === "cancelled" || payload.status === "cancelled") {
+                // Lifecycle Event (Cancellation / Status Update using mapped.internalStatus)
+                const incomingStatus = mapped.internalStatus || "";
+                if (eventType === "ORDER_CANCELLED" || incomingStatus === "cancelled" || payload.status === "cancelled") {
                     t.update(orderRef, {
                         status: "cancelled",
                         orderStatus: "cancelled",
                         cancellationReason: payload.reason || payload.cancellationReason || "Cancelled by Aggregator",
                         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
                     });
-                } else if (mapped.status && mapped.status !== existingOrder.data()?.status) {
+                } else if (incomingStatus && incomingStatus !== existingOrder.data()?.status) {
                     t.update(orderRef, {
-                        status: mapped.status,
+                        status: incomingStatus,
                         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
                     });
                 }
@@ -11236,28 +11631,48 @@ exports.scheduledAggregatorAutoUn86Reset = onSchedule(
     async () => {
         logger.info("[AutoUn86Reset] Running daily 05:00 AM item 86 auto-restoration");
         try {
-            const now = new Date();
-            const snapshot = await db.collection("menu_items")
-                .where("autoRestoreDaily", "==", true)
-                .get();
-
             let restoredCount = 0;
-            for (const doc of snapshot.docs) {
-                const data = doc.data() || {};
-                const channels = Object.keys(data.channelAvailability || {});
-                if (channels.length === 0) continue;
+            let lastDoc = null;
 
-                await handleSyncItemAvailability({
-                    auth: { uid: "system_cron", token: { email: "system@zayka.internal" } },
-                    data: {
-                        itemId: doc.id,
-                        branchId: data.branchIds?.[0] || "",
-                        isAvailable: true,
-                        channels,
-                    },
-                });
-                restoredCount++;
+            while (true) {
+                let query = db.collection("menu_items")
+                    .where("autoRestoreDaily", "==", true)
+                    .limit(200);
+                if (lastDoc) query = query.startAfter(lastDoc);
+                const snapshot = await query.get();
+                if (snapshot.empty) break;
+
+                const itemsToRestore = [];
+                for (const doc of snapshot.docs) {
+                    const data = doc.data() || {};
+                    const channels = Object.keys(data.channelAvailability || {}).filter(
+                        (ch) => data.channelAvailability?.[ch] === false
+                    );
+                    if (channels.length > 0) {
+                        itemsToRestore.push({ id: doc.id, data, channels });
+                    }
+                }
+
+                for (const chunk of chunkArray(itemsToRestore, 5)) {
+                    const results = await Promise.allSettled(
+                        chunk.map((item) => handleSyncItemAvailability({
+                            _isInternalWorker: true,
+                            auth: { uid: "system_cron", token: { email: "system@zayka.internal" } },
+                            data: {
+                                itemId: item.id,
+                                branchId: item.data.branchIds?.[0] || "",
+                                isAvailable: true,
+                                channels: item.channels,
+                            },
+                        }))
+                    );
+                    restoredCount += results.filter((r) => r.status === "fulfilled").length;
+                }
+
+                if (snapshot.size < 200) break;
+                lastDoc = snapshot.docs[snapshot.docs.length - 1];
             }
+
             logger.info(`[AutoUn86Reset] Successfully restored ${restoredCount} menu items across aggregators`);
         } catch (err) {
             logger.error("[AutoUn86Reset] Failed to execute daily item 86 reset:", err);
@@ -11290,8 +11705,10 @@ exports.processAggregatorRetryQueue = onSchedule(
             try {
                 if (task.action === "sync_item_86") {
                     await handleSyncItemAvailability({
+                        _isInternalWorker: true,
                         auth: { uid: "retry_worker", token: { email: "retry@zayka.internal" } },
                         data: {
+                            _fromRetryQueue: true,
                             itemId: task.itemId,
                             branchId: task.branchId,
                             isAvailable: task.payload?.isAvailable ?? true,
@@ -11300,8 +11717,10 @@ exports.processAggregatorRetryQueue = onSchedule(
                     });
                 } else if (task.action === "sync_menu_item") {
                     await handleSyncMenuItemToAggregators({
+                        _isInternalWorker: true,
                         auth: { uid: "retry_worker", token: { email: "retry@zayka.internal" } },
                         data: {
+                            _fromRetryQueue: true,
                             itemId: task.itemId,
                             branchId: task.branchId,
                             channelPrices: task.payload?.channelPrices,
@@ -11364,7 +11783,11 @@ exports.aggregatorSyncOrderStatus = onDocumentUpdated(
         logger.info(`[SyncOrderStatus] Order ${event.params.orderId} status changed from ${beforeStatus} to ${afterStatus}`);
 
         try {
-            const configDoc = await db.collection("aggregators").doc(source).get();
+            let configDoc = await db.collection("aggregators").doc(source).get();
+            if (!configDoc.exists) {
+                const bySource = await db.collection("aggregators").where("sourceKey", "==", source).limit(1).get();
+                if (!bySource.empty) configDoc = bySource.docs[0];
+            }
             if (!configDoc.exists) return null;
             let config = { id: configDoc.id, ...configDoc.data() };
             config = await resolveCredentials(config);
@@ -11382,23 +11805,34 @@ exports.aggregatorSyncOrderStatus = onDocumentUpdated(
 
             if (!client) return null;
 
+            const statusTarget = source === "talabat"
+                ? (afterData.externalOrderToken || extId)
+                : extId;
+            const clientOpts = {
+                authMode: orderApi.authMode || "",
+                apiProfile: orderApi.apiProfile || "",
+                chainId: orderApi.chainId || "",
+            };
+
             if (afterStatus === "preparing" && beforeStatus === "pending") {
                 await client.acceptOrder(
                     orderApi.apiKey,
                     orderApi.apiSecret,
                     orderApi.storeId,
-                    extId,
+                    statusTarget,
                     orderApi.environment,
-                    orderApi.baseUrl
+                    orderApi.baseUrl,
+                    clientOpts
                 );
             } else if (afterStatus === "prepared" && beforeStatus !== "prepared") {
                 await client.markReady(
                     orderApi.apiKey,
                     orderApi.apiSecret,
                     orderApi.storeId,
-                    extId,
+                    statusTarget,
                     orderApi.environment,
-                    orderApi.baseUrl
+                    orderApi.baseUrl,
+                    clientOpts
                 );
             } else if (afterStatus === "cancelled" && beforeStatus !== "cancelled") {
                 const reason = afterData.cancellationReason || "Cancelled by store";
@@ -11406,10 +11840,11 @@ exports.aggregatorSyncOrderStatus = onDocumentUpdated(
                     orderApi.apiKey,
                     orderApi.apiSecret,
                     orderApi.storeId,
-                    extId,
+                    statusTarget,
                     reason,
                     orderApi.environment,
-                    orderApi.baseUrl
+                    orderApi.baseUrl,
+                    clientOpts
                 );
             }
         } catch (err) {
@@ -11431,14 +11866,17 @@ exports.aggregatorMaskCredentials = onDocumentWritten(
         const orderApi = afterData.orderApiConfig;
         let needsUpdate = false;
 
-        let currentApiKey = orderApi.apiKey || "";
-        let currentApiSecret = orderApi.apiSecret || "";
+        const currentApiKey = orderApi.apiKey || "";
+        const currentApiSecret = orderApi.apiSecret || "";
+        const currentWebhookSecret = orderApi.webhookSecret || "";
 
         const isApiKeyMasked = currentApiKey.includes("•");
         const isApiSecretMasked = currentApiSecret.includes("•");
+        const isWebhookSecretMasked = currentWebhookSecret.includes("•");
 
         let newApiKeyToWrite = null;
         let newApiSecretToWrite = null;
+        let newWebhookSecretToWrite = null;
 
         if (currentApiKey && !isApiKeyMasked) {
             newApiKeyToWrite = currentApiKey;
@@ -11446,6 +11884,10 @@ exports.aggregatorMaskCredentials = onDocumentWritten(
         }
         if (currentApiSecret && !isApiSecretMasked) {
             newApiSecretToWrite = currentApiSecret;
+            needsUpdate = true;
+        }
+        if (currentWebhookSecret && !isWebhookSecretMasked) {
+            newWebhookSecretToWrite = currentWebhookSecret;
             needsUpdate = true;
         }
 
@@ -11457,7 +11899,8 @@ exports.aggregatorMaskCredentials = onDocumentWritten(
             const writeCreds = {
                 apiKey: newApiKeyToWrite !== null ? newApiKeyToWrite : (existingCreds.apiKey || ""),
                 apiSecret: newApiSecretToWrite !== null ? newApiSecretToWrite : (existingCreds.apiSecret || ""),
-                updatedAt: admin.firestore.FieldValue.serverTimestamp()
+                webhookSecret: newWebhookSecretToWrite !== null ? newWebhookSecretToWrite : (existingCreds.webhookSecret || ""),
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
             };
 
             await credRef.set(writeCreds);
@@ -11469,9 +11912,12 @@ exports.aggregatorMaskCredentials = onDocumentWritten(
             if (currentApiSecret && !isApiSecretMasked) {
                 maskedOrderApi.apiSecret = "••••••••";
             }
+            if (currentWebhookSecret && !isWebhookSecretMasked) {
+                maskedOrderApi.webhookSecret = "••••••••";
+            }
 
             await db.collection("aggregators").doc(event.params.aggregatorId).update({
-                orderApiConfig: maskedOrderApi
+                orderApiConfig: maskedOrderApi,
             });
             logger.info(`[MaskCredentials] Secured and masked credentials for aggregator ${event.params.aggregatorId}`);
         }
@@ -11479,32 +11925,27 @@ exports.aggregatorMaskCredentials = onDocumentWritten(
     }
 );
 
-// ── Central Onboarding & Tenant Management ──
+// ── Central Onboarding & Tenant Management (lazy-required to minimize cold starts) ──
 // timeoutSeconds: 300  — seeding 12 collections + rules deploy + auth user can take 60-120s
 // memory: 512MiB       — in-memory Firebase app instances for tenant connections
 // maxInstances: 1      — prevents concurrent provisioning race conditions for same project ID
-//                        (Firestore transaction at the end also guards this, but belt + suspenders)
-const { onboardClient, updateClientSubscription } = require("./onboarding");
-const { uploadServiceAccountKey } = require("./secrets");
-const { runMigrations } = require("./migrations");
-
 exports.onboardClient = onCall(
     { region: 'us-central1', maxInstances: 1, timeoutSeconds: 300, memory: '512MiB', invoker: 'public' },
-    onboardClient
+    (request) => require("./onboarding").onboardClient(request)
 );
 exports.updateClientSubscription = onCall(
     { region: 'us-central1', maxInstances: 5, timeoutSeconds: 120, memory: '256MiB', invoker: 'public' },
-    updateClientSubscription
+    (request) => require("./onboarding").updateClientSubscription(request)
 );
 
 exports.uploadServiceAccountKey = onCall(
     { region: 'us-central1', maxInstances: 2, timeoutSeconds: 60, invoker: 'public' },
-    uploadServiceAccountKey
+    (request) => require("./secrets").uploadServiceAccountKey(request)
 );
 
 exports.runMigrations = onCall(
     { region: 'us-central1', maxInstances: 1, timeoutSeconds: 540, invoker: 'public' },
-    runMigrations
+    (request) => require("./migrations").runMigrations(request)
 );
 
 /**
@@ -11848,10 +12289,7 @@ exports.verifyForceClearPin = onCall(
             throw new HttpsError('invalid-argument', 'Missing required fields.');
         }
         try {
-            let branchDoc = await db.collection('Branch').doc(branchId).get();
-            if (!branchDoc.exists) {
-                branchDoc = await db.collection('Branches').doc(branchId).get();
-            }
+            const branchDoc = await db.collection('Branch').doc(branchId).get();
             if (!branchDoc.exists) {
                 throw new HttpsError('not-found', 'Branch not found.');
             }
@@ -11928,6 +12366,21 @@ require("./paymentFunctions").registerPaymentFunctions(exports, {
     GCP_LOCATION,
     db,
     FieldValue,
+    loadCallableStaffData,
+    normalizeStaffRole,
+});
+
+// --- COMPANY DELIVERY WALLET FUNCTIONS ---
+require("./companyWalletFunctions").registerCompanyWalletFunctions(exports, {
+    onCall,
+    HttpsError,
+    logger,
+    GCP_LOCATION,
+    GCP_PROJECT_ID,
+    db,
+    FieldValue,
+    loadCallableStaffData,
+    normalizeStaffRole,
 });
 
 // --- STAFF ROLE NORMALIZATION TRIGGER ---
@@ -11937,6 +12390,7 @@ exports.normalizeStaffRoleOnWrite = onDocumentWritten(
         region: FIRESTORE_TRIGGER_REGION,
     },
     async (event) => {
+        const before = event.data?.before?.exists ? event.data.before.data() : null;
         const after = event.data?.after?.data();
         if (!after) return; // Deleted doc
 
@@ -11960,19 +12414,44 @@ exports.normalizeStaffRoleOnWrite = onDocumentWritten(
                            ROLE_MAP[rawRole.toLowerCase()] ||
                            normalizeStaffRole(rawRole) || 'staff';
 
+        const branchIds = Array.isArray(after.branchIds)
+            ? after.branchIds
+            : (after.branchId ? [after.branchId] : []);
+        const uid = after.uid || after.authUid;
+
+        // Early exit when uid, role, and branchIds did not change (ignores rider GPS coordinates, heartbeats, fcmToken, etc.)
+        if (before) {
+            const beforeRawRole = (before.role || before.roleNormalized || before.staffType || '').toString().trim();
+            const beforeUid = before.uid || before.authUid;
+            const beforeBranchIds = Array.isArray(before.branchIds)
+                ? before.branchIds
+                : (before.branchId ? [before.branchId] : []);
+            const branchesUnchanged =
+                JSON.stringify([...beforeBranchIds].map(String).sort()) ===
+                JSON.stringify([...branchIds].map(String).sort());
+            if (
+                beforeRawRole === rawRole &&
+                beforeUid === uid &&
+                branchesUnchanged &&
+                after.roleNormalized === normalized
+            ) {
+                return;
+            }
+        }
+
         if (after.roleNormalized !== normalized) {
             await event.data.after.ref.update({ roleNormalized: normalized });
         }
 
-        const uid = after.uid || after.authUid;
         if (uid) {
             try {
                 const userRecord = await admin.auth().getUser(uid);
                 const currentClaims = userRecord.customClaims || {};
-                const branchIds = Array.isArray(after.branchIds)
-                    ? after.branchIds
-                    : (after.branchId ? [after.branchId] : []);
-                if (currentClaims.role !== normalized || currentClaims.roleNormalized !== normalized) {
+                const claimsBranchIds = Array.isArray(currentClaims.branchIds) ? currentClaims.branchIds : [];
+                const branchesClaimChanged =
+                    JSON.stringify([...claimsBranchIds].map(String).sort()) !==
+                    JSON.stringify([...branchIds].map(String).sort());
+                if (currentClaims.role !== normalized || currentClaims.roleNormalized !== normalized || branchesClaimChanged) {
                     await admin.auth().setCustomUserClaims(uid, {
                         ...currentClaims,
                         role: normalized,
@@ -11987,3 +12466,14 @@ exports.normalizeStaffRoleOnWrite = onDocumentWritten(
         }
     }
 );
+
+// --- POS STAFF PIN AUTHENTICATION FUNCTIONS ---
+require("./posPinAuth").registerPosPinAuthFunctions(exports, {
+    onCall,
+    HttpsError,
+    logger,
+    GCP_LOCATION,
+    db,
+    admin,
+    FieldValue,
+});

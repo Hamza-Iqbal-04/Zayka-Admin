@@ -1,0 +1,9 @@
+# Exclude local logs, emulator output, seed scripts, and unit tests from Cloud Functions deploy bundle
+.git
+firebase-debug.log
+firebase-debug.*.log
+*.log
+scripts/
+*.test.js
+integrations/*.test.js
+analytics/*.test.js

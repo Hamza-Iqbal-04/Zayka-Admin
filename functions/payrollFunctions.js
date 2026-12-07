@@ -18,6 +18,24 @@ function registerPayrollFunctions(exports, deps) {
         maxInstances: 10,
     });
 
+    async function commitWriteOpsInChunks(writeOps, chunkSize = 400) {
+        if (!Array.isArray(writeOps) || writeOps.length === 0) return;
+        for (let i = 0; i < writeOps.length; i += chunkSize) {
+            const batch = db.batch();
+            const chunk = writeOps.slice(i, i + chunkSize);
+            for (const op of chunk) {
+                if (op.type === "set") {
+                    batch.set(op.ref, op.data, op.options || {});
+                } else if (op.type === "update") {
+                    batch.update(op.ref, op.data);
+                } else if (op.type === "delete") {
+                    batch.delete(op.ref);
+                }
+            }
+            await batch.commit();
+        }
+    }
+
     function getCallerStaff(request) {
         if (!request.auth) {
             throw new HttpsError("unauthenticated", "Authentication is required.");
@@ -179,8 +197,8 @@ function registerPayrollFunctions(exports, deps) {
         const year = data.year || (summaries[0] && summaries[0].year) || null;
         const scopeKey = data.scopeKey || branchIds.sort().join("_") || "all";
 
-        // 4. Atomic batch commit
-        const batch = db.batch();
+        // 4. Chunked batch commit (>500 op safe)
+        const writeOps = [];
 
         const runRecord = {
             startDate: startDateStr,
@@ -217,18 +235,23 @@ function registerPayrollFunctions(exports, deps) {
                 : { createdAt: FieldValue.serverTimestamp(), revision: 1 }),
         };
 
-        batch.set(runRef, runRecord, { merge: true });
+        writeOps.push({ type: "set", ref: runRef, data: runRecord, options: { merge: true } });
 
         // Save summaries subcollection
         for (const summary of summaries) {
             const sid = (summary.staffId || summary.staffEmail || "").toString().trim();
             if (sid) {
                 const sRef = runRef.collection("summaries").doc(sid);
-                batch.set(sRef, {
-                    ...summary,
-                    computedAt: FieldValue.serverTimestamp(),
-                    updatedAt: FieldValue.serverTimestamp(),
-                }, { merge: true });
+                writeOps.push({
+                    type: "set",
+                    ref: sRef,
+                    data: {
+                        ...summary,
+                        computedAt: FieldValue.serverTimestamp(),
+                        updatedAt: FieldValue.serverTimestamp(),
+                    },
+                    options: { merge: true },
+                });
             }
         }
 
@@ -241,86 +264,99 @@ function registerPayrollFunctions(exports, deps) {
         const totalOvertimeRounded = summaries.reduce((acc, s) => acc + (parseFloat(s.overtimePay) || 0), 0);
         const expenseTitle = `Payroll Run: ${startDateStr} to ${endDateStr}`;
 
-        batch.set(expenseRef, {
-            // [BUG-CF-1 FIX] Full expense schema — mirrors _buildLinkedPayrollExpenseData in payroll_service.dart
-            title: expenseTitle,
-            description: `System-generated salary expense linked to payroll run ${runDocId}.`,
-            category: "salaries",
-            frequency: "oneTime",
-            amount: Math.round(totalNetPay * 100) / 100,
-            basePayrollAmount: Math.round(totalNetPay * 100) / 100,
-            grossPayrollAmount: totalGrossPayRounded,
-            payrollDeductionsAmount: totalDeductionsRounded,
-            payrollBasePayAmount: Math.round(totalBasePayRounded * 100) / 100,
-            payrollAllowanceAmount: Math.round(totalAllowanceRounded * 100) / 100,
-            payrollOvertimeAmount: Math.round(totalOvertimeRounded * 100) / 100,
-            payrollStaffCount: summaries.length,
-            payrollBreakdown: {
-                staffCount: summaries.length,
-                grossPay: totalGrossPayRounded,
-                netPay: Math.round(totalNetPay * 100) / 100,
-                adjustedNetPay: Math.round(totalNetPay * 100) / 100,
-                basePay: Math.round(totalBasePayRounded * 100) / 100,
-                allowances: Math.round(totalAllowanceRounded * 100) / 100,
-                overtimePay: Math.round(totalOvertimeRounded * 100) / 100,
-                deductions: totalDeductionsRounded,
+        writeOps.push({
+            type: "set",
+            ref: expenseRef,
+            data: {
+                // [BUG-CF-1 FIX] Full expense schema — mirrors _buildLinkedPayrollExpenseData in payroll_service.dart
+                title: expenseTitle,
+                description: `System-generated salary expense linked to payroll run ${runDocId}.`,
+                category: "salaries",
+                frequency: "oneTime",
+                amount: Math.round(totalNetPay * 100) / 100,
+                basePayrollAmount: Math.round(totalNetPay * 100) / 100,
+                grossPayrollAmount: totalGrossPayRounded,
+                payrollDeductionsAmount: totalDeductionsRounded,
+                payrollBasePayAmount: Math.round(totalBasePayRounded * 100) / 100,
+                payrollAllowanceAmount: Math.round(totalAllowanceRounded * 100) / 100,
+                payrollOvertimeAmount: Math.round(totalOvertimeRounded * 100) / 100,
+                payrollStaffCount: summaries.length,
+                payrollBreakdown: {
+                    staffCount: summaries.length,
+                    grossPay: totalGrossPayRounded,
+                    netPay: Math.round(totalNetPay * 100) / 100,
+                    adjustedNetPay: Math.round(totalNetPay * 100) / 100,
+                    basePay: Math.round(totalBasePayRounded * 100) / 100,
+                    allowances: Math.round(totalAllowanceRounded * 100) / 100,
+                    overtimePay: Math.round(totalOvertimeRounded * 100) / 100,
+                    deductions: totalDeductionsRounded,
+                },
+                runId: runDocId,
+                linkedPayrollRunId: runDocId,
+                branchIds,
+                status: "active",
+                payableStatus: "payable",
+                payableSource: "payroll",
+                sourceType: "payroll",
+                paidAmount: 0.0,
+                balanceDue: Math.round(totalNetPay * 100) / 100,
+                paymentHistory: [],
+                vendorName: "Staff Payroll",
+                vendorContact: null,
+                tags: [
+                    "payroll",
+                    ...(year != null && month != null ? [`${year}-${String(month).padStart(2, "0")}`] : []),
+                ],
+                isRecurring: false,
+                isSystemGenerated: true,
+                ...(month != null ? { payrollMonth: month } : {}),
+                ...(year != null ? { payrollYear: year } : {}),
+                scopeKey,
+                payrollScopeKey: scopeKey,
+                createdAt: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp(),
             },
-            runId: runDocId,
-            linkedPayrollRunId: runDocId,
-            branchIds,
-            status: "active",
-            payableStatus: "payable",
-            payableSource: "payroll",
-            sourceType: "payroll",
-            paidAmount: 0.0,
-            balanceDue: Math.round(totalNetPay * 100) / 100,
-            paymentHistory: [],
-            vendorName: "Staff Payroll",
-            vendorContact: null,
-            tags: [
-                "payroll",
-                ...(year != null && month != null ? [`${year}-${String(month).padStart(2, "0")}`] : []),
-            ],
-            isRecurring: false,
-            isSystemGenerated: true,
-            ...(month != null ? { payrollMonth: month } : {}),
-            ...(year != null ? { payrollYear: year } : {}),
-            scopeKey,
-            payrollScopeKey: scopeKey,
-            createdAt: FieldValue.serverTimestamp(),
-            updatedAt: FieldValue.serverTimestamp(),
-        }, { merge: true });
+            options: { merge: true },
+        });
 
-        // Lock all attendance records in the batch
+        // Lock all attendance records
         for (const doc of matchingAttendanceDocs) {
-            batch.update(doc.ref, {
-                payrollLocked: true,
-                payrollRunId: runDocId,
-                payrollLockedAt: FieldValue.serverTimestamp(),
-                payrollLockedBy: callerEmail,
-                lastUpdated: FieldValue.serverTimestamp(),
+            writeOps.push({
+                type: "update",
+                ref: doc.ref,
+                data: {
+                    payrollLocked: true,
+                    payrollRunId: runDocId,
+                    payrollLockedAt: FieldValue.serverTimestamp(),
+                    payrollLockedBy: callerEmail,
+                    lastUpdated: FieldValue.serverTimestamp(),
+                },
             });
         }
 
         // Append server audit event
         const auditRef = db.collection("payroll_audit_events").doc();
-        batch.set(auditRef, {
-            type: "payroll_run_finalized",
-            runId: runDocId,
-            actor: callerEmail,
-            actorUid: request.auth.uid,
-            timestamp: FieldValue.serverTimestamp(),
+        writeOps.push({
+            type: "set",
+            ref: auditRef,
             data: {
-                staffCount: summaries.length,
-                totalNetPay: Math.round(totalNetPay * 100) / 100,
-                branchIds,
-                startDate: startDateStr,
-                endDate: endDateStr,
-                lockedAttendanceCount: matchingAttendanceDocs.length,
+                type: "payroll_run_finalized",
+                runId: runDocId,
+                actor: callerEmail,
+                actorUid: request.auth.uid,
+                timestamp: FieldValue.serverTimestamp(),
+                data: {
+                    staffCount: summaries.length,
+                    totalNetPay: Math.round(totalNetPay * 100) / 100,
+                    branchIds,
+                    startDate: startDateStr,
+                    endDate: endDateStr,
+                    lockedAttendanceCount: matchingAttendanceDocs.length,
+                },
             },
         });
 
-        await batch.commit();
+        await commitWriteOpsInChunks(writeOps);
 
         logger.info(`[finalizePayrollRun] Successfully finalized payroll run ${runDocId} for ${summaries.length} staff, locked ${matchingAttendanceDocs.length} attendance records.`);
 
@@ -443,35 +479,41 @@ function registerPayrollFunctions(exports, deps) {
             });
         }
 
-        // Unlock attendance records locked by this run
+        // Unlock attendance records locked by this run in chunks (>500 op safe)
         const attSnap = await db.collection("attendance")
             .where("payrollRunId", "==", runId)
             .get();
 
-        for (const doc of attSnap.docs) {
-            batch.update(doc.ref, {
+        await batch.commit();
+
+        const attOps = attSnap.docs.map((doc) => ({
+            type: "update",
+            ref: doc.ref,
+            data: {
                 payrollLocked: false,
                 payrollRunId: null,
                 unlockedAt: FieldValue.serverTimestamp(),
                 unlockedBy: callerEmail,
                 lastUpdated: FieldValue.serverTimestamp(),
-            });
-        }
-
-        batch.set(auditRef, {
-            type: "payroll_run_cancelled",
-            runId,
-            actor: callerEmail,
-            actorUid: request.auth.uid,
-            timestamp: FieldValue.serverTimestamp(),
+            },
+        }));
+        attOps.push({
+            type: "set",
+            ref: auditRef,
             data: {
-                reason,
-                attendanceUnlocked: true,
-                unlockedCount: attSnap.docs.length,
+                type: "payroll_run_cancelled",
+                runId,
+                actor: callerEmail,
+                actorUid: request.auth.uid,
+                timestamp: FieldValue.serverTimestamp(),
+                data: {
+                    reason,
+                    attendanceUnlocked: true,
+                    unlockedCount: attSnap.docs.length,
+                },
             },
         });
-
-        await batch.commit();
+        await commitWriteOpsInChunks(attOps);
 
         logger.info(`[cancelPayrollRun] Successfully cancelled run ${runId} and unlocked ${attSnap.docs.length} attendance records.`);
 
@@ -563,34 +605,42 @@ function registerPayrollFunctions(exports, deps) {
             });
         }
 
+        await batch.commit();
+
         const attSnap = await db.collection("attendance")
             .where("payrollRunId", "==", runId)
             .get();
 
-        for (const doc of attSnap.docs) {
-            batch.update(doc.ref, {
+        const attOps = attSnap.docs.map((doc) => ({
+            type: "update",
+            ref: doc.ref,
+            data: {
                 payrollLocked: false,
                 payrollRunId: null,
                 unlockedAt: FieldValue.serverTimestamp(),
                 unlockedBy: callerEmail,
                 lastUpdated: FieldValue.serverTimestamp(),
-            });
-        }
+            },
+        }));
 
         const auditRef = db.collection("payroll_audit_events").doc();
-        batch.set(auditRef, {
-            type: "payroll_run_unlocked",
-            runId,
-            actor: callerEmail,
-            actorUid: request.auth.uid,
-            timestamp: FieldValue.serverTimestamp(),
+        attOps.push({
+            type: "set",
+            ref: auditRef,
             data: {
-                reason,
-                unlockedAttendanceCount: attSnap.docs.length,
+                type: "payroll_run_unlocked",
+                runId,
+                actor: callerEmail,
+                actorUid: request.auth.uid,
+                timestamp: FieldValue.serverTimestamp(),
+                data: {
+                    reason,
+                    unlockedAttendanceCount: attSnap.docs.length,
+                },
             },
         });
 
-        await batch.commit();
+        await commitWriteOpsInChunks(attOps);
 
         return {
             success: true,

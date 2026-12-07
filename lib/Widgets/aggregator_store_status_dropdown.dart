@@ -488,14 +488,41 @@ class _AggregatorStatusSheetContentState extends State<_AggregatorStatusSheetCon
                             );
                             navigator.pop();
                             final isFallback = res['fallback'] == true;
+                            final resultsList = (res['results'] is List) ? (res['results'] as List) : const [];
+                            final manualAggregators = resultsList
+                                .whereType<Map>()
+                                .where((r) => r['manualActionRequired'] == true)
+                                .map((r) => r['aggregator']?.toString() ?? '')
+                                .where((s) => s.isNotEmpty)
+                                .toList();
+                            final failedAggregators = resultsList
+                                .whereType<Map>()
+                                .where((r) => r['success'] == false)
+                                .map((r) => r['aggregator']?.toString() ?? '')
+                                .where((s) => s.isNotEmpty)
+                                .toList();
+
+                            final baseMsg = isFallback
+                                ? 'Aggregator status updated to ${mode.label} (cloud sync queued)'
+                                : 'Aggregator status set to ${mode.label}';
+                            final extraNotes = <String>[
+                              if (manualAggregators.isNotEmpty)
+                                'Manual portal update needed for: ${manualAggregators.join(', ')}',
+                              if (failedAggregators.isNotEmpty)
+                                'Failed on: ${failedAggregators.join(', ')}',
+                            ];
+
                             messenger.showSnackBar(
                               SnackBar(
                                 content: Text(
-                                  isFallback
-                                      ? 'Aggregator status updated to ${mode.label} (cloud sync queued)'
-                                      : 'Aggregator status set to ${mode.label}',
+                                  extraNotes.isEmpty ? baseMsg : '$baseMsg — ${extraNotes.join(' | ')}',
                                 ),
-                                backgroundColor: mode.color,
+                                backgroundColor: failedAggregators.isNotEmpty
+                                    ? Colors.orange.shade800
+                                    : mode.color,
+                                duration: extraNotes.isEmpty
+                                    ? const Duration(seconds: 3)
+                                    : const Duration(seconds: 5),
                               ),
                             );
                           } catch (e) {

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../Widgets/pos_touch_keyboard.dart';
+
 Future<String?> showForceClearPinDialog(
   BuildContext context, {
   required String tableName,
@@ -63,11 +65,22 @@ class _ForceClearPinDialogState extends State<_ForceClearPinDialog> {
   final FocusNode _pinFocus = FocusNode();
   final FocusNode _confirmFocus = FocusNode();
   bool _obscure = true;
+  bool _editingConfirm = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    _pinFocus.addListener(() {
+      if (_pinFocus.hasFocus && mounted) {
+        setState(() => _editingConfirm = false);
+      }
+    });
+    _confirmFocus.addListener(() {
+      if (_confirmFocus.hasFocus && mounted) {
+        setState(() => _editingConfirm = true);
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _pinFocus.requestFocus();
     });
@@ -124,86 +137,106 @@ class _ForceClearPinDialogState extends State<_ForceClearPinDialog> {
       ),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              widget.message,
-              style: TextStyle(color: scheme.onSurfaceVariant, height: 1.35),
-            ),
-            const SizedBox(height: 18),
-            TextField(
-              controller: _pinController,
-              focusNode: _pinFocus,
-              obscureText: _obscure,
-              keyboardType: TextInputType.number,
-              textInputAction: widget.requireConfirmationPin
-                  ? TextInputAction.next
-                  : TextInputAction.done,
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                LengthLimitingTextInputFormatter(8),
-              ],
-              onSubmitted: (_) {
-                if (widget.requireConfirmationPin) {
-                  _confirmFocus.requestFocus();
-                } else {
-                  _submit();
-                }
-              },
-              decoration: InputDecoration(
-                labelText: 'Manager PIN',
-                hintText: '4-8 digits (default: 1234)',
-                helperText: 'Default PIN is 1234 if not customized in Table Management',
-                prefixIcon: const Icon(Icons.pin_rounded),
-                suffixIcon: IconButton(
-                  tooltip: _obscure ? 'Show PIN' : 'Hide PIN',
-                  onPressed: () => setState(() => _obscure = !_obscure),
-                  icon: Icon(
-                    _obscure
-                          ? Icons.visibility_outlined
-                          : Icons.visibility_off_outlined,
-                  ),
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                widget.message,
+                style: TextStyle(color: scheme.onSurfaceVariant, height: 1.35),
               ),
-            ),
-            if (widget.requireConfirmationPin) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               TextField(
-                controller: _confirmController,
-                focusNode: _confirmFocus,
+                controller: _pinController,
+                focusNode: _pinFocus,
                 obscureText: _obscure,
                 keyboardType: TextInputType.number,
-                textInputAction: TextInputAction.done,
+                textInputAction: widget.requireConfirmationPin
+                    ? TextInputAction.next
+                    : TextInputAction.done,
                 inputFormatters: [
                   FilteringTextInputFormatter.digitsOnly,
                   LengthLimitingTextInputFormatter(8),
                 ],
-                onSubmitted: (_) => _submit(),
+                onTap: () => setState(() => _editingConfirm = false),
+                onChanged: (_) => setState(() => _error = null),
+                onSubmitted: (_) {
+                  if (widget.requireConfirmationPin) {
+                    setState(() => _editingConfirm = true);
+                    _confirmFocus.requestFocus();
+                  } else {
+                    _submit();
+                  }
+                },
                 decoration: InputDecoration(
-                  labelText: 'Confirm PIN',
-                  prefixIcon: const Icon(Icons.verified_user_outlined),
+                  labelText: 'Manager PIN',
+                  hintText: '4-8 digits (default: 1234)',
+                  helperText:
+                      'Default PIN is 1234 if not customized in Table Management',
+                  prefixIcon: const Icon(Icons.pin_rounded),
+                  suffixIcon: IconButton(
+                    tooltip: _obscure ? 'Show PIN' : 'Hide PIN',
+                    onPressed: () => setState(() => _obscure = !_obscure),
+                    icon: Icon(
+                      _obscure
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
+                  ),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(14),
                   ),
                 ),
               ),
-            ],
-            if (_error != null) ...[
-              const SizedBox(height: 12),
-              Text(
-                _error!,
-                style: TextStyle(
-                  color: scheme.error,
-                  fontWeight: FontWeight.w700,
+              if (widget.requireConfirmationPin) ...[
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _confirmController,
+                  focusNode: _confirmFocus,
+                  obscureText: _obscure,
+                  keyboardType: TextInputType.number,
+                  textInputAction: TextInputAction.done,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(8),
+                  ],
+                  onTap: () => setState(() => _editingConfirm = true),
+                  onChanged: (_) => setState(() => _error = null),
+                  onSubmitted: (_) => _submit(),
+                  decoration: InputDecoration(
+                    labelText: 'Confirm PIN',
+                    prefixIcon: const Icon(Icons.verified_user_outlined),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
                 ),
+              ],
+              if (_error != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _error!,
+                  style: TextStyle(
+                    color: scheme.error,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              PosTouchNumpad(
+                controller: (_editingConfirm && widget.requireConfirmationPin)
+                    ? _confirmController
+                    : _pinController,
+                allowDecimal: false,
+                maxLength: 8,
+                replaceDefaultZero: false,
+                hideDotInIntMode: true,
+                compact: true,
+                onChanged: (_) => setState(() => _error = null),
               ),
             ],
-          ],
+          ),
         ),
       ),
       actions: [

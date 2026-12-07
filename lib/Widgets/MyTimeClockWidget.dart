@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:provider/provider.dart';
 import '../Widgets/AttendanceErrorDialog.dart';
+import '../Widgets/Authorization.dart';
 import '../Widgets/BranchFilterService.dart';
 import '../Widgets/TimeUtils.dart';
 import '../services/firestore_index_logger.dart';
 import '../services/core/app_feature_service.dart';
+import '../services/pos/pos_register_service.dart';
 import '../services/staff/hr_safety.dart';
 import '../services/staff/staff_service.dart';
 import '../theme/app_theme_tokens.dart';
@@ -15,8 +17,15 @@ import '../main.dart'; // For UserScopeService
 
 class MyTimeClockWidget extends StatefulWidget {
   final bool? compact;
+  final Future<PosRegisterSession?> Function(String branchId)? openRegisterLookup;
+  final Future<void> Function()? onSignedOut;
 
-  const MyTimeClockWidget({super.key, this.compact});
+  const MyTimeClockWidget({
+    super.key,
+    this.compact,
+    this.openRegisterLookup,
+    this.onSignedOut,
+  });
 
   @override
   State<MyTimeClockWidget> createState() => _MyTimeClockWidgetState();
@@ -192,13 +201,32 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
   Future<void> _handleClockOut(
     BuildContext context,
     StaffService staffService,
-    String docId,
-  ) async {
+    String docId, {
+    AuthService? authService,
+  }) async {
     if (_isSubmitting) return;
 
     setState(() => _isSubmitting = true);
     try {
       await staffService.clockOut(docId);
+      if (widget.onSignedOut != null) {
+        await widget.onSignedOut!();
+      } else {
+        final effectiveAuth =
+            authService ?? (context.mounted ? context.read<AuthService>() : null);
+        if (context.mounted) {
+          final colors = context.appColors;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('Clocked out — signing out of terminal...'),
+              backgroundColor: colors.info,
+              behavior: SnackBarBehavior.floating,
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        }
+        await effectiveAuth?.signOut();
+      }
     } catch (e) {
       if (context.mounted) {
         await showAttendanceErrorDialog(context, e);
@@ -865,26 +893,110 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
     );
   }
 
-  void _confirmClockOut(
-      BuildContext context, StaffService staffService, String docId) {
+  Future<void> _confirmClockOut(
+      BuildContext context, StaffService staffService, String docId) async {
     final colors = context.appColors;
-    showDialog(
+    final authService = context.read<AuthService>();
+    final branchFilter = context.read<BranchFilterService>();
+    final userScope = context.read<UserScopeService>();
+
+    final String? activeBranchId = branchFilter.selectedBranchId ??
+        (userScope.branchIds.length == 1 &&
+                userScope.branchIds.first != 'all' &&
+                userScope.branchIds.first != '*'
+            ? userScope.branchIds.first
+            : null);
+
+    PosRegisterSession? openSession;
+    if (activeBranchId != null && activeBranchId.isNotEmpty) {
+      try {
+        final lookup =
+            widget.openRegisterLookup ?? PosRegisterService().getOpenSession;
+        openSession =
+            await lookup(activeBranchId).timeout(const Duration(seconds: 2));
+      } catch (_) {}
+    }
+
+    if (!context.mounted) return;
+    await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Clock Out?'),
-        content: const Text('Are you sure you want to clock out for today?'),
+        backgroundColor: colors.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Row(
+          children: [
+            Icon(Icons.logout_rounded, color: colors.danger),
+            const SizedBox(width: 10),
+            const Text('Clock Out & Sign Out?'),
+          ],
+        ),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Clocking out will end your shift and automatically sign you out of this POS terminal.',
+                style: TextStyle(color: colors.textSecondary, height: 1.35),
+              ),
+              if (openSession != null) ...[
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: colors.warning.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: colors.warning.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.warning_amber_rounded,
+                        color: colors.warning,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'POS cash register is still open (${openSession.openedBy}). Consider closing the register before clocking out if your cash shift is ending.',
+                          style: TextStyle(
+                            color: colors.textPrimary,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+            child: Text('Cancel', style: TextStyle(color: colors.textMuted)),
           ),
           ElevatedButton(
             onPressed: () async {
               Navigator.pop(ctx);
-              await _handleClockOut(context, staffService, docId);
+              await _handleClockOut(
+                context,
+                staffService,
+                docId,
+                authService: authService,
+              );
             },
-            style: ElevatedButton.styleFrom(backgroundColor: colors.danger),
-            child: const Text('Clock Out'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: colors.danger,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Clock Out & Logout'),
           ),
         ],
       ),

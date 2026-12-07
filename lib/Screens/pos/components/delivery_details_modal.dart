@@ -4,6 +4,7 @@ import '../../../constants.dart';
 import '../../../services/pos/customer_address_lookup_service.dart';
 import '../../../services/pos/pos_service.dart';
 import '../../../theme/app_theme_tokens.dart';
+import '../../../Widgets/pos_touch_keyboard.dart';
 
 /// Shows a modern, Odoo-grade delivery details dialog with customer phone lookup,
 /// saved addresses picker, and automatic Firestore profile synchronization.
@@ -519,9 +520,11 @@ class __DeliveryDetailsDialogContentState
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+            child: TouchDialogKeyboardHost(
+              child: Builder(
+                builder: (modalCtx) => Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                 // Header Banner
                 Container(
                   padding:
@@ -599,6 +602,13 @@ class __DeliveryDetailsDialogContentState
                           controller: _phoneController,
                           keyboardType: TextInputType.phone,
                           textInputAction: TextInputAction.next,
+                          onTap: () => TouchKeyboardScope.openFor(
+                            modalCtx,
+                            _phoneController,
+                            label: 'Customer Phone',
+                            onChanged: _onPhoneChanged,
+                            initialSymbols: true,
+                          ),
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w700,
@@ -653,8 +663,11 @@ class __DeliveryDetailsDialogContentState
                                 ],
                               ),
                             ),
-                            suffixIcon: _isSearching
-                                ? Padding(
+                            suffixIcon: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (_isSearching)
+                                  Padding(
                                     padding: const EdgeInsets.all(12),
                                     child: SizedBox(
                                       width: 16,
@@ -665,13 +678,19 @@ class __DeliveryDetailsDialogContentState
                                       ),
                                     ),
                                   )
-                                : (_foundProfile != null
-                                    ? const Tooltip(
-                                        message: 'Customer matched in database',
-                                        child: Icon(Icons.check_circle_rounded,
-                                            color: Colors.green, size: 20),
-                                      )
-                                    : null),
+                                else if (_foundProfile != null)
+                                  const Tooltip(
+                                    message: 'Customer matched in database',
+                                    child: Icon(Icons.check_circle_rounded,
+                                        color: Colors.green, size: 20),
+                                  ),
+                                TouchKeyboardSuffixButton(
+                                  textController: _phoneController,
+                                  label: 'Customer Phone',
+                                  onChanged: _onPhoneChanged,
+                                ),
+                              ],
+                            ),
                             filled: true,
                             fillColor: colors.surfaceSubtle,
                             border: OutlineInputBorder(
@@ -809,6 +828,11 @@ class __DeliveryDetailsDialogContentState
                                     TextField(
                                       controller: _nameController,
                                       textInputAction: TextInputAction.next,
+                                      onTap: () => TouchKeyboardScope.openFor(
+                                        modalCtx,
+                                        _nameController,
+                                        label: 'Customer Name',
+                                      ),
                                       style: TextStyle(
                                         fontSize: 14,
                                         fontWeight: FontWeight.w600,
@@ -816,6 +840,10 @@ class __DeliveryDetailsDialogContentState
                                       ),
                                       decoration: InputDecoration(
                                         hintText: 'Full Name',
+                                        suffixIcon: TouchKeyboardSuffixButton(
+                                          textController: _nameController,
+                                          label: 'Customer Name',
+                                        ),
                                         prefixIcon: Icon(Icons.person_outline,
                                             color: colors.textMuted, size: 20),
                                         filled: true,
@@ -1041,6 +1069,16 @@ class __DeliveryDetailsDialogContentState
                                 controller: _addressController,
                                 maxLines: 2,
                                 textInputAction: TextInputAction.next,
+                                onTap: () => TouchKeyboardScope.openFor(
+                                  modalCtx,
+                                  _addressController,
+                                  label: 'Street Address',
+                                  onChanged: (_) {
+                                    if (_addressError != null) {
+                                      setState(() => _addressError = null);
+                                    }
+                                  },
+                                ),
                                 style: TextStyle(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w600,
@@ -1051,6 +1089,10 @@ class __DeliveryDetailsDialogContentState
                                 },
                                 decoration: InputDecoration(
                                   hintText: 'e.g. Al Sadd, Street 840, Zone 39',
+                                  suffixIcon: TouchKeyboardSuffixButton(
+                                    textController: _addressController,
+                                    label: 'Street Address',
+                                  ),
                                   prefixIcon: Icon(Icons.location_on_outlined,
                                       color: colors.primary, size: 20),
                                   filled: true,
@@ -1204,6 +1246,12 @@ class __DeliveryDetailsDialogContentState
                                keyboardType: const TextInputType.numberWithOptions(
                                    decimal: true),
                                textInputAction: TextInputAction.done,
+                               onTap: () => TouchKeyboardScope.openFor(
+                                 modalCtx,
+                                 _feeController,
+                                 label: 'Delivery Fee',
+                                 initialSymbols: true,
+                               ),
                                onSubmitted: (_) => _onSave(),
                                style: TextStyle(
                                  fontSize: 15,
@@ -1212,6 +1260,10 @@ class __DeliveryDetailsDialogContentState
                                ),
                                decoration: InputDecoration(
                                  hintText: '0.00',
+                                 suffixIcon: TouchKeyboardSuffixButton(
+                                   textController: _feeController,
+                                   label: 'Delivery Fee',
+                                 ),
                                  prefixText: '${AppConstants.currencySymbol} ',
                                  prefixStyle: TextStyle(
                                    color: colors.primary,
@@ -1296,6 +1348,8 @@ class __DeliveryDetailsDialogContentState
                   ),
                 ),
               ],
+                ),
+              ),
             ),
           ),
         ),

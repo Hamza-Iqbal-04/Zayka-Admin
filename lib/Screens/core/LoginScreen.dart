@@ -1,18 +1,28 @@
-// lib/Screens/LoginScreen.dart
+// lib/Screens/core/LoginScreen.dart
 import 'dart:async';
 
-import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
+
 import '../../Widgets/Authorization.dart';
+import '../../Widgets/pos_touch_keyboard.dart';
 import '../../constants.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/security_utils.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  const LoginScreen({
+    super.key,
+    this.initialPinMode = true,
+  });
+
+  /// Defaults to the touch-friendly 4-6 digit PIN pad on POS terminals.
+  final bool initialPinMode;
+
   @override
   State<LoginScreen> createState() => _LoginScreenState();
 }
@@ -21,10 +31,14 @@ class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
+  final _pinController = TextEditingController();
+  final TouchKeyboardController _touchKeyboard = TouchKeyboardController();
 
+  late bool _isPinMode;
   bool _isLoading = false;
   bool _isResettingPassword = false;
   bool _isPasswordVisible = false;
+  bool _isPinVisible = false;
   String? _errorMessage;
 
   // --- RATE LIMITING STATE ---
@@ -36,6 +50,7 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   void initState() {
     super.initState();
+    _isPinMode = widget.initialPinMode;
     _loadRateLimitState();
   }
 
@@ -43,6 +58,8 @@ class _LoginScreenState extends State<LoginScreen> {
   void dispose() {
     _emailController.dispose();
     _passwordController.dispose();
+    _pinController.dispose();
+    _touchKeyboard.dispose();
     super.dispose();
   }
 
@@ -56,7 +73,6 @@ class _LoginScreenState extends State<LoginScreen> {
       _failedAttempts = attempts;
       if (lockoutEndMs != null) {
         _lockoutEndTime = DateTime.fromMillisecondsSinceEpoch(lockoutEndMs);
-        // Clear lockout if expired
         if (_lockoutEndTime!.isBefore(DateTime.now())) {
           _lockoutEndTime = null;
           _failedAttempts = 0;
@@ -97,9 +113,77 @@ class _LoginScreenState extends State<LoginScreen> {
     return '${minutes}m ${seconds}s';
   }
 
+  void _switchAuthMode(bool usePinMode) {
+    if (_isPinMode == usePinMode || _isLoading || _isResettingPassword) return;
+    _touchKeyboard.hide();
+    setState(() {
+      _isPinMode = usePinMode;
+      _errorMessage = null;
+    });
+  }
+
+  Future<void> _loginWithPin() async {
+    if (_isLoading || _isResettingPassword) return;
+    if (_isLockedOut) {
+      setState(
+        () => _errorMessage =
+            'Too many failed attempts. Please try again in $_lockoutRemainingTime',
+      );
+      return;
+    }
+
+    final pin = _pinController.text.trim();
+    if (!RegExp(r'^\d{4,6}$').hasMatch(pin)) {
+      setState(() => _errorMessage = 'Enter your 4 to 6 digit Staff PIN.');
+      return;
+    }
+
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final authService = context.read<AuthService>();
+      final error = await authService.signInWithPosPin(pin);
+      if (error != null && mounted) {
+        _failedAttempts++;
+        if (_failedAttempts >= AppConstants.maxLoginAttempts) {
+          _lockoutEndTime = DateTime.now().add(
+            AppConstants.loginLockoutDuration,
+          );
+          await _saveRateLimitState();
+          if (!mounted) return;
+          setState(
+            () => _errorMessage =
+                'Too many failed attempts. Locked for ${AppConstants.loginLockoutDuration.inMinutes} minutes.',
+          );
+        } else {
+          await _saveRateLimitState();
+          if (!mounted) return;
+          setState(() {
+            _errorMessage = error;
+            _pinController.clear();
+          });
+        }
+      } else if (error == null) {
+        await _clearRateLimitState();
+        if (mounted) {
+          _touchKeyboard.hide();
+          FocusScope.of(context).unfocus();
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = 'PIN sign-in failed. Please try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
   Future<void> _login() async {
     if (_isLoading || _isResettingPassword) return;
-    // Check lockout first
     if (_isLockedOut) {
       setState(
         () => _errorMessage =
@@ -109,6 +193,7 @@ class _LoginScreenState extends State<LoginScreen> {
     }
 
     if (!_formKey.currentState!.validate()) return;
+    _touchKeyboard.hide();
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -123,10 +208,7 @@ class _LoginScreenState extends State<LoginScreen> {
       );
 
       if (error != null && mounted) {
-        // Increment failed attempts
         _failedAttempts++;
-
-        // Check if we should lockout
         if (_failedAttempts >= AppConstants.maxLoginAttempts) {
           _lockoutEndTime = DateTime.now().add(
             AppConstants.loginLockoutDuration,
@@ -146,7 +228,6 @@ class _LoginScreenState extends State<LoginScreen> {
           );
         }
       } else if (error == null) {
-        // Successful login - clear rate limit state
         await _clearRateLimitState();
         if (mounted) {
           FocusScope.of(context).unfocus();
@@ -154,7 +235,7 @@ class _LoginScreenState extends State<LoginScreen> {
       }
     } catch (e) {
       if (mounted) {
-        setState(() => _errorMessage = "An unexpected error occurred.");
+        setState(() => _errorMessage = 'An unexpected error occurred.');
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -165,7 +246,6 @@ class _LoginScreenState extends State<LoginScreen> {
     if (_isLoading || _isResettingPassword) return;
     final email = _emailController.text.trim().toLowerCase();
 
-    // Validate email before attempting reset
     final emailError = InputValidator.validateEmail(email);
     if (emailError != null) {
       setState(() => _errorMessage = emailError);
@@ -256,33 +336,38 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final viewportHeight = MediaQuery.sizeOf(context).height;
+    final bool compactHeight = viewportHeight < 790;
 
     return Scaffold(
       backgroundColor: colors.pageBackground,
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 32.0, vertical: 24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: Container(
-              padding: const EdgeInsets.all(30),
-              decoration: BoxDecoration(
-                color: colors.surface,
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(color: colors.border),
-                boxShadow: colors.panelShadow(blur: 28, y: 16),
-              ),
-              child: Form(
-                key: _formKey,
+      body: TouchKeyboardHost(
+        controller: _touchKeyboard,
+        child: Center(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.symmetric(
+              horizontal: 24.0,
+              vertical: compactHeight ? 14 : 24,
+            ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Container(
+                padding: EdgeInsets.all(compactHeight ? 22 : 28),
+                decoration: BoxDecoration(
+                  color: colors.surface,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: colors.border),
+                  boxShadow: colors.panelShadow(blur: 28, y: 16),
+                ),
                 child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     // --- BRANDING ---
                     Center(
                       child: Container(
-                        height: 120,
-                        width: 120,
+                        height: compactHeight ? 82 : 104,
+                        width: compactHeight ? 82 : 104,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           color: colors.surfaceRaised,
@@ -290,117 +375,81 @@ class _LoginScreenState extends State<LoginScreen> {
                           boxShadow: colors.panelShadow(blur: 18, y: 8),
                         ),
                         child: Padding(
-                          padding: const EdgeInsets.all(16.0),
+                          padding: const EdgeInsets.all(12.0),
                           child: Image.asset(
                             'assets/chowking.webp',
                             fit: BoxFit.contain,
                             errorBuilder: (context, error, stackTrace) => Icon(
                               Icons.restaurant_menu_rounded,
-                              size: 60,
+                              size: 46,
                               color: colors.primary,
                             ),
                           ),
                         ),
                       ),
                     ),
-                    const SizedBox(height: 32),
+                    SizedBox(height: compactHeight ? 12 : 18),
 
                     Text(
                       'Welcome Back',
                       textAlign: TextAlign.center,
-                      style:
-                          Theme.of(context).textTheme.headlineMedium?.copyWith(
-                                fontWeight: FontWeight.bold,
-                                color: colors.textPrimary,
-                              ),
+                      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                            fontWeight: FontWeight.bold,
+                            color: colors.textPrimary,
+                          ),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 4),
                     Text(
-                      'Sign in to manage your branch',
+                      _isPinMode
+                          ? 'Enter your 4-6 digit Staff PIN'
+                          : 'Sign in to manage your branch',
                       textAlign: TextAlign.center,
                       style: Theme.of(context)
                           .textTheme
                           .bodyMedium
                           ?.copyWith(color: colors.textSecondary),
                     ),
-                    const SizedBox(height: 40),
+                    SizedBox(height: compactHeight ? 14 : 20),
 
-                    // --- INPUTS ---
-                    TextFormField(
-                      controller: _emailController,
-                      enabled: !_isLoading && !_isResettingPassword,
-                      style: TextStyle(color: colors.textPrimary),
-                      decoration: _buildInputDecoration(
-                        'Work Email',
-                        Icons.email_outlined,
+                    // --- LOGIN MODE SWITCHER ---
+                    Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: colors.border),
                       ),
-                      keyboardType: TextInputType.emailAddress,
-                      textInputAction: TextInputAction.next,
-                      validator: (value) {
-                        // Use proper email validation from security_utils
-                        final error = InputValidator.validateEmail(value);
-                        return error;
-                      },
-                    ),
-                    const SizedBox(height: 20),
-                    TextFormField(
-                      controller: _passwordController,
-                      enabled: !_isLoading && !_isResettingPassword,
-                      style: TextStyle(color: colors.textPrimary),
-                      obscureText: !_isPasswordVisible,
-                      decoration: _buildInputDecoration(
-                        'Password',
-                        Icons.lock_outline,
-                      ).copyWith(
-                        suffixIcon: IconButton(
-                          icon: Icon(
-                            _isPasswordVisible
-                                ? Icons.visibility
-                                : Icons.visibility_off,
-                            color: colors.textMuted,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: _ModeTabButton(
+                              label: 'PIN Login',
+                              icon: Icons.pin_rounded,
+                              selected: _isPinMode,
+                              onTap: () => _switchAuthMode(true),
+                            ),
                           ),
-                          onPressed: () => setState(
-                            () => _isPasswordVisible = !_isPasswordVisible,
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: _ModeTabButton(
+                              label: 'Email & Password',
+                              icon: Icons.email_outlined,
+                              selected: !_isPinMode,
+                              onTap: () => _switchAuthMode(false),
+                            ),
                           ),
-                        ),
-                      ),
-                      onFieldSubmitted: (_) => _login(),
-                      validator: (value) => (value == null || value.isEmpty)
-                          ? 'Password is required'
-                          : null,
-                    ),
-
-                    // --- FORGOT PASSWORD ---
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        onPressed: (_isLoading || _isResettingPassword)
-                            ? null
-                            : _resetPassword,
-                        child: _isResettingPassword
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child:
-                                    CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : Text(
-                                'Forgot Password?',
-                                style: TextStyle(color: colors.primary),
-                              ),
+                        ],
                       ),
                     ),
+                    SizedBox(height: compactHeight ? 14 : 20),
 
-                    const SizedBox(height: 16),
-
-                    // --- ERROR MESSAGE ---
                     if (_errorMessage != null)
                       Container(
                         padding: const EdgeInsets.all(12),
-                        margin: const EdgeInsets.only(bottom: 20),
+                        margin: const EdgeInsets.only(bottom: 14),
                         decoration: BoxDecoration(
                           color: colors.danger.withValues(alpha: 0.10),
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(10),
                           border: Border.all(
                             color: colors.danger.withValues(alpha: 0.24),
                           ),
@@ -426,57 +475,26 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                       ),
 
-                    // --- LOGIN BUTTON ---
-                    SizedBox(
-                      height: 52,
-                      child: ElevatedButton(
-                        onPressed: (_isLoading || _isResettingPassword)
-                            ? null
-                            : _login,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: colors.primary,
-                          foregroundColor: colors.onPrimary,
-                          disabledBackgroundColor: colors.surfaceSubtle,
-                          disabledForegroundColor: colors.textMuted,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          elevation: 2,
-                        ),
-                        child: _isLoading
-                            ? SizedBox(
-                                width: 24,
-                                height: 24,
-                                child: CircularProgressIndicator(
-                                  color: colors.onPrimary,
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : Text(
-                                'Login',
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                  color: colors.onPrimary,
-                                ),
-                              ),
-                      ),
-                    ),
+                    if (_isPinMode)
+                      _buildPinLoginSection(colors, compactHeight)
+                    else
+                      _buildEmailLoginSection(colors),
 
-                    const SizedBox(height: 40),
+                    SizedBox(height: compactHeight ? 14 : 24),
 
                     // --- FOOTER ---
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
-                          "Trouble logging in? ",
+                          'Trouble logging in? ',
                           style: TextStyle(color: colors.textSecondary),
                         ),
                         GestureDetector(
                           onTap: _contactSupport,
                           child: Text(
-                            "Contact Support",
+                            'Contact Support',
                             style: TextStyle(
                               color: colors.primary,
                               fontWeight: FontWeight.w600,
@@ -491,6 +509,233 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildPinLoginSection(AppThemeColors colors, bool compactHeight) {
+    final pinLength = _pinController.text.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // PIN dots + hardware-keyboard-friendly field
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: colors.surfaceRaised,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: colors.borderStrong),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.lock_clock_outlined, color: colors.primary, size: 20),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _isPinVisible
+                    ? TextField(
+                        controller: _pinController,
+                        enabled: !_isLoading,
+                        keyboardType: TextInputType.number,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 22,
+                          letterSpacing: 8,
+                          fontWeight: FontWeight.w800,
+                          color: colors.textPrimary,
+                        ),
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                          LengthLimitingTextInputFormatter(6),
+                        ],
+                        onChanged: (_) => setState(() => _errorMessage = null),
+                        onSubmitted: (_) => _loginWithPin(),
+                        decoration: InputDecoration(
+                          border: InputBorder.none,
+                          isDense: true,
+                          hintText: '• • • •',
+                          hintStyle: TextStyle(color: colors.textMuted),
+                        ),
+                      )
+                    : Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: List.generate(6, (idx) {
+                          final filled = idx < pinLength;
+                          return Container(
+                            width: 14,
+                            height: 14,
+                            margin: const EdgeInsets.symmetric(horizontal: 6),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: filled
+                                  ? colors.primary
+                                  : colors.surfaceSubtle,
+                              border: Border.all(
+                                color:
+                                    filled ? colors.primary : colors.borderStrong,
+                              ),
+                            ),
+                          );
+                        }),
+                      ),
+              ),
+              IconButton(
+                tooltip: _isPinVisible ? 'Hide PIN' : 'Show PIN',
+                onPressed: () => setState(() => _isPinVisible = !_isPinVisible),
+                icon: Icon(
+                  _isPinVisible ? Icons.visibility_off : Icons.visibility,
+                  color: colors.textMuted,
+                  size: 20,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        PosTouchNumpad(
+          controller: _pinController,
+          allowDecimal: false,
+          maxLength: 6,
+          replaceDefaultZero: false,
+          hideDotInIntMode: true,
+          compact: compactHeight,
+          onChanged: (_) => setState(() => _errorMessage = null),
+          onSubmit: _isLoading ? null : _loginWithPin,
+          submitLabel: _isLoading ? 'Signing In...' : 'Sign In',
+        ),
+      ],
+    );
+  }
+
+  Widget _buildEmailLoginSection(AppThemeColors colors) {
+    return Form(
+      key: _formKey,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Builder(
+            builder: (fieldContext) => TextFormField(
+              controller: _emailController,
+              enabled: !_isLoading && !_isResettingPassword,
+              style: TextStyle(color: colors.textPrimary),
+              decoration: _buildInputDecoration(
+                'Work Email',
+                Icons.email_outlined,
+              ).copyWith(
+                suffixIcon: TouchKeyboardSuffixButton(
+                  textController: _emailController,
+                  label: 'Work Email',
+                ),
+              ),
+              keyboardType: TextInputType.emailAddress,
+              textInputAction: TextInputAction.next,
+              onTap: () {
+                TouchKeyboardScope.openFor(
+                  fieldContext,
+                  _emailController,
+                  label: 'Work Email',
+                );
+              },
+              validator: (value) => InputValidator.validateEmail(value),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Builder(
+            builder: (fieldContext) => TextFormField(
+              controller: _passwordController,
+              enabled: !_isLoading && !_isResettingPassword,
+              style: TextStyle(color: colors.textPrimary),
+              obscureText: !_isPasswordVisible,
+              decoration: _buildInputDecoration(
+                'Password',
+                Icons.lock_outline,
+              ).copyWith(
+                suffixIcon: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TouchKeyboardSuffixButton(
+                      textController: _passwordController,
+                      label: 'Password',
+                      onSubmitted: _login,
+                    ),
+                    IconButton(
+                      icon: Icon(
+                        _isPasswordVisible
+                            ? Icons.visibility
+                            : Icons.visibility_off,
+                        color: colors.textMuted,
+                      ),
+                      onPressed: () => setState(
+                        () => _isPasswordVisible = !_isPasswordVisible,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              onTap: () {
+                TouchKeyboardScope.openFor(
+                  fieldContext,
+                  _passwordController,
+                  label: 'Password',
+                  onSubmitted: _login,
+                );
+              },
+              onFieldSubmitted: (_) => _login(),
+              validator: (value) =>
+                  (value == null || value.isEmpty) ? 'Password is required' : null,
+            ),
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed:
+                  (_isLoading || _isResettingPassword) ? null : _resetPassword,
+              child: _isResettingPassword
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(
+                      'Forgot Password?',
+                      style: TextStyle(color: colors.primary),
+                    ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 50,
+            child: ElevatedButton(
+              onPressed: (_isLoading || _isResettingPassword) ? null : _login,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: colors.primary,
+                foregroundColor: colors.onPrimary,
+                disabledBackgroundColor: colors.surfaceSubtle,
+                disabledForegroundColor: colors.textMuted,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                elevation: 2,
+              ),
+              child: _isLoading
+                  ? SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: CircularProgressIndicator(
+                        color: colors.onPrimary,
+                        strokeWidth: 2,
+                      ),
+                    )
+                  : Text(
+                      'Login',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: colors.onPrimary,
+                      ),
+                    ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -523,6 +768,63 @@ class _LoginScreenState extends State<LoginScreen> {
       focusedErrorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
         borderSide: BorderSide(color: colors.danger, width: 2),
+      ),
+    );
+  }
+}
+
+class _ModeTabButton extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _ModeTabButton({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Material(
+      color: selected ? colors.surface : Colors.transparent,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: selected ? Border.all(color: colors.border) : null,
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 16,
+                color: selected ? colors.primary : colors.textMuted,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected ? colors.textPrimary : colors.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

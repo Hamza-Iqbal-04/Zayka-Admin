@@ -17,10 +17,14 @@ class RafeeqDeliveryService {
   Future<Map<String, dynamic>> setApiKeys({
     String? clientId,
     String? clientSecret,
+    String? webhookSecret,
+    bool? allowProduction,
   }) async {
     if ((clientId == null || clientId.trim().isEmpty) &&
-        (clientSecret == null || clientSecret.trim().isEmpty)) {
-      throw ArgumentError('Provide clientId, clientSecret, or both');
+        (clientSecret == null || clientSecret.trim().isEmpty) &&
+        (webhookSecret == null || webhookSecret.trim().isEmpty) &&
+        allowProduction == null) {
+      throw ArgumentError('Provide at least one Rafeeq setting or key to update');
     }
     final callable = _functions.httpsCallable('setRafeeqApiKeys');
     return _asMap((await callable.call({
@@ -28,6 +32,9 @@ class RafeeqDeliveryService {
         'clientId': clientId.trim(),
       if (clientSecret != null && clientSecret.trim().isNotEmpty)
         'clientSecret': clientSecret.trim(),
+      if (webhookSecret != null && webhookSecret.trim().isNotEmpty)
+        'webhookSecret': webhookSecret.trim(),
+      if (allowProduction != null) 'allowProduction': allowProduction,
     })).data);
   }
 

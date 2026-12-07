@@ -3,18 +3,12 @@
 /**
  * baseAggregatorClient.js
  * ========================
- * Shared, production-grade HTTP infrastructure for all aggregator API clients.
- *
- * Features:
- *   - Per-aggregator OAuth2 token cache (in-memory, TTL-aware, avoids hammering token endpoints)
- *   - Circuit breaker (in-process state + Firestore persistence for cross-invocation continuity)
- *   - In-process rate limiter with 429-backoff handling
- *   - Axios-based HTTP with per-request timeout, structured error classification
- *   - Input/output schema validation helpers
- *   - Comprehensive structured logging
+ * Shared HTTP, token cache, signing, circuit-breaker, and error infrastructure
+ * for Talabat (Delivery Hero Middleware v2), Keeta Open Platform, and Snoonu.
  */
 
 const axios = require("axios");
+const crypto = require("crypto");
 const { logger } = require("firebase-functions");
 const admin = require("firebase-admin");
 
@@ -22,20 +16,40 @@ const admin = require("firebase-admin");
 // Constants
 // ─────────────────────────────────────────────────────────────────────────────
 
-const DEFAULT_TIMEOUT_MS = 12000;        // 12s — generous but bounded
+const DEFAULT_TIMEOUT_MS = 12000;
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_RETRY_BASE_DELAY_MS = 800;
 const DEFAULT_RETRY_MAX_DELAY_MS = 10000;
 
-// Circuit breaker thresholds
-const CB_FAILURE_THRESHOLD = 5;          // Open circuit after N consecutive failures
-const CB_HALF_OPEN_AFTER_MS = 60000;     // Try again after 60s in open state
-const CB_FIRESTORE_SYNC_INTERVAL_MS = 30000; // Persist CB state every 30s
+const CB_FAILURE_THRESHOLD = 5;
+const CB_HALF_OPEN_AFTER_MS = 60000;
 
-// Rate limiting — conservative client-side limits
-// These are well below any real aggregator's server-side limits
-const RATE_LIMIT_WINDOW_MS = 60000;      // 1 minute window
-const RATE_LIMIT_MAX_REQUESTS = 30;      // 30 requests/min per aggregator
+const RATE_LIMIT_WINDOW_MS = 60000;
+const RATE_LIMIT_MAX_REQUESTS = 30;
+
+const AGGREGATOR_DEFAULTS = Object.freeze({
+    talabat: {
+        production: "https://integration-middleware.restaurant-partners.com",
+        sandbox: "https://integration-middleware.stg.restaurant-partners.com",
+    },
+    keeta: {
+        production: "https://open.mykeeta.com",
+        sandbox: "https://sandbox-open.mykeeta.com",
+    },
+    snoonu: {
+        production: "https://api.snoonu.com",
+        sandbox: "https://sandbox-api.snoonu.com",
+    },
+});
+
+function resolveAggregatorBaseUrl(aggregatorId, environment = "sandbox", baseUrlOverride = "") {
+    const cleanOverride = normalizeBaseUrl(baseUrlOverride);
+    if (cleanOverride) return cleanOverride;
+    const defs = AGGREGATOR_DEFAULTS[aggregatorId] || {};
+    return String(environment).toLowerCase() === "production"
+        ? (defs.production || "")
+        : (defs.sandbox || "");
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Token Cache
@@ -44,15 +58,13 @@ const RATE_LIMIT_MAX_REQUESTS = 30;      // 30 requests/min per aggregator
 /** @type {Map<string, {token: string, expiresAt: number}>} */
 const _tokenCache = new Map();
 
-/**
- * Get a cached token for the given cache key, or null if expired/missing.
- * @param {string} cacheKey
- * @returns {{token: string, expiresAt: number} | null}
- */
+function buildTokenCacheKey(aggregatorId, baseUrl, apiKey, variant = "") {
+    return `${aggregatorId}:${normalizeBaseUrl(baseUrl)}:${variant || "default"}:${toStr(apiKey)}`;
+}
+
 function getCachedToken(cacheKey) {
     const cached = _tokenCache.get(cacheKey);
     if (!cached) return null;
-    // Expire 3 minutes early to avoid edge-case expirations mid-request
     if (Date.now() >= cached.expiresAt - 180000) {
         _tokenCache.delete(cacheKey);
         return null;
@@ -60,21 +72,11 @@ function getCachedToken(cacheKey) {
     return cached;
 }
 
-/**
- * Store a token in the cache.
- * @param {string} cacheKey
- * @param {string} token
- * @param {number} expiresInSeconds  - Token TTL in seconds (from API response)
- */
 function setCachedToken(cacheKey, token, expiresInSeconds) {
     const expiresAt = Date.now() + (expiresInSeconds * 1000);
     _tokenCache.set(cacheKey, { token, expiresAt });
 }
 
-/**
- * Invalidate a specific token cache entry (e.g., on 401 response).
- * @param {string} cacheKey
- */
 function invalidateCachedToken(cacheKey) {
     _tokenCache.delete(cacheKey);
 }
@@ -83,10 +85,6 @@ function invalidateCachedToken(cacheKey) {
 // Circuit Breaker
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * In-process circuit breaker state per aggregator.
- * @type {Map<string, {state: 'closed'|'open'|'half-open', failures: number, openedAt: number, lastSyncAt: number}>}
- */
 const _circuitBreakers = new Map();
 
 function _getOrCreateCircuitBreaker(aggregatorId) {
@@ -101,11 +99,6 @@ function _getOrCreateCircuitBreaker(aggregatorId) {
     return _circuitBreakers.get(aggregatorId);
 }
 
-/**
- * Check if a circuit breaker allows a request to proceed.
- * @param {string} aggregatorId
- * @returns {boolean} true if the request should be allowed
- */
 function circuitBreakerAllows(aggregatorId) {
     const cb = _getOrCreateCircuitBreaker(aggregatorId);
     if (cb.state === "closed") return true;
@@ -117,14 +110,9 @@ function circuitBreakerAllows(aggregatorId) {
         }
         return false;
     }
-    // half-open: allow one probe through
     return true;
 }
 
-/**
- * Record a successful call — reset failure counter.
- * @param {string} aggregatorId
- */
 function circuitBreakerSuccess(aggregatorId) {
     const cb = _getOrCreateCircuitBreaker(aggregatorId);
     const wasOpen = cb.state !== "closed";
@@ -137,10 +125,6 @@ function circuitBreakerSuccess(aggregatorId) {
     }
 }
 
-/**
- * Record a failed call — may open the circuit.
- * @param {string} aggregatorId
- */
 function circuitBreakerFailure(aggregatorId) {
     const cb = _getOrCreateCircuitBreaker(aggregatorId);
     cb.failures += 1;
@@ -154,10 +138,6 @@ function circuitBreakerFailure(aggregatorId) {
     }
 }
 
-/**
- * Persist circuit breaker state to Firestore so it survives Cloud Function instance recycling.
- * Fire-and-forget — does not block the request path.
- */
 async function _persistCircuitBreakerState(aggregatorId, cb) {
     try {
         const db = admin.firestore();
@@ -167,8 +147,8 @@ async function _persistCircuitBreakerState(aggregatorId, cb) {
             "orderApiConfig.circuitBreakerOpenedAt": cb.openedAt || null,
             "orderApiConfig.circuitBreakerUpdatedAt": admin.firestore.FieldValue.serverTimestamp(),
         });
-    } catch (e) {
-        // Best-effort — do not fail the main request path
+    } catch (_) {
+        // Best-effort
     }
 }
 
@@ -176,21 +156,14 @@ async function _persistCircuitBreakerState(aggregatorId, cb) {
 // Rate Limiter
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** @type {Map<string, number[]>} aggregatorId → sorted array of request timestamps */
 const _rateLimitWindows = new Map();
 
-/**
- * Check and consume a rate limit token.
- * @param {string} aggregatorId
- * @returns {{ allowed: boolean, retryAfterMs: number }}
- */
 function rateLimitCheck(aggregatorId) {
     const now = Date.now();
     if (!_rateLimitWindows.has(aggregatorId)) {
         _rateLimitWindows.set(aggregatorId, []);
     }
     const window = _rateLimitWindows.get(aggregatorId);
-    // Remove timestamps outside the current window
     const cutoff = now - RATE_LIMIT_WINDOW_MS;
     while (window.length > 0 && window[0] < cutoff) {
         window.shift();
@@ -205,16 +178,10 @@ function rateLimitCheck(aggregatorId) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// HTTP Error Classification
+// HTTP Error Classification & Core Retry Executor
 // ─────────────────────────────────────────────────────────────────────────────
 
 class AggregatorApiError extends Error {
-    /**
-     * @param {string} message
-     * @param {'auth' | 'not_found' | 'rate_limited' | 'client_error' | 'server_error' | 'network' | 'timeout'} type
-     * @param {number | null} statusCode
-     * @param {boolean} retryable
-     */
     constructor(message, type, statusCode, retryable) {
         super(message);
         this.name = "AggregatorApiError";
@@ -224,24 +191,12 @@ class AggregatorApiError extends Error {
     }
 }
 
-/**
- * Convert an axios error into a structured AggregatorApiError.
- * @param {Error} error
- * @returns {AggregatorApiError}
- */
 function classifyAxiosError(error) {
     if (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT") {
-        return new AggregatorApiError(
-            `Request timed out: ${error.message}`,
-            "timeout", null, true
-        );
+        return new AggregatorApiError(`Request timed out: ${error.message}`, "timeout", null, true);
     }
     if (!error.response) {
-        // Network error — no response received
-        return new AggregatorApiError(
-            `Network error: ${error.message}`,
-            "network", null, true
-        );
+        return new AggregatorApiError(`Network error: ${error.message}`, "network", null, true);
     }
     const status = error.response.status;
     const body = error.response.data;
@@ -268,28 +223,12 @@ function classifyAxiosError(error) {
     return new AggregatorApiError(msg, "client_error", status, false);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Core HTTP Helper
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Execute an HTTP request with full retry + circuit breaker + rate limit support.
- *
- * @param {string} aggregatorId     - Used for circuit breaker / rate limit tracking
- * @param {string} label            - Human-readable label for logging (e.g. "fetchNewOrders")
- * @param {() => Promise<import('axios').AxiosResponse>} requestFn  - Axios call factory
- * @param {object} [opts]
- * @param {number} [opts.maxRetries]
- * @param {number} [opts.baseDelayMs]
- * @param {number} [opts.maxDelayMs]
- * @returns {Promise<import('axios').AxiosResponse>}
- */
 async function executeRequest(aggregatorId, label, requestFn, opts = {}) {
     const maxRetries = opts.maxRetries ?? DEFAULT_MAX_RETRIES;
     const baseDelay = opts.baseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
     const maxDelay = opts.maxDelayMs ?? DEFAULT_RETRY_MAX_DELAY_MS;
+    const tokenCacheKey = opts.tokenCacheKey || aggregatorId;
 
-    // ── Circuit breaker check ──
     if (!circuitBreakerAllows(aggregatorId)) {
         throw new AggregatorApiError(
             `Circuit breaker is OPEN for ${aggregatorId} — skipping request to protect system`,
@@ -297,7 +236,6 @@ async function executeRequest(aggregatorId, label, requestFn, opts = {}) {
         );
     }
 
-    // ── Rate limit check ──
     const rl = rateLimitCheck(aggregatorId);
     if (!rl.allowed) {
         logger.warn(`[${aggregatorId}][${label}] Rate limit reached. Retry after ${rl.retryAfterMs}ms`);
@@ -305,6 +243,7 @@ async function executeRequest(aggregatorId, label, requestFn, opts = {}) {
     }
 
     let attempt = 0;
+    let authRefreshed = false;
     while (true) {
         try {
             const response = await requestFn();
@@ -317,9 +256,14 @@ async function executeRequest(aggregatorId, label, requestFn, opts = {}) {
 
             attempt += 1;
 
-            // On auth error — invalidate token cache (will force re-auth on next call)
             if (error.type === "auth") {
-                invalidateCachedToken(aggregatorId);
+                invalidateCachedToken(tokenCacheKey);
+                if (error.statusCode === 401 && !authRefreshed && typeof opts.onAuthRefresh === "function") {
+                    authRefreshed = true;
+                    logger.info(`[${aggregatorId}][${label}] Refreshing expired token after 401`);
+                    await opts.onAuthRefresh();
+                    continue;
+                }
             }
 
             if (!error.retryable || attempt > maxRetries) {
@@ -331,9 +275,7 @@ async function executeRequest(aggregatorId, label, requestFn, opts = {}) {
                 throw error;
             }
 
-            // Exponential backoff with jitter
             let delay = Math.min(baseDelay * Math.pow(2, attempt - 1) + Math.random() * 500, maxDelay);
-            // On 429 — respect Retry-After header if present
             if (error.type === "rate_limited" && rawError.response?.headers?.["retry-after"]) {
                 const retryAfter = parseInt(rawError.response.headers["retry-after"], 10);
                 if (!isNaN(retryAfter)) delay = Math.max(delay, retryAfter * 1000);
@@ -348,18 +290,21 @@ async function executeRequest(aggregatorId, label, requestFn, opts = {}) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Axios Instance Factory
+// Cached Axios Instance Factory
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Create a pre-configured axios instance for an aggregator.
- * @param {string} baseURL
- * @param {number} [timeoutMs]
- * @returns {import('axios').AxiosInstance}
- */
+/** @type {Map<string, import('axios').AxiosInstance>} */
+const _axiosInstanceCache = new Map();
+
 function createAxiosInstance(baseURL, timeoutMs = DEFAULT_TIMEOUT_MS) {
+    const cleanUrl = normalizeBaseUrl(baseURL);
+    const cacheKey = `${cleanUrl}::${timeoutMs}`;
+    if (_axiosInstanceCache.has(cacheKey)) {
+        return _axiosInstanceCache.get(cacheKey);
+    }
+
     const instance = axios.create({
-        baseURL,
+        baseURL: cleanUrl,
         timeout: timeoutMs,
         headers: {
             "Content-Type": "application/json",
@@ -368,7 +313,6 @@ function createAxiosInstance(baseURL, timeoutMs = DEFAULT_TIMEOUT_MS) {
         },
     });
 
-    // Response logging interceptor (logs only on error for clean production logs)
     instance.interceptors.response.use(
         (response) => response,
         (error) => {
@@ -381,20 +325,144 @@ function createAxiosInstance(baseURL, timeoutMs = DEFAULT_TIMEOUT_MS) {
         }
     );
 
+    _axiosInstanceCache.set(cacheKey, instance);
     return instance;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Schema Validation Helpers
+// Shared Provider Auth Helpers (Single Source of Truth)
 // ─────────────────────────────────────────────────────────────────────────────
 
+function inferTalabatAuthMode(baseUrl, explicitMode = "") {
+    const norm = toStr(explicitMode).toLowerCase();
+    if (norm === "dh_v2_login" || norm === "oauth_token") return norm;
+    // Delivery Hero Integration Middleware uses POST /v2/login (username + password)
+    if (normalizeBaseUrl(baseUrl).includes("restaurant-partners.com")) {
+        return "dh_v2_login";
+    }
+    return "oauth_token";
+}
+
+async function getTalabatAccessToken({
+    apiKey,
+    apiSecret,
+    baseUrl,
+    authMode = "",
+    authPath = "",
+    forceRefresh = false,
+}) {
+    const mode = inferTalabatAuthMode(baseUrl, authMode);
+    const cacheKey = buildTokenCacheKey("talabat", baseUrl, apiKey, mode);
+    if (!forceRefresh) {
+        const cached = getCachedToken(cacheKey);
+        if (cached) return { token: cached.token, cacheKey, mode };
+    }
+
+    const endpoint = toStr(authPath) || (mode === "dh_v2_login" ? "/v2/login" : "/v2/oauth/token");
+    const params = mode === "dh_v2_login"
+        ? new URLSearchParams({
+            grant_type: "client_credentials",
+            username: toStr(apiKey),
+            password: toStr(apiSecret),
+        })
+        : new URLSearchParams({
+            grant_type: "client_credentials",
+            client_id: toStr(apiKey),
+            client_secret: toStr(apiSecret),
+        });
+
+    const axiosInstance = createAxiosInstance(baseUrl);
+    const response = await executeRequest(
+        "talabat",
+        "getAccessToken",
+        () => axiosInstance.post(endpoint, params.toString(), {
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        }),
+        { maxRetries: 2, tokenCacheKey: cacheKey }
+    );
+
+    const { access_token, expires_in } = response.data || {};
+    if (!access_token) {
+        throw new AggregatorApiError("Talabat OAuth token response missing access_token", "auth", null, false);
+    }
+
+    const ttl = typeof expires_in === "number" ? expires_in : (mode === "dh_v2_login" ? 1800 : 7200);
+    setCachedToken(cacheKey, access_token, ttl);
+    return { token: access_token, cacheKey, mode };
+}
+
+function inferKeetaApiProfile(baseUrl, explicitProfile = "") {
+    const norm = toStr(explicitProfile).toLowerCase();
+    if (norm === "open_platform" || norm === "middleware_proxy") return norm;
+    if (normalizeBaseUrl(baseUrl).includes("open.mykeeta.com") || normalizeBaseUrl(baseUrl).includes("sandbox-open.keeta.com")) {
+        return "open_platform";
+    }
+    return "middleware_proxy";
+}
+
 /**
- * Validate that a raw order object has the minimum required fields.
- * Returns an array of missing field names (empty if valid).
- * @param {object} order
- * @param {string[]} requiredFields
- * @returns {string[]}
+ * Computes Keeta Open Platform request signature (`sig`).
+ * Formula per Keeta API docs: SHA-256([Request URL] + [ASCII-sorted key=val&...] + [AppSecret]).
  */
+function buildKeetaSignature(fullUrl, params = {}, appSecret = "") {
+    const sorted = Object.keys(params)
+        .filter((key) => key !== "sig" && params[key] !== undefined)
+        .sort()
+        .map((key) => {
+            const val = params[key];
+            const serialized = val === null ? "" : (typeof val === "object" ? JSON.stringify(val) : String(val));
+            return `${key}=${serialized}`;
+        })
+        .join("&");
+
+    const baseString = `${fullUrl}${sorted}${toStr(appSecret)}`;
+    return crypto.createHash("sha256").update(baseString, "utf8").digest("hex");
+}
+
+async function getKeetaAccessToken({
+    apiKey,
+    apiSecret,
+    baseUrl,
+    apiProfile = "",
+    authPath = "",
+    forceRefresh = false,
+}) {
+    const profile = inferKeetaApiProfile(baseUrl, apiProfile);
+    const cacheKey = buildTokenCacheKey("keeta", baseUrl, apiKey, profile);
+    if (!forceRefresh) {
+        const cached = getCachedToken(cacheKey);
+        if (cached) return { token: cached.token, cacheKey, profile };
+    }
+
+    const endpoint = toStr(authPath) || (profile === "open_platform" ? "/api/open/base/oauth/token" : "/open/api/v1/oauth/token");
+    const axiosInstance = createAxiosInstance(baseUrl);
+
+    const body = profile === "open_platform"
+        ? { grant_type: "client_credentials", appId: toStr(apiKey), appSecret: toStr(apiSecret) }
+        : { grant_type: "client_credentials", app_id: toStr(apiKey), app_secret: toStr(apiSecret) };
+
+    const response = await executeRequest(
+        "keeta",
+        "getAccessToken",
+        () => axiosInstance.post(endpoint, body),
+        { maxRetries: 2, tokenCacheKey: cacheKey }
+    );
+
+    const data = response.data?.data || response.data;
+    const token = data?.access_token || data?.token || data?.accessToken;
+    if (!token) {
+        throw new AggregatorApiError("Keeta OAuth token response missing access_token", "auth", null, false);
+    }
+
+    const ttl = typeof data?.expires_in === "number" ? data.expires_in : 7200;
+    setCachedToken(cacheKey, token, ttl);
+    return { token, cacheKey, profile };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Schema & Utility Helpers
+// ─────────────────────────────────────────────────────────────────────────────
+
 function validateOrderFields(order, requiredFields) {
     if (!order || typeof order !== "object") return ["<entire_object>"];
     return requiredFields.filter((field) => {
@@ -408,67 +476,45 @@ function validateOrderFields(order, requiredFields) {
     });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Utility
-// ─────────────────────────────────────────────────────────────────────────────
-
 function _sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/**
- * Safely coerce a value to a non-negative number, defaulting to 0.
- * @param {*} value
- * @returns {number}
- */
 function toPositiveNumber(value) {
     const n = Number(value);
     return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 
-/**
- * Safely coerce a value to a non-empty string.
- * @param {*} value
- * @param {string} [fallback]
- * @returns {string}
- */
 function toStr(value, fallback = "") {
     if (value === null || value === undefined) return fallback;
     return String(value).trim() || fallback;
 }
 
-/**
- * Format the base URL — ensures no trailing slash.
- * @param {string} url
- * @returns {string}
- */
 function normalizeBaseUrl(url) {
     return toStr(url).replace(/\/+$/, "");
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Exports
-// ─────────────────────────────────────────────────────────────────────────────
-
 module.exports = {
-    // Token cache
+    AGGREGATOR_DEFAULTS,
+    resolveAggregatorBaseUrl,
+    buildTokenCacheKey,
     getCachedToken,
     setCachedToken,
     invalidateCachedToken,
-    // Circuit breaker
     circuitBreakerAllows,
     circuitBreakerSuccess,
     circuitBreakerFailure,
-    // Rate limiter
     rateLimitCheck,
-    // HTTP
     executeRequest,
     createAxiosInstance,
     AggregatorApiError,
     classifyAxiosError,
-    // Validation
+    inferTalabatAuthMode,
+    getTalabatAccessToken,
+    inferKeetaApiProfile,
+    buildKeetaSignature,
+    getKeetaAccessToken,
     validateOrderFields,
-    // Utility
     toPositiveNumber,
     toStr,
     normalizeBaseUrl,

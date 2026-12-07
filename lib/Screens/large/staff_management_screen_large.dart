@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart'; // ✅ Added for error handling
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/Authorization.dart'; // ✅ Added for auth operations
@@ -2260,7 +2261,9 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
   final _licenseC = TextEditingController();
   final _vehiclePlateC = TextEditingController();
   final _passwordC = TextEditingController(); // ✅ Added for auth
+  final _posPinC = TextEditingController();
   bool _obscurePassword = true; // ✅ For sensitive field visibility
+  bool _obscurePosPin = true;
   String _vehicleType = 'car';
   String _role = 'branch_admin';
   bool _isActive = true;
@@ -2466,6 +2469,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
     _licenseC.dispose();
     _vehiclePlateC.dispose();
     _passwordC.dispose(); // ✅ Clean up
+    _posPinC.dispose();
     super.dispose();
   }
 
@@ -2553,10 +2557,59 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                           ),
                         ],
                         const SizedBox(height: 16),
-                        TextFormField(
-                            controller: _phoneC,
-                            decoration: _dec('Phone', Icons.phone),
-                            keyboardType: TextInputType.phone),
+                        Row(children: [
+                          Expanded(
+                            child: TextFormField(
+                              controller: _phoneC,
+                              decoration: _dec('Phone', Icons.phone),
+                              keyboardType: TextInputType.phone,
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: TextFormField(
+                              controller: _posPinC,
+                              obscureText: _obscurePosPin,
+                              keyboardType: TextInputType.number,
+                              inputFormatters: [
+                                FilteringTextInputFormatter.digitsOnly,
+                                LengthLimitingTextInputFormatter(6),
+                              ],
+                              decoration: _dec(
+                                isEditing &&
+                                        (widget.existingData?['hasPosPin'] ==
+                                            true)
+                                    ? 'Reset POS PIN (4-6 digits)'
+                                    : 'POS Login PIN (4-6 digits)',
+                                Icons.pin_outlined,
+                              ).copyWith(
+                                helperText: isEditing &&
+                                        (widget.existingData?['hasPosPin'] ==
+                                            true)
+                                    ? 'PIN set — leave blank to keep'
+                                    : 'For fast keyboardless POS login',
+                                suffixIcon: IconButton(
+                                  icon: Icon(
+                                    _obscurePosPin
+                                        ? Icons.visibility_off
+                                        : Icons.visibility,
+                                    size: 20,
+                                  ),
+                                  onPressed: () => setState(
+                                      () => _obscurePosPin = !_obscurePosPin),
+                                ),
+                              ),
+                              validator: (v) {
+                                final clean = (v ?? '').trim();
+                                if (clean.isEmpty) return null;
+                                if (!RegExp(r'^\d{4,6}$').hasMatch(clean)) {
+                                  return 'Must be 4 to 6 digits';
+                                }
+                                return null;
+                              },
+                            ),
+                          ),
+                        ]),
                         const SizedBox(height: 16),
                         // --- Identity & Compensation ---
                         Padding(
@@ -2990,6 +3043,15 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
       if (effectiveAttendanceEnabled) {
         final effectiveStaffId = widget.staffId ?? email;
         await _saveShifts(effectiveStaffId, email, _nameC.text.trim(), _selectedBranches);
+      }
+
+      // ✅ STEP 4: Save POS Login PIN server-side when provided.
+      final posPin = _posPinC.text.trim();
+      if (posPin.isNotEmpty) {
+        await authService.setStaffPosPin(
+          staffId: widget.staffId ?? email,
+          pin: posPin,
+        );
       }
 
       if (mounted) {

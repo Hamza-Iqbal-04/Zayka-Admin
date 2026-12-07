@@ -11,83 +11,16 @@
 
 const { logger } = require("firebase-functions");
 const {
-    getCachedToken,
-    setCachedToken,
-    invalidateCachedToken,
     executeRequest,
     createAxiosInstance,
     AggregatorApiError,
+    resolveAggregatorBaseUrl,
+    getTalabatAccessToken,
+    getKeetaAccessToken,
+    buildKeetaSignature,
     toPositiveNumber,
     toStr,
-    normalizeBaseUrl,
 } = require("./baseAggregatorClient");
-
-const TALABAT_PROD_BASE_URL = "https://talabat.partner.deliveryhero.io";
-const TALABAT_SANDBOX_BASE_URL = "https://sandbox.talabat.partner.deliveryhero.io";
-
-const KEETA_PROD_BASE_URL = "https://open.keeta.com";
-const KEETA_SANDBOX_BASE_URL = "https://sandbox-open.keeta.com";
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Auth Helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
-async function _getTalabatToken(apiKey, apiSecret, baseUrl) {
-    const cacheKey = `talabat:${apiKey}`;
-    const cached = getCachedToken(cacheKey);
-    if (cached) return cached.token;
-
-    const axiosInstance = createAxiosInstance(baseUrl);
-    const response = await executeRequest(
-        "talabat",
-        "getAccessToken",
-        () => axiosInstance.post(
-            "/v2/oauth/token",
-            new URLSearchParams({
-                grant_type: "client_credentials",
-                client_id: apiKey,
-                client_secret: apiSecret,
-            }).toString(),
-            { headers: { "Content-Type": "application/x-www-form-urlencoded" } }
-        ),
-        { maxRetries: 2 }
-    );
-
-    const { access_token, expires_in } = response.data;
-    if (!access_token) {
-        throw new AggregatorApiError("Talabat OAuth token response missing access_token", "auth", null, false);
-    }
-    const ttl = typeof expires_in === "number" ? expires_in : 7200;
-    setCachedToken(cacheKey, access_token, ttl);
-    return access_token;
-}
-
-async function _getKeetaToken(apiKey, apiSecret, baseUrl) {
-    const cacheKey = `keeta:${apiKey}`;
-    const cached = getCachedToken(cacheKey);
-    if (cached) return cached.token;
-
-    const axiosInstance = createAxiosInstance(baseUrl);
-    const response = await executeRequest(
-        "keeta",
-        "getAccessToken",
-        () => axiosInstance.post("/open/api/v1/oauth/token", {
-            grant_type: "client_credentials",
-            app_id: apiKey,
-            app_secret: apiSecret,
-        }),
-        { maxRetries: 2 }
-    );
-
-    const data = response.data?.data || response.data;
-    const token = data?.access_token || data?.token || data?.accessToken;
-    if (!token) {
-        throw new AggregatorApiError("Keeta OAuth token response missing access_token", "auth", null, false);
-    }
-    const ttl = typeof data?.expires_in === "number" ? data.expires_in : 7200;
-    setCachedToken(cacheKey, token, ttl);
-    return token;
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Payload Builders
@@ -314,9 +247,10 @@ async function pushTalabatCatalog({
     branchId = "",
     environment = "sandbox",
     baseUrlOverride = "",
+    authMode = "",
 }) {
-    const baseUrl = normalizeBaseUrl(baseUrlOverride) || (environment === "production" ? TALABAT_PROD_BASE_URL : TALABAT_SANDBOX_BASE_URL);
-    const token = await _getTalabatToken(apiKey, apiSecret, baseUrl);
+    const baseUrl = resolveAggregatorBaseUrl("talabat", environment, baseUrlOverride);
+    let auth = await getTalabatAccessToken({ apiKey, apiSecret, baseUrl, authMode });
     const axiosInstance = createAxiosInstance(baseUrl);
 
     const targetVendorId = toStr(vendorId || storeId);
@@ -336,33 +270,33 @@ async function pushTalabatCatalog({
         categories: catalogCategories,
     };
 
-    try {
-        await executeRequest(
-            "talabat",
-            "pushCatalog",
-            () => axiosInstance.put(endpoint, payload, {
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                    "Content-Type": "application/json",
-                },
-            }),
-            { maxRetries: 2 }
-        );
+    await executeRequest(
+        "talabat",
+        "pushCatalog",
+        () => axiosInstance.put(endpoint, payload, {
+            headers: {
+                Authorization: `Bearer ${auth.token}`,
+                "Content-Type": "application/json",
+            },
+        }),
+        {
+            maxRetries: 2,
+            tokenCacheKey: auth.cacheKey,
+            onAuthRefresh: async () => {
+                auth = await getTalabatAccessToken({ apiKey, apiSecret, baseUrl, authMode, forceRefresh: true });
+            },
+        }
+    );
 
-        logger.info(`[TalabatCatalog] Pushed catalog with ${totalItems} items across ${catalogCategories.length} categories for vendor ${targetVendorId}`);
-        return {
-            success: true,
-            aggregator: "talabat",
-            vendorId: targetVendorId,
-            itemCount: totalItems,
-            categoryCount: catalogCategories.length,
-            message: `Catalog pushed to Talabat (${totalItems} items)`,
-        };
-    } catch (err) {
-        if (err.type === "auth") invalidateCachedToken(`talabat:${apiKey}`);
-        logger.error(`[TalabatCatalog] Failed to push catalog to ${targetVendorId}:`, err.message);
-        throw err;
-    }
+    logger.info(`[TalabatCatalog] Pushed catalog with ${totalItems} items across ${catalogCategories.length} categories for vendor ${targetVendorId}`);
+    return {
+        success: true,
+        aggregator: "talabat",
+        vendorId: targetVendorId,
+        itemCount: totalItems,
+        categoryCount: catalogCategories.length,
+        message: `Catalog pushed to Talabat (${totalItems} items)`,
+    };
 }
 
 /**
@@ -377,9 +311,10 @@ async function pushKeetaCatalog({
     branchId = "",
     environment = "sandbox",
     baseUrlOverride = "",
+    apiProfile = "",
 }) {
-    const baseUrl = normalizeBaseUrl(baseUrlOverride) || (environment === "production" ? KEETA_PROD_BASE_URL : KEETA_SANDBOX_BASE_URL);
-    const token = await _getKeetaToken(apiKey, apiSecret, baseUrl);
+    const baseUrl = resolveAggregatorBaseUrl("keeta", environment, baseUrlOverride);
+    let auth = await getKeetaAccessToken({ apiKey, apiSecret, baseUrl, apiProfile });
     const axiosInstance = createAxiosInstance(baseUrl);
 
     const shopId = toStr(storeId);
@@ -388,38 +323,46 @@ async function pushKeetaCatalog({
     }
 
     const { items, totalItems } = buildKeetaCatalogPayload(menuItems, categories, branchId);
+    const payload = { shopId, items };
 
-    const payload = {
-        shopId,
-        items,
+    await executeRequest(
+        "keeta",
+        "pushCatalog",
+        () => {
+            if (auth.profile === "open_platform") {
+                const path = "/api/open/product/sku/batchUpdate";
+                const signedBody = {
+                    appId: toStr(apiKey),
+                    accessToken: auth.token,
+                    timestamp: Math.floor(Date.now() / 1000),
+                    ...payload,
+                };
+                signedBody.sig = buildKeetaSignature(`${baseUrl}${path}`, signedBody, apiSecret);
+                return axiosInstance.post(path, signedBody, {
+                    headers: { Authorization: `Bearer ${auth.token}`, "Content-Type": "application/json" },
+                });
+            }
+            return axiosInstance.post("/open/api/v1/merchantUpdate", payload, {
+                headers: { Authorization: `Bearer ${auth.token}`, "Content-Type": "application/json" },
+            });
+        },
+        {
+            maxRetries: 2,
+            tokenCacheKey: auth.cacheKey,
+            onAuthRefresh: async () => {
+                auth = await getKeetaAccessToken({ apiKey, apiSecret, baseUrl, apiProfile, forceRefresh: true });
+            },
+        }
+    );
+
+    logger.info(`[KeetaCatalog] Pushed ${totalItems} items for shop ${shopId}`);
+    return {
+        success: true,
+        aggregator: "keeta",
+        storeId: shopId,
+        itemCount: totalItems,
+        message: `Catalog pushed to Keeta (${totalItems} items)`,
     };
-
-    try {
-        await executeRequest(
-            "keeta",
-            "pushCatalog",
-            () => axiosInstance.post("/open/api/v1/merchantUpdate", payload, {
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                    "Content-Type": "application/json",
-                },
-            }),
-            { maxRetries: 2 }
-        );
-
-        logger.info(`[KeetaCatalog] Pushed ${totalItems} items for shop ${shopId}`);
-        return {
-            success: true,
-            aggregator: "keeta",
-            storeId: shopId,
-            itemCount: totalItems,
-            message: `Catalog pushed to Keeta (${totalItems} items)`,
-        };
-    } catch (err) {
-        if (err.type === "auth") invalidateCachedToken(`keeta:${apiKey}`);
-        logger.error(`[KeetaCatalog] Failed to push catalog to ${shopId}:`, err.message);
-        throw err;
-    }
 }
 
 /**
@@ -434,7 +377,7 @@ async function pushSnoonuCatalog({
     environment = "sandbox",
     baseUrlOverride = "",
 }) {
-    const baseUrl = normalizeBaseUrl(baseUrlOverride) || (environment === "production" ? "https://api.snoonu.com" : "https://sandbox-api.snoonu.com");
+    const baseUrl = resolveAggregatorBaseUrl("snoonu", environment, baseUrlOverride);
     const axiosInstance = createAxiosInstance(baseUrl);
 
     const merchantId = toStr(storeId);
@@ -489,9 +432,10 @@ async function pushTalabatPromotion({
     coupon,
     environment = "sandbox",
     baseUrlOverride = "",
+    authMode = "",
 }) {
-    const baseUrl = normalizeBaseUrl(baseUrlOverride) || (environment === "production" ? TALABAT_PROD_BASE_URL : TALABAT_SANDBOX_BASE_URL);
-    const token = await _getTalabatToken(apiKey, apiSecret, baseUrl);
+    const baseUrl = resolveAggregatorBaseUrl("talabat", environment, baseUrlOverride);
+    let auth = await getTalabatAccessToken({ apiKey, apiSecret, baseUrl, authMode });
     const axiosInstance = createAxiosInstance(baseUrl);
 
     const targetVendorId = toStr(vendorId || storeId);
@@ -522,32 +466,32 @@ async function pushTalabatPromotion({
         ? `/v2/chains/${encodeURIComponent(chainId)}/vendors/${encodeURIComponent(targetVendorId)}/promotions`
         : `/v2/promotions`;
 
-    try {
-        await executeRequest(
-            "talabat",
-            "pushPromotion",
-            () => axiosInstance.put(endpoint, payload, {
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                    "Content-Type": "application/json",
-                },
-            }),
-            { maxRetries: 2 }
-        );
+    await executeRequest(
+        "talabat",
+        "pushPromotion",
+        () => axiosInstance.put(endpoint, payload, {
+            headers: {
+                Authorization: `Bearer ${auth.token}`,
+                "Content-Type": "application/json",
+            },
+        }),
+        {
+            maxRetries: 2,
+            tokenCacheKey: auth.cacheKey,
+            onAuthRefresh: async () => {
+                auth = await getTalabatAccessToken({ apiKey, apiSecret, baseUrl, authMode, forceRefresh: true });
+            },
+        }
+    );
 
-        logger.info(`[TalabatPromo] Successfully pushed promotion ${code} to vendor ${targetVendorId}`);
-        return {
-            success: true,
-            aggregator: "talabat",
-            vendorId: targetVendorId,
-            couponCode: code,
-            message: `Promotion ${code} pushed to Talabat`,
-        };
-    } catch (err) {
-        if (err.type === "auth") invalidateCachedToken(`talabat:${apiKey}`);
-        logger.error(`[TalabatPromo] Failed to push promo ${code} to ${targetVendorId}:`, err.message);
-        throw err;
-    }
+    logger.info(`[TalabatPromo] Successfully pushed promotion ${code} to vendor ${targetVendorId}`);
+    return {
+        success: true,
+        aggregator: "talabat",
+        vendorId: targetVendorId,
+        couponCode: code,
+        message: `Promotion ${code} pushed to Talabat`,
+    };
 }
 
 module.exports = {

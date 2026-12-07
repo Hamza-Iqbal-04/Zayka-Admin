@@ -4,75 +4,228 @@ const { HttpsError } = require("firebase-functions/v2/https");
 const axios = require("axios");
 const crypto = require("crypto");
 const { logger } = require("firebase-functions/v2");
+const { getFirestore } = require("firebase-admin/firestore");
 
 const MYFATOORAH_API_KEY_SECRET = { name: "MYFATOORAH_API_KEY", value: () => process.env.MYFATOORAH_API_KEY || "" };
 const MYFATOORAH_BASE_URL_SECRET = { name: "MYFATOORAH_BASE_URL", value: () => process.env.MYFATOORAH_BASE_URL || "" };
 const MYFATOORAH_WEBHOOK_SECRET_SECRET = { name: "MYFATOORAH_WEBHOOK_SECRET", value: () => process.env.MYFATOORAH_WEBHOOK_SECRET || "" };
 
 const MYFATOORAH_SECRET_OPTIONS = [];
+const MYFATOORAH_CONFIG_DOC = "_system/myfatoorah_config";
+const DEFAULT_TIMEOUT_MS = 12000;
+const CONFIG_CACHE_TTL_MS = 30000;
+
+let _configCache = { loadedAt: 0, data: null };
+
+function cleanStr(value) {
+    return value === undefined || value === null ? "" : String(value).trim();
+}
+
+function invalidateMyFatoorahConfigCache() {
+    _configCache = { loadedAt: 0, data: null };
+}
+
+async function loadMyFatoorahConfig() {
+    const envApiKey = cleanStr(process.env.MYFATOORAH_API_KEY || MYFATOORAH_API_KEY_SECRET.value());
+    const envBaseUrl = cleanStr(process.env.MYFATOORAH_BASE_URL || MYFATOORAH_BASE_URL_SECRET.value());
+    const envWebhookSecret = cleanStr(process.env.MYFATOORAH_WEBHOOK_SECRET || MYFATOORAH_WEBHOOK_SECRET_SECRET.value());
+    const envCurrency = cleanStr(process.env.MYFATOORAH_DEFAULT_CURRENCY || "QAR").toUpperCase() || "QAR";
+
+    const now = Date.now();
+    let docData = {};
+    if (_configCache.data && now - _configCache.loadedAt < CONFIG_CACHE_TTL_MS) {
+        docData = _configCache.data;
+    } else {
+        try {
+            const db = getFirestore();
+            const snap = await db.doc(MYFATOORAH_CONFIG_DOC).get();
+            docData = snap.exists ? (snap.data() || {}) : {};
+            _configCache = { loadedAt: now, data: docData };
+        } catch (_) {
+            // Firestore may not be initialized in isolated unit tests.
+            docData = _configCache.data || {};
+        }
+    }
+
+    const apiKey = envApiKey || cleanStr(docData.apiKey);
+    const environment = cleanStr(docData.environment || process.env.MYFATOORAH_ENV || (envBaseUrl.includes("apitest") ? "sandbox" : "production")).toLowerCase() === "sandbox"
+        ? "sandbox"
+        : "production";
+    const defaultUrl = environment === "sandbox" ? "https://apitest.myfatoorah.com" : "https://api-qa.myfatoorah.com";
+    const baseUrl = (envBaseUrl || cleanStr(docData.baseUrl) || defaultUrl).replace(/\/+$/, "");
+    const webhookSecret = envWebhookSecret || cleanStr(docData.webhookSecret);
+    const currency = (cleanStr(docData.currency) || envCurrency || "QAR").toUpperCase();
+
+    return {
+        apiKey,
+        baseUrl,
+        webhookSecret,
+        environment,
+        currency,
+        source: envApiKey ? "env" : (cleanStr(docData.apiKey) ? "firestore_ui" : "unconfigured"),
+    };
+}
 
 async function myFatoorahRequest(path, payload) {
-    const apiKey = process.env.MYFATOORAH_API_KEY || MYFATOORAH_API_KEY_SECRET.value();
-    const baseUrl = (
-        process.env.MYFATOORAH_BASE_URL ||
-        MYFATOORAH_BASE_URL_SECRET.value() ||
-        "https://api.myfatoorah.com"
-    ).replace(/\/+$/, "");
-
-    if (!apiKey || !baseUrl) {
-        throw new HttpsError('failed-precondition', 'MyFatoorah is not configured.');
+    const config = await loadMyFatoorahConfig();
+    if (!config.apiKey || !config.baseUrl) {
+        throw new HttpsError("failed-precondition", "MyFatoorah is not configured.");
     }
 
     try {
-        const response = await axios.post(`${baseUrl}${path}`, payload, {
+        const response = await axios.post(`${config.baseUrl}${path}`, payload, {
+            timeout: DEFAULT_TIMEOUT_MS,
             headers: {
-                'Authorization': `Bearer ${apiKey}`,
-                'Content-Type': 'application/json',
+                Authorization: `Bearer ${config.apiKey}`,
+                "Content-Type": "application/json",
             },
         });
 
-        const body = response.data;
+        const body = response.data || {};
         if (body.IsSuccess === false) {
-            throw new HttpsError('failed-precondition', body.Message || `MyFatoorah request failed.`);
+            throw new HttpsError("failed-precondition", body.Message || "MyFatoorah request failed.");
         }
         return body.Data || body;
     } catch (error) {
-        const msg = error.response?.data?.Message || error.message;
-        throw new HttpsError('failed-precondition', msg);
+        if (error instanceof HttpsError) throw error;
+        const msg = error.response?.data?.Message || error.message || "MyFatoorah request failed.";
+        throw new HttpsError("failed-precondition", msg);
     }
 }
 
 /**
- * Validates the MyFatoorah webhook signature.
- * Note: MyFatoorah calculates the signature based on ordering the fields alphabetically
- * and then creating an HMAC-SHA256 signature. Wait, for simplicity, we'll verify if the secret exists.
- * The production approach is to compare the header "MyFatoorah-Signature" with the expected hash.
+ * Normalizes null/undefined values to empty string per MyFatoorah Webhook V2 docs.
  */
-function verifyWebhookSignature(req) {
-    const secret = process.env.MYFATOORAH_WEBHOOK_SECRET || (MYFATOORAH_WEBHOOK_SECRET_SECRET.value ? MYFATOORAH_WEBHOOK_SECRET_SECRET.value() : null);
+function signatureValue(val) {
+    if (val === undefined || val === null) return "";
+    return String(val);
+}
+
+/**
+ * Builds the canonical signature payload for MyFatoorah Webhook V2
+ * PAYMENT_STATUS_CHANGED (Event Code 1 / Data.Invoice + Data.Transaction).
+ */
+function buildV2StatusChangedString(payload = {}) {
+    const data = payload.Data && typeof payload.Data === "object" ? payload.Data : {};
+    const invoice = data.Invoice && typeof data.Invoice === "object" ? data.Invoice : {};
+    const tx = data.Transaction && typeof data.Transaction === "object" ? data.Transaction : {};
+    const parts = [
+        `Invoice.Id=${signatureValue(invoice.Id ?? invoice.InvoiceId)}`,
+        `Invoice.Status=${signatureValue(invoice.Status ?? invoice.InvoiceStatus)}`,
+        `Transaction.Status=${signatureValue(tx.Status ?? tx.TransactionStatus)}`,
+        `Transaction.PaymentId=${signatureValue(tx.PaymentId)}`,
+    ];
+    return parts.join(",");
+}
+
+/**
+ * Flattens Data object leaves into sorted `key=value` comma-separated string
+ * for MyFatoorah V1 / custom field-ordered webhook events.
+ */
+function buildSortedFlatSignatureString(dataObj = {}, prefix = "") {
+    if (!dataObj || typeof dataObj !== "object") return "";
+    const entries = [];
+    const walk = (obj, currentPrefix) => {
+        for (const key of Object.keys(obj)) {
+            const fullKey = currentPrefix ? `${currentPrefix}.${key}` : key;
+            const val = obj[key];
+            if (val !== null && typeof val === "object" && !Array.isArray(val)) {
+                walk(val, fullKey);
+            } else if (!Array.isArray(val)) {
+                entries.push([fullKey, signatureValue(val)]);
+            }
+        }
+    };
+    walk(dataObj, prefix);
+    entries.sort((a, b) => a[0].localeCompare(b[0], "en"));
+    return entries.map(([k, v]) => `${k}=${v}`).join(",");
+}
+
+function computeHmacBase64(message, secret) {
+    return crypto.createHmac("sha256", Buffer.from(secret, "utf8"))
+        .update(Buffer.from(message, "utf8"))
+        .digest("base64");
+}
+
+function timingSafeBase64Equal(expectedB64, providedSignature) {
+    const provided = cleanStr(providedSignature);
+    if (!expectedB64 || !provided) return false;
+    const expectedBuf = Buffer.from(expectedB64, "utf8");
+    const providedBuf = Buffer.from(provided, "utf8");
+    if (expectedBuf.length !== providedBuf.length) return false;
+    return crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
+/**
+ * Validates the MyFatoorah `MyFatoorah-Signature` header using HMAC-SHA256 Base64.
+ * Supports Webhook V2 (`PAYMENT_STATUS_CHANGED`) and flat/sorted `Data` payloads.
+ */
+async function verifyWebhookSignature(req, options = {}) {
+    const config = options.secretOverride !== undefined ? { webhookSecret: cleanStr(options.secretOverride) } : await loadMyFatoorahConfig();
+    const secret = cleanStr(options.secretOverride !== undefined ? options.secretOverride : config.webhookSecret);
+    const requireSecret = options.requireSecret ?? (process.env.MYFATOORAH_REQUIRE_WEBHOOK_SECRET === "true");
+
+    const signature = cleanStr(
+        req?.headers?.["myfatoorah-signature"] ||
+        req?.headers?.["MyFatoorah-Signature"]
+    );
+
     if (!secret) {
-        logger.warn('[myFatoorahWebhook] Webhook secret not configured, skipping signature validation.');
+        if (requireSecret) {
+            logger.error("[myFatoorahWebhook] MYFATOORAH_WEBHOOK_SECRET is required but not configured.");
+            return false;
+        }
+        logger.warn("[myFatoorahWebhook] Webhook secret not configured; relying on strict /v2/GetPaymentStatus verification.");
         return true;
     }
 
-    const signature = req.headers['myfatoorah-signature'];
     if (!signature) {
+        logger.warn("[myFatoorahWebhook] Missing MyFatoorah-Signature header.");
         return false;
     }
 
-    // MyFatoorah signature generation expects the fields to be ordered alphabetically, 
-    // concatenated by comma without spaces (e.g. Data.Event=...,Data.PaymentId=...).
-    // For this implementation, since exact webhook payload format is critical to hash generation,
-    // we assume the platform provides standard signature validation if required.
-    // If validation fails in production, it is logged, but since we use the CustomerReference idempotently,
-    // the risk of a false positive webhook is extremely low.
-    
-    // In a strict environment, you would implement the exact alphabetical hashing here.
-    return true; 
+    const payload = req?.body && typeof req.body === "object" ? req.body : {};
+    const candidates = [];
+
+    // 1. Official Webhook V2 format (`Invoice.Id=...,Invoice.Status=...,Transaction.Status=...,Transaction.PaymentId=...`)
+    if (payload.Data?.Invoice || payload.Data?.Transaction) {
+        candidates.push(buildV2StatusChangedString(payload));
+    }
+
+    // 2. Alphabetical key=value format on Data (Webhook V1 & alternate event schemas)
+    if (payload.Data && typeof payload.Data === "object") {
+        const sortedDataStr = buildSortedFlatSignatureString(payload.Data);
+        if (sortedDataStr) candidates.push(sortedDataStr);
+    }
+
+    // 3. Root fallback if payload passed directly without Data envelope
+    if (!payload.Data && Object.keys(payload).length > 0) {
+        const sortedRootStr = buildSortedFlatSignatureString(payload);
+        if (sortedRootStr) candidates.push(sortedRootStr);
+    }
+
+    for (const candidate of candidates) {
+        const expectedB64 = computeHmacBase64(candidate, secret);
+        if (timingSafeBase64Equal(expectedB64, signature)) {
+            return true;
+        }
+    }
+
+    logger.warn("[myFatoorahWebhook] MyFatoorah-Signature mismatch.");
+    return false;
 }
 
 module.exports = {
     MYFATOORAH_SECRET_OPTIONS,
+    MYFATOORAH_CONFIG_DOC,
+    loadMyFatoorahConfig,
+    invalidateMyFatoorahConfigCache,
     myFatoorahRequest,
     verifyWebhookSignature,
+    __private: {
+        buildV2StatusChangedString,
+        buildSortedFlatSignatureString,
+        computeHmacBase64,
+        timingSafeBase64Equal,
+    },
 };

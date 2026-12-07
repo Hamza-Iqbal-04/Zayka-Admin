@@ -1,8 +1,10 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/Authorization.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../../Widgets/Permissions.dart';
@@ -508,6 +510,22 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
         'lastUpdated': FieldValue.serverTimestamp(),
       });
 
+      final posPin = (staffData['posPin'] ?? '').toString().trim();
+      if (posPin.isNotEmpty && mounted) {
+        try {
+          await context.read<AuthService>().setStaffPosPin(
+                staffId: email,
+                pin: posPin,
+              );
+        } catch (pinErr) {
+          if (mounted) {
+            _showSnackBar('Staff added, but POS PIN failed: $pinErr',
+                isError: true);
+          }
+          return;
+        }
+      }
+
       if (mounted) {
         _showSnackBar('✅ Staff member "$email" added successfully');
       }
@@ -538,6 +556,22 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
         'lastUpdated': FieldValue.serverTimestamp(),
         'lastUpdatedBy': userScope.userEmail,
       });
+
+      final posPin = (staffData['posPin'] ?? '').toString().trim();
+      if (posPin.isNotEmpty && mounted) {
+        try {
+          await context.read<AuthService>().setStaffPosPin(
+                staffId: staffId,
+                pin: posPin,
+              );
+        } catch (pinErr) {
+          if (mounted) {
+            _showSnackBar('Staff updated, but POS PIN failed: $pinErr',
+                isError: true);
+          }
+          return;
+        }
+      }
 
       if (mounted) {
         _showSnackBar('✅ Staff member "$staffId" updated successfully');
@@ -889,6 +923,8 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
   // Driver-specific controllers
   final _licenseController = TextEditingController();
   final _vehiclePlateController = TextEditingController();
+  final _posPinController = TextEditingController();
+  bool _obscurePosPin = true;
   String _vehicleType = 'car';
 
   String _selectedRole = 'branch_admin';
@@ -1077,6 +1113,45 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                     return null;
                   },
                   keyboardType: TextInputType.phone,
+                ),
+                const SizedBox(height: 16),
+                TextFormField(
+                  controller: _posPinController,
+                  obscureText: _obscurePosPin,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(6),
+                  ],
+                  decoration: _buildInputDecoration(
+                    widget.isEditing &&
+                            (widget.currentData?['hasPosPin'] == true)
+                        ? 'Reset POS Login PIN (optional, 4-6 digits)'
+                        : 'POS Login PIN (4-6 digits, optional)',
+                    Icons.pin_outlined,
+                  ).copyWith(
+                    helperText: widget.isEditing &&
+                            (widget.currentData?['hasPosPin'] == true)
+                        ? 'A POS PIN is already configured. Leave blank to keep it.'
+                        : 'Used on touch POS login screen instead of email/password.',
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        _obscurePosPin
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                      ),
+                      onPressed: () =>
+                          setState(() => _obscurePosPin = !_obscurePosPin),
+                    ),
+                  ),
+                  validator: (v) {
+                    final clean = (v ?? '').trim();
+                    if (clean.isEmpty) return null;
+                    if (!RegExp(r'^\d{4,6}$').hasMatch(clean)) {
+                      return 'POS PIN must be 4 to 6 numeric digits';
+                    }
+                    return null;
+                  },
                 ),
 
                 const SizedBox(height: 24),
@@ -1390,6 +1465,8 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                 'branchIds': _selectedBranches,
                 'permissions': sanitizedPermissions,
                 'joiningDate': Timestamp.fromDate(_joiningDate),
+                if (_posPinController.text.trim().isNotEmpty)
+                  'posPin': _posPinController.text.trim(),
               });
               Navigator.pop(context);
             }

@@ -12,82 +12,15 @@
 
 const { logger } = require("firebase-functions");
 const {
-    getCachedToken,
-    setCachedToken,
-    invalidateCachedToken,
     executeRequest,
     createAxiosInstance,
     AggregatorApiError,
+    resolveAggregatorBaseUrl,
+    getTalabatAccessToken,
+    getKeetaAccessToken,
+    buildKeetaSignature,
     toStr,
-    normalizeBaseUrl,
 } = require("./baseAggregatorClient");
-
-const TALABAT_PROD_BASE_URL = "https://talabat.partner.deliveryhero.io";
-const TALABAT_SANDBOX_BASE_URL = "https://sandbox.talabat.partner.deliveryhero.io";
-
-const KEETA_PROD_BASE_URL = "https://open.keeta.com";
-const KEETA_SANDBOX_BASE_URL = "https://sandbox-open.keeta.com";
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Auth Helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
-async function _getTalabatToken(apiKey, apiSecret, baseUrl) {
-    const cacheKey = `talabat:${apiKey}`;
-    const cached = getCachedToken(cacheKey);
-    if (cached) return cached.token;
-
-    const axiosInstance = createAxiosInstance(baseUrl);
-    const response = await executeRequest(
-        "talabat",
-        "getAccessToken",
-        () => axiosInstance.post(
-            "/v2/oauth/token",
-            new URLSearchParams({
-                grant_type: "client_credentials",
-                client_id: apiKey,
-                client_secret: apiSecret,
-            }).toString(),
-            { headers: { "Content-Type": "application/x-www-form-urlencoded" } }
-        ),
-        { maxRetries: 2 }
-    );
-
-    const { access_token, expires_in } = response.data;
-    if (!access_token) {
-        throw new AggregatorApiError("Talabat OAuth token response missing access_token", "auth", null, false);
-    }
-    const ttl = typeof expires_in === "number" ? expires_in : 7200;
-    setCachedToken(cacheKey, access_token, ttl);
-    return access_token;
-}
-
-async function _getKeetaToken(apiKey, apiSecret, baseUrl) {
-    const cacheKey = `keeta:${apiKey}`;
-    const cached = getCachedToken(cacheKey);
-    if (cached) return cached.token;
-
-    const axiosInstance = createAxiosInstance(baseUrl);
-    const response = await executeRequest(
-        "keeta",
-        "getAccessToken",
-        () => axiosInstance.post("/open/api/v1/oauth/token", {
-            grant_type: "client_credentials",
-            app_id: apiKey,
-            app_secret: apiSecret,
-        }),
-        { maxRetries: 2 }
-    );
-
-    const data = response.data?.data || response.data;
-    const token = data?.access_token || data?.token || data?.accessToken;
-    if (!token) {
-        throw new AggregatorApiError("Keeta OAuth token response missing access_token", "auth", null, false);
-    }
-    const ttl = typeof data?.expires_in === "number" ? data.expires_in : 7200;
-    setCachedToken(cacheKey, token, ttl);
-    return token;
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Talabat Store Status
@@ -121,9 +54,10 @@ async function updateTalabatStoreStatus({
     reason,
     environment = "sandbox",
     baseUrlOverride = "",
+    authMode = "",
 }) {
-    const baseUrl = normalizeBaseUrl(baseUrlOverride) || (environment === "production" ? TALABAT_PROD_BASE_URL : TALABAT_SANDBOX_BASE_URL);
-    const token = await _getTalabatToken(apiKey, apiSecret, baseUrl);
+    const baseUrl = resolveAggregatorBaseUrl("talabat", environment, baseUrlOverride);
+    let auth = await getTalabatAccessToken({ apiKey, apiSecret, baseUrl, authMode });
     const axiosInstance = createAxiosInstance(baseUrl);
 
     const targetVendorId = toStr(vendorId || storeId);
@@ -163,56 +97,38 @@ async function updateTalabatStoreStatus({
         ? `/v2/chains/${encodeURIComponent(chainId)}/vendors/${encodeURIComponent(targetVendorId)}/status`
         : `/v2/vendors/${encodeURIComponent(targetVendorId)}/status`;
 
-    try {
-        await executeRequest(
-            "talabat",
-            "updateStoreStatus",
-            () => axiosInstance.put(endpoint, payload, {
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                    "Content-Type": "application/json",
-                },
-            }),
-            { maxRetries: 2 }
-        );
+    await executeRequest(
+        "talabat",
+        "updateStoreStatus",
+        () => axiosInstance.put(endpoint, payload, {
+            headers: {
+                Authorization: `Bearer ${auth.token}`,
+                "Content-Type": "application/json",
+            },
+        }),
+        {
+            maxRetries: 2,
+            tokenCacheKey: auth.cacheKey,
+            onAuthRefresh: async () => {
+                auth = await getTalabatAccessToken({ apiKey, apiSecret, baseUrl, authMode, forceRefresh: true });
+            },
+        }
+    );
 
-        logger.info(`[TalabatStoreStatus] Updated ${targetVendorId} status to ${normStatus}`);
-        return {
-            success: true,
-            aggregator: "talabat",
-            vendorId: targetVendorId,
-            status: normStatus,
-            message: `Talabat status updated to ${normStatus}`,
-        };
-    } catch (err) {
-        if (err.type === "auth") invalidateCachedToken(`talabat:${apiKey}`);
-        logger.error(`[TalabatStoreStatus] Failed to update status for ${targetVendorId}:`, err.message);
-        throw err;
-    }
+    logger.info(`[TalabatStoreStatus] Updated ${targetVendorId} status to ${normStatus}`);
+    return {
+        success: true,
+        aggregator: "talabat",
+        vendorId: targetVendorId,
+        status: normStatus,
+        message: `Talabat status updated to ${normStatus}`,
+    };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Keeta Store Status
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Update shop status on Keeta.
- *
- * Endpoints:
- *   - /open/api/v1/shop/resume   (normal / open)
- *   - /open/api/v1/shop/suspend  (paused / emergency close)
- *   - /open/api/v1/shop/prepTime (busy mode buffer)
- *
- * @param {object} params
- * @param {string} params.apiKey
- * @param {string} params.apiSecret
- * @param {string} params.storeId - Keeta shopId
- * @param {string} params.status
- * @param {number} [params.durationMinutes]
- * @param {string} [params.reason]
- * @param {string} [params.environment]
- * @param {string} [params.baseUrlOverride]
- */
 async function updateKeetaStoreStatus({
     apiKey,
     apiSecret,
@@ -222,9 +138,10 @@ async function updateKeetaStoreStatus({
     reason,
     environment = "sandbox",
     baseUrlOverride = "",
+    apiProfile = "",
 }) {
-    const baseUrl = normalizeBaseUrl(baseUrlOverride) || (environment === "production" ? KEETA_PROD_BASE_URL : KEETA_SANDBOX_BASE_URL);
-    const token = await _getKeetaToken(apiKey, apiSecret, baseUrl);
+    const baseUrl = resolveAggregatorBaseUrl("keeta", environment, baseUrlOverride);
+    let auth = await getKeetaAccessToken({ apiKey, apiSecret, baseUrl, apiProfile });
     const axiosInstance = createAxiosInstance(baseUrl);
 
     const shopId = toStr(storeId);
@@ -233,56 +150,62 @@ async function updateKeetaStoreStatus({
     }
 
     const normStatus = toStr(status).toLowerCase();
-    const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
 
-    try {
-        if (normStatus === "normal" || normStatus === "open") {
-            await executeRequest(
-                "keeta",
-                "resumeShop",
-                () => axiosInstance.post("/open/api/v1/shop/resume", { shopId }, { headers }),
-                { maxRetries: 2 }
-            );
-        } else if (normStatus === "busy") {
-            await executeRequest(
-                "keeta",
-                "setPrepTime",
-                () => axiosInstance.post("/open/api/v1/shop/prepTime", {
-                    shopId,
-                    prepBufferMinutes: durationMinutes || 15,
-                }, { headers }),
-                { maxRetries: 2 }
-            );
-        } else if (normStatus.startsWith("paused") || normStatus === "emergency_close" || normStatus === "closed") {
-            const mins = normStatus === "emergency_close" || normStatus === "closed"
-                ? 1440
-                : (durationMinutes || (normStatus === "paused_60" ? 60 : 30));
+    let openPath = "/api/open/scm/shop/status/open";
+    let legacyPath = "/open/api/v1/shop/resume";
+    let payload = { shopId };
 
-            await executeRequest(
-                "keeta",
-                "suspendShop",
-                () => axiosInstance.post("/open/api/v1/shop/suspend", {
-                    shopId,
-                    duration: mins,
-                    reason: reason || (normStatus === "emergency_close" ? "Emergency Close" : `Paused for ${mins} mins`),
-                }, { headers }),
-                { maxRetries: 2 }
-            );
-        }
-
-        logger.info(`[KeetaStoreStatus] Updated ${shopId} status to ${normStatus}`);
-        return {
-            success: true,
-            aggregator: "keeta",
-            storeId: shopId,
-            status: normStatus,
-            message: `Keeta status updated to ${normStatus}`,
+    if (normStatus === "busy") {
+        openPath = "/api/open/scm/shop/prepTime";
+        legacyPath = "/open/api/v1/shop/prepTime";
+        payload = { shopId, prepBufferMinutes: durationMinutes || 15 };
+    } else if (normStatus.startsWith("paused") || normStatus === "emergency_close" || normStatus === "closed") {
+        const mins = normStatus === "emergency_close" || normStatus === "closed"
+            ? 1440
+            : (durationMinutes || (normStatus === "paused_60" ? 60 : 30));
+        openPath = "/api/open/scm/shop/status/rest";
+        legacyPath = "/open/api/v1/shop/suspend";
+        payload = {
+            shopId,
+            duration: mins,
+            reason: reason || (normStatus === "emergency_close" ? "Emergency Close" : `Paused for ${mins} mins`),
         };
-    } catch (err) {
-        if (err.type === "auth") invalidateCachedToken(`keeta:${apiKey}`);
-        logger.error(`[KeetaStoreStatus] Failed to update status for ${shopId}:`, err.message);
-        throw err;
     }
+
+    await executeRequest(
+        "keeta",
+        "updateStoreStatus",
+        () => {
+            const headers = { Authorization: `Bearer ${auth.token}`, "Content-Type": "application/json" };
+            if (auth.profile === "open_platform") {
+                const signedBody = {
+                    appId: toStr(apiKey),
+                    accessToken: auth.token,
+                    timestamp: Math.floor(Date.now() / 1000),
+                    ...payload,
+                };
+                signedBody.sig = buildKeetaSignature(`${baseUrl}${openPath}`, signedBody, apiSecret);
+                return axiosInstance.post(openPath, signedBody, { headers });
+            }
+            return axiosInstance.post(legacyPath, payload, { headers });
+        },
+        {
+            maxRetries: 2,
+            tokenCacheKey: auth.cacheKey,
+            onAuthRefresh: async () => {
+                auth = await getKeetaAccessToken({ apiKey, apiSecret, baseUrl, apiProfile, forceRefresh: true });
+            },
+        }
+    );
+
+    logger.info(`[KeetaStoreStatus] Updated ${shopId} status to ${normStatus}`);
+    return {
+        success: true,
+        aggregator: "keeta",
+        storeId: shopId,
+        status: normStatus,
+        message: `Keeta status updated to ${normStatus}`,
+    };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

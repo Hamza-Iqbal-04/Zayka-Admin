@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -1278,8 +1279,9 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
     with TickerProviderStateMixin {
   final CompanyWalletService _walletService = CompanyWalletService();
 
-  Timer? _pollTimer;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _topupSubscription;
   Timer? _countdownTimer;
+  DateTime? _lastAutoCheckAt;
 
   static const int _totalSeconds = 300; // 5 minutes
   int _secondsRemaining = _totalSeconds;
@@ -1318,15 +1320,15 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
     );
 
     _startCountdown();
-    _startPolling();
+    _listenToTopupDoc();
 
     if (kIsWeb) {
       _focusSubscription = html.window.onFocus.listen((_) {
-        _triggerFocusCheckBurst();
+        _triggerFocusCheck();
       });
       _visibilitySubscription = html.document.onVisibilityChange.listen((_) {
         if (html.document.visibilityState == 'visible') {
-          _triggerFocusCheckBurst();
+          _triggerFocusCheck();
         }
       });
     }
@@ -1334,7 +1336,7 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
 
   @override
   void dispose() {
-    _pollTimer?.cancel();
+    _topupSubscription?.cancel();
     _countdownTimer?.cancel();
     _focusSubscription?.cancel();
     _visibilitySubscription?.cancel();
@@ -1353,7 +1355,7 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
           _secondsRemaining--;
         } else {
           t.cancel();
-          _pollTimer?.cancel();
+          _topupSubscription?.cancel();
           if (_status == _MonitorStatus.waiting) {
             _status = _MonitorStatus.timeout;
           }
@@ -1362,40 +1364,36 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
     });
   }
 
-  int _pollCount = 0;
-  static const int _maxPollCount = 150; // ~5 min at 2s intervals
-
-  void _startPolling() {
-    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
-      if (_status != _MonitorStatus.waiting) return;
-      _pollCount++;
-      if (_pollCount > _maxPollCount) {
-        _pollTimer?.cancel();
-        return;
-      }
-      await _runVerification(isBackground: true);
-    });
+  void _listenToTopupDoc() {
+    _topupSubscription = FirebaseFirestore.instance
+        .collection('wallet_topups')
+        .doc(widget.invoiceId)
+        .snapshots()
+        .listen(
+      (snap) {
+        if (!mounted || !snap.exists || _status != _MonitorStatus.waiting) return;
+        final data = snap.data() ?? {};
+        final docStatus = data['status']?.toString().toLowerCase() ?? '';
+        if (docStatus == 'completed') {
+          _onPaymentConfirmed();
+        } else if (docStatus == 'failed') {
+          _onPaymentFailed(data['gatewayStatus']?.toString() ?? 'Payment failed.');
+        }
+      },
+      onError: (e) {
+        debugPrint('[Wallet] Topup listener error: $e');
+      },
+    );
   }
 
-  void _triggerFocusCheckBurst() {
+  void _triggerFocusCheck() {
     if (_status != _MonitorStatus.waiting) return;
-
-    // Check 1: Immediately
+    final now = DateTime.now();
+    if (_lastAutoCheckAt != null && now.difference(_lastAutoCheckAt!).inSeconds < 15) {
+      return;
+    }
+    _lastAutoCheckAt = now;
     _runVerification(isBackground: true);
-
-    // Check 2: After 1.5 seconds (gives gateway time to process webhook/API transition)
-    Future.delayed(const Duration(milliseconds: 1500), () {
-      if (mounted && _status == _MonitorStatus.waiting) {
-        _runVerification(isBackground: true);
-      }
-    });
-
-    // Check 3: After 3.5 seconds
-    Future.delayed(const Duration(milliseconds: 3500), () {
-      if (mounted && _status == _MonitorStatus.waiting) {
-        _runVerification(isBackground: true);
-      }
-    });
   }
 
   Future<void> _runVerification({required bool isBackground}) async {
@@ -1432,7 +1430,7 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
   }
 
   Future<void> _onPaymentFailed(String errorMsg) async {
-    _pollTimer?.cancel();
+    _topupSubscription?.cancel();
     _countdownTimer?.cancel();
     await _walletService.clearPendingInvoice();
 
@@ -1444,7 +1442,7 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
   }
 
   Future<void> _onPaymentConfirmed() async {
-    _pollTimer?.cancel();
+    _topupSubscription?.cancel();
     _countdownTimer?.cancel();
     await _walletService.clearPendingInvoice();
 
@@ -1490,7 +1488,7 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
       ),
     );
     if (confirmed == true && mounted) {
-      _pollTimer?.cancel();
+      _topupSubscription?.cancel();
       _countdownTimer?.cancel();
       Navigator.pop(context);
       widget.onCancelled();

@@ -16,7 +16,6 @@ const { getFirestore } = require('firebase-admin/firestore');
 const { getAuth } = require('firebase-admin/auth');
 const { HttpsError } = require("firebase-functions/v2/https");
 const { logger } = require("firebase-functions");
-const { GoogleAuth } = require('google-auth-library');
 const axios = require('axios');
 
 // Import firestore seeder and presets
@@ -166,6 +165,7 @@ async function assertAuthorizedRole(auth, allowedRoles) {
  */
 async function getGcpAccessToken() {
   try {
+    const { GoogleAuth } = require('google-auth-library');
     const auth = new GoogleAuth({
       scopes: ['https://www.googleapis.com/auth/cloud-platform']
     });

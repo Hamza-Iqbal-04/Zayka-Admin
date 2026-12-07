@@ -39,7 +39,7 @@ function normalizeEnvironment(value) {
     return normalized === "production" || normalized === "prod" ? "production" : "qa";
 }
 
-function normalizeBaseUrl(baseUrl, environment = "qa") {
+function normalizeBaseUrl(baseUrl, environment = "qa", options = {}) {
     const env = normalizeEnvironment(environment);
     const candidate = trimTrailingSlash(baseUrl) || RAFEEQ_QA_BASE_URL;
 
@@ -67,8 +67,9 @@ function normalizeBaseUrl(baseUrl, environment = "qa") {
             status: 0,
         });
     }
-    if (env === "production" && process.env.RAFEEQ_ALLOW_PRODUCTION !== "true") {
-        throw new RafeeqApiError("Rafeeq production API is disabled until RAFEEQ_ALLOW_PRODUCTION=true is explicitly set", {
+    const allowProd = process.env.RAFEEQ_ALLOW_PRODUCTION === "true" || options.allowProduction === true;
+    if (env === "production" && !allowProd) {
+        throw new RafeeqApiError("Rafeeq production API is disabled until enabled in Rafeeq Settings or RAFEEQ_ALLOW_PRODUCTION=true", {
             code: "production_disabled",
             status: 0,
         });
@@ -90,56 +91,79 @@ function readSecretValue(secret, envName) {
 function loadRafeeqCredentials() {
     const clientId = readSecretValue(RAFEEQ_CLIENT_ID, "RAFEEQ_CLIENT_ID");
     const clientSecret = readSecretValue(RAFEEQ_CLIENT_SECRET, "RAFEEQ_CLIENT_SECRET");
+    const webhookSecret = cleanString(process.env.RAFEEQ_WEBHOOK_SECRET);
 
     return {
         clientId,
         clientSecret,
+        webhookSecret,
         hasClientId: clientId.length > 0,
         hasClientSecret: clientSecret.length > 0,
+        hasWebhookSecret: webhookSecret.length > 0,
         isComplete: clientId.length > 0 && clientSecret.length > 0,
         source: "secret_manager",
     };
 }
 
+const CREDENTIALS_CACHE_TTL_MS = 60000;
+let _credsCache = { loadedAt: 0, creds: null };
+
+function invalidateRafeeqCredentialsCache() {
+    _credsCache = { loadedAt: 0, creds: null };
+}
+
 /**
- * Async version: tries Secret Manager first, then falls back to Firestore-stored
- * credentials (set via the admin UI with setRafeeqApiKeys callable).
+ * Async version: tries Secret Manager/env first, then falls back to Firestore-stored
+ * credentials (set via the admin UI with setRafeeqApiKeys callable) with 60s TTL cache.
  */
-async function loadRafeeqCredentialsAsync() {
+async function loadRafeeqCredentialsAsync(options = {}) {
     const secretCreds = loadRafeeqCredentials();
-    if (secretCreds.isComplete) {
+    if (secretCreds.isComplete && secretCreds.hasWebhookSecret) {
         return secretCreds;
     }
-    // Fallback: read from Firestore _system/rafeeq_credentials
+
+    const now = Date.now();
+    if (!options.forceRefresh && _credsCache.creds && now - _credsCache.loadedAt < CREDENTIALS_CACHE_TTL_MS) {
+        return _credsCache.creds;
+    }
+
     try {
         const db = getFirestore();
         const snap = await db.doc(RAFEEQ_CREDENTIALS_DOC).get();
         if (snap.exists) {
             const data = snap.data() || {};
-            const clientId = cleanString(data.clientId);
-            const clientSecret = cleanString(data.clientSecret);
-            if (clientId && clientSecret) {
-                return {
+            const fsClientId = cleanString(data.clientId);
+            const fsClientSecret = cleanString(data.clientSecret);
+            const fsWebhookSecret = cleanString(data.webhookSecret);
+            const clientId = secretCreds.clientId || fsClientId;
+            const clientSecret = secretCreds.clientSecret || fsClientSecret;
+            const webhookSecret = secretCreds.webhookSecret || fsWebhookSecret;
+            const allowProduction = data.allowProduction === true;
+            const result = (clientId && clientSecret)
+                ? {
                     clientId,
                     clientSecret,
+                    webhookSecret,
+                    allowProduction,
                     hasClientId: true,
                     hasClientSecret: true,
+                    hasWebhookSecret: webhookSecret.length > 0,
                     isComplete: true,
-                    source: "firestore_ui",
+                    source: secretCreds.isComplete ? secretCreds.source : "firestore_ui",
+                }
+                : {
+                    clientId,
+                    clientSecret,
+                    webhookSecret,
+                    allowProduction,
+                    hasClientId: clientId.length > 0,
+                    hasClientSecret: clientSecret.length > 0,
+                    hasWebhookSecret: webhookSecret.length > 0,
+                    isComplete: false,
+                    source: "firestore_ui_partial",
                 };
-            }
-            // Partial credentials in Firestore
-            const combined = {
-                clientId: clientId || secretCreds.clientId,
-                clientSecret: clientSecret || secretCreds.clientSecret,
-            };
-            return {
-                ...combined,
-                hasClientId: combined.clientId.length > 0,
-                hasClientSecret: combined.clientSecret.length > 0,
-                isComplete: combined.clientId.length > 0 && combined.clientSecret.length > 0,
-                source: "firestore_ui_partial",
-            };
+            _credsCache = { loadedAt: now, creds: result };
+            return result;
         }
     } catch (err) {
         // Firestore unavailable, fall through to incomplete secrets
@@ -152,18 +176,29 @@ function getIntegrationConfig(rawConfig = {}) {
         ? rawConfig.apiIntegration || rawConfig.rafeeqIntegration || {}
         : {};
     const environment = normalizeEnvironment(apiIntegration.environment || rawConfig.environment || "qa");
-    const baseUrl = normalizeBaseUrl(apiIntegration.baseUrl || rawConfig.baseUrl || RAFEEQ_QA_BASE_URL, environment);
+    const allowProduction = apiIntegration.allowProduction === true || apiIntegration.enabled === true;
+    const baseUrl = normalizeBaseUrl(
+        apiIntegration.baseUrl || rawConfig.baseUrl || RAFEEQ_QA_BASE_URL,
+        environment,
+        { allowProduction }
+    );
     const defaultLocationId = cleanString(
         apiIntegration.defaultLocationId ||
         rawConfig.defaultLocationId ||
         RAFEEQ_DEFAULT_QA_LOCATION_ID
     );
     const vehicleChoice = Number(apiIntegration.vehicleChoice || 1);
+    const deliveryFeeAmount = Number(
+        apiIntegration.deliveryFeeAmount ??
+        rawConfig.riderRatePerDelivery ??
+        0
+    );
 
     return {
         enabled: apiIntegration.enabled === true,
         provider: cleanString(apiIntegration.provider || "rafeeq_last_mile"),
         environment,
+        allowProduction,
         baseUrl,
         defaultLocationId,
         branchLocationIds: apiIntegration.branchLocationIds && typeof apiIntegration.branchLocationIds === "object"
@@ -171,18 +206,26 @@ function getIntegrationConfig(rawConfig = {}) {
             : {},
         dispatchMode: cleanString(apiIntegration.dispatchMode || "manual") || "manual",
         vehicleChoice: Number.isFinite(vehicleChoice) && vehicleChoice > 0 ? vehicleChoice : 1,
-        // Per-branch overrides — each key is a branchId
         branchVehicleChoices: apiIntegration.branchVehicleChoices && typeof apiIntegration.branchVehicleChoices === "object"
             ? { ...apiIntegration.branchVehicleChoices }
             : {},
         branchDispatchModes: apiIntegration.branchDispatchModes && typeof apiIntegration.branchDispatchModes === "object"
             ? { ...apiIntegration.branchDispatchModes }
             : {},
-        // Per-branch wallet billing toggle
         branchWalletBillingEnabled: apiIntegration.branchWalletBillingEnabled && typeof apiIntegration.branchWalletBillingEnabled === "object"
             ? { ...apiIntegration.branchWalletBillingEnabled }
             : {},
         walletBillingEnabled: apiIntegration.walletBillingEnabled !== false,
+        fallbackEnabled: apiIntegration.fallbackEnabled === true,
+        branchFallback: apiIntegration.branchFallback && typeof apiIntegration.branchFallback === "object"
+            ? { ...apiIntegration.branchFallback }
+            : {},
+        deliveryFeeAmount: Number.isFinite(deliveryFeeAmount) && deliveryFeeAmount > 0
+            ? Math.round(deliveryFeeAmount * 100) / 100
+            : 0,
+        branchDeliveryFees: apiIntegration.branchDeliveryFees && typeof apiIntegration.branchDeliveryFees === "object"
+            ? { ...apiIntegration.branchDeliveryFees }
+            : {},
     };
 }
 
@@ -240,7 +283,11 @@ function createRafeeqClient(options = {}) {
         });
     }
 
-    const baseUrl = normalizeBaseUrl(options.baseUrl || RAFEEQ_QA_BASE_URL, options.environment || "qa");
+    const baseUrl = normalizeBaseUrl(
+        options.baseUrl || RAFEEQ_QA_BASE_URL,
+        options.environment || "qa",
+        { allowProduction: options.allowProduction !== false && Boolean(credentials.allowProduction || options.environment === "production") }
+    );
     const timeoutMs = Number(options.timeoutMs || DEFAULT_TIMEOUT_MS);
     const fetchImpl = options.fetchImpl || global.fetch;
 
@@ -308,10 +355,16 @@ function createRafeeqClient(options = {}) {
         getOrder: (orderId) => request("GET", `/api/v1/orders/${encodeURIComponent(orderId)}`),
         listOrders: () => request("GET", "/api/v1/orders/"),
         trackOrder: (orderId) => request("GET", `/api/v1/orders/${encodeURIComponent(orderId)}/track`),
-        cancelOrder: (orderId, comment) => request("POST", "/api/v1/orders/lms/cancel", {
-            order_id: orderId,
-            comment: cleanString(comment) || "Cancelled from Zayka",
-        }),
+        cancelOrder: (orderId, comment) => {
+            const parsedId = Number(orderId);
+            const numericOrderId = Number.isInteger(parsedId) && String(parsedId) === cleanString(orderId)
+                ? parsedId
+                : orderId;
+            return request("POST", "/api/v1/orders/lms/cancel", {
+                order_id: numericOrderId,
+                comment: cleanString(comment) || "Cancelled from Zayka",
+            });
+        },
     };
 }
 
@@ -344,6 +397,7 @@ module.exports = {
     getIntegrationConfig,
     loadRafeeqCredentials,
     loadRafeeqCredentialsAsync,
+    invalidateRafeeqCredentialsCache,
     normalizeBaseUrl,
     normalizeEnvironment,
     publicConfigSnapshot,

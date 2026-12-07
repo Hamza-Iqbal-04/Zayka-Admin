@@ -433,6 +433,7 @@ function registerWalletFunctions(exports, deps) {
         const statusFilter = cleanText(payload.status, 60).toLowerCase();
         const snap = await db.collection(WALLET_TRANSACTIONS)
             .where("walletId", "==", identity.walletId)
+            .orderBy("createdAt", "desc")
             .limit(200)
             .get();
         const rows = snap.docs
@@ -687,6 +688,7 @@ function registerWalletFunctions(exports, deps) {
                 });
             }
             const hold = holdSnap.data() || {};
+            assertHoldOwnership(hold, actor, "wallet_capture");
             if (hold.status === "captured") {
                 return {
                     ok: true,
@@ -796,6 +798,7 @@ function registerWalletFunctions(exports, deps) {
                 return { ok: true, status: "missing", holdId };
             }
             const hold = holdSnap.data() || {};
+            assertHoldOwnership(hold, actor, "wallet_release_hold");
             if (hold.status !== "active") {
                 return { ok: true, status: hold.status || "handled", holdId };
             }
@@ -871,6 +874,7 @@ function registerWalletFunctions(exports, deps) {
                 });
             }
             const hold = holdSnap.data() || {};
+            assertHoldOwnership(hold, actor, "wallet_refund");
             const alreadyRefunded = safeInt(hold.refundedPoints);
             const capturedPoints = safeInt(hold.points);
             const requested = payload.points === undefined ? capturedPoints - alreadyRefunded : positiveInt(payload.points, "Refund points");
@@ -960,13 +964,13 @@ function registerWalletFunctions(exports, deps) {
     exports.onWalletPaidOrderWritten = onDocumentWritten(
         { ...walletDocumentTriggerOptions, document: "Orders/{orderId}" },
         async (event) => {
-            if (!(await safeFeatureEnabled("onWalletPaidOrderWritten"))) return null;
             const after = event.data?.after;
             if (!after?.exists) return null;
             const orderId = event.params.orderId;
             const data = after.data() || {};
             if (!walletHoldIdsFromOrder(data).length) return null;
             if (cleanText(data.walletCaptureStatus, 40) === "captured" && !isRefundedOrder(data) && !isCancelledOrder(data)) return null;
+            if (!(await safeFeatureEnabled("onWalletPaidOrderWritten"))) return null;
             return settleWalletOrder(after.ref, orderId, data, "order_trigger");
         }
     );
@@ -1180,8 +1184,14 @@ function registerWalletFunctions(exports, deps) {
             }
         }
 
+        const currentAttempts = safeInt(order.walletCaptureAttempts);
+        const maxCaptureAttempts = 5;
+        const nextAttempts = currentAttempts + 1;
+        const nextFailureStatus = nextAttempts >= maxCaptureAttempts ? "permanent_failure" : "failed";
+
         const update = {
-            walletCaptureStatus: failures.length ? "failed" : "captured",
+            walletCaptureStatus: failures.length ? nextFailureStatus : "captured",
+            walletCaptureAttempts: failures.length ? nextAttempts : currentAttempts,
             walletCaptureUpdatedAt: FieldValue.serverTimestamp(),
             walletCaptureSource: source,
             walletCaptureHoldIds: holdIds,
@@ -1307,6 +1317,35 @@ function assertActorCanAccessBranch(actor, branchId, action) {
     if (!normalizedBranch || actor.kind !== "staff" || canBypassBranch(actor.role || "")) return;
     if (normalizeUnique(actor.branchIds).includes(normalizedBranch)) return;
     throw new ErrorWithReason("You do not have access to this branch.", "branch_denied", "permission-denied");
+}
+
+function assertHoldOwnership(hold = {}, actor = {}, action = "wallet_hold_action") {
+    if (!actor || actor.kind === "system") return;
+    if (actor.kind === "staff") {
+        const role = cleanText(actor.role, 80);
+        if (["super_admin", "superadmin", "dev_admin"].includes(role)) return;
+        const holdBranch = cleanText(hold.branchId, 120);
+        if (!holdBranch) return;
+        const actorBranches = new Set(normalizeUnique(actor.branchIds));
+        if (actorBranches.has(holdBranch)) return;
+        throw new ErrorWithReason("You do not have access to this branch wallet hold.", "branch_denied", "permission-denied", { action });
+    }
+    if (actor.kind === "customer") {
+        const actorUid = cleanText(actor.uid, 180);
+        const holdActorUid = cleanText(hold.actor?.uid, 180);
+        if (holdActorUid && actorUid && holdActorUid === actorUid) return;
+
+        const candidateWallets = [];
+        if (actorUid) candidateWallets.push(walletIdFor("uid", actorUid));
+        const actorPhone = normalizePhone(actor.phone || actor.auth?.token?.phone_number);
+        if (actorPhone) candidateWallets.push(walletIdFor("phone", actorPhone));
+        const actorEmail = normalizeEmail(actor.email || actor.auth?.token?.email);
+        if (actorEmail) candidateWallets.push(walletIdFor("email", actorEmail));
+
+        if (hold.walletId && candidateWallets.includes(hold.walletId)) return;
+        throw new ErrorWithReason("You do not have permission to act on another customer's wallet hold.", "wallet_hold_permission_denied", "permission-denied", { action });
+    }
+    throw new ErrorWithReason("Unauthorized wallet hold actor.", "wallet_hold_permission_denied", "permission-denied", { action });
 }
 
 function assertActorCanAccessWalletAccount(actor, account, action) {
@@ -1770,5 +1809,6 @@ module.exports = {
         walletHoldIdsFromOrder,
         isPaidOrder,
         canReverseManualCredit,
+        assertHoldOwnership,
     },
 };

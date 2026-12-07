@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import '../firebase_options.dart';
@@ -139,6 +140,85 @@ class AuthService {
     } catch (e, stack) {
       AppLogger.error('Unexpected error during login', error: e, stackTrace: stack, context: {'email': email});
       return 'An unexpected error occurred: $e';
+    }
+  }
+
+  /// Signs in using a 4-6 digit Staff POS PIN via Cloud Function custom token,
+  /// binding the session cleanly to the staff member's real email identity.
+  Future<String?> signInWithPosPin(
+    String pin, {
+    FirebaseFunctions? functions,
+  }) async {
+    try {
+      final cleanPin = pin.trim();
+      if (!RegExp(r'^\d{4,6}$').hasMatch(cleanPin)) {
+        return 'Enter a 4 to 6 digit numeric PIN.';
+      }
+      if (kIsWeb) {
+        await _auth.setPersistence(Persistence.LOCAL);
+      }
+
+      final fn = functions ?? FirebaseFunctions.instance;
+      final callable = fn.httpsCallable(
+        'loginWithPosPin',
+        options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+      );
+      final result = await callable.call<Map<String, dynamic>>({'pin': cleanPin});
+      final token = result.data['customToken']?.toString().trim() ?? '';
+      if (token.isEmpty) {
+        return 'PIN login did not return a valid session token.';
+      }
+
+      await _auth
+          .signInWithCustomToken(token)
+          .timeout(const Duration(seconds: 20));
+      await _updateLastActivity();
+      return null;
+    } on FirebaseFunctionsException catch (e) {
+      switch (e.code) {
+        case 'unauthenticated':
+        case 'invalid-argument':
+        case 'permission-denied':
+        case 'resource-exhausted':
+          return e.message ?? 'Invalid POS PIN.';
+        case 'unavailable':
+        case 'deadline-exceeded':
+          return 'Cannot reach authentication server. Check your internet connection and retry.';
+        default:
+          return e.message ?? 'PIN sign-in failed (${e.code}).';
+      }
+    } on TimeoutException {
+      return 'PIN login timed out. Please check your internet connection and try again.';
+    } catch (e, stack) {
+      AppLogger.error(
+        'Unexpected error during POS PIN login',
+        error: e,
+        stackTrace: stack,
+      );
+      return 'Unable to sign in with PIN. Please try again.';
+    }
+  }
+
+  /// Sets or clears a staff member's 4-6 digit POS login PIN server-side.
+  Future<void> setStaffPosPin({
+    required String staffId,
+    String? pin,
+    bool clear = false,
+    FirebaseFunctions? functions,
+  }) async {
+    final fn = functions ?? FirebaseFunctions.instance;
+    final callable = fn.httpsCallable(
+      'setStaffPosPin',
+      options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+    );
+    try {
+      await callable.call<Map<String, dynamic>>({
+        'staffId': staffId.trim().toLowerCase(),
+        'pin': pin?.trim() ?? '',
+        'clear': clear,
+      });
+    } on FirebaseFunctionsException catch (e) {
+      throw Exception(e.message ?? 'You cannot use this PIN. Please try another.');
     }
   }
 

@@ -19,6 +19,7 @@ import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
 import '../../services/core/critical_modal_service.dart';
 import '../../Widgets/PrintingService.dart';
+import '../../Widgets/pos_touch_keyboard.dart';
 import 'pos_payment_dialog.dart';
 import 'components/BulkOrderDialog.dart';
 import 'components/delivery_details_modal.dart';
@@ -1450,55 +1451,117 @@ class _PosCartPanelState extends State<PosCartPanel> {
             const Text('Customer & Discount Info'),
           ],
         ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameController,
-                decoration: InputDecoration(
-                  labelText: 'Customer Name',
-                  border:
-                      OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  prefixIcon: const Icon(Icons.person_outline),
+        content: SizedBox(
+          width: 480,
+          child: TouchDialogKeyboardHost(
+            child: SingleChildScrollView(
+              child: Builder(
+                builder: (formCtx) => Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: nameController,
+                      onTap: () => TouchKeyboardScope.openFor(
+                        formCtx,
+                        nameController,
+                        label: 'Customer Name',
+                      ),
+                      decoration: InputDecoration(
+                        labelText: 'Customer Name',
+                        border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                        prefixIcon: const Icon(Icons.person_outline),
+                        suffixIcon: TouchKeyboardSuffixButton(
+                          textController: nameController,
+                          label: 'Customer Name',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: phoneController,
+                      onTap: () => TouchKeyboardScope.openFor(
+                        formCtx,
+                        phoneController,
+                        label: 'Phone',
+                        initialSymbols: true,
+                      ),
+                      decoration: InputDecoration(
+                        labelText: 'Phone (optional)',
+                        border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                        prefixIcon: const Icon(Icons.phone_outlined),
+                        suffixIcon: TouchKeyboardSuffixButton(
+                          textController: phoneController,
+                          label: 'Phone',
+                        ),
+                      ),
+                      keyboardType: TextInputType.phone,
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: emailController,
+                      onTap: () => TouchKeyboardScope.openFor(
+                        formCtx,
+                        emailController,
+                        label: 'Email Address',
+                      ),
+                      decoration: InputDecoration(
+                        labelText: 'Email Address (optional)',
+                        border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                        prefixIcon: const Icon(Icons.email_outlined),
+                        suffixIcon: TouchKeyboardSuffixButton(
+                          textController: emailController,
+                          label: 'Email Address',
+                        ),
+                      ),
+                      keyboardType: TextInputType.emailAddress,
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: discountController,
+                      onTap: () => TouchKeyboardScope.openFor(
+                        formCtx,
+                        discountController,
+                        label: 'Discount %',
+                        initialSymbols: true,
+                      ),
+                      decoration: InputDecoration(
+                        labelText: 'Order Discount (%) / Promo',
+                        hintText: 'e.g. 10 for 10%',
+                        suffixText: '%',
+                        border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                        prefixIcon: const Icon(Icons.local_offer_outlined),
+                        suffixIcon: TouchKeyboardSuffixButton(
+                          textController: discountController,
+                          label: 'Discount %',
+                        ),
+                      ),
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: ['0', '5', '10', '15', '20', '50']
+                          .map(
+                            (pct) => ActionChip(
+                              label: Text('$pct%'),
+                              onPressed: () {
+                                discountController.text = pct == '0' ? '' : pct;
+                              },
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: phoneController,
-                decoration: InputDecoration(
-                  labelText: 'Phone (optional)',
-                  border:
-                      OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  prefixIcon: const Icon(Icons.phone_outlined),
-                ),
-                keyboardType: TextInputType.phone,
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: emailController,
-                decoration: InputDecoration(
-                  labelText: 'Email Address (optional)',
-                  border:
-                      OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  prefixIcon: const Icon(Icons.email_outlined),
-                ),
-                keyboardType: TextInputType.emailAddress,
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: discountController,
-                decoration: InputDecoration(
-                  labelText: 'Order Discount (%) / Promo',
-                  hintText: 'e.g. 10 for 10%',
-                  suffixText: '%',
-                  border:
-                      OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  prefixIcon: const Icon(Icons.local_offer_outlined),
-                ),
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              ),
-            ],
+            ),
           ),
         ),
         actions: [
@@ -2826,13 +2889,60 @@ class _CartItemTileState extends State<_CartItemTile> {
             Text('Note for ${widget.item.name}'),
           ],
         ),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLines: 3,
-          decoration: InputDecoration(
-            hintText: 'E.g. No onions, Extra spicy...',
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        content: SizedBox(
+          width: 460,
+          child: TouchDialogKeyboardHost(
+            child: SingleChildScrollView(
+              child: Builder(
+                builder: (noteCtx) => Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: controller,
+                      maxLines: 3,
+                      onTap: () => TouchKeyboardScope.openFor(
+                        noteCtx,
+                        controller,
+                        label: 'Kitchen Note',
+                      ),
+                      decoration: InputDecoration(
+                        hintText: 'E.g. No onions, Extra spicy...',
+                        border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                        suffixIcon: TouchKeyboardSuffixButton(
+                          textController: controller,
+                          label: 'Kitchen Note',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: const [
+                        'No Onions',
+                        'Extra Spicy',
+                        'Mild',
+                        'No Ice',
+                        'Less Sugar',
+                        'Pack Separately',
+                      ].map((preset) {
+                        return ActionChip(
+                          label: Text(preset, style: const TextStyle(fontSize: 12)),
+                          onPressed: () {
+                            final current = controller.text.trim();
+                            controller.text = current.isEmpty
+                                ? preset
+                                : '$current, $preset';
+                          },
+                        );
+                      }).toList(),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
         actions: [

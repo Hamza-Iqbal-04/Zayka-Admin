@@ -235,7 +235,10 @@ class RegisterSessionMetrics {
 }
 
 class PosRegisterService {
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  PosRegisterService({FirebaseFirestore? firestore}) : _firestore = firestore;
+
+  final FirebaseFirestore? _firestore;
+  FirebaseFirestore get _db => _firestore ?? FirebaseFirestore.instance;
 
   // Static set to persist across service instances and app lifecycle
   static final Set<String> _locallyForceClosedSessionIds = {};

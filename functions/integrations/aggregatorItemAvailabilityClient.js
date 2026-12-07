@@ -12,82 +12,15 @@
 
 const { logger } = require("firebase-functions");
 const {
-    getCachedToken,
-    setCachedToken,
-    invalidateCachedToken,
     executeRequest,
     createAxiosInstance,
     AggregatorApiError,
+    resolveAggregatorBaseUrl,
+    getTalabatAccessToken,
+    getKeetaAccessToken,
+    buildKeetaSignature,
     toStr,
-    normalizeBaseUrl,
 } = require("./baseAggregatorClient");
-
-const TALABAT_PROD_BASE_URL = "https://talabat.partner.deliveryhero.io";
-const TALABAT_SANDBOX_BASE_URL = "https://sandbox.talabat.partner.deliveryhero.io";
-
-const KEETA_PROD_BASE_URL = "https://open.keeta.com";
-const KEETA_SANDBOX_BASE_URL = "https://sandbox-open.keeta.com";
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Auth Helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
-async function _getTalabatToken(apiKey, apiSecret, baseUrl) {
-    const cacheKey = `talabat:${apiKey}`;
-    const cached = getCachedToken(cacheKey);
-    if (cached) return cached.token;
-
-    const axiosInstance = createAxiosInstance(baseUrl);
-    const response = await executeRequest(
-        "talabat",
-        "getAccessToken",
-        () => axiosInstance.post(
-            "/v2/oauth/token",
-            new URLSearchParams({
-                grant_type: "client_credentials",
-                client_id: apiKey,
-                client_secret: apiSecret,
-            }).toString(),
-            { headers: { "Content-Type": "application/x-www-form-urlencoded" } }
-        ),
-        { maxRetries: 2 }
-    );
-
-    const { access_token, expires_in } = response.data;
-    if (!access_token) {
-        throw new AggregatorApiError("Talabat OAuth token response missing access_token", "auth", null, false);
-    }
-    const ttl = typeof expires_in === "number" ? expires_in : 7200;
-    setCachedToken(cacheKey, access_token, ttl);
-    return access_token;
-}
-
-async function _getKeetaToken(apiKey, apiSecret, baseUrl) {
-    const cacheKey = `keeta:${apiKey}`;
-    const cached = getCachedToken(cacheKey);
-    if (cached) return cached.token;
-
-    const axiosInstance = createAxiosInstance(baseUrl);
-    const response = await executeRequest(
-        "keeta",
-        "getAccessToken",
-        () => axiosInstance.post("/open/api/v1/oauth/token", {
-            grant_type: "client_credentials",
-            app_id: apiKey,
-            app_secret: apiSecret,
-        }),
-        { maxRetries: 2 }
-    );
-
-    const data = response.data?.data || response.data;
-    const token = data?.access_token || data?.token || data?.accessToken;
-    if (!token) {
-        throw new AggregatorApiError("Keeta OAuth token response missing access_token", "auth", null, false);
-    }
-    const ttl = typeof data?.expires_in === "number" ? data.expires_in : 7200;
-    setCachedToken(cacheKey, token, ttl);
-    return token;
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Talabat Item Availability
@@ -95,28 +28,23 @@ async function _getKeetaToken(apiKey, apiSecret, baseUrl) {
 
 /**
  * Update item availability (86 status) on Talabat.
- *
- * Endpoint: POST /v2/item/availability
- * Payload:  { itemId: sku, available: boolean }
- *
- * @param {object} params
- * @param {string} params.apiKey
- * @param {string} params.apiSecret
- * @param {string} params.sku - Talabat itemId / SKU
- * @param {boolean} params.isAvailable
- * @param {string} [params.environment]
- * @param {string} [params.baseUrlOverride]
+ * Uses Delivery Hero PUT /v2/chains/{chainId}/vendors/{vendorId}/catalog/items/availability
+ * when chainId + vendorId/storeId are provided, otherwise falls back to /v2/item/availability.
  */
 async function syncTalabatItemAvailability({
     apiKey,
     apiSecret,
+    chainId = "",
+    vendorId = "",
+    storeId = "",
     sku,
     isAvailable,
     environment = "sandbox",
     baseUrlOverride = "",
+    authMode = "",
 }) {
-    const baseUrl = normalizeBaseUrl(baseUrlOverride) || (environment === "production" ? TALABAT_PROD_BASE_URL : TALABAT_SANDBOX_BASE_URL);
-    const token = await _getTalabatToken(apiKey, apiSecret, baseUrl);
+    const baseUrl = resolveAggregatorBaseUrl("talabat", environment, baseUrlOverride);
+    let auth = await getTalabatAccessToken({ apiKey, apiSecret, baseUrl, authMode });
     const axiosInstance = createAxiosInstance(baseUrl);
 
     const itemId = toStr(sku);
@@ -124,58 +52,51 @@ async function syncTalabatItemAvailability({
         throw new AggregatorApiError("Talabat itemId/sku is required", "validation", 400, false);
     }
 
-    const payload = {
-        itemId,
-        available: Boolean(isAvailable),
+    const targetVendorId = toStr(vendorId || storeId);
+    const cleanChainId = toStr(chainId);
+    const useDhV2Endpoint = Boolean(cleanChainId && targetVendorId);
+    const endpoint = useDhV2Endpoint
+        ? `/v2/chains/${encodeURIComponent(cleanChainId)}/vendors/${encodeURIComponent(targetVendorId)}/catalog/items/availability`
+        : "/v2/item/availability";
+    const payload = useDhV2Endpoint
+        ? { items: [{ remoteCode: itemId, isAvailable: Boolean(isAvailable) }] }
+        : { itemId, available: Boolean(isAvailable), ...(targetVendorId ? { vendorId: targetVendorId } : {}) };
+
+    await executeRequest(
+        "talabat",
+        "syncItemAvailability",
+        () => {
+            const headers = {
+                Authorization: `Bearer ${auth.token}`,
+                "Content-Type": "application/json",
+            };
+            return useDhV2Endpoint
+                ? axiosInstance.put(endpoint, payload, { headers })
+                : axiosInstance.post(endpoint, payload, { headers });
+        },
+        {
+            maxRetries: 2,
+            tokenCacheKey: auth.cacheKey,
+            onAuthRefresh: async () => {
+                auth = await getTalabatAccessToken({ apiKey, apiSecret, baseUrl, authMode, forceRefresh: true });
+            },
+        }
+    );
+
+    logger.info(`[TalabatItem86] Updated item ${itemId} available=${isAvailable}`);
+    return {
+        success: true,
+        aggregator: "talabat",
+        sku: itemId,
+        isAvailable: Boolean(isAvailable),
+        message: `Talabat item ${itemId} marked as ${isAvailable ? "available" : "out of stock"}`,
     };
-
-    try {
-        await executeRequest(
-            "talabat",
-            "syncItemAvailability",
-            () => axiosInstance.post("/v2/item/availability", payload, {
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                    "Content-Type": "application/json",
-                },
-            }),
-            { maxRetries: 2 }
-        );
-
-        logger.info(`[TalabatItem86] Updated item ${itemId} available=${isAvailable}`);
-        return {
-            success: true,
-            aggregator: "talabat",
-            sku: itemId,
-            isAvailable: Boolean(isAvailable),
-            message: `Talabat item ${itemId} marked as ${isAvailable ? "available" : "out of stock"}`,
-        };
-    } catch (err) {
-        if (err.type === "auth") invalidateCachedToken(`talabat:${apiKey}`);
-        logger.error(`[TalabatItem86] Failed to update item ${itemId}:`, err.message);
-        throw err;
-    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Keeta Item Availability
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Update item availability (86 status) on Keeta.
- *
- * Endpoint: POST /open/api/v1/merchantUpdate
- * Payload:  { shopId, items: [{ skuId, status: 'available' | 'sold_out' }] }
- *
- * @param {object} params
- * @param {string} params.apiKey
- * @param {string} params.apiSecret
- * @param {string} params.storeId - Keeta shopId
- * @param {string} params.skuId - Keeta SKU / dish ID
- * @param {boolean} params.isAvailable
- * @param {string} [params.environment]
- * @param {string} [params.baseUrlOverride]
- */
 async function syncKeetaItemAvailability({
     apiKey,
     apiSecret,
@@ -184,9 +105,10 @@ async function syncKeetaItemAvailability({
     isAvailable,
     environment = "sandbox",
     baseUrlOverride = "",
+    apiProfile = "",
 }) {
-    const baseUrl = normalizeBaseUrl(baseUrlOverride) || (environment === "production" ? KEETA_PROD_BASE_URL : KEETA_SANDBOX_BASE_URL);
-    const token = await _getKeetaToken(apiKey, apiSecret, baseUrl);
+    const baseUrl = resolveAggregatorBaseUrl("keeta", environment, baseUrlOverride);
+    let auth = await getKeetaAccessToken({ apiKey, apiSecret, baseUrl, apiProfile });
     const axiosInstance = createAxiosInstance(baseUrl);
 
     const shopId = toStr(storeId);
@@ -205,33 +127,45 @@ async function syncKeetaItemAvailability({
         ],
     };
 
-    try {
-        await executeRequest(
-            "keeta",
-            "syncItemAvailability",
-            () => axiosInstance.post("/open/api/v1/merchantUpdate", payload, {
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                    "Content-Type": "application/json",
-                },
-            }),
-            { maxRetries: 2 }
-        );
+    await executeRequest(
+        "keeta",
+        "syncItemAvailability",
+        () => {
+            if (auth.profile === "open_platform") {
+                const path = "/api/open/product/sku/stockUpdate";
+                const signedBody = {
+                    appId: toStr(apiKey),
+                    accessToken: auth.token,
+                    timestamp: Math.floor(Date.now() / 1000),
+                    ...payload,
+                };
+                signedBody.sig = buildKeetaSignature(`${baseUrl}${path}`, signedBody, apiSecret);
+                return axiosInstance.post(path, signedBody, {
+                    headers: { Authorization: `Bearer ${auth.token}`, "Content-Type": "application/json" },
+                });
+            }
+            return axiosInstance.post("/open/api/v1/merchantUpdate", payload, {
+                headers: { Authorization: `Bearer ${auth.token}`, "Content-Type": "application/json" },
+            });
+        },
+        {
+            maxRetries: 2,
+            tokenCacheKey: auth.cacheKey,
+            onAuthRefresh: async () => {
+                auth = await getKeetaAccessToken({ apiKey, apiSecret, baseUrl, apiProfile, forceRefresh: true });
+            },
+        }
+    );
 
-        logger.info(`[KeetaItem86] Updated item ${targetSkuId} available=${isAvailable} for shop ${shopId}`);
-        return {
-            success: true,
-            aggregator: "keeta",
-            storeId: shopId,
-            skuId: targetSkuId,
-            isAvailable: Boolean(isAvailable),
-            message: `Keeta SKU ${targetSkuId} marked as ${isAvailable ? "available" : "sold_out"}`,
-        };
-    } catch (err) {
-        if (err.type === "auth") invalidateCachedToken(`keeta:${apiKey}`);
-        logger.error(`[KeetaItem86] Failed to update SKU ${targetSkuId}:`, err.message);
-        throw err;
-    }
+    logger.info(`[KeetaItem86] Updated item ${targetSkuId} available=${isAvailable} for shop ${shopId}`);
+    return {
+        success: true,
+        aggregator: "keeta",
+        storeId: shopId,
+        skuId: targetSkuId,
+        isAvailable: Boolean(isAvailable),
+        message: `Keeta SKU ${targetSkuId} marked as ${isAvailable ? "available" : "sold_out"}`,
+    };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

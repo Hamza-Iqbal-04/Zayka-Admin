@@ -57,3 +57,43 @@ test("buildRafeeqOrderPayload fails before dispatch when mandatory fields are mi
         RafeeqPayloadValidationError
     );
 });
+
+test("normalizePhone cleans 00974 prefix and erroneous leading 0 on Qatar numbers", () => {
+    const { normalizePhone } = require("./rafeeqMapper");
+    assert.equal(normalizePhone("0097455001003"), "55001003");
+    assert.equal(normalizePhone("+974 055001003"), "55001003");
+    assert.equal(normalizePhone("97455001003"), "55001003");
+    assert.equal(normalizePhone("055001003"), "55001003");
+});
+
+test("buildRafeeqOrderPayload handles object deliveryAddress, dropoffLocation, rejects zero coords, total fallback, paymentStatus & branchId", () => {
+    const payload = buildRafeeqOrderPayload("order_3", {
+        branchId: "branch_b",
+        customerName: "Sara",
+        customerPhone: "0097455112233",
+        deliveryAddress: {
+            formattedAddress: "Villa 14, Lusail",
+            latitude: 0,
+            longitude: 0,
+        },
+        dropoffLocation: {
+            lat: 25.419,
+            lng: 51.491,
+        },
+        total: 85,
+        paymentStatus: "unpaid",
+        paymentMethod: "card",
+        items: [{ name: "Shawarma", quantity: 2, price: 25 }],
+    }, {
+        defaultLocationId: "24115",
+        branchLocationIds: { branch_b: "99001" },
+    });
+
+    assert.equal(payload.location_id, "99001");
+    assert.equal(payload.customer.mobile_number, "55112233");
+    assert.equal(payload.address.name, "Villa 14, Lusail");
+    assert.equal(payload.address.latitude, "25.419");
+    assert.equal(payload.address.longitude, "51.491");
+    assert.equal(payload.order.payment_mode, "COD");
+    assert.equal(payload.order.total, 85);
+});

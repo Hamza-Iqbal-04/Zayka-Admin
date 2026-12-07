@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'pos_touch_keyboard.dart';
+
 /// Shared CancellationReasonDialog widget
 /// 
 /// Usage for order cancellation:
@@ -144,11 +146,12 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
       elevation: 5,
       backgroundColor: Colors.white,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 400),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: TouchDialogKeyboardHost(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
             // Header
             Container(
               padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
@@ -246,27 +249,40 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
                       firstChild: const SizedBox(width: double.infinity, height: 0),
                       secondChild: Padding(
                         padding: const EdgeInsets.only(top: 8.0, bottom: 8.0),
-                        child: TextField(
-                          controller: _otherReasonController,
-                          focusNode: _otherFocusNode,
-                          onChanged: (_) => setState(() {}),
-                          decoration: InputDecoration(
-                            labelText: 'Specify reason...',
-                            hintText: 'e.g. Customer changed mind',
-                            filled: true,
-                            fillColor: Colors.grey.shade50,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(8),
+                        child: Builder(
+                          builder: (fieldCtx) => TextField(
+                            controller: _otherReasonController,
+                            focusNode: _otherFocusNode,
+                            onTap: () => TouchKeyboardScope.openFor(
+                              fieldCtx,
+                              _otherReasonController,
+                              label: 'Other Reason',
+                              onChanged: (_) => setState(() {}),
                             ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(8),
-                              borderSide: BorderSide(
-                                color: widget.themeColor, 
-                                width: 2,
+                            onChanged: (_) => setState(() {}),
+                            decoration: InputDecoration(
+                              labelText: 'Specify reason...',
+                              hintText: 'e.g. Customer changed mind',
+                              filled: true,
+                              fillColor: Colors.grey.shade50,
+                              suffixIcon: TouchKeyboardSuffixButton(
+                                textController: _otherReasonController,
+                                label: 'Other Reason',
+                                onChanged: (_) => setState(() {}),
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(8),
+                                borderSide: BorderSide(
+                                  color: widget.themeColor,
+                                  width: 2,
+                                ),
                               ),
                             ),
+                            maxLines: 2,
                           ),
-                          maxLines: 2,
                         ),
                       ),
                       crossFadeState: isOther
@@ -325,6 +341,7 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
               ),
             ),
           ],
+          ),
         ),
       ),
     );

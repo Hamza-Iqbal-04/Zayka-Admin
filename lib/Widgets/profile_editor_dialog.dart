@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../main.dart';
@@ -7,7 +8,9 @@ import '../services/upload/image_upload_service.dart';
 import '../theme/app_theme_tokens.dart';
 import '../utils/responsive_helper.dart';
 import 'AppErrorDialog.dart';
+import 'Authorization.dart';
 import 'SafeNetworkAvatar.dart';
+import 'pos_touch_keyboard.dart';
 
 class ProfileEditorDialog extends StatefulWidget {
   final UserScopeService userScope;
@@ -161,6 +164,8 @@ class _ProfileEditorDialogState extends State<ProfileEditorDialog> {
                         _buildIdentityCard(colors, scope),
                         const SizedBox(height: 20),
                         _buildEditableFields(colors),
+                        const SizedBox(height: 18),
+                        _buildPosPinCard(context, colors, scope),
                         const SizedBox(height: 18),
                         _buildProtectedFields(colors, scope),
                       ],
@@ -477,6 +482,223 @@ class _ProfileEditorDialogState extends State<ProfileEditorDialog> {
         prefixIcon: Icon(icon, color: colors.textMuted),
         filled: true,
         fillColor: colors.surface,
+      ),
+    );
+  }
+
+  Future<void> _showPosPinSetupDialog(
+    BuildContext context,
+    UserScopeService scope,
+  ) async {
+    final pinCtrl = TextEditingController();
+    bool obscure = true;
+    bool savingPin = false;
+    String? pinError;
+
+    final staffId = scope.staffDocumentId.trim().isNotEmpty
+        ? scope.staffDocumentId.trim()
+        : scope.userEmail.trim().toLowerCase();
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setPinState) {
+          final colors = ctx.appColors;
+          return AlertDialog(
+            backgroundColor: colors.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
+            title: Row(
+              children: [
+                Icon(Icons.pin_rounded, color: colors.primary),
+                const SizedBox(width: 10),
+                const Expanded(child: Text('Set My POS Login PIN')),
+              ],
+            ),
+            content: SizedBox(
+              width: 340,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Choose a 4-6 digit PIN to log in quickly on touchscreen POS terminals.',
+                      style: TextStyle(fontSize: 12.5, color: colors.textSecondary),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: pinCtrl,
+                      obscureText: obscure,
+                      keyboardType: TextInputType.number,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 6,
+                        color: colors.textPrimary,
+                      ),
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(6),
+                      ],
+                      onChanged: (_) => setPinState(() => pinError = null),
+                      decoration: InputDecoration(
+                        labelText: 'New POS PIN (4-6 digits)',
+                        filled: true,
+                        fillColor: colors.surfaceRaised,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        suffixIcon: IconButton(
+                          onPressed: () => setPinState(() => obscure = !obscure),
+                          icon: Icon(
+                            obscure
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (pinError != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        pinError!,
+                        style: TextStyle(fontSize: 12, color: colors.danger),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    PosTouchNumpad(
+                      controller: pinCtrl,
+                      allowDecimal: false,
+                      maxLength: 6,
+                      replaceDefaultZero: false,
+                      hideDotInIntMode: true,
+                      compact: true,
+                      onChanged: (_) => setPinState(() => pinError = null),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: savingPin ? null : () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: savingPin
+                    ? null
+                    : () async {
+                        final clean = pinCtrl.text.trim();
+                        if (!RegExp(r'^\d{4,6}$').hasMatch(clean)) {
+                          setPinState(() => pinError = 'Enter 4 to 6 digits.');
+                          return;
+                        }
+                        setPinState(() {
+                          savingPin = true;
+                          pinError = null;
+                        });
+                        try {
+                          await context.read<AuthService>().setStaffPosPin(
+                                staffId: staffId,
+                                pin: clean,
+                              );
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx);
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: const Text('POS Login PIN updated.'),
+                                backgroundColor: context.appColors.success,
+                                behavior: SnackBarBehavior.floating,
+                              ),
+                            );
+                          }
+                        } catch (e) {
+                          if (!ctx.mounted) return;
+                          setPinState(() {
+                            savingPin = false;
+                            pinError = e.toString().replaceFirst('Exception: ', '');
+                          });
+                        }
+                      },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: colors.primary,
+                  foregroundColor: colors.onPrimary,
+                ),
+                child: Text(savingPin ? 'Saving...' : 'Save PIN'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    pinCtrl.dispose();
+  }
+
+  Widget _buildPosPinCard(
+    BuildContext context,
+    AppThemeColors colors,
+    UserScopeService scope,
+  ) {
+    final canSetPin = scope.staffDocumentId.trim().isNotEmpty ||
+        scope.userEmail.trim().isNotEmpty;
+    if (!canSetPin) return const SizedBox.shrink();
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colors.surfaceRaised,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: colors.border),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: colors.primary.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(Icons.pin_rounded, color: colors.primary, size: 22),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Quick POS Login PIN',
+                  style: TextStyle(
+                    color: colors.textPrimary,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 14,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Use a 4-6 digit PIN on touchscreen POS terminals instead of email & password.',
+                  style: TextStyle(color: colors.textSecondary, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          ElevatedButton.icon(
+            onPressed: _saving
+                ? null
+                : () => _showPosPinSetupDialog(context, scope),
+            icon: const Icon(Icons.dialpad_rounded, size: 16),
+            label: const Text('Set / Change PIN'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: colors.primary,
+              foregroundColor: colors.onPrimary,
+            ),
+          ),
+        ],
       ),
     );
   }

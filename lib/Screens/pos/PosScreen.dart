@@ -17,6 +17,7 @@ import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/mobile/qore_mobile_branch_selector.dart';
 import '../../Widgets/TimeUtils.dart';
+import '../../Widgets/pos_touch_keyboard.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
 import '../../services/core/app_feature_service.dart';
@@ -429,21 +430,23 @@ class _PosScreenState extends State<PosScreen> {
       behavior: const PosTouchScrollBehavior(),
       child: Scaffold(
         backgroundColor: colors.pageBackground,
-        body: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _buildPosHeader(context),
-            if (!firestoreOfflinePersistenceAvailable)
-              _buildOfflinePersistenceWarning(context),
-            Expanded(
-              child: _buildBranchCheckWrapper(
-                context,
-                userScope,
-                branchFilter,
-                (activeBranchId) => _buildCurrentView(context, activeBranchId),
+        body: TouchKeyboardHost(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildPosHeader(context),
+              if (!firestoreOfflinePersistenceAvailable)
+                _buildOfflinePersistenceWarning(context),
+              Expanded(
+                child: _buildBranchCheckWrapper(
+                  context,
+                  userScope,
+                  branchFilter,
+                  (activeBranchId) => _buildCurrentView(context, activeBranchId),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1815,57 +1818,79 @@ class _PosScreenState extends State<PosScreen> {
             ],
           ),
           content: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Select a reason for manually opening the till. This will be recorded in the audit log.',
-                  style: TextStyle(fontSize: 12, color: colors.textSecondary),
-                ),
-                const SizedBox(height: 16),
-                DropdownButtonFormField<String>(
-                  value: selectedReason,
-                  dropdownColor: colors.surfaceRaised,
-                  decoration: InputDecoration(
-                    labelText: 'Reason',
-                    labelStyle:
-                        TextStyle(color: colors.textSecondary, fontSize: 13),
-                    border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 12),
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: TouchDialogKeyboardHost(
+              child: SingleChildScrollView(
+                child: Builder(
+                  builder: (drawerCtx) => Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Select a reason for manually opening the till. This will be recorded in the audit log.',
+                        style: TextStyle(
+                            fontSize: 12, color: colors.textSecondary),
+                      ),
+                      const SizedBox(height: 16),
+                      DropdownButtonFormField<String>(
+                        value: selectedReason,
+                        dropdownColor: colors.surfaceRaised,
+                        decoration: InputDecoration(
+                          labelText: 'Reason',
+                          labelStyle: TextStyle(
+                              color: colors.textSecondary, fontSize: 13),
+                          border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12)),
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 12),
+                        ),
+                        items: reasons
+                            .map((r) => DropdownMenuItem(
+                                value: r,
+                                child: Text(r,
+                                    style: TextStyle(
+                                        fontSize: 13,
+                                        color: colors.textPrimary))))
+                            .toList(),
+                        onChanged: (val) {
+                          if (val != null) {
+                            setDialogState(() => selectedReason = val);
+                          }
+                        },
+                      ),
+                      const SizedBox(height: 14),
+                      TextField(
+                        controller: notesController,
+                        onTap: () {
+                          TouchKeyboardScope.openFor(
+                            drawerCtx,
+                            notesController,
+                            label: 'Drawer Notes',
+                          );
+                        },
+                        style:
+                            TextStyle(color: colors.textPrimary, fontSize: 13),
+                        decoration: InputDecoration(
+                          labelText: 'Notes (Optional)',
+                          labelStyle: TextStyle(
+                              color: colors.textSecondary, fontSize: 13),
+                          hintText: 'e.g. exchanged QAR 100 for small notes',
+                          hintStyle:
+                              TextStyle(color: colors.textMuted, fontSize: 12),
+                          border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12)),
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 12),
+                          suffixIcon: TouchKeyboardSuffixButton(
+                            textController: notesController,
+                            label: 'Drawer Notes',
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  items: reasons
-                      .map((r) => DropdownMenuItem(
-                          value: r,
-                          child: Text(r,
-                              style: TextStyle(
-                                  fontSize: 13, color: colors.textPrimary))))
-                      .toList(),
-                  onChanged: (val) {
-                    if (val != null) setDialogState(() => selectedReason = val);
-                  },
                 ),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: notesController,
-                  style: TextStyle(color: colors.textPrimary, fontSize: 13),
-                  decoration: InputDecoration(
-                    labelText: 'Notes (Optional)',
-                    labelStyle:
-                        TextStyle(color: colors.textSecondary, fontSize: 13),
-                    hintText: 'e.g. exchanged QAR 100 for small notes',
-                    hintStyle:
-                        TextStyle(color: colors.textMuted, fontSize: 12),
-                    border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 12),
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
           actions: [
@@ -2344,43 +2369,57 @@ class _PosScreenState extends State<PosScreen> {
     double denseHeight = 42,
   }) {
     final colors = context.appColors;
-    final field = TextField(
-      controller: _searchController,
-      focusNode: _searchFocus,
-      onChanged: _handleSearchChanged,
-      decoration: InputDecoration(
-        hintText: compact
-            ? 'Search menu'
-            : 'Search menu items, category, SKU, or barcode',
-        hintStyle:
-            TextStyle(color: colors.textMuted, fontSize: compact ? 13 : 14),
-        prefixIcon: Icon(Icons.search_rounded,
-            color: colors.primary, size: compact ? 18 : 20),
-        suffixIcon: _searchQuery.isNotEmpty
-            ? IconButton(
-                tooltip: 'Clear search',
-                icon: Icon(Icons.close_rounded,
-                    color: colors.textMuted, size: 18),
-                onPressed: _clearProductSearch,
-              )
-            : null,
-        filled: true,
-        fillColor: colors.surfaceSubtle,
-        contentPadding: EdgeInsets.symmetric(
-          vertical: 0,
-          horizontal: compact ? 10 : 12,
-        ),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(compact ? 10 : 12),
-          borderSide: BorderSide.none,
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(compact ? 10 : 12),
-          borderSide: BorderSide(color: colors.border),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(compact ? 10 : 12),
-          borderSide: BorderSide(color: colors.primary, width: 1.5),
+    final field = Builder(
+      builder: (searchCtx) => TextField(
+        controller: _searchController,
+        focusNode: _searchFocus,
+        onChanged: _handleSearchChanged,
+        onTap: () {
+          TouchKeyboardScope.openFor(
+            searchCtx,
+            _searchController,
+            label: 'Search Menu',
+            onChanged: _handleSearchChanged,
+          );
+        },
+        decoration: InputDecoration(
+          hintText: compact
+              ? 'Search menu'
+              : 'Search menu items, category, SKU, or barcode',
+          hintStyle:
+              TextStyle(color: colors.textMuted, fontSize: compact ? 13 : 14),
+          prefixIcon: Icon(Icons.search_rounded,
+              color: colors.primary, size: compact ? 18 : 20),
+          suffixIcon: _searchQuery.isNotEmpty
+              ? IconButton(
+                  tooltip: 'Clear search',
+                  icon: Icon(Icons.close_rounded,
+                      color: colors.textMuted, size: 18),
+                  onPressed: _clearProductSearch,
+                )
+              : TouchKeyboardSuffixButton(
+                  textController: _searchController,
+                  label: 'Search Menu',
+                  onChanged: _handleSearchChanged,
+                ),
+          filled: true,
+          fillColor: colors.surfaceSubtle,
+          contentPadding: EdgeInsets.symmetric(
+            vertical: 0,
+            horizontal: compact ? 10 : 12,
+          ),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(compact ? 10 : 12),
+            borderSide: BorderSide.none,
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(compact ? 10 : 12),
+            borderSide: BorderSide(color: colors.border),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(compact ? 10 : 12),
+            borderSide: BorderSide(color: colors.primary, width: 1.5),
+          ),
         ),
       ),
     );

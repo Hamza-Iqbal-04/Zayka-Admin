@@ -28,6 +28,7 @@ import '../../../../services/wallet/wallet_pos_payment_settlement.dart';
 import '../../../../services/inventory/inventory_service.dart';
 import 'pos_payment_dialog.dart';
 import 'force_clear_pin_dialog.dart';
+import '../../Widgets/pos_touch_keyboard.dart';
 
 bool _isDeliveryOrderPaymentCaptured(Map<String, dynamic> data) {
   final paymentStatus = data['paymentStatus']?.toString().toLowerCase();
@@ -2942,12 +2943,28 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         return AlertDialog(
           backgroundColor: colors.surface,
           title: const Text('Cancel stale order'),
-          content: TextField(
-            controller: controller,
-            maxLines: 3,
-            decoration: const InputDecoration(
-              labelText: 'Reason',
-              hintText: 'Why is this unpaid stale order being cancelled?',
+          content: SizedBox(
+            width: 440,
+            child: TouchDialogKeyboardHost(
+              child: Builder(
+                builder: (reasonCtx) => TextField(
+                  controller: controller,
+                  maxLines: 3,
+                  onTap: () => TouchKeyboardScope.openFor(
+                    reasonCtx,
+                    controller,
+                    label: 'Cancellation Reason',
+                  ),
+                  decoration: InputDecoration(
+                    labelText: 'Reason',
+                    hintText: 'Why is this unpaid stale order being cancelled?',
+                    suffixIcon: TouchKeyboardSuffixButton(
+                      textController: controller,
+                      label: 'Cancellation Reason',
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
           actions: [

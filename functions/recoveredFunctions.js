@@ -1,8 +1,14 @@
 const crypto = require("crypto");
-const PDFDocument = require("pdfkit");
-const ExcelJS = require("exceljs");
-const { CloudTasksClient } = require("@google-cloud/tasks");
 const { getNextScheduleTransition, evaluateBranchSchedule, validateTimezone } = require("./scheduleUtils");
+
+let _recoveredCloudTasksClient = null;
+function getRecoveredCloudTasksClient() {
+    if (!_recoveredCloudTasksClient) {
+        const { CloudTasksClient } = require("@google-cloud/tasks");
+        _recoveredCloudTasksClient = new CloudTasksClient();
+    }
+    return _recoveredCloudTasksClient;
+}
 
 const ACTIVE_ORDER_STATUSES = new Set([
     "pending",
@@ -554,7 +560,7 @@ function lowCpuOptions(ctx, overrides = {}) {
 }
 
 async function enqueueHttpTask(ctx, functionName, body, delaySeconds = 0) {
-    const client = new CloudTasksClient();
+    const client = getRecoveredCloudTasksClient();
     const queueName = process.env.RECOVERED_FUNCTIONS_QUEUE_NAME || process.env.ASSIGNMENT_QUEUE_NAME || "assignment-timeout-queue";
     const location = ctx.GCP_LOCATION;
     const url = `https://${location}-${ctx.GCP_PROJECT_ID}.cloudfunctions.net/${functionName}`;
@@ -918,6 +924,7 @@ async function processReportJob(ctx, jobId) {
 }
 
 function buildReportPdfBuffer(sectionKeys, orders, job, start, end) {
+    const PDFDocument = require("pdfkit");
     return new Promise((resolve, reject) => {
         const doc = new PDFDocument({ margin: 36, size: "A4" });
         const chunks = [];
@@ -1000,6 +1007,7 @@ function drawPdfTable(doc, headers, rows) {
 }
 
 async function buildReportWorkbookBuffer(sectionKeys, orders, job, start, end) {
+    const ExcelJS = require("exceljs");
     const workbook = new ExcelJS.Workbook();
     workbook.creator = "Chowking Admin";
     workbook.created = new Date();
@@ -2722,8 +2730,9 @@ function registerRecoveredFunctions(exports, ctx) {
         async () => {
             if (!(await ctx.serverFunctionFeatureEnabled("ingredientLowStockNotificationSweep"))) return null;
             const snap = await ctx.db.collection("ingredients").limit(200).get();
-            const batch = ctx.db.batch();
-            let count = 0;
+            let batch = ctx.db.batch();
+            let pendingOps = 0;
+            const MAX_BATCH_OPS = 400;
             for (const doc of snap.docs) {
                 const data = doc.data() || {};
                 const stocks = asMap(data.branchStocks);
@@ -2732,7 +2741,6 @@ function registerRecoveredFunctions(exports, ctx) {
                     const stock = safePositiveNumber(rawStock);
                     const threshold = safePositiveNumber(thresholds[branchId]);
                     if (threshold > 0 && stock > 0 && stock <= threshold) {
-                        count += 1;
                         batch.set(ctx.db.collection("app_notifications").doc(safeDocId(`low_stock_${doc.id}_${branchId}`, "low_stock")), {
                             branchIds: [branchId],
                             type: "ingredient_low_stock",
@@ -2747,10 +2755,16 @@ function registerRecoveredFunctions(exports, ctx) {
                             createdAt: ctx.FieldValue.serverTimestamp(),
                             status: "active",
                         }, { merge: true });
+                        pendingOps += 1;
+                        if (pendingOps >= MAX_BATCH_OPS) {
+                            await batch.commit();
+                            batch = ctx.db.batch();
+                            pendingOps = 0;
+                        }
                     }
                 }
             }
-            if (count) await batch.commit();
+            if (pendingOps > 0) await batch.commit();
             return null;
         }
     );
@@ -2776,14 +2790,6 @@ function registerRecoveredFunctions(exports, ctx) {
                 createdAt: ctx.FieldValue.serverTimestamp(),
                 status: "active",
             }, { merge: true });
-            return null;
-        }
-    );
-
-    exports.syncSenditDispatchStatus = ctx.onSchedule(
-        lowCpuOptions(ctx, { schedule: "every 24 hours" }),
-        async () => {
-            ctx.logger.log("[Sendit] syncSenditDispatchStatus compatibility stub ran. Sendit behavior intentionally unchanged.");
             return null;
         }
     );

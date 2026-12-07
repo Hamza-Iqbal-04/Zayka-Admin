@@ -37,15 +37,21 @@ function orderBranchIds(orderData) {
             if (clean) ids.push(clean);
         });
     }
+    const single = cleanString(orderData?.branchId || orderData?.branch_id);
+    if (single) ids.push(single);
     return [...new Set(ids)];
 }
 
 function normalizePhone(value) {
-    const digits = cleanString(value).replace(/[^\d+]/g, "");
+    let digits = cleanString(value).replace(/[^\d+]/g, "");
     if (!digits) return "";
-    if (digits.startsWith("+974")) return digits.slice(4);
-    if (digits.startsWith("974") && digits.length >= 11) return digits.slice(3);
-    if (digits.startsWith("+")) return digits.slice(1);
+    if (digits.startsWith("+974")) digits = digits.slice(4);
+    else if (digits.startsWith("00974")) digits = digits.slice(5);
+    else if (digits.startsWith("974") && digits.length >= 11) digits = digits.slice(3);
+    else if (digits.startsWith("+")) digits = digits.slice(1);
+    if (digits.length === 9 && digits.startsWith("0")) {
+        digits = digits.slice(1);
+    }
     return digits;
 }
 
@@ -73,6 +79,14 @@ function extractCustomer(orderData) {
     };
 }
 
+function parseValidCoord(val) {
+    if (val === undefined || val === null || val === "") return "";
+    const n = typeof val === "number" ? val : parseFloat(cleanString(val));
+    if (!Number.isFinite(n) || n === 0) return "";
+    if (n < -90 || n > 90) return "";
+    return String(n);
+}
+
 function extractCoordinates(address, orderData) {
     const location = orderData?.location && typeof orderData.location === "object"
         ? orderData.location
@@ -80,25 +94,73 @@ function extractCoordinates(address, orderData) {
     const riderLocation = orderData?.deliveryLocation && typeof orderData.deliveryLocation === "object"
         ? orderData.deliveryLocation
         : {};
-    // deliveryAddress.geolocation is how aggregator orders (Snoonu, Talabat, Keeta) store coordinates
-    const geoPoint = orderData?.deliveryAddress?.geolocation &&
-        typeof orderData.deliveryAddress.geolocation === "object"
-        ? orderData.deliveryAddress.geolocation
+    const dropoffLocation = orderData?.dropoffLocation && typeof orderData.dropoffLocation === "object"
+        ? orderData.dropoffLocation
+        : {};
+    const deliveryAddrObj = orderData?.deliveryAddress && typeof orderData.deliveryAddress === "object"
+        ? orderData.deliveryAddress
+        : {};
+    const geoPoint = deliveryAddrObj.geolocation && typeof deliveryAddrObj.geolocation === "object"
+        ? deliveryAddrObj.geolocation
         : {};
 
-    const lat = address.latitude ?? address.lat ??
-        location.latitude ?? location.lat ??
-        riderLocation.latitude ?? riderLocation.lat ??
-        geoPoint.latitude ?? geoPoint._latitude;
-    const lng = address.longitude ?? address.lng ?? address.lon ??
-        location.longitude ?? location.lng ??
-        riderLocation.longitude ?? riderLocation.lng ??
-        geoPoint.longitude ?? geoPoint._longitude;
+    const candidatesLat = [
+        address.latitude, address.lat,
+        deliveryAddrObj.latitude, deliveryAddrObj.lat,
+        location.latitude, location.lat,
+        riderLocation.latitude, riderLocation.lat,
+        dropoffLocation.latitude, dropoffLocation.lat,
+        geoPoint.latitude, geoPoint._latitude,
+    ];
+    const candidatesLng = [
+        address.longitude, address.lng, address.lon,
+        deliveryAddrObj.longitude, deliveryAddrObj.lng, deliveryAddrObj.lon,
+        location.longitude, location.lng,
+        riderLocation.longitude, riderLocation.lng,
+        dropoffLocation.longitude, dropoffLocation.lng,
+        geoPoint.longitude, geoPoint._longitude,
+    ];
+
+    let resolvedLat = "";
+    for (const raw of candidatesLat) {
+        if (raw === undefined || raw === null || raw === "") continue;
+        const n = Number(raw);
+        if (Number.isFinite(n) && n !== 0 && n >= -90 && n <= 90) {
+            resolvedLat = String(n);
+            break;
+        }
+    }
+
+    let resolvedLng = "";
+    for (const raw of candidatesLng) {
+        if (raw === undefined || raw === null || raw === "") continue;
+        const n = Number(raw);
+        if (Number.isFinite(n) && n !== 0 && n >= -180 && n <= 180) {
+            resolvedLng = String(n);
+            break;
+        }
+    }
 
     return {
-        latitude: cleanString(lat),
-        longitude: cleanString(lng),
+        latitude: resolvedLat,
+        longitude: resolvedLng,
     };
+}
+
+function extractAddressText(rawDeliveryAddress) {
+    if (!rawDeliveryAddress) return "";
+    if (typeof rawDeliveryAddress === "string") return cleanString(rawDeliveryAddress);
+    if (typeof rawDeliveryAddress === "object") {
+        return cleanString(
+            rawDeliveryAddress.formattedAddress ||
+            rawDeliveryAddress.address ||
+            rawDeliveryAddress.street ||
+            rawDeliveryAddress.name ||
+            rawDeliveryAddress.label ||
+            ""
+        );
+    }
+    return "";
 }
 
 function extractAddress(orderData) {
@@ -106,8 +168,11 @@ function extractAddress(orderData) {
         ? orderData.address
         : orderData?.deliveryAddressDetails && typeof orderData.deliveryAddressDetails === "object"
             ? orderData.deliveryAddressDetails
-            : {};
-    const flatAddress = cleanString(orderData?.deliveryAddress || orderData?.addressLine || orderData?.customerAddress);
+            : (orderData?.deliveryAddress && typeof orderData.deliveryAddress === "object"
+                ? orderData.deliveryAddress
+                : {});
+    const flatAddress = extractAddressText(orderData?.deliveryAddress) ||
+        cleanString(orderData?.addressLine || orderData?.customerAddress);
     const coordinates = extractCoordinates(address, orderData);
 
     return {
@@ -124,11 +189,20 @@ function extractAddress(orderData) {
 }
 
 function normalizePaymentMode(orderData) {
+    if (orderData?.isPaid === true) return "PREPAID";
+    const paymentStatus = cleanString(orderData?.paymentStatus).toLowerCase();
+    if (["paid", "captured", "settled", "completed"].includes(paymentStatus)) {
+        return "PREPAID";
+    }
+    if (["unpaid", "pending", "failed", "cod", "cash"].includes(paymentStatus)) {
+        return "COD";
+    }
+
     const raw = cleanString(
-        orderData.paymentMode ||
-        orderData.paymentMethod ||
-        orderData.paymentType ||
-        orderData.paymentStatus
+        orderData?.paymentMode ||
+        orderData?.paymentMethod ||
+        orderData?.paymentType ||
+        paymentStatus
     ).toLowerCase();
 
     if (["cash", "cod", "cash_on_delivery", "unpaid", "pending"].includes(raw)) {
@@ -193,7 +267,7 @@ function buildRafeeqOrderPayload(orderId, orderData, integrationConfig) {
     const items = normalizeItems(orderData);
     const subtotal = roundMoney(numberOrZero(orderData?.subtotal ?? orderData?.subTotal ?? orderData?.itemsTotal));
     const delivery = roundMoney(numberOrZero(orderData?.deliveryFee ?? orderData?.deliveryCharge ?? orderData?.delivery));
-    const total = roundMoney(numberOrZero(orderData?.totalAmount ?? orderData?.grandTotal ?? orderData?.amount));
+    const total = roundMoney(numberOrZero(orderData?.totalAmount ?? orderData?.grandTotal ?? orderData?.amount ?? orderData?.total ?? orderData?.totalPrice));
     const preorderAt = orderData?.preOrderDate || orderData?.preOrderAt || orderData?.scheduledAt || orderData?.scheduledFor;
     const preOrderDate = toQatarDateTimeString(preorderAt);
     const merchantOrderId = cleanString(orderData?.dailyOrderNumber || orderData?.orderNumber || orderData?.OrderID || orderId);
@@ -219,7 +293,7 @@ function buildRafeeqOrderPayload(orderId, orderData, integrationConfig) {
         customer,
         address,
         order: {
-            sub_total: subtotal > 0 ? subtotal : roundMoney(total - delivery),
+            sub_total: subtotal > 0 ? subtotal : Math.max(0, roundMoney(total - delivery)),
             delivery,
             total,
             payment_mode: normalizePaymentMode(orderData),

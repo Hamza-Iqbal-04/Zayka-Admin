@@ -116,3 +116,34 @@ test("only unapplied admin credits are reversible", () => {
         reversalTransactionId: "wallet_reverse_1",
     }), false);
 });
+
+test("assertHoldOwnership enforces customer hold isolation and staff branch access", () => {
+    const ownerWalletId = __private.walletIdFor("phone", "+97455001003");
+    const hold = {
+        holdId: "hold_1",
+        walletId: ownerWalletId,
+        branchId: "branch_a",
+        actor: { uid: "cust_1" },
+    };
+
+    // System actor always permitted
+    assert.doesNotThrow(() => __private.assertHoldOwnership(hold, { kind: "system" }, "wallet_capture"));
+
+    // Matching customer uid or phone walletId permitted
+    assert.doesNotThrow(() => __private.assertHoldOwnership(hold, { kind: "customer", uid: "cust_1" }, "wallet_capture"));
+    assert.doesNotThrow(() => __private.assertHoldOwnership(hold, { kind: "customer", uid: "other_uid", phone: "+97455001003" }, "wallet_capture"));
+
+    // Different customer rejected
+    assert.throws(
+        () => __private.assertHoldOwnership(hold, { kind: "customer", uid: "attacker", phone: "+97499998888" }, "wallet_capture"),
+        /permission/i
+    );
+
+    // Staff must match branch unless super_admin
+    assert.doesNotThrow(() => __private.assertHoldOwnership(hold, { kind: "staff", role: "cashier", branchIds: ["branch_a"] }, "wallet_capture"));
+    assert.throws(
+        () => __private.assertHoldOwnership(hold, { kind: "staff", role: "cashier", branchIds: ["branch_b"] }, "wallet_capture"),
+        /branch/i
+    );
+    assert.doesNotThrow(() => __private.assertHoldOwnership(hold, { kind: "staff", role: "super_admin", branchIds: [] }, "wallet_capture"));
+});

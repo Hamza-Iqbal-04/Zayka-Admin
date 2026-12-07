@@ -26,9 +26,9 @@ const {
     createAxiosInstance,
     AggregatorApiError,
     validateOrderFields,
+    resolveAggregatorBaseUrl,
     toPositiveNumber,
     toStr,
-    normalizeBaseUrl,
 } = require("./baseAggregatorClient");
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -36,9 +36,6 @@ const {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const AGGREGATOR_ID = "snoonu";
-
-const PRODUCTION_BASE_URL = "https://api.snoonu.com";
-const SANDBOX_BASE_URL = "https://sandbox-api.snoonu.com";
 
 /** Snoonu order statuses → Zayka statuses */
 const SNOONU_STATUS_MAP = {
@@ -60,8 +57,7 @@ const REQUIRED_ORDER_FIELDS = ["id", "merchant_id", "billing.grand_total"];
 // ─────────────────────────────────────────────────────────────────────────────
 
 function _resolveBaseUrl(environment, baseUrlOverride) {
-    if (normalizeBaseUrl(baseUrlOverride)) return normalizeBaseUrl(baseUrlOverride);
-    return environment === "production" ? PRODUCTION_BASE_URL : SANDBOX_BASE_URL;
+    return resolveAggregatorBaseUrl(AGGREGATOR_ID, environment, baseUrlOverride);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -101,7 +97,7 @@ function _buildAuthHeaders(apiKey) {
  * @param {string} baseUrlOverride
  * @returns {Promise<object[]>}
  */
-async function fetchNewOrders(apiKey, _apiSecret, storeId, environment = "sandbox", baseUrlOverride = "") {
+async function fetchNewOrders(apiKey, _apiSecret, storeId, environment = "sandbox", baseUrlOverride = "", opts = {}) {
     const baseUrl = _resolveBaseUrl(environment, baseUrlOverride);
     logger.info(`[SnoonuClient] Polling orders for merchant ${storeId} (${environment})`);
 
@@ -110,33 +106,41 @@ async function fetchNewOrders(apiKey, _apiSecret, storeId, environment = "sandbo
     }
 
     const axiosInstance = createAxiosInstance(baseUrl);
+    const limit = 50;
+    const maxPages = 4;
+    const ordersPath = toStr(opts.ordersPath, "/partner/v1/orders");
 
-    const response = await executeRequest(
-        AGGREGATOR_ID,
-        "fetchNewOrders",
-        () => axiosInstance.get("/partner/v1/orders", {
-            headers: _buildAuthHeaders(apiKey),
-            params: {
-                merchant_id: storeId,
-                status: "new",
-                limit: 50,
-            },
-        })
-    );
+    const allOrders = [];
+    for (let page = 0; page < maxPages; page++) {
+        const offset = page * limit;
+        const response = await executeRequest(
+            AGGREGATOR_ID,
+            "fetchNewOrders",
+            () => axiosInstance.get(ordersPath, {
+                headers: _buildAuthHeaders(apiKey),
+                params: {
+                    merchant_id: storeId,
+                    status: "new",
+                    limit,
+                    offset,
+                },
+            })
+        );
 
-    // Snoonu may return { data: { orders: [] } } or { orders: [] } or []
-    const raw = response.data;
-    const orders = Array.isArray(raw?.data?.orders)
-        ? raw.data.orders
-        : Array.isArray(raw?.orders)
-            ? raw.orders
-            : Array.isArray(raw)
-                ? raw
-                : [];
+        const raw = response.data;
+        const batch = Array.isArray(raw?.data?.orders)
+            ? raw.data.orders
+            : Array.isArray(raw?.orders)
+                ? raw.orders
+                : Array.isArray(raw)
+                    ? raw
+                    : [];
+        allOrders.push(...batch);
+        if (batch.length < limit) break;
+    }
 
-    // Validate each order — drop malformed ones with a warning
     const validOrders = [];
-    for (const order of orders) {
+    for (const order of allOrders) {
         const missing = validateOrderFields(order, REQUIRED_ORDER_FIELDS);
         if (missing.length > 0) {
             logger.warn(`[SnoonuClient] Dropping order missing fields: ${missing.join(", ")}`, { orderId: order?.id });
@@ -145,7 +149,7 @@ async function fetchNewOrders(apiKey, _apiSecret, storeId, environment = "sandbo
         validOrders.push(order);
     }
 
-    logger.info(`[SnoonuClient] Fetched ${orders.length} orders, ${validOrders.length} valid`);
+    logger.info(`[SnoonuClient] Fetched ${allOrders.length} orders, ${validOrders.length} valid`);
     return validOrders;
 }
 

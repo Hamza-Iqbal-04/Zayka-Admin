@@ -113,10 +113,11 @@ async function resolveCredentials(config) {
     if (!config?.orderApiConfig) return config;
 
     const orderApi = config.orderApiConfig;
-    const hasMaskedKey    = orderApi.apiKey    && String(orderApi.apiKey).includes("•");
+    const hasMaskedKey = orderApi.apiKey && String(orderApi.apiKey).includes("•");
     const hasMaskedSecret = orderApi.apiSecret && String(orderApi.apiSecret).includes("•");
+    const hasMaskedWebhookSecret = orderApi.webhookSecret && String(orderApi.webhookSecret).includes("•");
 
-    if (!hasMaskedKey && !hasMaskedSecret) return config;
+    if (!hasMaskedKey && !hasMaskedSecret && !hasMaskedWebhookSecret) return config;
 
     try {
         const credSnap = await db
@@ -136,8 +137,9 @@ async function resolveCredentials(config) {
             ...config,
             orderApiConfig: {
                 ...orderApi,
-                apiKey:    hasMaskedKey    ? (creds.apiKey    || "") : orderApi.apiKey,
+                apiKey: hasMaskedKey ? (creds.apiKey || "") : orderApi.apiKey,
                 apiSecret: hasMaskedSecret ? (creds.apiSecret || "") : orderApi.apiSecret,
+                webhookSecret: hasMaskedWebhookSecret ? (creds.webhookSecret || "") : (orderApi.webhookSecret || ""),
             },
         };
     } catch (err) {
@@ -150,19 +152,34 @@ async function resolveCredentials(config) {
 // _validateConfig
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Validate that a config has all required fields before attempting a poll.
- * @param {object} config
- * @returns {{ valid: boolean, reason?: string }}
- */
+function _collectStoreIds(orderApi = {}) {
+    const ids = [];
+    if (orderApi.storeId && String(orderApi.storeId).trim() !== "") {
+        ids.push(String(orderApi.storeId).trim());
+    }
+    if (orderApi.branchStoreIds && typeof orderApi.branchStoreIds === "object") {
+        for (const val of Object.values(orderApi.branchStoreIds)) {
+            if (val && String(val).trim() !== "") {
+                ids.push(String(val).trim());
+            }
+        }
+    }
+    return [...new Set(ids)];
+}
+
 function _validateConfig(config) {
     const orderApi = config.orderApiConfig;
+    const sourceKey = (config.sourceKey || config.id || "").toLowerCase().trim();
     if (!orderApi) return { valid: false, reason: "missing_order_api_config" };
     if (!orderApi.enabled) return { valid: false, reason: "integration_disabled" };
     if (!orderApi.apiKey || String(orderApi.apiKey).includes("•")) {
         return { valid: false, reason: "api_key_not_set_or_still_masked" };
     }
-    if (!orderApi.storeId || orderApi.storeId.trim() === "") {
+    const requiresSecret = sourceKey === "talabat" || sourceKey === "keeta";
+    if (requiresSecret && (!orderApi.apiSecret || String(orderApi.apiSecret).includes("•"))) {
+        return { valid: false, reason: "api_secret_not_set_or_still_masked" };
+    }
+    if (_collectStoreIds(orderApi).length === 0) {
         return { valid: false, reason: "store_id_not_set" };
     }
     return { valid: true };
@@ -304,8 +321,7 @@ async function _writeBatch(newOrders) {
  * @param {object} config  - Aggregator config document (credentials must already be resolved)
  * @returns {Promise<{success: boolean, fetched: number, ingested: number, accepted: number, skipped: number, reason?: string}>}
  */
-async function pollAggregatorOrders(config) {
-    // 1. Resolve credentials (if not already done)
+async function pollAggregatorOrders(config, options = {}) {
     config = await resolveCredentials(config);
 
     const sourceKey = (config.sourceKey || "").toLowerCase().trim();
@@ -316,49 +332,65 @@ async function pollAggregatorOrders(config) {
         return { success: false, fetched: 0, ingested: 0, accepted: 0, skipped: 0, reason: "unsupported_source" };
     }
 
-    // 2. Validate config
     const validation = _validateConfig(config);
     if (!validation.valid) {
         logger.info(`[Ingestion] Skipping ${config.name || config.id}: ${validation.reason}`);
         return { success: false, fetched: 0, ingested: 0, accepted: 0, skipped: 0, reason: validation.reason };
     }
 
-    // 3. Circuit breaker gate
+    const orderApi = config.orderApiConfig;
+    if (options.respectInterval && orderApi.lastPolledAt) {
+        const lastMs = typeof orderApi.lastPolledAt.toDate === "function"
+            ? orderApi.lastPolledAt.toDate().getTime()
+            : Number(orderApi.lastPolledAt) || 0;
+        const intervalMins = Math.min(Math.max(Number(orderApi.pollingIntervalMinutes) || 2, 1), 60);
+        // 15s jitter buffer so scheduled ticks aligned to 2m intervals aren't skipped prematurely
+        if (lastMs > 0 && Date.now() - lastMs < intervalMins * 60000 - 15000) {
+            return { success: true, fetched: 0, ingested: 0, accepted: 0, skipped: 0, reason: "interval_not_elapsed" };
+        }
+    }
+
     if (!circuitBreakerAllows(config.id)) {
         logger.warn(`[Ingestion] Circuit breaker OPEN for ${config.id} — skipping poll`);
         return { success: false, fetched: 0, ingested: 0, accepted: 0, skipped: 0, reason: "circuit_breaker_open" };
     }
 
-    const orderApi = config.orderApiConfig;
     const { client, mapper, label } = registry;
-
-    // 4. Mark as polling
-    await _updateHealthMetrics(config.id, "polling");
+    const storeIds = _collectStoreIds(orderApi);
+    const clientOpts = {
+        authMode: orderApi.authMode || "",
+        apiProfile: orderApi.apiProfile || "",
+        chainId: orderApi.chainId || "",
+        authPath: orderApi.authPath || "",
+        ordersPath: orderApi.ordersPath || "",
+    };
 
     let rawOrders = [];
     try {
-        rawOrders = await client.fetchNewOrders(
-            orderApi.apiKey,
-            orderApi.apiSecret,
-            orderApi.storeId,
-            orderApi.environment || "sandbox",
-            orderApi.baseUrl || ""
-        );
+        for (const sId of storeIds) {
+            const batch = await client.fetchNewOrders(
+                orderApi.apiKey,
+                orderApi.apiSecret,
+                sId,
+                orderApi.environment || "sandbox",
+                orderApi.baseUrl || "",
+                clientOpts
+            );
+            rawOrders.push(...batch);
+        }
     } catch (error) {
         logger.error(`[Ingestion][${label}] fetchNewOrders failed:`, error.message || error);
         await _updateHealthMetricsOnError(config.id, error);
         throw error;
     }
 
-    // Respect MAX_ORDERS_PER_POLL to avoid runaway scenarios
     if (rawOrders.length > MAX_ORDERS_PER_POLL) {
         logger.warn(`[Ingestion][${label}] Capping ${rawOrders.length} orders to ${MAX_ORDERS_PER_POLL}`);
         rawOrders = rawOrders.slice(0, MAX_ORDERS_PER_POLL);
     }
 
-    logger.info(`[Ingestion][${label}] Fetched ${rawOrders.length} raw orders`);
+    logger.info(`[Ingestion][${label}] Fetched ${rawOrders.length} raw orders across ${storeIds.length} store(s)`);
 
-    // 5. Map orders
     const mappedOrders = [];
     let skippedCount = 0;
     for (const rawOrder of rawOrders) {
@@ -381,7 +413,6 @@ async function pollAggregatorOrders(config) {
         return { success: true, fetched: rawOrders.length, ingested: 0, accepted: 0, skipped: skippedCount, reason: "no_mappable_orders" };
     }
 
-    // 6. Deduplication
     const externalIds = mappedOrders.map((o) => o.mapped.externalOrderId);
     const existingIds = await _checkForDuplicates(sourceKey, externalIds);
 
@@ -395,7 +426,6 @@ async function pollAggregatorOrders(config) {
     let acceptedCount = 0;
     let writtenRefs = [];
 
-    // 7. Write new orders to Firestore
     if (newOrders.length > 0) {
         try {
             writtenRefs = await _writeBatch(newOrders);
@@ -406,19 +436,22 @@ async function pollAggregatorOrders(config) {
             throw err;
         }
 
-        // 8. Auto-accept if configured
         if (orderApi.autoAcceptOrders === true) {
             const acceptResults = await Promise.allSettled(
                 writtenRefs.map(async ({ ref, mapped }) => {
                     const extId = mapped.externalOrderId;
+                    const statusTarget = sourceKey === "talabat"
+                        ? (mapped.externalOrderToken || extId)
+                        : extId;
                     try {
                         await client.acceptOrder(
                             orderApi.apiKey,
                             orderApi.apiSecret,
-                            orderApi.storeId,
-                            extId,
+                            orderApi.storeId || storeIds[0],
+                            statusTarget,
                             orderApi.environment || "sandbox",
-                            orderApi.baseUrl || ""
+                            orderApi.baseUrl || "",
+                            clientOpts
                         );
                         await ref.update({
                             status: "preparing",
@@ -428,7 +461,6 @@ async function pollAggregatorOrders(config) {
                         logger.info(`[Ingestion][${label}] Auto-accepted order ${extId}`);
                     } catch (acceptErr) {
                         logger.error(`[Ingestion][${label}] Auto-accept failed for ${extId}:`, acceptErr.message);
-                        // Don't throw — order is ingested; acceptance is best-effort
                     }
                 })
             );
@@ -440,10 +472,11 @@ async function pollAggregatorOrders(config) {
         }
     }
 
-    // 9. Update health metrics — success
     await _updateHealthMetrics(config.id, "connected", {
         "orderApiConfig.lastIngestedCount": ingestedCount,
-        "orderApiConfig.totalOrdersIngested": admin.firestore.FieldValue.increment(ingestedCount),
+        ...(ingestedCount > 0
+            ? { "orderApiConfig.totalOrdersIngested": admin.firestore.FieldValue.increment(ingestedCount) }
+            : {}),
     });
 
     const result = {
@@ -458,17 +491,6 @@ async function pollAggregatorOrders(config) {
     return result;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// testCredentials — Validates credentials without ingesting any orders
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Test that the credentials in a config are valid by making a real API call.
- * Does NOT write anything to Firestore.
- *
- * @param {object} config
- * @returns {Promise<{success: boolean, message: string, ordersAvailable?: number}>}
- */
 async function testCredentials(config) {
     config = await resolveCredentials(config);
 
@@ -488,23 +510,34 @@ async function testCredentials(config) {
     if (!validation.valid) {
         const msgs = {
             "api_key_not_set_or_still_masked": "API key is empty or still masked. Please enter a valid API key.",
-            "store_id_not_set": "Store / Merchant ID cannot be empty.",
+            "api_secret_not_set_or_still_masked": "API secret is required for OAuth authentication. Please enter a valid API secret.",
+            "store_id_not_set": "Store / Merchant ID cannot be empty (set Default Store ID or at least one Branch Store ID).",
             "integration_disabled": "Integration is disabled.",
         };
         return { success: false, message: msgs[validation.reason] || `Validation failed: ${validation.reason}` };
     }
 
+    const storeIds = _collectStoreIds(orderApi);
+    const clientOpts = {
+        authMode: orderApi.authMode || "",
+        apiProfile: orderApi.apiProfile || "",
+        chainId: orderApi.chainId || "",
+        authPath: orderApi.authPath || "",
+        ordersPath: orderApi.ordersPath || "",
+    };
+
     try {
         const orders = await registry.client.fetchNewOrders(
             orderApi.apiKey,
             orderApi.apiSecret,
-            orderApi.storeId,
+            storeIds[0],
             orderApi.environment || "sandbox",
-            orderApi.baseUrl || ""
+            orderApi.baseUrl || "",
+            clientOpts
         );
         return {
             success: true,
-            message: `✅ Successfully connected to ${config.name || registry.label} (${orderApi.environment}) API. ${orders.length} pending order(s) available.`,
+            message: `Successfully connected to ${config.name || registry.label} (${orderApi.environment}) API. ${orders.length} pending order(s) available.`,
             ordersAvailable: orders.length,
         };
     } catch (error) {
@@ -549,4 +582,8 @@ module.exports = {
     testCredentials,
     resolveCredentials,
     CLIENT_REGISTRY,
+    __private: {
+        _collectStoreIds,
+        _validateConfig,
+    },
 };

@@ -245,6 +245,7 @@ function calculateStatsFromOrders(orders, nowQatarMs) {
         walkInOrders,
         onlineOrders,
         bestSeller,
+        itemQuantities: quantities,
         hourlyData,
         aggregatorSummary: {
             totalOrders: aggTotalOrders,
@@ -254,6 +255,218 @@ function calculateStatsFromOrders(orders, nowQatarMs) {
             deductions: Math.round(aggDeductions * 100) / 100,
             netReceivable: Math.round((aggGrossSales - aggDeductions) * 100) / 100,
             companies: [],
+        },
+    };
+}
+
+function createEmptyHourlyData() {
+    const list = [];
+    for (let i = 0; i < 24; i++) {
+        list.push({ hour: String(i).padStart(2, '0'), revenue: 0, orderCount: 0 });
+    }
+    return list;
+}
+
+function roundTwo(val) {
+    return Math.round((Number(val) || 0) * 100) / 100;
+}
+
+function computeBestSellerFromQuantities(quantities = {}) {
+    let bestSeller = 'No sales';
+    let maxQty = 0;
+    for (const [name, rawQty] of Object.entries(quantities || {})) {
+        const qty = Number(rawQty) || 0;
+        if (qty > maxQty) {
+            maxQty = qty;
+            bestSeller = `${name} x${Number.isInteger(qty) ? qty : qty.toFixed(3)}`;
+        }
+    }
+    return bestSeller;
+}
+
+function computeOrderContribution(order, nowQatarMs = Date.now()) {
+    const empty = {
+        totalRevenue: 0,
+        orderCount: 0,
+        activeOrders: 0,
+        deliveredOrders: 0,
+        delayedOrders: 0,
+        takeawayOrders: 0,
+        walkInOrders: 0,
+        onlineOrders: 0,
+        hourKey: null,
+        hourRevenue: 0,
+        hourOrderCount: 0,
+        aggTotalOrders: 0,
+        aggActiveOrders: 0,
+        aggDeliveredOrders: 0,
+        aggGrossSales: 0,
+        aggDeductions: 0,
+        itemQuantities: {},
+    };
+    if (!order || isCancelledOrRefunded(order)) return empty;
+
+    const amount = Number(
+        order.totalAmount || order.grandTotal || order.finalTotal || order.amount || order.total
+    ) || 0;
+    const dateObj = parseOrderDate(order);
+    const active = isActive(order);
+    const delivered = isDelivered(order);
+    const billable = isBillable(order);
+    const delayed = active && dateObj && ((nowQatarMs - dateObj.getTime()) / (1000 * 60) >= 30) ? 1 : 0;
+
+    let hourKey = null;
+    let hourRevenue = 0;
+    let hourOrderCount = 0;
+    if (billable && dateObj) {
+        const dt = DateTime.fromJSDate(dateObj, { zone: 'Asia/Qatar' });
+        hourKey = String(dt.hour).padStart(2, '0');
+        hourRevenue = amount;
+        hourOrderCount = 1;
+    }
+
+    const type = normalizeOrderType(order.Order_type || order.orderType);
+    const isAgg = isAggregatorOrder(order);
+    const source = normalizeOrderSource(order.orderSource || order.source || order.Order_source || order.platform || order.channel);
+
+    const takeawayOrders = type === 'takeaway' ? 1 : 0;
+    const walkInOrders = (!isAgg && (type === 'dine_in' || source === 'pos')) ? 1 : 0;
+    const onlineOrders = (type !== 'dine_in' && type !== 'takeaway' && (isAgg || ['website', 'app', 'qr', 'online', 'web'].includes(source)))
+        ? 1
+        : 0;
+
+    let aggTotalOrders = 0;
+    let aggActiveOrders = 0;
+    let aggDeliveredOrders = 0;
+    let aggGrossSales = 0;
+    let aggDeductions = 0;
+    if (isAgg) {
+        aggTotalOrders = 1;
+        if (active) aggActiveOrders = 1;
+        if (delivered) aggDeliveredOrders = 1;
+        if (billable) {
+            aggGrossSales = amount;
+            aggDeductions = Number(
+                order.aggregatorTotalDeduction ||
+                order.aggregatorDeductionAmount ||
+                order.commissionAmount ||
+                order.aggregatorCommissionAmount ||
+                0
+            ) || 0;
+        }
+    }
+
+    const itemQuantities = {};
+    if (billable) {
+        const rawItems = order.items || order.orderItems || order.cartItems;
+        if (Array.isArray(rawItems)) {
+            for (const item of rawItems) {
+                if (item && typeof item === 'object') {
+                    const name = (item.name || item.itemName || item.menuItemName || item.dishName || item.title || '').toString().trim();
+                    if (name) {
+                        const qty = Number(item.quantity || item.qty) || 1;
+                        itemQuantities[name] = (itemQuantities[name] || 0) + (qty <= 0 ? 1 : qty);
+                    }
+                }
+            }
+        }
+    }
+
+    return {
+        totalRevenue: billable ? amount : 0,
+        orderCount: 1,
+        activeOrders: active ? 1 : 0,
+        deliveredOrders: delivered ? 1 : 0,
+        delayedOrders: delayed,
+        takeawayOrders,
+        walkInOrders,
+        onlineOrders,
+        hourKey,
+        hourRevenue,
+        hourOrderCount,
+        aggTotalOrders,
+        aggActiveOrders,
+        aggDeliveredOrders,
+        aggGrossSales,
+        aggDeductions,
+        itemQuantities,
+    };
+}
+
+function applyDashboardOrderDelta(existingStats = {}, beforeOrder = null, afterOrder = null, nowQatarMs = Date.now()) {
+    const beforeC = computeOrderContribution(beforeOrder, nowQatarMs);
+    const afterC = computeOrderContribution(afterOrder, nowQatarMs);
+
+    const clampNonNeg = (val) => Math.max(0, val);
+    const totalRevenue = roundTwo(clampNonNeg((Number(existingStats.totalRevenue) || 0) + (afterC.totalRevenue - beforeC.totalRevenue)));
+    const orderCount = clampNonNeg((Number(existingStats.orderCount) || 0) + (afterC.orderCount - beforeC.orderCount));
+    const activeOrders = clampNonNeg((Number(existingStats.activeOrders) || 0) + (afterC.activeOrders - beforeC.activeOrders));
+    const deliveredOrders = clampNonNeg((Number(existingStats.deliveredOrders) || 0) + (afterC.deliveredOrders - beforeC.deliveredOrders));
+    const delayedOrders = clampNonNeg((Number(existingStats.delayedOrders) || 0) + (afterC.delayedOrders - beforeC.delayedOrders));
+    const takeawayOrders = clampNonNeg((Number(existingStats.takeawayOrders) || 0) + (afterC.takeawayOrders - beforeC.takeawayOrders));
+    const walkInOrders = clampNonNeg((Number(existingStats.walkInOrders) || 0) + (afterC.walkInOrders - beforeC.walkInOrders));
+    const onlineOrders = clampNonNeg((Number(existingStats.onlineOrders) || 0) + (afterC.onlineOrders - beforeC.onlineOrders));
+
+    const existingHourly = Array.isArray(existingStats.hourlyData) && existingStats.hourlyData.length === 24
+        ? existingStats.hourlyData.map((h) => ({
+            hour: String(h.hour || '00').padStart(2, '0'),
+            revenue: Number(h.revenue) || 0,
+            orderCount: Number(h.orderCount) || 0,
+        }))
+        : createEmptyHourlyData();
+
+    const adjustHour = (hourKey, revDelta, countDelta) => {
+        if (!hourKey) return;
+        const idx = Number(hourKey);
+        if (!Number.isInteger(idx) || idx < 0 || idx > 23) return;
+        const entry = existingHourly[idx];
+        entry.revenue = roundTwo(clampNonNeg(entry.revenue + revDelta));
+        entry.orderCount = clampNonNeg(entry.orderCount + countDelta);
+    };
+    adjustHour(beforeC.hourKey, -beforeC.hourRevenue, -beforeC.hourOrderCount);
+    adjustHour(afterC.hourKey, afterC.hourRevenue, afterC.hourOrderCount);
+
+    const itemQuantities = { ...(existingStats.itemQuantities || {}) };
+    for (const [name, qty] of Object.entries(beforeC.itemQuantities)) {
+        const nextQty = (Number(itemQuantities[name]) || 0) - qty;
+        if (nextQty <= 0.0001) {
+            delete itemQuantities[name];
+        } else {
+            itemQuantities[name] = Math.round(nextQty * 1000) / 1000;
+        }
+    }
+    for (const [name, qty] of Object.entries(afterC.itemQuantities)) {
+        const nextQty = (Number(itemQuantities[name]) || 0) + qty;
+        itemQuantities[name] = Math.round(nextQty * 1000) / 1000;
+    }
+
+    const prevAgg = existingStats.aggregatorSummary || {};
+    const aggTotalOrders = clampNonNeg((Number(prevAgg.totalOrders) || 0) + (afterC.aggTotalOrders - beforeC.aggTotalOrders));
+    const aggActiveOrders = clampNonNeg((Number(prevAgg.activeOrders) || 0) + (afterC.aggActiveOrders - beforeC.aggActiveOrders));
+    const aggDeliveredOrders = clampNonNeg((Number(prevAgg.deliveredOrders) || 0) + (afterC.aggDeliveredOrders - beforeC.aggDeliveredOrders));
+    const aggGrossSales = roundTwo(clampNonNeg((Number(prevAgg.grossSales) || 0) + (afterC.aggGrossSales - beforeC.aggGrossSales)));
+    const aggDeductions = roundTwo(clampNonNeg((Number(prevAgg.deductions) || 0) + (afterC.aggDeductions - beforeC.aggDeductions)));
+
+    return {
+        totalRevenue,
+        orderCount,
+        activeOrders,
+        deliveredOrders,
+        delayedOrders,
+        takeawayOrders,
+        walkInOrders,
+        onlineOrders,
+        bestSeller: computeBestSellerFromQuantities(itemQuantities),
+        itemQuantities,
+        hourlyData: existingHourly,
+        aggregatorSummary: {
+            totalOrders: aggTotalOrders,
+            activeOrders: aggActiveOrders,
+            deliveredOrders: aggDeliveredOrders,
+            grossSales: aggGrossSales,
+            deductions: aggDeductions,
+            netReceivable: roundTwo(aggGrossSales - aggDeductions),
+            companies: Array.isArray(prevAgg.companies) ? prevAgg.companies : [],
         },
     };
 }
@@ -338,11 +551,51 @@ async function recalculateDashboardStatsForBranchAndDate(branchId, dateStr, prel
     await ref.set({
         branchId,
         dateStr,
+        statsVersion: 2,
         ...stats,
         lastUpdatedAt: FieldValue.serverTimestamp(),
     }, { merge: true });
 
     return stats;
+}
+
+function extractOrderBranchSet(orderData) {
+    const set = new Set();
+    if (!orderData) return set;
+    if (Array.isArray(orderData.branchIds)) {
+        orderData.branchIds.forEach((b) => {
+            if (b) set.add(b.toString());
+        });
+    }
+    if (orderData.branchId) {
+        set.add(orderData.branchId.toString());
+    }
+    set.add('all');
+    return set;
+}
+
+async function applyIncrementalDashboardDelta(branchId, dateStr, beforeOrder, afterOrder, nowQatarMs) {
+    const cacheKey = branchId === 'all' ? `all_${dateStr}` : `branch_${branchId}_${dateStr}`;
+    const ref = db.collection('DashboardStats').doc(cacheKey);
+    return db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) {
+            return { needsFullRecalc: true, branchId, dateStr };
+        }
+        const existing = snap.data() || {};
+        if (existing.statsVersion !== 2 || !existing.itemQuantities || !Array.isArray(existing.hourlyData)) {
+            return { needsFullRecalc: true, branchId, dateStr };
+        }
+        const updated = applyDashboardOrderDelta(existing, beforeOrder, afterOrder, nowQatarMs);
+        tx.set(ref, {
+            branchId,
+            dateStr,
+            statsVersion: 2,
+            ...updated,
+            lastUpdatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+        return { needsFullRecalc: false, branchId, dateStr };
+    });
 }
 
 exports.onOrderWritten = onDocumentWritten({
@@ -359,38 +612,65 @@ exports.onOrderWritten = onDocumentWritten({
         return;
     }
 
-    const dateObj = parseOrderDate(data);
-    const dateStr = getQatarOperatingDayStr(dateObj);
+    const nowQatarMs = DateTime.now().setZone('Asia/Qatar').toMillis();
+    const beforeDateStr = beforeData ? getQatarOperatingDayStr(parseOrderDate(beforeData)) : null;
+    const afterDateStr = afterData ? getQatarOperatingDayStr(parseOrderDate(afterData)) : null;
 
-    const branchIds = new Set();
-    const addBranches = (d) => {
-        if (!d) return;
-        if (Array.isArray(d.branchIds)) d.branchIds.forEach(b => b && branchIds.add(b.toString()));
-        if (d.branchId) branchIds.add(d.branchId.toString());
-    };
-    addBranches(beforeData);
-    addBranches(afterData);
+    const beforeBranches = extractOrderBranchSet(beforeData);
+    const afterBranches = extractOrderBranchSet(afterData);
 
-    // Fetch all orders for this day ONCE to avoid duplicate reads across branch queries
-    const { start, end } = getQatarWindowForDateStr(dateStr);
-    const snap = await db.collection('Orders')
-        .where('timestamp', '>=', start)
-        .where('timestamp', '<', end)
-        .get();
-    const allDayOrders = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-
-    const promises = [];
-    for (const bId of branchIds) {
-        promises.push(recalculateDashboardStatsForBranchAndDate(bId, dateStr, allDayOrders));
+    const deltaTasks = [];
+    if (!beforeDateStr || !afterDateStr || beforeDateStr === afterDateStr) {
+        const dateStr = afterDateStr || beforeDateStr;
+        const unionBranches = new Set([...beforeBranches, ...afterBranches]);
+        for (const bId of unionBranches) {
+            deltaTasks.push({
+                branchId: bId,
+                dateStr,
+                beforeOrder: beforeBranches.has(bId) ? beforeData : null,
+                afterOrder: afterBranches.has(bId) ? afterData : null,
+            });
+        }
+    } else {
+        for (const bId of beforeBranches) {
+            deltaTasks.push({ branchId: bId, dateStr: beforeDateStr, beforeOrder: beforeData, afterOrder: null });
+        }
+        for (const bId of afterBranches) {
+            deltaTasks.push({ branchId: bId, dateStr: afterDateStr, beforeOrder: null, afterOrder: afterData });
+        }
     }
-    // Also update overall stats for all branches using the exact same preloaded array
-    promises.push(recalculateDashboardStatsForBranchAndDate('all', dateStr, allDayOrders));
 
     try {
-        await Promise.all(promises);
-        logger.info(`[DashboardStats] Recalculated stats for branches [${[...branchIds].join(', ')}] on ${dateStr}`);
+        const results = await Promise.all(
+            deltaTasks.map((t) =>
+                applyIncrementalDashboardDelta(t.branchId, t.dateStr, t.beforeOrder, t.afterOrder, nowQatarMs)
+            )
+        );
+
+        // One-time full scan fallback ONLY for uninitialized days or pre-v2 docs, grouped by dateStr
+        const recalcByDate = new Map();
+        for (const res of results) {
+            if (res.needsFullRecalc) {
+                if (!recalcByDate.has(res.dateStr)) recalcByDate.set(res.dateStr, new Set());
+                recalcByDate.get(res.dateStr).add(res.branchId);
+            }
+        }
+
+        for (const [dateStr, branchSet] of recalcByDate.entries()) {
+            const { start, end } = getQatarWindowForDateStr(dateStr);
+            const snap = await db.collection('Orders')
+                .where('timestamp', '>=', start)
+                .where('timestamp', '<', end)
+                .get();
+            const allDayOrders = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            await Promise.all(
+                [...branchSet].map((bId) => recalculateDashboardStatsForBranchAndDate(bId, dateStr, allDayOrders))
+            );
+        }
+
+        logger.info(`[DashboardStats] Updated stats incrementally for ${deltaTasks.length} target(s)${recalcByDate.size ? ` (${recalcByDate.size} initialized)` : ''}`);
     } catch (err) {
-        logger.error(`[DashboardStats] Error recalculating stats:`, err);
+        logger.error(`[DashboardStats] Error updating dashboard stats:`, err);
     }
 });
 
@@ -490,3 +770,5 @@ exports.getDashboardStats = onCall(async (request) => {
 
 exports.hasRelevantDashboardOrderChanges = hasRelevantDashboardOrderChanges;
 exports.calculateStatsFromOrders = calculateStatsFromOrders;
+exports.computeOrderContribution = computeOrderContribution;
+exports.applyDashboardOrderDelta = applyDashboardOrderDelta;

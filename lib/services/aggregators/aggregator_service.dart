@@ -303,6 +303,8 @@ class AggregatorApiConfig {
   final Map<String, String> branchStoreIds;
   final String webhookSecret;
   final String webhookUrl;
+  final String authMode;
+  final String apiProfile;
 
   const AggregatorApiConfig({
     required this.enabled,
@@ -320,6 +322,8 @@ class AggregatorApiConfig {
     this.branchStoreIds = const {},
     this.webhookSecret = '',
     this.webhookUrl = '',
+    this.authMode = '',
+    this.apiProfile = '',
   });
 
   factory AggregatorApiConfig.disabled() {
@@ -360,6 +364,8 @@ class AggregatorApiConfig {
       branchStoreIds: _stringMap(data['branchStoreIds']),
       webhookSecret: _string(data['webhookSecret']),
       webhookUrl: _string(data['webhookUrl']),
+      authMode: _string(data['authMode']),
+      apiProfile: _string(data['apiProfile']),
     );
   }
 
@@ -387,6 +393,8 @@ class AggregatorApiConfig {
       )..removeWhere((_, storeId) => storeId.isEmpty),
       'webhookSecret': webhookSecret.trim(),
       'webhookUrl': webhookUrl.trim(),
+      if (authMode.trim().isNotEmpty) 'authMode': authMode.trim(),
+      if (apiProfile.trim().isNotEmpty) 'apiProfile': apiProfile.trim(),
       // lastPolledAt and lastError are written by Cloud Functions, not the client
     };
   }
@@ -407,6 +415,8 @@ class AggregatorApiConfig {
     Map<String, String>? branchStoreIds,
     String? webhookSecret,
     String? webhookUrl,
+    String? authMode,
+    String? apiProfile,
   }) {
     return AggregatorApiConfig(
       enabled: enabled ?? this.enabled,
@@ -425,6 +435,8 @@ class AggregatorApiConfig {
       branchStoreIds: branchStoreIds ?? this.branchStoreIds,
       webhookSecret: webhookSecret ?? this.webhookSecret,
       webhookUrl: webhookUrl ?? this.webhookUrl,
+      authMode: authMode ?? this.authMode,
+      apiProfile: apiProfile ?? this.apiProfile,
     );
   }
 }

@@ -36,6 +36,7 @@ const {
 } = require("./integrations/aggregatorCatalogClient");
 
 const { resolveCredentials } = require("./integrations/aggregatorOrderIngestion");
+const { lookupCallableStaffData } = require("./staffLookup");
 
 const db = admin.firestore();
 const FieldValue = admin.firestore.FieldValue;
@@ -45,47 +46,54 @@ const FieldValue = admin.firestore.FieldValue;
 // ─────────────────────────────────────────────────────────────────────────────
 
 async function _loadStaff(auth) {
-    if (!auth) return null;
-    const candidates = [
-        auth.token?.email,
-        auth.token?.phone_number,
-        auth.uid,
-    ].filter(Boolean).map((v) => String(v).trim());
-
-    for (const coll of ["staff", "Staff"]) {
-        for (const id of [...new Set(candidates)]) {
-            const snap = await db.collection(coll).doc(id).get();
-            if (snap.exists) return { id: snap.id, ref: snap.ref, data: snap.data() || {} };
-        }
-    }
-    return null;
+    return lookupCallableStaffData(db, auth);
 }
 
 async function _assertStaffUser(request, actionName = "aggregatorAction") {
-    if (!request.auth) {
+    if (request?._isInternalWorker === true) {
+        return {
+            id: request.auth?.uid || "system_worker",
+            data: { role: "super_admin", branchIds: ["*"], email: request.auth?.token?.email || "system@zayka.internal" },
+        };
+    }
+    if (!request?.auth) {
         throw new HttpsError("unauthenticated", "Authentication required");
     }
     const staff = await _loadStaff(request.auth);
-    if (!staff) {
-        // Fallback for custom claims or standard authenticated users with staff profile
-        logger.info(`[AggregatorControls] Staff profile lookup fallback for UID: ${request.auth.uid}`);
+    if (!staff || staff.data?.isActive === false || String(staff.data?.status || "active").toLowerCase() === "inactive") {
+        throw new HttpsError("permission-denied", `Active staff profile is required for ${actionName}`);
     }
-    return staff || { id: request.auth.uid, data: {} };
+    return staff;
 }
 
 function _isSuperAdmin(staffData) {
     const role = String(staffData?.role || "").toLowerCase().replace(/[\s_-]/g, "");
-    return role === "superadmin";
+    return role === "superadmin" || role === "devadmin";
 }
 
 function _assertBranchAccess(staffData, branchId) {
     if (!branchId || _isSuperAdmin(staffData)) return;
     const branchIds = Array.isArray(staffData?.branchIds)
-        ? staffData.branchIds
-        : (staffData?.branchId ? [staffData.branchId] : []);
-    if (branchIds.length > 0 && !branchIds.includes(branchId)) {
+        ? staffData.branchIds.map(String)
+        : (staffData?.branchId ? [String(staffData.branchId)] : []);
+    if (branchIds.includes("*") || branchIds.includes("all")) return;
+    if (branchIds.length === 0 || !branchIds.includes(String(branchId))) {
         throw new HttpsError("permission-denied", `Staff member does not have access to branch ${branchId}`);
     }
+}
+
+async function _loadAggregatorBySource(sourceKey) {
+    const clean = String(sourceKey || "").toLowerCase().trim();
+    if (!clean) return null;
+    const direct = await db.collection("aggregators").doc(clean).get();
+    if (direct.exists) {
+        const cfg = { id: direct.id, ...direct.data() };
+        return resolveCredentials(cfg);
+    }
+    const bySource = await db.collection("aggregators").where("sourceKey", "==", clean).limit(1).get();
+    if (bySource.empty) return null;
+    const doc = bySource.docs[0];
+    return resolveCredentials({ id: doc.id, ...doc.data() });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -168,7 +176,8 @@ async function handleUpdateAggregatorStoreStatus(request) {
 
         try {
             let res = null;
-            if (config.id === "talabat") {
+            const aggSource = (config.sourceKey || config.id || "").toLowerCase().trim();
+            if (aggSource === "talabat") {
                 if (!apiKey || !apiSecret || !vendorId) {
                     res = { success: false, aggregator: "talabat", error: "Missing Talabat API credentials or branch store ID" };
                 } else {
@@ -182,9 +191,10 @@ async function handleUpdateAggregatorStoreStatus(request) {
                         reason,
                         environment,
                         baseUrlOverride,
+                        authMode: orderApi.authMode || "",
                     });
                 }
-            } else if (config.id === "keeta") {
+            } else if (aggSource === "keeta") {
                 if (!apiKey || !apiSecret || !vendorId) {
                     res = { success: false, aggregator: "keeta", error: "Missing Keeta API credentials or shop ID" };
                 } else {
@@ -197,16 +207,17 @@ async function handleUpdateAggregatorStoreStatus(request) {
                         reason,
                         environment,
                         baseUrlOverride,
+                        apiProfile: orderApi.apiProfile || "",
                     });
                 }
-            } else if (config.id === "snoonu") {
+            } else if (aggSource === "snoonu") {
                 res = await updateSnoonuStoreStatus({
                     apiKey,
                     merchantId: vendorId,
                     status: normStatus,
                     environment,
                 });
-            } else if (config.id === "rafeeq") {
+            } else if (aggSource === "rafeeq") {
                 res = await updateRafeeqStoreStatus({
                     branchId,
                     status: normStatus,
@@ -356,19 +367,22 @@ async function handleSyncItemAvailability(request) {
     const broadcastTasks = externalChannels.map(async (channel) => {
         try {
             if (channel === "talabat") {
-                const talabatSnap = await db.collection("aggregators").doc("talabat").get();
-                if (talabatSnap.exists) {
-                    let config = { id: "talabat", ...talabatSnap.data() };
-                    config = await resolveCredentials(config);
+                const config = await _loadAggregatorBySource("talabat");
+                if (config) {
                     const orderApi = config.orderApiConfig || {};
+                    const vendorId = (branchId && orderApi.branchStoreIds?.[branchId]) || orderApi.storeId;
                     if (orderApi.enabled && orderApi.apiKey && orderApi.apiSecret) {
                         const res = await syncTalabatItemAvailability({
                             apiKey: orderApi.apiKey,
                             apiSecret: orderApi.apiSecret,
+                            chainId: orderApi.chainId || "",
+                            vendorId: vendorId || "",
+                            storeId: orderApi.storeId || "",
                             sku: sku,
                             isAvailable: avail,
                             environment: orderApi.environment || "sandbox",
                             baseUrlOverride: orderApi.baseUrl || "",
+                            authMode: orderApi.authMode || "",
                         });
                         await _writeSyncLog("talabat", "sync_item_86", branchId || "all", res, initiatedBy);
                         return { success: true, aggregator: "talabat", ...res };
@@ -378,10 +392,8 @@ async function handleSyncItemAvailability(request) {
             }
 
             if (channel === "keeta") {
-                const keetaSnap = await db.collection("aggregators").doc("keeta").get();
-                if (keetaSnap.exists) {
-                    let config = { id: "keeta", ...keetaSnap.data() };
-                    config = await resolveCredentials(config);
+                const config = await _loadAggregatorBySource("keeta");
+                if (config) {
                     const orderApi = config.orderApiConfig || {};
                     const shopId = (branchId && orderApi.branchStoreIds?.[branchId]) || orderApi.storeId;
                     if (orderApi.enabled && orderApi.apiKey && orderApi.apiSecret && shopId) {
@@ -393,6 +405,7 @@ async function handleSyncItemAvailability(request) {
                             isAvailable: avail,
                             environment: orderApi.environment || "sandbox",
                             baseUrlOverride: orderApi.baseUrl || "",
+                            apiProfile: orderApi.apiProfile || "",
                         });
                         await _writeSyncLog("keeta", "sync_item_86", branchId || "all", res, initiatedBy);
                         return { success: true, aggregator: "keeta", ...res };
@@ -421,7 +434,10 @@ async function handleSyncItemAvailability(request) {
             };
             await _writeSyncLog(channel, "sync_item_86", branchId || "all", errRes, initiatedBy);
 
-            // Resilient retry queue enqueue on 429 or 5xx
+            const isRetryWorker = request._isInternalWorker === true && request.data?._fromRetryQueue === true;
+            if (isRetryWorker) {
+                throw err;
+            }
             if (errRes.retryable || errRes.statusCode === 429 || errRes.statusCode >= 500) {
                 await _enqueueSyncRetry({
                     aggregatorId: channel,
@@ -438,6 +454,10 @@ async function handleSyncItemAvailability(request) {
     });
 
     const settled = await Promise.allSettled(broadcastTasks);
+    if (request._isInternalWorker === true && request.data?._fromRetryQueue === true) {
+        const rejected = settled.find((s) => s.status === "rejected");
+        if (rejected) throw rejected.reason;
+    }
     const results = settled.map((s) => (s.status === "fulfilled" ? s.value : { success: false, error: s.reason?.message }));
 
     return {
@@ -478,11 +498,9 @@ async function handlePushMenuCatalogToAggregators(request) {
 
     for (const aggId of targetAggregators) {
         try {
-            const aggSnap = await db.collection("aggregators").doc(aggId).get();
-            if (!aggSnap.exists) continue;
+            const config = await _loadAggregatorBySource(aggId);
+            if (!config) continue;
 
-            let config = { id: aggId, ...aggSnap.data() };
-            config = await resolveCredentials(config);
             const orderApi = config.orderApiConfig || {};
             const storeId = orderApi.branchStoreIds?.[branchId] || orderApi.storeId;
 
@@ -508,6 +526,7 @@ async function handlePushMenuCatalogToAggregators(request) {
                     branchId,
                     environment: orderApi.environment || "sandbox",
                     baseUrlOverride: orderApi.baseUrl || "",
+                    authMode: orderApi.authMode || "",
                 });
             } else if (aggId === "keeta") {
                 res = await pushKeetaCatalog({
@@ -519,6 +538,7 @@ async function handlePushMenuCatalogToAggregators(request) {
                     branchId,
                     environment: orderApi.environment || "sandbox",
                     baseUrlOverride: orderApi.baseUrl || "",
+                    apiProfile: orderApi.apiProfile || "",
                 });
             } else if (aggId === "snoonu") {
                 res = await pushSnoonuCatalog({
@@ -683,10 +703,8 @@ async function handleSyncMenuItemToAggregators(request) {
     const syncTasks = targetAggregators.map(async (aggId) => {
         try {
             if (aggId === "keeta") {
-                const keetaSnap = await db.collection("aggregators").doc("keeta").get();
-                if (keetaSnap.exists) {
-                    let config = { id: "keeta", ...keetaSnap.data() };
-                    config = await resolveCredentials(config);
+                const config = await _loadAggregatorBySource("keeta");
+                if (config) {
                     const orderApi = config.orderApiConfig || {};
                     const shopId = (branchId && orderApi.branchStoreIds?.[branchId]) || orderApi.storeId;
                     if (orderApi.enabled && orderApi.apiKey && orderApi.apiSecret && shopId) {
@@ -699,6 +717,7 @@ async function handleSyncMenuItemToAggregators(request) {
                             branchId,
                             environment: orderApi.environment || "sandbox",
                             baseUrlOverride: orderApi.baseUrl || "",
+                            apiProfile: orderApi.apiProfile || "",
                         });
                         await _writeSyncLog("keeta", "sync_menu_item", branchId || "all", res, initiatedBy);
                         return { success: true, aggregator: "keeta", ...res };
@@ -715,36 +734,47 @@ async function handleSyncMenuItemToAggregators(request) {
             }
 
             if (aggId === "talabat") {
-                const talabatSnap = await db.collection("aggregators").doc("talabat").get();
-                if (talabatSnap.exists) {
-                    let config = { id: "talabat", ...talabatSnap.data() };
-                    config = await resolveCredentials(config);
+                const config = await _loadAggregatorBySource("talabat");
+                if (config) {
                     const orderApi = config.orderApiConfig || {};
                     const vendorId = (branchId && orderApi.branchStoreIds?.[branchId]) || orderApi.storeId;
                     if (orderApi.enabled && orderApi.apiKey && orderApi.apiSecret && vendorId) {
-                        // 1. Sync live 86 availability
+                        // Sync live 86 availability via item availability API (never overwrite full catalog with categories: [])
                         const isAvail = mergedAvail.talabat !== false;
-                        await syncTalabatItemAvailability({
+                        const availRes = await syncTalabatItemAvailability({
                             apiKey: orderApi.apiKey,
                             apiSecret: orderApi.apiSecret,
+                            chainId: orderApi.chainId || "",
+                            vendorId: vendorId,
+                            storeId: orderApi.storeId || "",
                             sku: sku,
                             isAvailable: isAvail,
                             environment: orderApi.environment || "sandbox",
                             baseUrlOverride: orderApi.baseUrl || "",
+                            authMode: orderApi.authMode || "",
                         });
 
-                        // 2. Push updated dish catalog
-                        const res = await pushTalabatCatalog({
-                            apiKey: orderApi.apiKey,
-                            apiSecret: orderApi.apiSecret,
-                            chainId: orderApi.chainId,
-                            vendorId: vendorId,
-                            menuItems: [targetItem],
-                            categories: [],
-                            branchId,
-                            environment: orderApi.environment || "sandbox",
-                            baseUrlOverride: orderApi.baseUrl || "",
-                        });
+                        let res = availRes;
+                        if (channelPrices) {
+                            const [allItemsSnap, catsSnap] = await Promise.all([
+                                db.collection("menu_items").get(),
+                                db.collection("categories").get(),
+                            ]);
+                            const allItems = allItemsSnap.docs.map((d) => (d.id === itemId ? targetItem : { id: d.id, ...d.data() }));
+                            const categories = catsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+                            res = await pushTalabatCatalog({
+                                apiKey: orderApi.apiKey,
+                                apiSecret: orderApi.apiSecret,
+                                chainId: orderApi.chainId,
+                                vendorId: vendorId,
+                                menuItems: allItems,
+                                categories,
+                                branchId,
+                                environment: orderApi.environment || "sandbox",
+                                baseUrlOverride: orderApi.baseUrl || "",
+                                authMode: orderApi.authMode || "",
+                            });
+                        }
                         await _writeSyncLog("talabat", "sync_menu_item", branchId || "all", res, initiatedBy);
                         return { success: true, aggregator: "talabat", ...res };
                     } else {
@@ -760,10 +790,8 @@ async function handleSyncMenuItemToAggregators(request) {
             }
 
             if (aggId === "snoonu") {
-                const snoonuSnap = await db.collection("aggregators").doc("snoonu").get();
-                if (snoonuSnap.exists) {
-                    let config = { id: "snoonu", ...snoonuSnap.data() };
-                    config = await resolveCredentials(config);
+                const config = await _loadAggregatorBySource("snoonu");
+                if (config) {
                     const orderApi = config.orderApiConfig || {};
                     const merchantId = (branchId && orderApi.branchStoreIds?.[branchId]) || orderApi.storeId;
                     if (orderApi.enabled && orderApi.apiKey && merchantId) {
@@ -802,14 +830,17 @@ async function handleSyncMenuItemToAggregators(request) {
             };
             await _writeSyncLog(aggId, "sync_menu_item", branchId || "all", errRes, initiatedBy);
 
-            // Resilient retry queue enqueue on 429 or 5xx
+            const isRetryWorker = request._isInternalWorker === true && request.data?._fromRetryQueue === true;
+            if (isRetryWorker) {
+                throw err;
+            }
             if (errRes.retryable || errRes.statusCode === 429 || errRes.statusCode >= 500) {
                 await _enqueueSyncRetry({
                     aggregatorId: aggId,
                     action: "sync_menu_item",
                     itemId,
                     branchId,
-                    payload: targetItem,
+                    payload: { channelPrices: mergedPrices, channelAvailability: mergedAvail },
                     reason: errRes.error,
                     statusCode: errRes.statusCode,
                 });
@@ -819,6 +850,10 @@ async function handleSyncMenuItemToAggregators(request) {
     });
 
     const settled = await Promise.allSettled(syncTasks);
+    if (request._isInternalWorker === true && request.data?._fromRetryQueue === true) {
+        const rejected = settled.find((s) => s.status === "rejected");
+        if (rejected) throw rejected.reason;
+    }
     const results = settled.map((s) => (s.status === "fulfilled" ? s.value : { success: false, error: s.reason?.message }));
 
     return {
@@ -877,6 +912,7 @@ function evaluateKitchenThrottlingDecision({
  * Callable/Internal handler: evaluates branch KDS load and triggers aggregator prep buffers.
  */
 async function handleEvaluateKitchenThrottling(request) {
+    const staff = await _assertStaffUser(request, "evaluateKitchenThrottling");
     const {
         branchId,
         activeTicketCount,
@@ -888,6 +924,7 @@ async function handleEvaluateKitchenThrottling(request) {
     if (!branchId) {
         throw new HttpsError("invalid-argument", "branchId is required");
     }
+    _assertBranchAccess(staff.data, branchId);
 
     // 1. Fetch branch state
     const branchRef = db.collection("Branch").doc(branchId);
@@ -899,7 +936,7 @@ async function handleEvaluateKitchenThrottling(request) {
     let count = typeof activeTicketCount === "number" ? activeTicketCount : null;
     if (count === null) {
         try {
-            const openOrdersSnap = await db.collection("orders")
+            const openOrdersSnap = await db.collection("Orders")
                 .where("branchIds", "array-contains", branchId)
                 .where("status", "in", ["pending", "preparing"])
                 .get();
@@ -955,9 +992,10 @@ async function handleEvaluateKitchenThrottling(request) {
         if (!orderApi.enabled && !config.isActive) return null;
         const vendorId = orderApi.branchStoreIds?.[branchId] || orderApi.storeId;
         if (!vendorId) return null;
+        const aggSource = (config.sourceKey || config.id || "").toLowerCase().trim();
 
         try {
-            if (config.id === "talabat" && orderApi.apiKey && orderApi.apiSecret) {
+            if (aggSource === "talabat" && orderApi.apiKey && orderApi.apiSecret) {
                 return await updateTalabatStoreStatus({
                     apiKey: orderApi.apiKey,
                     apiSecret: orderApi.apiSecret,
@@ -968,9 +1006,10 @@ async function handleEvaluateKitchenThrottling(request) {
                     reason: decision.reason,
                     environment: orderApi.environment || "sandbox",
                     baseUrlOverride: orderApi.baseUrl || "",
+                    authMode: orderApi.authMode || "",
                 });
             }
-            if (config.id === "keeta" && orderApi.apiKey && orderApi.apiSecret) {
+            if (aggSource === "keeta" && orderApi.apiKey && orderApi.apiSecret) {
                 return await updateKeetaStoreStatus({
                     apiKey: orderApi.apiKey,
                     apiSecret: orderApi.apiSecret,
@@ -980,12 +1019,13 @@ async function handleEvaluateKitchenThrottling(request) {
                     reason: decision.reason,
                     environment: orderApi.environment || "sandbox",
                     baseUrlOverride: orderApi.baseUrl || "",
+                    apiProfile: orderApi.apiProfile || "",
                 });
             }
             return null;
         } catch (err) {
-            logger.error(`[KitchenThrottling] Error syncing ${config.id} status: ${err.message}`);
-            return { aggregator: config.id, success: false, error: err.message };
+            logger.error(`[KitchenThrottling] Error syncing ${aggSource} status: ${err.message}`);
+            return { aggregator: aggSource, success: false, error: err.message };
         }
     });
 
@@ -1014,4 +1054,8 @@ module.exports = {
     _writeSyncLog,
     _enqueueSyncRetry,
     validateChannelPrice,
+    __private: {
+        _assertBranchAccess,
+        _isSuperAdmin,
+    },
 };

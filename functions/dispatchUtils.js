@@ -33,9 +33,16 @@ function assertDeliveryOwnershipLock(orderData, errorFactory = (msg) => new Http
         throw errorFactory("Order is already assigned to an external delivery provider.");
     }
     
-    // Check Requesting State
+    // Check Requesting State (allow stale >10m lock recovery)
     const extStatus = cleanString(extDel.status || orderData.rafeeqStatus);
     if (extStatus === "requesting") {
+        const requestedAt = extDel.requestedAt;
+        if (requestedAt) {
+            const reqMs = typeof requestedAt.toMillis === "function" ? requestedAt.toMillis() : Number(requestedAt);
+            if (Number.isFinite(reqMs) && (Date.now() - reqMs) / 60000 > 10) {
+                return { isStaleSenditLock: false, isStaleRafeeqLock: true };
+            }
+        }
         throw errorFactory("External delivery is currently being requested.");
     }
     

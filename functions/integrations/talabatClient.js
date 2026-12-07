@@ -23,16 +23,14 @@
 
 const { logger } = require("firebase-functions");
 const {
-    getCachedToken,
-    setCachedToken,
-    invalidateCachedToken,
     executeRequest,
     createAxiosInstance,
     AggregatorApiError,
     validateOrderFields,
+    resolveAggregatorBaseUrl,
+    getTalabatAccessToken,
     toPositiveNumber,
     toStr,
-    normalizeBaseUrl,
 } = require("./baseAggregatorClient");
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -40,9 +38,6 @@ const {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const AGGREGATOR_ID = "talabat";
-
-const PRODUCTION_BASE_URL = "https://talabat.partner.deliveryhero.io";
-const SANDBOX_BASE_URL = "https://sandbox.talabat.partner.deliveryhero.io";
 
 /** Delivery Hero order statuses mapped to our internal schema */
 const DH_STATUS_MAP = {
@@ -83,41 +78,15 @@ const REQUIRED_ORDER_FIELDS = ["orderId", "restaurantId", "payment.totalAmount"]
  * @param {string} baseUrl
  * @returns {Promise<string>} Bearer token
  */
-async function _getAccessToken(clientId, clientSecret, baseUrl) {
-    const cacheKey = `${AGGREGATOR_ID}:${clientId}`;
-    const cached = getCachedToken(cacheKey);
-    if (cached) return cached.token;
-
-    logger.info(`[TalabatClient] Fetching new OAuth2 token`);
-
-    const axiosInstance = createAxiosInstance(baseUrl);
-    const response = await executeRequest(
-        AGGREGATOR_ID,
-        "getAccessToken",
-        () => axiosInstance.post(
-            "/v2/oauth/token",
-            new URLSearchParams({
-                grant_type: "client_credentials",
-                client_id: clientId,
-                client_secret: clientSecret,
-            }).toString(),
-            { headers: { "Content-Type": "application/x-www-form-urlencoded" } }
-        ),
-        { maxRetries: 2 }
-    );
-
-    const { access_token, expires_in } = response.data;
-    if (!access_token) {
-        throw new AggregatorApiError(
-            "Talabat OAuth token response missing access_token",
-            "auth", null, false
-        );
-    }
-
-    const ttl = typeof expires_in === "number" ? expires_in : 7200;
-    setCachedToken(cacheKey, access_token, ttl);
-    logger.info(`[TalabatClient] Token cached, expires in ${ttl}s`);
-    return access_token;
+async function _getAccessToken(clientId, clientSecret, baseUrl, opts = {}) {
+    return getTalabatAccessToken({
+        apiKey: clientId,
+        apiSecret: clientSecret,
+        baseUrl,
+        authMode: opts.authMode,
+        authPath: opts.authPath,
+        forceRefresh: opts.forceRefresh === true,
+    });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -125,74 +94,56 @@ async function _getAccessToken(clientId, clientSecret, baseUrl) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 function _resolveBaseUrl(environment, baseUrlOverride) {
-    if (normalizeBaseUrl(baseUrlOverride)) return normalizeBaseUrl(baseUrlOverride);
-    return environment === "production" ? PRODUCTION_BASE_URL : SANDBOX_BASE_URL;
+    return resolveAggregatorBaseUrl(AGGREGATOR_ID, environment, baseUrlOverride);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Public API — fetchNewOrders
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Poll Talabat for new/pending orders.
- *
- * Endpoint: GET /v2/orders?status=NEW&restaurantId={storeId}
- *
- * Returns an array of raw order objects from the Delivery Hero API.
- * Each order is validated for required fields before being returned.
- *
- * @param {string} apiKey       - OAuth2 client_id
- * @param {string} apiSecret    - OAuth2 client_secret
- * @param {string} storeId      - Talabat restaurant ID
- * @param {string} environment  - "sandbox" | "production"
- * @param {string} baseUrlOverride
- * @returns {Promise<object[]>}
- */
-async function fetchNewOrders(apiKey, apiSecret, storeId, environment = "sandbox", baseUrlOverride = "") {
+async function fetchNewOrders(apiKey, apiSecret, storeId, environment = "sandbox", baseUrlOverride = "", opts = {}) {
     const baseUrl = _resolveBaseUrl(environment, baseUrlOverride);
     logger.info(`[TalabatClient] Polling orders for restaurant ${storeId} (${environment})`);
 
-    let token;
-    try {
-        token = await _getAccessToken(apiKey, apiSecret, baseUrl);
-    } catch (err) {
-        logger.error("[TalabatClient] Auth failed:", err.message);
-        throw err;
-    }
-
+    let auth = await _getAccessToken(apiKey, apiSecret, baseUrl, opts);
     const axiosInstance = createAxiosInstance(baseUrl);
+    const pageSize = 50;
+    const maxPages = 4;
+    const ordersPath = toStr(opts.ordersPath, "/v2/orders");
 
-    let response;
-    try {
-        response = await executeRequest(
+    const allOrders = [];
+    for (let page = 1; page <= maxPages; page++) {
+        const response = await executeRequest(
             AGGREGATOR_ID,
             "fetchNewOrders",
-            () => axiosInstance.get("/v2/orders", {
-                headers: { Authorization: `Bearer ${token}` },
+            () => axiosInstance.get(ordersPath, {
+                headers: { Authorization: `Bearer ${auth.token}` },
                 params: {
                     status: "NEW",
                     restaurantId: storeId,
-                    limit: 50,
+                    limit: pageSize,
+                    page,
                 },
-            })
+            }),
+            {
+                tokenCacheKey: auth.cacheKey,
+                onAuthRefresh: async () => {
+                    auth = await _getAccessToken(apiKey, apiSecret, baseUrl, { ...opts, forceRefresh: true });
+                },
+            }
         );
-    } catch (err) {
-        // If token expired mid-session, invalidate and surface the error
-        if (err.type === "auth") {
-            invalidateCachedToken(`${AGGREGATOR_ID}:${apiKey}`);
-        }
-        throw err;
+
+        const batch = Array.isArray(response.data?.orders)
+            ? response.data.orders
+            : Array.isArray(response.data)
+                ? response.data
+                : [];
+        allOrders.push(...batch);
+        if (batch.length < pageSize) break;
     }
 
-    const orders = Array.isArray(response.data?.orders)
-        ? response.data.orders
-        : Array.isArray(response.data)
-            ? response.data
-            : [];
-
-    // Validate each order — drop malformed ones with a warning
     const validOrders = [];
-    for (const order of orders) {
+    for (const order of allOrders) {
         const missing = validateOrderFields(order, REQUIRED_ORDER_FIELDS);
         if (missing.length > 0) {
             logger.warn(`[TalabatClient] Dropping order missing fields: ${missing.join(", ")}`, { orderId: order?.orderId });
@@ -201,7 +152,7 @@ async function fetchNewOrders(apiKey, apiSecret, storeId, environment = "sandbox
         validOrders.push(order);
     }
 
-    logger.info(`[TalabatClient] Fetched ${orders.length} orders, ${validOrders.length} valid`);
+    logger.info(`[TalabatClient] Fetched ${allOrders.length} orders, ${validOrders.length} valid`);
     return validOrders;
 }
 
@@ -223,81 +174,45 @@ async function fetchNewOrders(apiKey, apiSecret, storeId, environment = "sandbox
  * @param {string} baseUrlOverride
  * @returns {Promise<{success: boolean, message: string}>}
  */
-async function acceptOrder(apiKey, apiSecret, storeId, orderId, environment = "sandbox", baseUrlOverride = "") {
-    return _updateOrderStatus(apiKey, apiSecret, storeId, orderId, ORDER_ACTION.ACCEPT, null, environment, baseUrlOverride);
+async function acceptOrder(apiKey, apiSecret, storeId, orderTokenOrId, environment = "sandbox", baseUrlOverride = "", opts = {}) {
+    return _updateOrderStatus(apiKey, apiSecret, storeId, orderTokenOrId, ORDER_ACTION.ACCEPT, null, environment, baseUrlOverride, opts);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Public API — rejectOrder
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Reject / cancel a Talabat order.
- *
- * @param {string} apiKey
- * @param {string} apiSecret
- * @param {string} storeId
- * @param {string} orderId
- * @param {string} reason   - Cancellation reason (passed to API)
- * @param {string} environment
- * @param {string} baseUrlOverride
- * @returns {Promise<{success: boolean, message: string}>}
- */
-async function rejectOrder(apiKey, apiSecret, storeId, orderId, reason, environment = "sandbox", baseUrlOverride = "") {
-    return _updateOrderStatus(apiKey, apiSecret, storeId, orderId, ORDER_ACTION.REJECT, reason, environment, baseUrlOverride);
+async function rejectOrder(apiKey, apiSecret, storeId, orderTokenOrId, reason, environment = "sandbox", baseUrlOverride = "", opts = {}) {
+    return _updateOrderStatus(apiKey, apiSecret, storeId, orderTokenOrId, ORDER_ACTION.REJECT, reason, environment, baseUrlOverride, opts);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Public API — markReady
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Mark a Talabat order as ready for pickup.
- *
- * @param {string} apiKey
- * @param {string} apiSecret
- * @param {string} storeId
- * @param {string} orderId
- * @param {string} environment
- * @param {string} baseUrlOverride
- * @returns {Promise<{success: boolean, message: string}>}
- */
-async function markReady(apiKey, apiSecret, storeId, orderId, environment = "sandbox", baseUrlOverride = "") {
-    return _updateOrderStatus(apiKey, apiSecret, storeId, orderId, ORDER_ACTION.READY, null, environment, baseUrlOverride);
+async function markReady(apiKey, apiSecret, storeId, orderTokenOrId, environment = "sandbox", baseUrlOverride = "", opts = {}) {
+    return _updateOrderStatus(apiKey, apiSecret, storeId, orderTokenOrId, ORDER_ACTION.READY, null, environment, baseUrlOverride, opts);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Internal — _updateOrderStatus
-// ─────────────────────────────────────────────────────────────────────────────
-
-async function _updateOrderStatus(apiKey, apiSecret, storeId, orderId, action, reason, environment, baseUrlOverride) {
+async function _updateOrderStatus(apiKey, apiSecret, storeId, orderTokenOrId, action, reason, environment, baseUrlOverride, opts = {}) {
     const baseUrl = _resolveBaseUrl(environment, baseUrlOverride);
-    const token = await _getAccessToken(apiKey, apiSecret, baseUrl);
+    let auth = await _getAccessToken(apiKey, apiSecret, baseUrl, opts);
     const axiosInstance = createAxiosInstance(baseUrl);
 
     const body = { status: action };
     if (reason) body.cancellationReason = toStr(reason).slice(0, 200);
     if (action === ORDER_ACTION.ACCEPT) {
-        // Provide a reasonable estimated pickup time (15 min from now)
         body.estimatedPickupTime = new Date(Date.now() + 15 * 60 * 1000).toISOString();
     }
 
-    try {
-        await executeRequest(
-            AGGREGATOR_ID,
-            `updateOrderStatus(${action})`,
-            () => axiosInstance.post(`/v2/order/status/${encodeURIComponent(orderId)}`, body, {
-                headers: { Authorization: `Bearer ${token}` },
-            }),
-            { maxRetries: 2 }
-        );
-        logger.info(`[TalabatClient] Order ${orderId} updated to ${action}`);
-        return { success: true, message: `Order ${action} in Talabat` };
-    } catch (err) {
-        if (err.type === "auth") invalidateCachedToken(`${AGGREGATOR_ID}:${apiKey}`);
-        logger.error(`[TalabatClient] Failed to update order ${orderId} to ${action}:`, err.message);
-        throw err;
-    }
+    await executeRequest(
+        AGGREGATOR_ID,
+        `updateOrderStatus(${action})`,
+        () => axiosInstance.post(`/v2/order/status/${encodeURIComponent(orderTokenOrId)}`, body, {
+            headers: { Authorization: `Bearer ${auth.token}` },
+        }),
+        {
+            maxRetries: 2,
+            tokenCacheKey: auth.cacheKey,
+            onAuthRefresh: async () => {
+                auth = await _getAccessToken(apiKey, apiSecret, baseUrl, { ...opts, forceRefresh: true });
+            },
+        }
+    );
+    logger.info(`[TalabatClient] Order ${orderTokenOrId} updated to ${action}`);
+    return { success: true, message: `Order ${action} in Talabat` };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

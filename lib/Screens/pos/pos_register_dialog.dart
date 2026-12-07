@@ -10,6 +10,7 @@ import '../../services/pos/z_report_service.dart';
 import '../../services/print/printer_config_service.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/app_form_components.dart';
+import '../../Widgets/pos_touch_keyboard.dart';
 import '../../utils/currency_formatter.dart';
 import '../../constants.dart';
 import '../../Widgets/TimeUtils.dart';
@@ -132,8 +133,8 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
         title: 'Open Register',
         subtitle: widget.branchName,
         icon: Icons.point_of_sale,
-        maxWidth: 520,
-        maxHeight: 760,
+        maxWidth: 780,
+        maxHeight: 680,
         onClose: (_isOpening || _isForceClosingStale)
             ? null
             : () => Navigator.pop(context, 'cancel'),
@@ -174,110 +175,166 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
             ),
           ),
         ],
-        child: Form(
-          key: _formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Info banner (or Stale Session banner)
-              if (_staleSession != null)
-                AppFormInfoBanner(
-                  icon: Icons.warning_amber_rounded,
-                  color: colors.danger,
-                  message:
-                      'A register from ${DateFormat('yyyy-MM-dd').format(TimeUtils.getRestaurantTime(_staleSession!.openedAt))} was never closed. Force-close it now to ensure session analytics remain accurate.',
-                  action: SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      onPressed: _isForceClosingStale ? null : _forceCloseStale,
-                      style: AppFormStyles.dangerButton(context),
-                      icon: _isForceClosingStale
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.white,
+        child: TouchDialogKeyboardHost(
+          child: SingleChildScrollView(
+            child: Form(
+              key: _formKey,
+              child: Builder(
+                builder: (formContext) {
+                  final balanceFieldSection = Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Info banner (or Stale Session banner)
+                      if (_staleSession != null)
+                        AppFormInfoBanner(
+                          icon: Icons.warning_amber_rounded,
+                          color: colors.danger,
+                          message:
+                              'A register from ${DateFormat('yyyy-MM-dd').format(TimeUtils.getRestaurantTime(_staleSession!.openedAt))} was never closed. Force-close it now to ensure session analytics remain accurate.',
+                          action: SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton.icon(
+                              onPressed:
+                                  _isForceClosingStale ? null : _forceCloseStale,
+                              style: AppFormStyles.dangerButton(context),
+                              icon: _isForceClosingStale
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(Icons.close, size: 16),
+                              label: Text(
+                                _isForceClosingStale
+                                    ? 'Force Closing...'
+                                    : 'Force Close Previous Register',
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.bold),
                               ),
-                            )
-                          : const Icon(Icons.close, size: 16),
-                      label: Text(
-                        _isForceClosingStale
-                            ? 'Force Closing...'
-                            : 'Force Close Previous Register',
-                        style: const TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        )
+                      else
+                        AppFormInfoBanner(
+                          color: colors.info,
+                          message:
+                              'Count the cash in your register and enter the opening balance to start the day.',
+                        ),
+                      const SizedBox(height: 16),
+                      // Cashier
+                      AppFormReadonlyTile(
+                        label: 'Cashier',
+                        value: widget.userEmail,
+                        icon: Icons.person_outline,
                       ),
-                    ),
-                  ),
-                )
-              else
-                AppFormInfoBanner(
-                  color: colors.info,
-                  message:
-                      'Count the cash in your register and enter the opening balance to start the day.',
-                ),
-              const SizedBox(height: 24),
-              // Cashier
-              AppFormReadonlyTile(
-                label: 'Cashier',
-                value: widget.userEmail,
-                icon: Icons.person_outline,
-              ),
-              const SizedBox(height: 16),
-              // Opening Balance
-              Text(
-                'OPENING CASH BALANCE',
-                style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w900,
-                    color: colors.textMuted,
-                    letterSpacing: 1),
-              ),
-              const SizedBox(height: 8),
-              TextFormField(
-                controller: _balanceController,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
-                inputFormatters: [
-                  FilteringTextInputFormatter.allow(RegExp(r'^\d+\.?\d{0,2}')),
-                ],
-                style: TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                    color: colors.textPrimary),
-                decoration: AppFormStyles.inputDecoration(
-                  context,
-                  label: 'Opening Cash Balance',
-                  prefixText: AppConstants.currencySymbol,
-                ),
-                validator: (v) {
-                  if (v == null || v.trim().isEmpty) return 'Enter opening balance';
-                  final amount = double.tryParse(v.trim());
-                  if (amount == null) return 'Invalid amount';
-                  if (amount < 0) {
-                    return 'Amount cannot be negative';
-                  }
-                  if (amount > 500000) {
-                    return 'Amount exceeds maximum till capacity (500,000 ${AppConstants.currencySymbol})';
-                  }
-                  return null;
+                      const SizedBox(height: 14),
+                      // Opening Balance
+                      Text(
+                        'OPENING CASH BALANCE',
+                        style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w900,
+                            color: colors.textMuted,
+                            letterSpacing: 1),
+                      ),
+                      const SizedBox(height: 8),
+                      TextFormField(
+                        controller: _balanceController,
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
+                        inputFormatters: [
+                          FilteringTextInputFormatter.allow(
+                              RegExp(r'^\d+\.?\d{0,2}')),
+                        ],
+                        style: TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.bold,
+                            color: colors.textPrimary),
+                        decoration: AppFormStyles.inputDecoration(
+                          context,
+                          label: 'Opening Cash Balance',
+                          prefixText: AppConstants.currencySymbol,
+                        ),
+                        validator: (v) {
+                          if (v == null || v.trim().isEmpty) {
+                            return 'Enter opening balance';
+                          }
+                          final amount = double.tryParse(v.trim());
+                          if (amount == null) return 'Invalid amount';
+                          if (amount < 0) {
+                            return 'Amount cannot be negative';
+                          }
+                          if (amount > 500000) {
+                            return 'Amount exceeds maximum till capacity (500,000 ${AppConstants.currencySymbol})';
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 14),
+                      // Notes
+                      TextFormField(
+                        controller: _notesController,
+                        maxLines: 2,
+                        maxLength: 500,
+                        style: TextStyle(color: colors.textPrimary),
+                        onTap: () {
+                          TouchKeyboardScope.openFor(
+                            formContext,
+                            _notesController,
+                            label: 'Register Notes',
+                          );
+                        },
+                        decoration: AppFormStyles.inputDecoration(
+                          context,
+                          label: 'Notes (optional)',
+                          hint: 'Any observations about the register...',
+                        ).copyWith(
+                          suffixIcon: TouchKeyboardSuffixButton(
+                            textController: _notesController,
+                            label: 'Register Notes',
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+
+                  final numpadSection = PosTouchNumpad(
+                    controller: _balanceController,
+                    allowDecimal: true,
+                    presets: const ['0.00', '100', '200', '500', '1000'],
+                    presetPrefix: '${AppConstants.currencySymbol.trim()} ',
+                    compact: true,
+                  );
+
+                  return LayoutBuilder(
+                    builder: (context, constraints) {
+                      if (constraints.maxWidth >= 560) {
+                        return Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(flex: 11, child: balanceFieldSection),
+                            const SizedBox(width: 16),
+                            Expanded(flex: 9, child: numpadSection),
+                          ],
+                        );
+                      }
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          balanceFieldSection,
+                          const SizedBox(height: 14),
+                          numpadSection,
+                        ],
+                      );
+                    },
+                  );
                 },
               ),
-              const SizedBox(height: 16),
-              // Notes
-              TextFormField(
-                controller: _notesController,
-                maxLines: 2,
-                maxLength: 500,
-                style: TextStyle(color: colors.textPrimary),
-                decoration: AppFormStyles.inputDecoration(
-                  context,
-                  label: 'Notes (optional)',
-                  hint: 'Any observations about the register...',
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -596,16 +653,19 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
           borderRadius: BorderRadius.circular(24),
           side: BorderSide(color: colors.border)),
       child: Container(
-        width: 520,
-        constraints: const BoxConstraints(maxHeight: 700),
-        child: Form(
-          key: _formKey,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(32),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+        width: 820,
+        constraints: BoxConstraints(
+          maxHeight: (MediaQuery.sizeOf(context).height - 40).clamp(440.0, 700.0),
+        ),
+        padding: const EdgeInsets.all(24),
+        child: TouchDialogKeyboardHost(
+          child: Form(
+            key: _formKey,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                 // Header
                 Row(
                   children: [
@@ -772,68 +832,124 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                 ),
                 const SizedBox(height: 20),
 
-                // Closing balance
-                Text(
-                  'ACTUAL CLOSING BALANCE',
-                  style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w900,
-                      color: colors.textMuted,
-                      letterSpacing: 1),
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  controller: _closingBalanceController,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  inputFormatters: [
-                    FilteringTextInputFormatter.allow(
-                        RegExp(r'^\d+\.?\d{0,2}')),
-                  ],
-                  style: TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.bold,
-                      color: colors.textPrimary),
-                  decoration: AppFormStyles.inputDecoration(
-                    context,
-                    label: 'Actual Closing Balance',
-                    prefixText: AppConstants.currencySymbol,
-                  ),
-                  validator: (v) {
-                    if (v == null || v.trim().isEmpty) return 'Enter closing balance';
-                    final amount = double.tryParse(v.trim());
-                    if (amount == null) return 'Invalid amount';
-                    if (amount < 0) return 'Amount cannot be negative';
-                    if (amount > 500000) {
-                      return 'Amount exceeds maximum till capacity (500,000 ${AppConstants.currencySymbol})';
-                    }
-                    return null;
+                // Closing balance + Embedded Touch Numpad
+                Builder(
+                  builder: (closingCtx) {
+                    final expectedStr = _expectedCashBalance.toStringAsFixed(2);
+                    final balanceAndNotes = Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'ACTUAL CLOSING BALANCE',
+                          style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w900,
+                              color: colors.textMuted,
+                              letterSpacing: 1),
+                        ),
+                        const SizedBox(height: 8),
+                        TextFormField(
+                          controller: _closingBalanceController,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          inputFormatters: [
+                            FilteringTextInputFormatter.allow(
+                                RegExp(r'^\d+\.?\d{0,2}')),
+                          ],
+                          style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.bold,
+                              color: colors.textPrimary),
+                          decoration: AppFormStyles.inputDecoration(
+                            context,
+                            label: 'Actual Closing Balance',
+                            prefixText: AppConstants.currencySymbol,
+                          ),
+                          validator: (v) {
+                            if (v == null || v.trim().isEmpty) {
+                              return 'Enter closing balance';
+                            }
+                            final amount = double.tryParse(v.trim());
+                            if (amount == null) return 'Invalid amount';
+                            if (amount < 0) return 'Amount cannot be negative';
+                            if (amount > 500000) {
+                              return 'Amount exceeds maximum till capacity (500,000 ${AppConstants.currencySymbol})';
+                            }
+                            return null;
+                          },
+                        ),
+                        if (_hasLargeVariance) ...[
+                          const SizedBox(height: 12),
+                          AppFormInfoBanner(
+                            icon: _variance < 0
+                                ? Icons.trending_down
+                                : Icons.trending_up,
+                            color: _variance < 0
+                                ? colors.danger
+                                : colors.warning,
+                            message: _variance < 0
+                                ? 'Cash short by ${CurrencyFormatter.format(_variance.abs())}. Please verify your count.'
+                                : 'Cash over by ${CurrencyFormatter.format(_variance.abs())}. Please verify your count.',
+                          ),
+                        ],
+                        const SizedBox(height: 14),
+                        TextFormField(
+                          controller: _notesController,
+                          maxLines: 2,
+                          maxLength: 500,
+                          style: TextStyle(color: colors.textPrimary),
+                          onTap: () {
+                            TouchKeyboardScope.openFor(
+                              closingCtx,
+                              _notesController,
+                              label: 'Closing Notes',
+                            );
+                          },
+                          decoration: AppFormStyles.inputDecoration(
+                            context,
+                            label: 'Notes (optional)',
+                          ).copyWith(
+                            suffixIcon: TouchKeyboardSuffixButton(
+                              textController: _notesController,
+                              label: 'Closing Notes',
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+
+                    final closingNumpad = PosTouchNumpad(
+                      controller: _closingBalanceController,
+                      allowDecimal: true,
+                      presets: [expectedStr, '0.00'],
+                      presetPrefix: '${AppConstants.currencySymbol.trim()} ',
+                      compact: true,
+                    );
+
+                    return LayoutBuilder(
+                      builder: (context, constraints) {
+                        if (constraints.maxWidth >= 560) {
+                          return Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(flex: 11, child: balanceAndNotes),
+                              const SizedBox(width: 16),
+                              Expanded(flex: 9, child: closingNumpad),
+                            ],
+                          );
+                        }
+                        return Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            balanceAndNotes,
+                            const SizedBox(height: 14),
+                            closingNumpad,
+                          ],
+                        );
+                      },
+                    );
                   },
-                ),
-
-                // Variance warning
-                if (_hasLargeVariance) ...[
-                  const SizedBox(height: 12),
-                  AppFormInfoBanner(
-                    icon:
-                        _variance < 0 ? Icons.trending_down : Icons.trending_up,
-                    color: _variance < 0 ? colors.danger : colors.warning,
-                    message: _variance < 0
-                        ? 'Cash short by ${CurrencyFormatter.format(_variance.abs())}. Please verify your count.'
-                        : 'Cash over by ${CurrencyFormatter.format(_variance.abs())}. Please verify your count.',
-                  ),
-                ],
-
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _notesController,
-                  maxLines: 2,
-                  maxLength: 500,
-                  style: TextStyle(color: colors.textPrimary),
-                  decoration: AppFormStyles.inputDecoration(
-                    context,
-                    label: 'Notes (optional)',
-                  ),
                 ),
                 const SizedBox(height: 24),
                 LayoutBuilder(
@@ -928,6 +1044,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
               ],
             ),
           ),
+        ),
         ),
       ),
     ),

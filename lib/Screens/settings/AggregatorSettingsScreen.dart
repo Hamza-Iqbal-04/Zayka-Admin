@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'dart:convert';
+import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:provider/provider.dart';
@@ -216,9 +217,11 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
   // API keys management
   final TextEditingController _clientIdController = TextEditingController();
   final TextEditingController _clientSecretController = TextEditingController();
+  final TextEditingController _webhookSecretController = TextEditingController();
   bool _isSavingKeys = false;
   bool _isLoadingKeyStatus = false;
   bool _showClientSecret = false;
+  bool _showWebhookSecret = false;
   Map<String, dynamic>? _apiKeyStatus;
 
   @override
@@ -384,8 +387,9 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
   Future<void> _saveApiKeys() async {
     final clientId = _clientIdController.text.trim();
     final clientSecret = _clientSecretController.text.trim();
+    final webhookSecret = _webhookSecretController.text.trim();
 
-    if (clientId.isEmpty && clientSecret.isEmpty) {
+    if (clientId.isEmpty && clientSecret.isEmpty && webhookSecret.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: const Text('Please provide at least one key to update'), backgroundColor: Colors.red.shade700));
       }
@@ -394,15 +398,19 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
 
     setState(() => _isSavingKeys = true);
     try {
-      final res = await RafeeqDeliveryService().setApiKeys(
+      await RafeeqDeliveryService().setApiKeys(
         clientId: clientId.isNotEmpty ? clientId : null,
         clientSecret: clientSecret.isNotEmpty ? clientSecret : null,
+        webhookSecret: webhookSecret.isNotEmpty ? webhookSecret : null,
+        allowProduction: _environment == RafeeqApiIntegrationConfig.productionEnvironment ? true : null,
       );
       if (mounted) {
         _clientIdController.clear();
         _clientSecretController.clear();
+        _webhookSecretController.clear();
         setState(() {
           _showClientSecret = false;
+          _showWebhookSecret = false;
         });
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: const Text('API Keys updated successfully'), backgroundColor: Colors.green.shade700));
         _loadApiKeyStatus(); // Refresh status
@@ -414,6 +422,20 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
     } finally {
       if (mounted) setState(() => _isSavingKeys = false);
     }
+  }
+
+  String _rafeeqWebhookUrl() {
+    final projectId = Firebase.apps.isNotEmpty ? Firebase.app().options.projectId : 'mddprod-2954f';
+    return 'https://us-central1-$projectId.cloudfunctions.net/rafeeqWebhook';
+  }
+
+  void _generateRafeeqWebhookSecret() {
+    final rng = Random.secure();
+    final bytes = List<int>.generate(24, (_) => rng.nextInt(256));
+    setState(() {
+      _webhookSecretController.text = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+      _showWebhookSecret = true;
+    });
   }
 
   Future<bool> _saveConfigOnly() async {
@@ -875,6 +897,63 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
                                   icon: Icon(_showClientSecret ? Icons.visibility_off : Icons.visibility),
                                   onPressed: () => setState(() => _showClientSecret = !_showClientSecret),
                                 ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+
+                            // Webhook Secret Input
+                            TextFormField(
+                              controller: _webhookSecretController,
+                              obscureText: !_showWebhookSecret,
+                              decoration: InputDecoration(
+                                labelText: 'Webhook Secret (HMAC-SHA256 / Bearer)',
+                                prefixIcon: const Icon(Icons.verified_user_outlined),
+                                hintText: (_apiKeyStatus?['firestoreUi']?['webhookSecretPreview'] != null)
+                                    ? 'Saved (${_apiKeyStatus!['firestoreUi']['webhookSecretPreview']})'
+                                    : 'Paste or generate webhook secret',
+                                suffixIcon: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      icon: const Icon(Icons.auto_fix_high_rounded),
+                                      tooltip: 'Generate Secure Secret',
+                                      onPressed: _generateRafeeqWebhookSecret,
+                                    ),
+                                    IconButton(
+                                      icon: Icon(_showWebhookSecret ? Icons.visibility_off : Icons.visibility),
+                                      onPressed: () => setState(() => _showWebhookSecret = !_showWebhookSecret),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.surface,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: theme.dividerColor),
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: SelectableText(
+                                      'Webhook URL: ${_rafeeqWebhookUrl()}',
+                                      style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.copy_rounded, size: 18),
+                                    tooltip: 'Copy Rafeeq Webhook URL',
+                                    onPressed: () {
+                                      Clipboard.setData(ClipboardData(text: _rafeeqWebhookUrl()));
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(content: Text('Rafeeq Webhook URL copied to clipboard')),
+                                      );
+                                    },
+                                  ),
+                                ],
                               ),
                             ),
                             const SizedBox(height: 16),
@@ -1887,12 +1966,17 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
   late TextEditingController _apiKeyCtrl;
   late TextEditingController _apiSecretCtrl;
   late TextEditingController _storeIdCtrl;
+  late TextEditingController _chainIdCtrl;
+  late TextEditingController _webhookSecretCtrl;
   late TextEditingController _orderBaseUrlCtrl;
   late double _pollingInterval;
   late String _orderEnv;
+  late String _authMode;
+  late String _apiProfile;
   late bool _autoAccept;
   bool _apiKeyCleared = false;
   bool _apiSecretCleared = false;
+  bool _webhookSecretCleared = false;
 
   Map<String, AggregatorBranchRate> _branchRates = {};
   Map<String, TextEditingController> _branchStoreIdCtrls = {};
@@ -1904,6 +1988,7 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
   Map<String, dynamic>? _lastTestResult;
   bool _showApiKey = false;
   bool _showApiSecret = false;
+  bool _showWebhookSecret = false;
   bool _credentialsChangedSinceTest = false;
   bool _connectionTested = false;
 
@@ -1924,9 +2009,13 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
     _apiKeyCtrl = TextEditingController(text: (api.apiKey == '••••••••') ? '' : api.apiKey);
     _apiSecretCtrl = TextEditingController(text: (api.apiSecret == '••••••••') ? '' : api.apiSecret);
     _storeIdCtrl = TextEditingController(text: api.storeId);
+    _chainIdCtrl = TextEditingController(text: api.chainId);
+    _webhookSecretCtrl = TextEditingController(text: (api.webhookSecret == '••••••••') ? '' : api.webhookSecret);
     _orderBaseUrlCtrl = TextEditingController(text: api.baseUrl);
     _pollingInterval = api.pollingIntervalMinutes.toDouble();
     _orderEnv = api.environment;
+    _authMode = api.authMode;
+    _apiProfile = api.apiProfile;
     _autoAccept = api.autoAcceptOrders;
     _connectionTested = api.connectionStatus == AggregatorApiConfig.statusConnected;
 
@@ -1940,6 +2029,8 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
     _apiKeyCtrl.addListener(_onCredentialsChanged);
     _apiSecretCtrl.addListener(_onCredentialsChanged);
     _storeIdCtrl.addListener(_onCredentialsChanged);
+    _chainIdCtrl.addListener(_onCredentialsChanged);
+    _orderBaseUrlCtrl.addListener(_onCredentialsChanged);
     for (final ctrl in _branchStoreIdCtrls.values) {
       ctrl.addListener(_onCredentialsChanged);
     }
@@ -1950,6 +2041,8 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
     _apiKeyCtrl.removeListener(_onCredentialsChanged);
     _apiSecretCtrl.removeListener(_onCredentialsChanged);
     _storeIdCtrl.removeListener(_onCredentialsChanged);
+    _chainIdCtrl.removeListener(_onCredentialsChanged);
+    _orderBaseUrlCtrl.removeListener(_onCredentialsChanged);
     for (final ctrl in _branchStoreIdCtrls.values) {
       ctrl.removeListener(_onCredentialsChanged);
       ctrl.dispose();
@@ -1968,6 +2061,8 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
     _apiKeyCtrl.dispose();
     _apiSecretCtrl.dispose();
     _storeIdCtrl.dispose();
+    _chainIdCtrl.dispose();
+    _webhookSecretCtrl.dispose();
     _orderBaseUrlCtrl.dispose();
     super.dispose();
   }
@@ -1981,17 +2076,37 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
     }
   }
 
+  String _resolvedWebhookUrl() {
+    final saved = widget.config.orderApiConfig?.webhookUrl.trim() ?? '';
+    if (saved.isNotEmpty) return saved;
+    final projectId = Firebase.apps.isNotEmpty ? (Firebase.app().options.projectId) : 'mddprod-2954f';
+    final source = Uri.encodeQueryComponent(widget.config.sourceKey.toLowerCase().trim());
+    return 'https://us-central1-$projectId.cloudfunctions.net/aggregatorWebhookReceiver?source=$source';
+  }
+
+  void _generateWebhookSecret() {
+    final rng = Random.secure();
+    final bytes = List<int>.generate(24, (_) => rng.nextInt(256));
+    final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    setState(() {
+      _webhookSecretCleared = false;
+      _webhookSecretCtrl.text = hex;
+      _showWebhookSecret = true;
+    });
+  }
+
   String _getApiGuides(String source) {
-    if (source.contains('snoonu')) {
-      return 'Snoonu API requires your API Token and Branch ID as default Store ID.';
+    final s = source.toLowerCase();
+    if (s.contains('snoonu')) {
+      return 'Snoonu direct API requires an approved Snoonu B2B/S-Cloud partner API Key and Merchant Store ID. Note: Snoonu item 86 & store pause require manual updates inside Snoonu Business Manager unless enabled by Snoonu.';
     }
-    if (source.contains('talabat')) {
-      return 'Talabat setup requires Talabat Chain ID as API Key and Branch ID as default Store ID.';
+    if (s.contains('talabat')) {
+      return 'Talabat (Delivery Hero Middleware) uses Partner Username/Client ID as API Key, Password/Client Secret as API Secret, Chain Code as Chain ID, and Vendor ID / Branch IDs below.';
     }
-    if (source.contains('keeta')) {
-      return 'Keeta setup requires Restaurant Token as API Key and Slug as default Store ID.';
+    if (s.contains('keeta')) {
+      return 'Keeta Open Platform (open.mykeeta.com) uses App ID as API Key, App Secret as API Secret (required for OAuth & HMAC sig), and Shop ID as Store ID.';
     }
-    return 'Provide API credentials to establish automated order polling.';
+    return 'Provide API credentials and at least one Store ID to enable order sync.';
   }
 
   Future<bool> _saveChangesOnly() async {
@@ -2043,12 +2158,19 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
             ? ''
             : (_apiSecretCtrl.text.trim().isEmpty && widget.config.orderApiConfig?.apiSecret == '••••••••' ? '••••••••' : _apiSecretCtrl.text.trim()),
         storeId: _storeIdCtrl.text.trim(),
+        chainId: _chainIdCtrl.text.trim(),
         branchStoreIds: branchStoreIds,
         baseUrl: _orderBaseUrlCtrl.text.trim(),
         environment: _orderEnv,
         pollingIntervalMinutes: _pollingInterval.round(),
         autoAcceptOrders: _autoAccept,
         connectionStatus: _connectionTested ? AggregatorApiConfig.statusConnected : AggregatorApiConfig.statusNotConfigured,
+        webhookSecret: _webhookSecretCleared
+            ? ''
+            : (_webhookSecretCtrl.text.trim().isEmpty && widget.config.orderApiConfig?.webhookSecret == '••••••••' ? '••••••••' : _webhookSecretCtrl.text.trim()),
+        webhookUrl: _resolvedWebhookUrl(),
+        authMode: _authMode,
+        apiProfile: _apiProfile,
       );
 
       final nextConfig = AggregatorConfig(
@@ -2100,9 +2222,12 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
               ? ''
               : (_apiSecretCtrl.text.trim().isEmpty && widget.config.orderApiConfig?.apiSecret == '••••••••' ? '••••••••' : _apiSecretCtrl.text.trim()),
           'storeId': _storeIdCtrl.text.trim(),
+          'chainId': _chainIdCtrl.text.trim(),
           'branchStoreIds': branchStoreIds,
           'baseUrl': _orderBaseUrlCtrl.text.trim(),
           'environment': _orderEnv,
+          if (_authMode.isNotEmpty) 'authMode': _authMode,
+          if (_apiProfile.isNotEmpty) 'apiProfile': _apiProfile,
           'pollingIntervalMinutes': _pollingInterval.round(),
           'autoAcceptOrders': _autoAccept,
           'connectionStatus': AggregatorApiConfig.statusNotConfigured,
@@ -2113,6 +2238,7 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
       final res = await svc.testConnection(widget.config.id, configOverride: configOverride);
       
       if (mounted) {
+        final msg = (res['message'] ?? res['error'] ?? 'Unknown error').toString();
         setState(() {
           _lastTestResult = res;
           _connectionTested = res['success'] == true;
@@ -2122,7 +2248,7 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(res['success'] == true ? 'Test connection successful' : 'Connection failed: ${res['error'] ?? 'Unknown error'}'),
+            content: Text(res['success'] == true ? msg : 'Connection failed: $msg'),
             backgroundColor: res['success'] == true ? Colors.green.shade700 : Colors.red.shade700
           )
         );
@@ -2147,7 +2273,12 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
     final isBuiltIn = widget.config.isBuiltIn;
     final hasApiKey = widget.config.orderApiConfig?.apiKey == '••••••••' && !_apiKeyCleared;
     final hasApiSecret = widget.config.orderApiConfig?.apiSecret == '••••••••' && !_apiSecretCleared;
+    final hasWebhookSecret = widget.config.orderApiConfig?.webhookSecret == '••••••••' && !_webhookSecretCleared;
     final isApiConfigured = _apiKeyCtrl.text.trim().isNotEmpty || hasApiKey;
+    final sourceLower = widget.config.sourceKey.toLowerCase();
+    final isOAuthProvider = sourceLower == 'talabat' || sourceLower == 'keeta';
+    final hasStoreConfigured = _storeIdCtrl.text.trim().isNotEmpty ||
+        _branchStoreIdCtrls.values.any((c) => c.text.trim().isNotEmpty);
 
     return Card(
       elevation: 0,
@@ -2366,8 +2497,14 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
                           TextFormField(
                             controller: _apiSecretCtrl,
                             obscureText: !_showApiSecret,
+                            validator: (v) {
+                              if (_apiEnabled && isOAuthProvider && (v ?? '').trim().isEmpty && !hasApiSecret) {
+                                return 'API Secret is required for ${widget.config.name}';
+                              }
+                              return null;
+                            },
                             decoration: InputDecoration(
-                              labelText: 'API Secret (Optional)',
+                              labelText: isOAuthProvider ? 'API Secret *' : 'API Secret (Optional)',
                               hintText: hasApiSecret ? '•••••••• (Saved)' : 'Enter API Secret',
                               suffixIcon: Row(
                                 mainAxisSize: MainAxisSize.min,
@@ -2392,12 +2529,66 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
                               ),
                             ),
                           ),
+                          if (sourceLower == 'talabat') ...[
+                            const SizedBox(height: 16),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextFormField(
+                                    controller: _chainIdCtrl,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Chain Code / ID (Recommended for Talabat)',
+                                      hintText: 'Required for Delivery Hero catalog & item 86 endpoints',
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 16),
+                                Expanded(
+                                  child: DropdownButtonFormField<String>(
+                                    value: _authMode,
+                                    decoration: const InputDecoration(labelText: 'Talabat Auth Profile'),
+                                    items: const [
+                                      DropdownMenuItem(value: '', child: Text('Auto-detect from Base URL')),
+                                      DropdownMenuItem(value: 'dh_v2_login', child: Text('Delivery Hero Middleware (/v2/login)')),
+                                      DropdownMenuItem(value: 'oauth_token', child: Text('OAuth2 Proxy (/v2/oauth/token)')),
+                                    ],
+                                    onChanged: (v) {
+                                      setState(() => _authMode = v ?? '');
+                                      _onCredentialsChanged();
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                          if (sourceLower == 'keeta') ...[
+                            const SizedBox(height: 16),
+                            DropdownButtonFormField<String>(
+                              value: _apiProfile,
+                              decoration: const InputDecoration(labelText: 'Keeta API Profile'),
+                              items: const [
+                                DropdownMenuItem(value: '', child: Text('Auto-detect from Base URL')),
+                                DropdownMenuItem(value: 'open_platform', child: Text('Keeta Open Platform (open.mykeeta.com + sig)')),
+                                DropdownMenuItem(value: 'middleware_proxy', child: Text('Keeta Middleware Proxy (/open/api/v1)')),
+                              ],
+                              onChanged: (v) {
+                                setState(() => _apiProfile = v ?? '');
+                                _onCredentialsChanged();
+                              },
+                            ),
+                          ],
                           const SizedBox(height: 16),
                           Row(
                             children: [
                               Expanded(
                                 child: TextFormField(
                                   controller: _storeIdCtrl,
+                                  validator: (v) {
+                                    if (_apiEnabled && !hasStoreConfigured && (v ?? '').trim().isEmpty) {
+                                      return 'Enter Default Store ID or map a Branch Store ID below';
+                                    }
+                                    return null;
+                                  },
                                   decoration: const InputDecoration(labelText: 'Default Store ID'),
                                 ),
                               ),
@@ -2411,7 +2602,10 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
                                     DropdownMenuItem(value: AggregatorApiConfig.envProduction, child: Text('Production')),
                                   ],
                                   onChanged: (v) {
-                                    if (v != null) setState(() => _orderEnv = v);
+                                    if (v != null) {
+                                      setState(() => _orderEnv = v);
+                                      _onCredentialsChanged();
+                                    }
                                   },
                                 ),
                               ),
@@ -2421,6 +2615,69 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
                           TextFormField(
                             controller: _orderBaseUrlCtrl,
                             decoration: const InputDecoration(labelText: 'API Base URL override (Optional)'),
+                          ),
+                          const SizedBox(height: 16),
+                          TextFormField(
+                            controller: _webhookSecretCtrl,
+                            obscureText: !_showWebhookSecret,
+                            decoration: InputDecoration(
+                              labelText: 'Webhook Secret (HMAC-SHA256)',
+                              hintText: hasWebhookSecret ? '•••••••• (Saved)' : 'Paste or generate webhook secret',
+                              suffixIcon: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    icon: const Icon(Icons.auto_fix_high_rounded),
+                                    tooltip: 'Generate Secure Webhook Secret',
+                                    onPressed: _generateWebhookSecret,
+                                  ),
+                                  if (hasWebhookSecret)
+                                    IconButton(
+                                      icon: const Icon(Icons.clear_rounded, color: Colors.red),
+                                      tooltip: 'Clear Saved Webhook Secret',
+                                      onPressed: () {
+                                        setState(() {
+                                          _webhookSecretCleared = true;
+                                          _webhookSecretCtrl.clear();
+                                        });
+                                      },
+                                    ),
+                                  IconButton(
+                                    icon: Icon(_showWebhookSecret ? Icons.visibility_off : Icons.visibility),
+                                    onPressed: () => setState(() => _showWebhookSecret = !_showWebhookSecret),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: theme.dividerColor),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: SelectableText(
+                                    'Webhook URL: ${_resolvedWebhookUrl()}',
+                                    style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.copy_rounded, size: 18),
+                                  tooltip: 'Copy Webhook URL',
+                                  onPressed: () {
+                                    Clipboard.setData(ClipboardData(text: _resolvedWebhookUrl()));
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(content: Text('Webhook URL copied to clipboard')),
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
                           ),
                           const SizedBox(height: 20),
                           Row(
@@ -2522,9 +2779,9 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
                                   const SizedBox(width: 12),
                                   Expanded(
                                     child: Text(
-                                      _connectionTested 
-                                          ? 'Connected successfully.' 
-                                          : 'Failed: ${_lastTestResult!['error'] ?? 'Unknown error'}',
+                                      _connectionTested
+                                          ? ((_lastTestResult!['message'] ?? 'Connected successfully.').toString())
+                                          : 'Failed: ${_lastTestResult!['message'] ?? _lastTestResult!['error'] ?? 'Unknown error'}',
                                       style: TextStyle(
                                         color: _connectionTested ? Colors.green.shade700 : Colors.red.shade700, 
                                         fontWeight: FontWeight.bold

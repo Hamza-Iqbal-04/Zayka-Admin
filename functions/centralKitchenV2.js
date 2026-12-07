@@ -572,19 +572,45 @@ async function dispatchTransfer(ctx, request) {
         const lotSnaps = new Map();
         const virtualSnaps = new Map();
         const ingredientSnaps = new Map();
+        const uniqueDishIds = [];
+        const uniqueIngredientIds = [];
         for (const item of items) {
             if (item.itemType === "dish" && !menuSnaps.has(item.menuItemId)) {
-                const menuRef = ctx.db.collection(COLLECTIONS.menuItems).doc(item.menuItemId);
-                menuSnaps.set(item.menuItemId, await tx.get(menuRef));
-                const lots = await tx.get(lotQuery(ctx, transfer.sourceBranchId, item.menuItemId, "available"));
-                lotSnaps.set(item.menuItemId, lots.docs);
-                const virtualRef = virtualLotRef(ctx, transfer.sourceBranchId, item.menuItemId);
-                virtualSnaps.set(item.menuItemId, await tx.get(virtualRef));
+                menuSnaps.set(item.menuItemId, null);
+                uniqueDishIds.push(item.menuItemId);
             }
             if (item.itemType === "ingredient" && !ingredientSnaps.has(item.ingredientId)) {
-                ingredientSnaps.set(item.ingredientId, await tx.get(ctx.db.collection(COLLECTIONS.ingredients).doc(item.ingredientId)));
+                ingredientSnaps.set(item.ingredientId, null);
+                uniqueIngredientIds.push(item.ingredientId);
             }
         }
+
+        const dishFetchGroups = await Promise.all(
+            uniqueDishIds.map(async (menuItemId) => {
+                const menuRef = ctx.db.collection(COLLECTIONS.menuItems).doc(menuItemId);
+                const virtualRef = virtualLotRef(ctx, transfer.sourceBranchId, menuItemId);
+                const [menuSnap, lotsSnap, virtualSnap] = await Promise.all([
+                    tx.get(menuRef),
+                    tx.get(lotQuery(ctx, transfer.sourceBranchId, menuItemId, "available")),
+                    tx.get(virtualRef),
+                ]);
+                return { menuItemId, menuSnap, lotsSnap, virtualSnap };
+            })
+        );
+        for (const g of dishFetchGroups) {
+            menuSnaps.set(g.menuItemId, g.menuSnap);
+            lotSnaps.set(g.menuItemId, g.lotsSnap.docs);
+            virtualSnaps.set(g.menuItemId, g.virtualSnap);
+        }
+
+        const ingSnapsList = await Promise.all(
+            uniqueIngredientIds.map((ingredientId) =>
+                tx.get(ctx.db.collection(COLLECTIONS.ingredients).doc(ingredientId))
+            )
+        );
+        uniqueIngredientIds.forEach((ingredientId, idx) => {
+            ingredientSnaps.set(ingredientId, ingSnapsList[idx]);
+        });
 
         const dishPlans = new Map();
         const ingredientPlans = new Map();
@@ -759,34 +785,60 @@ async function receiveTransfer(ctx, request) {
         if (transfer.status !== "in_transit") throw new ctx.HttpsError("failed-precondition", "Only in-transit transfers can be received.", { reason: "invalid_transfer_status" });
         const items = normalizedItems(transfer.items);
         const branchRef = ctx.db.collection(COLLECTIONS.branches).doc(transfer.destinationBranchId);
-        const branchSnap = await tx.get(branchRef);
         const menuSnaps = new Map();
         const ingredientSnaps = new Map();
         const transitLotSnaps = new Map();
         const orders = new Map();
+
+        const uniqueDishIds = [];
+        const uniqueIngredientIds = [];
+        const uniqueOrderRefs = new Map();
+        const dishTransferItems = [];
         for (const item of items) {
             if (item.itemType === "dish") {
-                menuSnaps.set(item.transferItemId, await tx.get(ctx.db.collection(COLLECTIONS.menuItems).doc(item.menuItemId)));
-                const lots = await tx.get(ctx.db.collection(COLLECTIONS.lots).where("transferId", "==", transferId).where("transferItemId", "==", item.transferItemId).where("state", "==", "in_transit"));
-                transitLotSnaps.set(item.transferItemId, lots.docs);
+                dishTransferItems.push(item);
+                if (item.menuItemId && !menuSnaps.has(item.menuItemId)) {
+                    menuSnaps.set(item.menuItemId, null);
+                    uniqueDishIds.push(item.menuItemId);
+                }
                 if (item.bulkOrderId) {
                     const ref = bulkOrderRef(ctx, transfer.destinationBranchId, item.bulkOrderId);
-                    if (!orders.has(ref.path)) {
-                        const orderSnap = await tx.get(ref);
-                        const orderData = orderSnap.data() || {};
-                        orders.set(ref.path, {
-                            ref,
-                            snap: orderSnap,
-                            orderData,
-                            lines: planLines(orderData),
-                            transferredByMenuItem: {},
-                        });
+                    if (!uniqueOrderRefs.has(ref.path)) {
+                        uniqueOrderRefs.set(ref.path, ref);
                     }
                 }
-            } else if (!ingredientSnaps.has(item.ingredientId)) {
-                ingredientSnaps.set(item.ingredientId, await tx.get(ctx.db.collection(COLLECTIONS.ingredients).doc(item.ingredientId)));
+            } else if (item.ingredientId && !ingredientSnaps.has(item.ingredientId)) {
+                ingredientSnaps.set(item.ingredientId, null);
+                uniqueIngredientIds.push(item.ingredientId);
             }
         }
+
+        const [branchSnap, menuSnapList, transitSnapList, orderSnapEntries, ingredientSnapList] = await Promise.all([
+            tx.get(branchRef),
+            Promise.all(uniqueDishIds.map((menuItemId) => tx.get(ctx.db.collection(COLLECTIONS.menuItems).doc(menuItemId)))),
+            Promise.all(dishTransferItems.map((item) => tx.get(
+                ctx.db.collection(COLLECTIONS.lots)
+                    .where("transferId", "==", transferId)
+                    .where("transferItemId", "==", item.transferItemId)
+                    .where("state", "==", "in_transit")
+            ))),
+            Promise.all([...uniqueOrderRefs.entries()].map(async ([refPath, ref]) => ({ refPath, ref, snap: await tx.get(ref) }))),
+            Promise.all(uniqueIngredientIds.map((ingredientId) => tx.get(ctx.db.collection(COLLECTIONS.ingredients).doc(ingredientId)))),
+        ]);
+
+        uniqueDishIds.forEach((menuItemId, idx) => menuSnaps.set(menuItemId, menuSnapList[idx]));
+        dishTransferItems.forEach((item, idx) => transitLotSnaps.set(item.transferItemId, transitSnapList[idx].docs));
+        orderSnapEntries.forEach(({ refPath, ref, snap }) => {
+            const orderData = snap.data() || {};
+            orders.set(refPath, {
+                ref,
+                snap,
+                orderData,
+                lines: planLines(orderData),
+                transferredByMenuItem: {},
+            });
+        });
+        uniqueIngredientIds.forEach((ingredientId, idx) => ingredientSnaps.set(ingredientId, ingredientSnapList[idx]));
 
         const now = new Date();
         let hasVariance = false;
@@ -798,7 +850,7 @@ async function receiveTransfer(ctx, request) {
             const shortage = fixed(item.quantity - accepted);
             if (shortage > EPSILON) hasVariance = true;
             if (item.itemType === "dish") {
-                const menuSnap = menuSnaps.get(item.transferItemId);
+                const menuSnap = menuSnaps.get(item.menuItemId);
                 if (!menuSnap?.exists) throw new ctx.HttpsError("not-found", "A transferred dish no longer exists.", { reason: "menu_item_not_found" });
                 const menu = menuSnap.data() || {};
                 const transitLots = transitLotSnaps.get(item.transferItemId) || [];
