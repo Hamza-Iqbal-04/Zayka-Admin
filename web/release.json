@@ -1,8 +1,8 @@
 {
-  "buildId": "20261207163900",
+  "buildId": "20261208102826",
   "version": "1.2.1+1",
-  "publishedAt": "2026-12-07T16:39:00.000Z",
-  "minSupportedBuildId": "20261207163900",
+  "publishedAt": "2026-12-08T10:28:26.138Z",
+  "minSupportedBuildId": "20261208102826",
   "updateMode": "defer_until_safe_checkpoint",
-  "message": "App updated"
+  "message": "POS PIN auto-fullscreen, Close-only kiosk lockdown, and Cashier/Chef presets"
 }
