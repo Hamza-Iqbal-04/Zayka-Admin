@@ -533,7 +533,11 @@ function assertBranchAccess(ctx, staffData, branchIds, action) {
 }
 
 function callable(ctx, exports, name, handler, options = {}) {
-    exports[name] = ctx.onCall({ region: ctx.GCP_LOCATION, maxInstances: options.maxInstances || 2, serviceAccount: "21940943998-compute@developer.gserviceaccount.com" }, async (request) => {
+    const opts = { region: ctx.GCP_LOCATION, maxInstances: options.maxInstances || 2 };
+    if (process.env.COMPUTE_SERVICE_ACCOUNT) {
+        opts.serviceAccount = process.env.COMPUTE_SERVICE_ACCOUNT;
+    }
+    exports[name] = ctx.onCall(opts, async (request) => {
         await ctx.requireServerFunctionFeature(name);
         try {
             return await handler(request);
@@ -550,11 +554,16 @@ function lowCpuOptions(ctx, overrides = {}) {
     const region = overrides.document
         ? (ctx.FIRESTORE_TRIGGER_REGION || ctx.GCP_LOCATION)
         : ctx.GCP_LOCATION;
-    return {
+    const base = {
         region,
         maxInstances: 1,
         cpu: "gcf_gen1",
-        serviceAccount: "21940943998-compute@developer.gserviceaccount.com",
+    };
+    if (process.env.COMPUTE_SERVICE_ACCOUNT) {
+        base.serviceAccount = process.env.COMPUTE_SERVICE_ACCOUNT;
+    }
+    return {
+        ...base,
         ...overrides,
     };
 }

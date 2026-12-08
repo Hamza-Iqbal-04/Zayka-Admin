@@ -56,8 +56,9 @@ const {
 } = require("./featureGate");
 
 // --- GLOBAL OPTIONS ---
-// Concurrency remains 80 per instance. maxInstances set to 10 with 512MiB memory to handle peak rush hours.
-setGlobalOptions({ maxInstances: 10, memory: '512MiB' });
+// Fractional gcf_gen1 CPU keeps Cloud Run regional CPU allocation compact across 100+ functions;
+// heavy functions override memory/maxInstances explicitly below.
+setGlobalOptions({ maxInstances: 5, memory: '256MiB', cpu: 'gcf_gen1' });
 
 admin.initializeApp();
 const db = admin.firestore();
@@ -3770,8 +3771,12 @@ async function scheduleKitchenResponseTimeoutTask(orderId, data) {
  * - Falls back to manual assignment if workflow fails
  * =============================================================================
  */
+const _assignmentTriggerOpts = { document: "Orders/{orderId}", region: FIRESTORE_TRIGGER_REGION };
+if (process.env.COMPUTE_SERVICE_ACCOUNT) {
+    _assignmentTriggerOpts.serviceAccount = process.env.COMPUTE_SERVICE_ACCOUNT;
+}
 exports.startAssignmentWorkflowV2 = onDocumentUpdated(
-    { document: "Orders/{orderId}", region: FIRESTORE_TRIGGER_REGION, serviceAccount: "21940943998-compute@developer.gserviceaccount.com" },
+    _assignmentTriggerOpts,
     async (event) => {
         const beforeData = event.data.before.data();
         const afterData = event.data.after.data();
@@ -5321,7 +5326,11 @@ exports.processKitchenResponseTask = onRequest({ region: GCP_LOCATION }, async (
     }
 });
 
-exports.processAssignmentTask = onRequest({ region: GCP_LOCATION, serviceAccount: "21940943998-compute@developer.gserviceaccount.com" }, async (req, res) => {
+const _processAssignmentTaskOpts = { region: GCP_LOCATION };
+if (process.env.COMPUTE_SERVICE_ACCOUNT) {
+    _processAssignmentTaskOpts.serviceAccount = process.env.COMPUTE_SERVICE_ACCOUNT;
+}
+exports.processAssignmentTask = onRequest(_processAssignmentTaskOpts, async (req, res) => {
     // ===============================================================
     // SECURITY: Input Validation Schema
     // ===============================================================

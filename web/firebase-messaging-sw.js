@@ -2,15 +2,23 @@
 importScripts('https://www.gstatic.com/firebasejs/9.10.0/firebase-app-compat.js');
 importScripts('https://www.gstatic.com/firebasejs/9.10.0/firebase-messaging-compat.js');
 
-firebase.initializeApp({
-    apiKey: "AIzaSyBtS42vOJrBfLUxGF5viQ4GJLXBvwaf-hU",
-    authDomain: "mddprod-2954f.firebaseapp.com",
-    projectId: "mddprod-2954f",
-    storageBucket: "mddprod-2954f.firebasestorage.app",
-    messagingSenderId: "21940943998",
-    appId: "1:21940943998:web:4c752c992d2ef5f4ffec2f",
-    measurementId: "G-PC7F73PN6E"
-});
+// Initialize from Firebase Hosting auto-config (/__/firebase/init.js) so one build
+// works across every client project (chowking-qa, mddprod-2954f, etc.).
+try {
+    importScripts('/__/firebase/init.js');
+} catch (_) {}
+
+if (!firebase.apps.length) {
+    firebase.initializeApp({
+        apiKey: "AIzaSyBtS42vOJrBfLUxGF5viQ4GJLXBvwaf-hU",
+        authDomain: "mddprod-2954f.firebaseapp.com",
+        projectId: "mddprod-2954f",
+        storageBucket: "mddprod-2954f.firebasestorage.app",
+        messagingSenderId: "21940943998",
+        appId: "1:21940943998:web:4c752c992d2ef5f4ffec2f",
+        measurementId: "G-PC7F73PN6E"
+    });
+}
 
 const messaging = firebase.messaging();
 

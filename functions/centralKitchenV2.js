@@ -392,7 +392,11 @@ function receivedQuantityFor(item, received) {
 }
 
 function callable(ctx, exports, name, handler) {
-    exports[name] = ctx.onCall({ region: ctx.GCP_LOCATION, maxInstances: 2, serviceAccount: "21940943998-compute@developer.gserviceaccount.com" }, async (request) => {
+    const opts = { region: ctx.GCP_LOCATION, maxInstances: 2 };
+    if (process.env.COMPUTE_SERVICE_ACCOUNT) {
+        opts.serviceAccount = process.env.COMPUTE_SERVICE_ACCOUNT;
+    }
+    exports[name] = ctx.onCall(opts, async (request) => {
         await ctx.requireServerFunctionFeature(name);
         try {
             return await handler(request);

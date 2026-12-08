@@ -1,8 +1,8 @@
 {
-  "buildId": "20261208102826",
+  "buildId": "20261208164144",
   "version": "1.2.1+1",
-  "publishedAt": "2026-12-08T10:28:26.138Z",
-  "minSupportedBuildId": "20261208102826",
+  "publishedAt": "2026-12-08T16:41:44.319Z",
+  "minSupportedBuildId": "20261208164144",
   "updateMode": "defer_until_safe_checkpoint",
-  "message": "POS PIN auto-fullscreen, Close-only kiosk lockdown, and Cashier/Chef presets"
+  "message": "Deploy Chowking QA Web, POS PIN auth, and Functions"
 }

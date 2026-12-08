@@ -43,6 +43,13 @@
           "pizzakings-a8935"
         ]
       }
+    },
+    "chowking-qa": {
+      "hosting": {
+        "admin": [
+          "chowking"
+        ]
+      }
     }
   },
   "etags": {}
