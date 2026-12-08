@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart'; // ✅ Added for error handling
 import 'package:flutter/material.dart';
@@ -2350,6 +2352,16 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
       if (rawRole == 'branchadmin' || rawRole == 'branch_manager') {
         rawRole = 'branch_admin';
       }
+      if (rawRole == 'pos_user' ||
+          rawRole == 'pos_operator' ||
+          rawRole == 'pos_cashier') {
+        rawRole = 'cashier';
+      }
+      if (rawRole == 'kitchen' ||
+          rawRole == 'kitchen_staff' ||
+          rawRole == 'kitchenstaff') {
+        rawRole = 'chef';
+      }
       _role = rawRole;
       _isActive = d['isActive'] is bool ? d['isActive'] as bool : true;
       _selectedBranches = _branchIdsFrom(d['branchIds']);
@@ -2388,7 +2400,64 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
     } else {
       _joiningDate = DateTime.now();
       _initDaySchedule();
+      _applyRolePreset(_role, triggerSetState: false);
       _shiftsLoaded = true;
+    }
+  }
+
+  void _applyRolePreset(String role, {bool triggerSetState = true}) {
+    void apply() {
+      _role = role;
+      if (role == 'super_admin') {
+        for (final perm in _availablePermissions) {
+          final k = perm['key'];
+          if (k != null) _screenPermissions[k] = true;
+        }
+      } else if (role == 'branch_admin') {
+        for (final perm in _availablePermissions) {
+          final k = perm['key'];
+          if (k != null) {
+            _screenPermissions[k] = k != Permissions.canManageSettings &&
+                k != Permissions.canManagePayroll;
+          }
+        }
+      } else if (role == 'manager') {
+        for (final perm in _availablePermissions) {
+          final k = perm['key'];
+          if (k != null) _screenPermissions[k] = false;
+        }
+        _screenPermissions[Permissions.canViewDashboard] = true;
+        _screenPermissions[Permissions.canManagePOS] = true;
+        _screenPermissions[Permissions.canViewKitchenDisplay] = true;
+        _screenPermissions[Permissions.canManageOrders] = true;
+        _screenPermissions[Permissions.canManageInventory] = true;
+        _screenPermissions[Permissions.canManagePurchases] = true;
+        _screenPermissions[Permissions.canManageRiders] = true;
+        _screenPermissions[Permissions.canManageAttendance] = true;
+      } else if (role == 'cashier') {
+        for (final perm in _availablePermissions) {
+          final k = perm['key'];
+          if (k != null) _screenPermissions[k] = false;
+        }
+        _screenPermissions[Permissions.canManagePOS] = true;
+      } else if (role == 'chef') {
+        for (final perm in _availablePermissions) {
+          final k = perm['key'];
+          if (k != null) _screenPermissions[k] = false;
+        }
+        _screenPermissions[Permissions.canViewKitchenDisplay] = true;
+      } else {
+        for (final perm in _availablePermissions) {
+          final k = perm['key'];
+          if (k != null) _screenPermissions[k] = false;
+        }
+      }
+    }
+
+    if (triggerSetState) {
+      setState(apply);
+    } else {
+      apply();
     }
   }
 
@@ -2539,7 +2608,12 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                           TextFormField(
                             controller: _passwordC,
                             obscureText: _obscurePassword,
-                            decoration: _dec('Password', Icons.lock).copyWith(
+                            decoration: _dec(
+                              (_role == 'cashier' || _role == 'chef')
+                                  ? 'Password (optional if POS PIN set)'
+                                  : 'Password',
+                              Icons.lock,
+                            ).copyWith(
                               suffixIcon: IconButton(
                                 icon: Icon(
                                   _obscurePassword
@@ -2551,9 +2625,17 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                                     () => _obscurePassword = !_obscurePassword),
                               ),
                             ),
-                            validator: (v) => (v == null || v.length < 6)
-                                ? 'Password must be at least 6 characters'
-                                : null,
+                            validator: (v) {
+                              final clean = (v ?? '').trim();
+                              if ((_role == 'cashier' || _role == 'chef') &&
+                                  clean.isEmpty &&
+                                  _posPinC.text.trim().isNotEmpty) {
+                                return null;
+                              }
+                              return clean.length < 6
+                                  ? 'Password must be at least 6 characters'
+                                  : null;
+                            },
                           ),
                         ],
                         const SizedBox(height: 16),
@@ -2704,6 +2786,12 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                             const DropdownMenuItem(
                                 value: 'manager', child: Text('Manager')),
                             const DropdownMenuItem(
+                                value: 'cashier',
+                                child: Text('POS User (Ordering Only)')),
+                            const DropdownMenuItem(
+                                value: 'chef',
+                                child: Text('Chef (KDS Only)')),
+                            const DropdownMenuItem(
                                 value: 'server', child: Text('Server')),
                             const DropdownMenuItem(
                                 value: 'driver', child: Text('Driver')),
@@ -2719,9 +2807,45 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                             ),
                             decoration: _dec('Role', Icons.work),
                             items: SafeDropdown.uniqueItems(roleOptions),
-                            onChanged: (v) => setState(() => _role = v!),
+                            onChanged: (v) {
+                              if (v != null) _applyRolePreset(v);
+                            },
                           );
                         }),
+                        if (_role == 'cashier' || _role == 'chef') ...[
+                          const SizedBox(height: 12),
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF10B981)
+                                  .withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: const Color(0xFF10B981)
+                                    .withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.verified_user_outlined,
+                                    size: 18, color: Color(0xFF059669)),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    _role == 'cashier'
+                                        ? 'POS Ordering Only — No Admin Access. Opens directly into full-screen POS.'
+                                        : 'Kitchen Display (KDS) Only — No Admin Access. Opens directly into full-screen KDS.',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFF065F46),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                         // --- Driver-specific fields ---
                         if (_role == 'driver') ...[
                           const SizedBox(height: 16),
@@ -2892,6 +3016,8 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                                     _permissionAllowedForTier(
                                         permission, featureService))
                                 .map((perm) {
+                              final isLockedPreset =
+                                  _role == 'cashier' || _role == 'chef';
                               return CheckboxListTile(
                                 title: Text(perm['label']!),
                                 value:
@@ -2899,12 +3025,14 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                                 activeColor:
                                     Theme.of(context).colorScheme.primary,
                                 dense: true,
-                                onChanged: (v) {
-                                  setState(() {
-                                    _screenPermissions[perm['key']!] =
-                                        v ?? false;
-                                  });
-                                },
+                                onChanged: isLockedPreset
+                                    ? null
+                                    : (v) {
+                                        setState(() {
+                                          _screenPermissions[perm['key']!] =
+                                              v ?? false;
+                                        });
+                                      },
                               );
                             }).toList(),
                           ),
@@ -2967,7 +3095,16 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
     bool authCreated = false;
     bool firestoreCreated = false;
     final String email = _emailC.text.trim().toLowerCase();
-    final String password = _passwordC.text.trim();
+    String password = _passwordC.text.trim();
+    if (!isEditing && password.isEmpty && _posPinC.text.trim().isNotEmpty) {
+      const chars =
+          'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#\$%';
+      final rng = Random.secure();
+      password = List.generate(
+        20,
+        (_) => chars[rng.nextInt(chars.length)],
+      ).join();
+    }
     final authService = context.read<AuthService>();
     final userScope = context.read<UserScopeService>();
     final canEditSalary = userScope.isSuperAdmin;

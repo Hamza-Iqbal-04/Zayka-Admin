@@ -1386,7 +1386,9 @@ class _PosScreenState extends State<PosScreen> {
 
             final rightChildren = <Widget>[
               if (kioskMode.isKioskModeActive) ...[
-                if (kioskMode.isBrowserFullscreenSupported) ...[
+                if (kioskMode.isBrowserFullscreenSupported &&
+                    (!kioskMode.isKioskUser ||
+                        !kioskMode.isBrowserFullscreen)) ...[
                   _buildPosBrowserFullscreenButton(colors, kioskMode),
                   const SizedBox(width: 8),
                 ],
@@ -1394,7 +1396,7 @@ class _PosScreenState extends State<PosScreen> {
                   _buildPosKioskExitButton(colors, kioskMode),
                   const SizedBox(width: 8),
                 ],
-                _buildPosKioskLogoutButton(colors),
+                _buildPosKioskLogoutButton(colors, kioskMode),
                 SizedBox(width: compactHeader ? 8 : 12),
               ],
               if (_viewMode == PosViewMode.dineIn &&
@@ -1459,107 +1461,109 @@ class _PosScreenState extends State<PosScreen> {
                 _buildCashDrawerButton(context, compact: compactHeader),
                 SizedBox(width: compactHeader ? 8 : 12),
               ],
-              FutureBuilder<List<QueuedOfflineOrder>>(
-                future: OfflinePosStorageQueue.getPendingOrders(),
-                builder: (context, snapshot) {
-                  final pending = snapshot.data ?? [];
-                  final count = pending.length;
-                  final hasOrders = count > 0;
-                  return Tooltip(
-                    message: hasOrders
-                        ? '⚠️ $count unsynced offline order(s) in vault! Tap to reconcile.'
-                        : 'Offline Order Vault (Safe & Synced)',
-                    child: InkWell(
-                      key: const Key('pos_header_offline_vault_btn'),
-                      onTap: () {
-                        final userScope = context.read<UserScopeService>();
-                        final pos = context.read<PosService>();
-                        final branchFilter =
-                            context.read<BranchFilterService>();
-                        final branchId = pos.activeBranchId ??
-                            branchFilter.effectiveSelectedBranchId(
-                                    userScope.branchIds) ??
-                            '';
-                        OfflineVaultRecoveryDialog.show(
-                          context,
-                          branchId: branchId,
-                          cashierName: userScope.displayName.isNotEmpty
-                              ? userScope.displayName
-                              : (userScope.userEmail.isNotEmpty
-                                  ? userScope.userEmail
-                                  : 'Cashier'),
-                          cashierId: userScope.staffDocumentId.isNotEmpty
-                              ? userScope.staffDocumentId
-                              : userScope.userIdentifier,
-                          onOrdersChanged: () => setState(() {}),
-                        );
-                      },
-                      borderRadius: BorderRadius.circular(10),
-                      child: Container(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: compactHeader ? 8 : 10,
-                          vertical: compactHeader ? 6 : 7,
-                        ),
-                        decoration: BoxDecoration(
-                          color: hasOrders
-                              ? const Color(0xFFEF4444).withValues(alpha: 0.12)
-                              : colors.surfaceSubtle,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: hasOrders
-                                ? const Color(0xFFEF4444)
-                                : colors.border,
-                            width: hasOrders ? 1.5 : 1.0,
+              if (!userScope.isPosOnlyUser) ...[
+                FutureBuilder<List<QueuedOfflineOrder>>(
+                  future: OfflinePosStorageQueue.getPendingOrders(),
+                  builder: (context, snapshot) {
+                    final pending = snapshot.data ?? [];
+                    final count = pending.length;
+                    final hasOrders = count > 0;
+                    return Tooltip(
+                      message: hasOrders
+                          ? '⚠️ $count unsynced offline order(s) in vault! Tap to reconcile.'
+                          : 'Offline Order Vault (Safe & Synced)',
+                      child: InkWell(
+                        key: const Key('pos_header_offline_vault_btn'),
+                        onTap: () {
+                          final userScope = context.read<UserScopeService>();
+                          final pos = context.read<PosService>();
+                          final branchFilter =
+                              context.read<BranchFilterService>();
+                          final branchId = pos.activeBranchId ??
+                              branchFilter.effectiveSelectedBranchId(
+                                      userScope.branchIds) ??
+                              '';
+                          OfflineVaultRecoveryDialog.show(
+                            context,
+                            branchId: branchId,
+                            cashierName: userScope.displayName.isNotEmpty
+                                ? userScope.displayName
+                                : (userScope.userEmail.isNotEmpty
+                                    ? userScope.userEmail
+                                    : 'Cashier'),
+                            cashierId: userScope.staffDocumentId.isNotEmpty
+                                ? userScope.staffDocumentId
+                                : userScope.userIdentifier,
+                            onOrdersChanged: () => setState(() {}),
+                          );
+                        },
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: compactHeader ? 8 : 10,
+                            vertical: compactHeader ? 6 : 7,
                           ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              hasOrders
-                                  ? Icons.warning_amber_rounded
-                                  : Icons.storage_rounded,
-                              size: 18,
+                          decoration: BoxDecoration(
+                            color: hasOrders
+                                ? const Color(0xFFEF4444).withValues(alpha: 0.12)
+                                : colors.surfaceSubtle,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
                               color: hasOrders
                                   ? const Color(0xFFEF4444)
-                                  : colors.textSecondary,
+                                  : colors.border,
+                              width: hasOrders ? 1.5 : 1.0,
                             ),
-                            if (hasOrders) ...[
-                              const SizedBox(width: 6),
-                              Text(
-                                '$count',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                  color: Color(0xFFEF4444),
-                                ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                hasOrders
+                                    ? Icons.warning_amber_rounded
+                                    : Icons.storage_rounded,
+                                size: 18,
+                                color: hasOrders
+                                    ? const Color(0xFFEF4444)
+                                    : colors.textSecondary,
                               ),
+                              if (hasOrders) ...[
+                                const SizedBox(width: 6),
+                                Text(
+                                  '$count',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFFEF4444),
+                                  ),
+                                ),
+                              ],
                             ],
-                          ],
+                          ),
                         ),
                       ),
+                    );
+                  },
+                ),
+                const SizedBox(width: 8),
+                Tooltip(
+                  message: 'Printer Settings',
+                  child: InkWell(
+                    onTap: () => PrinterSettingsDialog.show(context),
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      padding: EdgeInsets.all(compactHeader ? 7 : 8),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: colors.border),
+                      ),
+                      child: Icon(Icons.print_rounded,
+                          size: 18, color: colors.textSecondary),
                     ),
-                  );
-                },
-              ),
-              const SizedBox(width: 8),
-              Tooltip(
-                message: 'Printer Settings',
-                child: InkWell(
-                  onTap: () => PrinterSettingsDialog.show(context),
-                  borderRadius: BorderRadius.circular(10),
-                  child: Container(
-                    padding: EdgeInsets.all(compactHeader ? 7 : 8),
-                    decoration: BoxDecoration(
-                      color: colors.surfaceSubtle,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: colors.border),
-                    ),
-                    child: Icon(Icons.print_rounded,
-                        size: 18, color: colors.textSecondary),
                   ),
                 ),
-              ),
+              ],
             ];
 
             final topRow = SingleChildScrollView(
@@ -3851,11 +3855,13 @@ class _PosScreenState extends State<PosScreen> {
 
   Widget _buildPosBrowserFullscreenButton(
       AppThemeColors colors, KioskModeProvider kioskMode) {
-    final isBrowserFs = kioskMode.isBrowserFullscreen;
+    final isBrowserFs = !kioskMode.isKioskUser && kioskMode.isBrowserFullscreen;
     return Tooltip(
-      message: isBrowserFs
-          ? 'Exit Browser Fullscreen'
-          : 'Fullscreen (Hide Browser & Taskbar)',
+      message: kioskMode.isKioskUser
+          ? 'Enter Full Screen'
+          : (isBrowserFs
+              ? 'Exit Browser Fullscreen'
+              : 'Fullscreen (Hide Browser & Taskbar)'),
       child: Container(
         height: 38,
         width: 38,
@@ -3868,7 +3874,11 @@ class _PosScreenState extends State<PosScreen> {
           color: Colors.transparent,
           child: InkWell(
             onTap: () {
-              kioskMode.toggleBrowserFullscreen();
+              if (kioskMode.isKioskUser) {
+                kioskMode.enterBrowserFullscreen();
+              } else {
+                kioskMode.toggleBrowserFullscreen();
+              }
             },
             borderRadius: BorderRadius.circular(10),
             child: Icon(
@@ -3913,12 +3923,13 @@ class _PosScreenState extends State<PosScreen> {
     );
   }
 
-  Widget _buildPosKioskLogoutButton(AppThemeColors colors) {
+  Widget _buildPosKioskLogoutButton(
+      AppThemeColors colors, KioskModeProvider kioskMode) {
+    final isCloseOnly = kioskMode.isKioskUser;
     return Tooltip(
-      message: 'Logout',
+      message: isCloseOnly ? 'Close POS' : 'Logout',
       child: Container(
         height: 38,
-        width: 38,
         decoration: BoxDecoration(
           color: colors.danger.withValues(alpha: 0.08),
           borderRadius: BorderRadius.circular(10),
@@ -3927,15 +3938,40 @@ class _PosScreenState extends State<PosScreen> {
         child: Material(
           color: Colors.transparent,
           child: InkWell(
+            key: const Key('pos_kiosk_close_or_logout_btn'),
             onTap: () {
               final authService = context.read<AuthService>();
-              _showLogoutDialog(context, authService);
+              _showLogoutDialog(
+                context,
+                authService,
+                kioskMode,
+                closeMode: isCloseOnly,
+              );
             },
             borderRadius: BorderRadius.circular(10),
-            child: Icon(
-              Icons.logout_rounded,
-              color: colors.danger,
-              size: 20,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: isCloseOnly ? 12 : 9),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    isCloseOnly ? Icons.close_rounded : Icons.logout_rounded,
+                    color: colors.danger,
+                    size: 20,
+                  ),
+                  if (isCloseOnly) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      'Close',
+                      style: TextStyle(
+                        color: colors.danger,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
         ),
@@ -3943,24 +3979,36 @@ class _PosScreenState extends State<PosScreen> {
     );
   }
 
-  void _showLogoutDialog(BuildContext context, AuthService authService) {
+  void _showLogoutDialog(
+    BuildContext context,
+    AuthService authService,
+    KioskModeProvider kioskMode, {
+    bool closeMode = false,
+  }) {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Sign Out'),
-        content: const Text('Are you sure you want to sign out?'),
+        title: Text(closeMode ? 'Close POS' : 'Sign Out'),
+        content: Text(
+          closeMode
+              ? 'Close POS session and sign out?'
+              : 'Are you sure you want to sign out?',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('Cancel'),
           ),
           TextButton(
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(context);
-              authService.signOut();
+              await authService.signOut();
+              if (closeMode) {
+                await kioskMode.attemptCloseWindow();
+              }
             },
             style: TextButton.styleFrom(foregroundColor: Colors.red),
-            child: const Text('Sign Out'),
+            child: Text(closeMode ? 'Close' : 'Sign Out'),
           ),
         ],
       ),

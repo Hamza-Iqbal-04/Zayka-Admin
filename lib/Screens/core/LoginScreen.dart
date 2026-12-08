@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../Widgets/Authorization.dart';
 import '../../Widgets/pos_touch_keyboard.dart';
 import '../../constants.dart';
+import '../../providers/kiosk_mode_provider.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/security_utils.dart';
 
@@ -136,6 +137,13 @@ class _LoginScreenState extends State<LoginScreen> {
     if (!RegExp(r'^\d{4,6}$').hasMatch(pin)) {
       setState(() => _errorMessage = 'Enter your 4 to 6 digit Staff PIN.');
       return;
+    }
+
+    // Trigger OS browser fullscreen synchronously inside the user tap gesture
+    // before awaiting Cloud Function auth so the browser honors fullscreen immediately.
+    final kioskMode = context.read<KioskModeProvider>();
+    if (kioskMode.isBrowserFullscreenSupported && !kioskMode.isBrowserFullscreen) {
+      unawaited(kioskMode.enterBrowserFullscreen());
     }
 
     setState(() {

@@ -15,6 +15,7 @@ class KioskModeProvider extends ChangeNotifier {
     FullscreenBoolGetter? isBrowserFullscreenFn,
     FullscreenEnterFn? enterBrowserFullscreenFn,
     FullscreenExitFn? exitBrowserFullscreenFn,
+    FullscreenEnterFn? closeBrowserWindowFn,
     FullscreenChangesFn? browserFullscreenChangesFn,
   })  : _isBrowserFullscreenSupportedFn =
             isBrowserFullscreenSupportedFn ??
@@ -24,7 +25,9 @@ class KioskModeProvider extends ChangeNotifier {
         _enterBrowserFullscreenFn =
             enterBrowserFullscreenFn ?? web_fs.enterBrowserFullscreen,
         _exitBrowserFullscreenFn =
-            exitBrowserFullscreenFn ?? web_fs.exitBrowserFullscreen {
+            exitBrowserFullscreenFn ?? web_fs.exitBrowserFullscreen,
+        _closeBrowserWindowFn =
+            closeBrowserWindowFn ?? web_fs.attemptCloseBrowserWindow {
     _isBrowserFullscreen = _isBrowserFullscreenFn();
     final changes =
         (browserFullscreenChangesFn ?? web_fs.watchBrowserFullscreenChanges)();
@@ -40,6 +43,7 @@ class KioskModeProvider extends ChangeNotifier {
   final FullscreenBoolGetter _isBrowserFullscreenFn;
   final FullscreenEnterFn _enterBrowserFullscreenFn;
   final FullscreenExitFn _exitBrowserFullscreenFn;
+  final FullscreenEnterFn _closeBrowserWindowFn;
   StreamSubscription<bool>? _fullscreenSub;
 
   bool _isFullscreen = false;
@@ -102,6 +106,7 @@ class KioskModeProvider extends ChangeNotifier {
   }
 
   /// Exits both legacy kiosk-fullscreen layout and OS browser fullscreen.
+  /// For dedicated kiosk users (`isKioskUser`), callers should not allow minimizing out of kiosk.
   Future<void> exitAllFullscreen() async {
     final changedLayout = _isFullscreen;
     _isFullscreen = false;
@@ -112,6 +117,11 @@ class KioskModeProvider extends ChangeNotifier {
     if (changedLayout || changedBrowser) {
       notifyListeners();
     }
+  }
+
+  /// Attempts to close the kiosk window cleanly after sign-out.
+  Future<bool> attemptCloseWindow() async {
+    return _closeBrowserWindowFn();
   }
 
   @override

@@ -89,5 +89,30 @@ void main() {
       expect(provider.isFullscreen, isFalse);
       expect(provider.isBrowserFullscreen, isFalse);
     });
+
+    test('attemptCloseWindow delegates to injected browser close handler', () async {
+      int closeCalls = 0;
+      final provider = KioskModeProvider(
+        isBrowserFullscreenSupportedFn: () => true,
+        isBrowserFullscreenFn: () => true,
+        enterBrowserFullscreenFn: () async => true,
+        exitBrowserFullscreenFn: () async {},
+        closeBrowserWindowFn: () async {
+          closeCalls++;
+          return true;
+        },
+        browserFullscreenChangesFn: () => const Stream<bool>.empty(),
+      );
+      addTearDown(provider.dispose);
+
+      provider.setKioskUser(true);
+      expect(provider.isKioskUser, isTrue);
+
+      final closed = await provider.attemptCloseWindow();
+      expect(closed, isTrue);
+      expect(closeCalls, 1);
+      // Kiosk user status remains intact until UserScopeService clears on sign-out
+      expect(provider.isKioskUser, isTrue);
+    });
   });
 }

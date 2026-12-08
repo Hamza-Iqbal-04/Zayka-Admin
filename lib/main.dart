@@ -1657,7 +1657,10 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
 }
 
 class UserScopeService with ChangeNotifier {
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  UserScopeService({FirebaseFirestore? db}) : _injectedDb = db;
+
+  final FirebaseFirestore? _injectedDb;
+  FirebaseFirestore get _db => _injectedDb ?? FirebaseFirestore.instance;
   static const Duration _scopeLookupTimeout = Duration(seconds: 12);
   StreamSubscription? _scopeSubscription;
   StreamSubscription? _branchSubscription;
@@ -1699,7 +1702,78 @@ class UserScopeService with ChangeNotifier {
   String get errorMessage => _errorMessage;
   bool get isSuperAdmin => _isSuperAdminRole(_role);
   bool get isDevAdmin => _isDevAdminRole(_role);
+  static const Set<String> _nonKioskRoles = {
+    'super_admin',
+    'superadmin',
+    'dev_admin',
+    'branch_admin',
+    'admin',
+    'manager',
+    'branch_manager',
+    'owner',
+    'sales',
+    'sales_agent',
+  };
+
+  bool get isPosOnlyUser {
+    if (isSuperAdmin || isDevAdmin) return false;
+    final normalized = _normalizeRole(_role);
+    if (_nonKioskRoles.contains(normalized)) return false;
+    if (_hasAnyAdminPermission() || can(Permissions.canViewKitchenDisplay)) {
+      return false;
+    }
+    return normalized == 'cashier' || can(Permissions.canManagePOS);
+  }
+
+  bool get isKitchenOnlyUser {
+    if (isSuperAdmin || isDevAdmin) return false;
+    final normalized = _normalizeRole(_role);
+    if (_nonKioskRoles.contains(normalized)) return false;
+    if (_hasAnyAdminPermission() || can(Permissions.canManagePOS)) {
+      return false;
+    }
+    return normalized == 'chef' || can(Permissions.canViewKitchenDisplay);
+  }
+
+  bool _hasAnyAdminPermission() {
+    const adminKeys = [
+      Permissions.canViewDashboard,
+      Permissions.canViewAnalytics,
+      Permissions.canManageAnalytics,
+      Permissions.canManageOrders,
+      Permissions.canManageInventory,
+      Permissions.canManageIngredients,
+      Permissions.canManagePurchases,
+      Permissions.canMakePurchaseOrder,
+      Permissions.canManageWaste,
+      Permissions.canManageRiders,
+      Permissions.canManageManualAssignment,
+      Permissions.canManageSettings,
+      Permissions.canManageStaff,
+      Permissions.canManageCoupons,
+      Permissions.canManagePromotions,
+      Permissions.canManageCustomerOutreach,
+      Permissions.canManageExpenses,
+      Permissions.canManageCentralKitchen,
+      Permissions.canManageAttendance,
+      Permissions.canManagePayroll,
+      Permissions.canManageWallet,
+    ];
+    return adminKeys.any(can);
+  }
   Map<String, bool> get permissions => _permissions;
+
+  @visibleForTesting
+  void setRoleAndPermissionsForTesting({
+    required String role,
+    Map<String, bool>? permissions,
+  }) {
+    _role = _normalizeRole(role);
+    _permissions = Map<String, bool>.from(permissions ?? const <String, bool>{});
+    _isLoaded = true;
+    notifyListeners();
+  }
+
   int _scopeLoadGeneration = 0;
 
   /// Normalized check for super_admin role
@@ -2071,6 +2145,16 @@ class UserScopeService with ChangeNotifier {
       case 'branch_manager':
       case 'branchmanager':
         return 'branch_admin';
+      case 'cashier':
+      case 'pos_user':
+      case 'pos_operator':
+      case 'pos_cashier':
+        return 'cashier';
+      case 'chef':
+      case 'kitchen':
+      case 'kitchen_staff':
+      case 'kitchenstaff':
+        return 'chef';
       case 'manager':
       case 'server':
       case 'driver':

@@ -10,5 +10,8 @@ Future<bool> enterBrowserFullscreen() async => false;
 /// Exits OS browser fullscreen mode if currently active.
 Future<void> exitBrowserFullscreen() async {}
 
+/// Attempts to close the browser window/tab (permitted for script-opened / kiosk windows).
+Future<bool> attemptCloseBrowserWindow() async => false;
+
 /// Emits fullscreen state changes triggered by browser UI, ESC, or F11.
 Stream<bool> watchBrowserFullscreenChanges() => const Stream<bool>.empty();

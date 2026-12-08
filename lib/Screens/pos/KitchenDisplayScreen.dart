@@ -1226,11 +1226,42 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
             ),
             if (kioskMode.isKioskModeActive) ...[
               const SizedBox(width: 8),
+              if (kioskMode.isKioskUser &&
+                  kioskMode.isBrowserFullscreenSupported &&
+                  !kioskMode.isBrowserFullscreen) ...[
+                Tooltip(
+                  message: 'Enter Full Screen',
+                  child: Container(
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: colors.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: colors.border),
+                    ),
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        onTap: () => kioskMode.enterBrowserFullscreen(),
+                        borderRadius: BorderRadius.circular(6),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          child: Icon(
+                            Icons.fullscreen_rounded,
+                            size: 16,
+                            color: colors.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
               if (!kioskMode.isKioskUser) ...[
                 _buildKdsKioskExitButton(colors, kioskMode),
                 const SizedBox(width: 8),
               ],
-              _buildKdsKioskLogoutButton(colors),
+              _buildKdsKioskLogoutButton(colors, kioskMode),
             ],
             const SizedBox(width: 4),
           ];
@@ -2531,9 +2562,11 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     );
   }
 
-  Widget _buildKdsKioskLogoutButton(AppThemeColors colors) {
+  Widget _buildKdsKioskLogoutButton(
+      AppThemeColors colors, KioskModeProvider kioskMode) {
+    final isCloseOnly = kioskMode.isKioskUser;
     return Tooltip(
-      message: 'Logout',
+      message: isCloseOnly ? 'Close Kitchen Display' : 'Logout',
       child: Container(
         height: 32,
         decoration: BoxDecoration(
@@ -2544,9 +2577,15 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         child: Material(
           color: Colors.transparent,
           child: InkWell(
+            key: const Key('kds_kiosk_close_or_logout_btn'),
             onTap: () {
               final authService = context.read<AuthService>();
-              _showLogoutDialog(context, authService);
+              _showLogoutDialog(
+                context,
+                authService,
+                kioskMode,
+                closeMode: isCloseOnly,
+              );
             },
             borderRadius: BorderRadius.circular(6),
             child: Padding(
@@ -2554,10 +2593,14 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.logout_rounded, size: 16, color: colors.danger),
+                  Icon(
+                    isCloseOnly ? Icons.close_rounded : Icons.logout_rounded,
+                    size: 16,
+                    color: colors.danger,
+                  ),
                   const SizedBox(width: 5),
                   Text(
-                    'Logout',
+                    isCloseOnly ? 'Close' : 'Logout',
                     style: TextStyle(
                       fontSize: 12,
                       color: colors.danger,
@@ -2573,24 +2616,36 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     );
   }
 
-  void _showLogoutDialog(BuildContext context, AuthService authService) {
+  void _showLogoutDialog(
+    BuildContext context,
+    AuthService authService,
+    KioskModeProvider kioskMode, {
+    bool closeMode = false,
+  }) {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Sign Out'),
-        content: const Text('Are you sure you want to sign out?'),
+        title: Text(closeMode ? 'Close Kitchen Display' : 'Sign Out'),
+        content: Text(
+          closeMode
+              ? 'Close Kitchen Display session and sign out?'
+              : 'Are you sure you want to sign out?',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('Cancel'),
           ),
           TextButton(
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(context);
-              authService.signOut();
+              await authService.signOut();
+              if (closeMode) {
+                await kioskMode.attemptCloseWindow();
+              }
             },
             style: TextButton.styleFrom(foregroundColor: Colors.red),
-            child: const Text('Sign Out'),
+            child: Text(closeMode ? 'Close' : 'Sign Out'),
           ),
         ],
       ),

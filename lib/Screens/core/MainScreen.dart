@@ -1668,6 +1668,12 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _canAccessTab(AppTab tab, UserScopeService userScope) {
     final screenConfig = _allScreens[tab];
     if (screenConfig == null) return false;
+    if (userScope.isPosOnlyUser) {
+      return tab == AppTab.pos && _featureAllowsTab(tab);
+    }
+    if (userScope.isKitchenOnlyUser) {
+      return tab == AppTab.kitchenDisplay && _featureAllowsTab(tab);
+    }
     if (tab == AppTab.devControlPanel) {
       return userScope.isDevAdmin ||
           userScope.role == 'sales' ||
@@ -3970,12 +3976,55 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildKioskScaffold() {
-    final kioskTabs = _visibleTabs.where((tab) => tab == AppTab.pos || tab == AppTab.kitchenDisplay).toList();
+    final kioskTabs = _visibleTabs
+        .where((tab) => tab == AppTab.pos || tab == AppTab.kitchenDisplay)
+        .toList();
 
     return Scaffold(
       backgroundColor: Colors.black,
       body: Column(
         children: [
+          Consumer<KioskModeProvider>(
+            builder: (context, kioskMode, _) {
+              if (!kioskMode.isKioskUser ||
+                  !kioskMode.isBrowserFullscreenSupported ||
+                  kioskMode.isBrowserFullscreen) {
+                return const SizedBox.shrink();
+              }
+              return Material(
+                color: const Color(0xFFB45309),
+                child: InkWell(
+                  onTap: () => kioskMode.enterBrowserFullscreen(),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
+                    ),
+                    child: const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.fullscreen_rounded,
+                          color: Colors.white,
+                          size: 18,
+                        ),
+                        SizedBox(width: 8),
+                        Text(
+                          'POS Fullscreen Required — Tap to Enter Full Screen',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
           if (kioskTabs.length > 1)
             _buildKioskTabBar(kioskTabs),
           Expanded(
@@ -4109,19 +4158,28 @@ class _HomeScreenState extends State<HomeScreen> {
               return Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (kioskMode.isBrowserFullscreenSupported)
+                  if (kioskMode.isBrowserFullscreenSupported &&
+                      (!kioskMode.isKioskUser ||
+                          !kioskMode.isBrowserFullscreen))
                     IconButton(
-                      tooltip: kioskMode.isBrowserFullscreen
-                          ? 'Exit Fullscreen'
-                          : 'Fullscreen (Hide Browser & Taskbar)',
+                      tooltip: kioskMode.isKioskUser
+                          ? 'Enter Full Screen'
+                          : (kioskMode.isBrowserFullscreen
+                              ? 'Exit Fullscreen'
+                              : 'Fullscreen (Hide Browser & Taskbar)'),
                       icon: Icon(
-                        kioskMode.isBrowserFullscreen
+                        (!kioskMode.isKioskUser &&
+                                kioskMode.isBrowserFullscreen)
                             ? Icons.fullscreen_exit_rounded
                             : Icons.fullscreen_rounded,
                         color: Colors.white70,
                       ),
                       onPressed: () {
-                        kioskMode.toggleBrowserFullscreen();
+                        if (kioskMode.isKioskUser) {
+                          kioskMode.enterBrowserFullscreen();
+                        } else {
+                          kioskMode.toggleBrowserFullscreen();
+                        }
                       },
                     ),
                   if (!kioskMode.isKioskUser)

@@ -43,6 +43,16 @@ Future<void> exitBrowserFullscreen() async {
   } catch (_) {}
 }
 
+/// Attempts to close the current browser tab/window (effective on PWA/kiosk windows).
+Future<bool> attemptCloseBrowserWindow() async {
+  try {
+    web.window.close();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// Emits updates whenever Chrome/Edge enters or exits fullscreen (including F11 / ESC).
 Stream<bool> watchBrowserFullscreenChanges() {
   late StreamController<bool> controller;

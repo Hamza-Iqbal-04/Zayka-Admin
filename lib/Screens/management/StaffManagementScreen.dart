@@ -937,8 +937,10 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
   static final _emailRegex = RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$');
 
   final Map<String, bool> _permissions = {
-    'canViewDashboard': true,
-    'canManageOrders': true,
+    'canViewDashboard': false,
+    'canManagePOS': false,
+    'canViewKitchenDisplay': false,
+    'canManageOrders': false,
     'canManageInventory': false,
     'canManagePurchases': false,
     'canMakePurchaseOrder': false,
@@ -971,6 +973,16 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
       if (rawRole == 'superadmin') rawRole = 'super_admin';
       if (rawRole == 'branchadmin' || rawRole == 'branch_manager') {
         rawRole = 'branch_admin';
+      }
+      if (rawRole == 'pos_user' ||
+          rawRole == 'pos_operator' ||
+          rawRole == 'pos_cashier') {
+        rawRole = 'cashier';
+      }
+      if (rawRole == 'kitchen' ||
+          rawRole == 'kitchen_staff' ||
+          rawRole == 'kitchenstaff') {
+        rawRole = 'chef';
       }
       _selectedRole = rawRole;
 
@@ -1019,22 +1031,24 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
             false; // Branch admin can't change global settings
         _permissions['canManagePayroll'] = false;
       } else if (role == 'manager') {
+        _permissions.updateAll((key, value) => false);
         _permissions['canViewDashboard'] = true;
+        _permissions['canManagePOS'] = true;
+        _permissions['canViewKitchenDisplay'] = true;
         _permissions['canManageOrders'] = true;
         _permissions['canManageInventory'] = true;
         _permissions['canManagePurchases'] = true;
-        _permissions['canMakePurchaseOrder'] = false;
         _permissions['canManageRiders'] = true;
-        _permissions['canManageManualAssignment'] = false;
-        _permissions['canManageSettings'] = false;
-        _permissions['canManageStaff'] = false;
         _permissions['canManageAttendance'] = true;
-        _permissions['canManagePayroll'] = false;
-        _permissions['canManageCoupons'] = false;
-      } else {
-        // Driver or other roles - reset to basic
+      } else if (role == 'cashier') {
         _permissions.updateAll((key, value) => false);
-        _permissions['canViewDashboard'] = true;
+        _permissions['canManagePOS'] = true;
+      } else if (role == 'chef') {
+        _permissions.updateAll((key, value) => false);
+        _permissions['canViewKitchenDisplay'] = true;
+      } else {
+        // Driver or server - no admin access by default
+        _permissions.updateAll((key, value) => false);
       }
     });
   }
@@ -1244,6 +1258,11 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                           value: 'branch_admin', child: Text('Branch Admin')),
                       DropdownMenuItem(
                           value: 'manager', child: Text('Manager')),
+                      DropdownMenuItem(
+                          value: 'cashier',
+                          child: Text('POS User (Ordering Only)')),
+                      DropdownMenuItem(
+                          value: 'chef', child: Text('Chef (KDS Only)')),
                       DropdownMenuItem(value: 'server', child: Text('Server')),
                       DropdownMenuItem(value: 'driver', child: Text('Driver')),
                     ],
@@ -1254,6 +1273,38 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                           if (val != null) _updatePermissionsForRole(val);
                         },
                 ),
+                if (_selectedRole == 'cashier' || _selectedRole == 'chef') ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF10B981).withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: const Color(0xFF10B981).withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.verified_user_outlined,
+                            size: 18, color: Color(0xFF059669)),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _selectedRole == 'cashier'
+                                ? 'POS Ordering Only — No Admin Access. Opens directly in full-screen POS.'
+                                : 'Kitchen Display (KDS) Only — No Admin Access. Opens directly in full-screen KDS.',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF065F46),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
 
                 // --- Driver-specific fields ---
                 if (_selectedRole == 'driver') ...[
@@ -1393,6 +1444,9 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                       )
                     else
                       ...allowedPermissionKeys.map((key) {
+                        final isLockedPreset = !widget.isSelf &&
+                            (_selectedRole == 'cashier' ||
+                                _selectedRole == 'chef');
                         return CheckboxListTile(
                           title: Text(key
                               .replaceAll('can', '')
@@ -1400,7 +1454,7 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                           value: _permissions[key],
                           activeColor: Theme.of(context).colorScheme.primary,
                           dense: true,
-                          onChanged: widget.isSelf
+                          onChanged: (widget.isSelf || isLockedPreset)
                               ? null
                               : (val) {
                                   setState(
