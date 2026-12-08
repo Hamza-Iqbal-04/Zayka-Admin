@@ -48,6 +48,9 @@
       "hosting": {
         "admin": [
           "chowking"
+        ],
+        "qr": [
+          "qr-chowking-qa"
         ]
       }
     }

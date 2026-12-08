@@ -3,6 +3,7 @@
 
 import 'dart:ui' as ui;
 import 'package:file_saver/file_saver.dart';
+import 'package:firebase_core/firebase_core.dart' show Firebase;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -75,8 +76,11 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
           final sig = token['token'] as String?;
           final rotKey = token['rotationKey'];
           if (payload != null && sig != null && rotKey != null) {
+            final projectId = Firebase.apps.isNotEmpty
+                ? Firebase.app().options.projectId
+                : 'mddprod-2954f';
             _qrUrl =
-                'https://qr-mddprod-2954f.web.app/scan/${Uri.encodeComponent(widget.branchId)}/${Uri.encodeComponent(widget.tableId)}?token=$sig&r=$rotKey';
+                'https://qr-$projectId.web.app/scan/${Uri.encodeComponent(widget.branchId)}/${Uri.encodeComponent(widget.tableId)}?token=$sig&r=$rotKey';
           } else {
             // Token exists but is corrupted — flag it so staff knows to rotate
             _error =
