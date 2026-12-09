@@ -138,7 +138,7 @@ function registerPosPinAuthFunctions(exportsTarget, deps) {
   const { onCall, HttpsError, logger, GCP_LOCATION, db, admin, FieldValue } = deps;
 
   exportsTarget.setStaffPosPin = onCall(
-    { region: GCP_LOCATION },
+    { region: GCP_LOCATION, invoker: 'public', maxInstances: 2, memory: '256MiB', cpu: 'gcf_gen1' },
     async (request) => {
       if (!request.auth) {
         throw new HttpsError('unauthenticated', 'You must be signed in to manage POS PINs.');
@@ -243,7 +243,7 @@ function registerPosPinAuthFunctions(exportsTarget, deps) {
   );
 
   exportsTarget.loginWithPosPin = onCall(
-    { region: GCP_LOCATION },
+    { region: GCP_LOCATION, invoker: 'public', maxInstances: 2, memory: '256MiB', cpu: 'gcf_gen1' },
     async (request) => {
       const rawPin = request.data?.pin == null ? '' : String(request.data.pin).trim();
       if (!isValidPosPin(rawPin)) {
