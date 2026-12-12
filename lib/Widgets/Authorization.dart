@@ -41,9 +41,12 @@ class AuthService {
     FirebaseApp? tempApp;
     try {
       final appName = 'tempApp_${DateTime.now().millisecondsSinceEpoch}';
+      final activeOptions = Firebase.apps.isNotEmpty
+          ? Firebase.app().options
+          : DefaultFirebaseOptions.currentPlatform;
       tempApp = await Firebase.initializeApp(
         name: appName,
-        options: DefaultFirebaseOptions.currentPlatform,
+        options: activeOptions,
       );
       final tempAuth = FirebaseAuth.instanceFor(app: tempApp);
       final cred = await tempAuth.createUserWithEmailAndPassword(
@@ -73,9 +76,12 @@ class AuthService {
     FirebaseApp? tempApp;
     try {
       final appName = 'tempDelApp_${DateTime.now().millisecondsSinceEpoch}';
+      final activeOptions = Firebase.apps.isNotEmpty
+          ? Firebase.app().options
+          : DefaultFirebaseOptions.currentPlatform;
       tempApp = await Firebase.initializeApp(
         name: appName,
-        options: DefaultFirebaseOptions.currentPlatform,
+        options: activeOptions,
       );
       final tempAuth = FirebaseAuth.instanceFor(app: tempApp);
       // Must sign in to delete current user in client-side SDK
@@ -158,7 +164,7 @@ class AuthService {
         await _auth.setPersistence(Persistence.LOCAL);
       }
 
-      final fn = functions ?? FirebaseFunctions.instance;
+      final fn = functions ?? FirebaseFunctions.instanceFor(region: 'us-central1');
       final callable = fn.httpsCallable(
         'loginWithPosPin',
         options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
@@ -206,19 +212,28 @@ class AuthService {
     bool clear = false,
     FirebaseFunctions? functions,
   }) async {
-    final fn = functions ?? FirebaseFunctions.instance;
+    final fn = functions ?? FirebaseFunctions.instanceFor(region: 'us-central1');
     final callable = fn.httpsCallable(
       'setStaffPosPin',
       options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
     );
+    final trimmedId = staffId.trim();
+    final normalizedId =
+        trimmedId.contains('@') ? trimmedId.toLowerCase() : trimmedId;
     try {
       await callable.call<Map<String, dynamic>>({
-        'staffId': staffId.trim().toLowerCase(),
+        'staffId': normalizedId,
         'pin': pin?.trim() ?? '',
         'clear': clear,
       });
     } on FirebaseFunctionsException catch (e) {
-      throw Exception(e.message ?? 'You cannot use this PIN. Please try another.');
+      final msg = e.message?.trim() ?? '';
+      if (msg.isEmpty || msg.toLowerCase() == 'internal') {
+        throw Exception(
+          'Unable to save POS PIN right now (${e.code}). Please refresh the page and try again.',
+        );
+      }
+      throw Exception(msg);
     }
   }
 

@@ -63,10 +63,11 @@ function isSuperAdminRole(role) {
 function canManageTargetStaff({ callerEmail, callerData, targetId, targetData }) {
   const normCaller = normalizeEmailId(callerEmail);
   const normTarget = normalizeEmailId(targetId);
+  const normTargetEmail = normalizeEmailId(targetData?.email);
   if (!normCaller || !callerData || callerData.isActive === false) {
     return false;
   }
-  if (normCaller === normTarget) {
+  if (normCaller === normTarget || (normTargetEmail && normCaller === normTargetEmail)) {
     return true;
   }
 
@@ -122,12 +123,28 @@ function resolveRateLimitBucketKey(request) {
 }
 
 async function findStaffDoc(db, staffIdOrEmail) {
-  const normalized = normalizeEmailId(staffIdOrEmail);
-  if (!normalized) return null;
+  const raw = (staffIdOrEmail || '').toString().trim();
+  const normalized = normalizeEmailId(raw);
+  if (!raw) return null;
+
+  const candidateIds = raw !== normalized && !raw.includes('@')
+    ? [raw, normalized]
+    : [normalized];
 
   for (const col of ['staff', 'Staff']) {
-    const snap = await db.collection(col).doc(normalized).get();
-    if (snap.exists) {
+    for (const docId of candidateIds) {
+      const snap = await db.collection(col).doc(docId).get();
+      if (snap.exists) {
+        return { collection: col, ref: snap.ref, id: snap.id, data: snap.data() || {} };
+      }
+    }
+    const emailQuery = await db
+      .collection(col)
+      .where('email', '==', normalized)
+      .limit(1)
+      .get();
+    if (!emailQuery.empty) {
+      const snap = emailQuery.docs[0];
       return { collection: col, ref: snap.ref, id: snap.id, data: snap.data() || {} };
     }
   }
@@ -149,7 +166,8 @@ function registerPosPinAuthFunctions(exportsTarget, deps) {
         throw new HttpsError('permission-denied', 'Authenticated account is missing an email identity.');
       }
 
-      const targetId = normalizeEmailId(request.data?.staffId || callerEmail);
+      const rawTargetInput = (request.data?.staffId || callerEmail).toString().trim();
+      const targetId = rawTargetInput.includes('@') ? normalizeEmailId(rawTargetInput) : rawTargetInput;
       const rawPin = request.data?.pin == null ? '' : String(request.data.pin).trim();
       const clearPin = request.data?.clear === true || rawPin === '';
 
@@ -163,6 +181,7 @@ function registerPosPinAuthFunctions(exportsTarget, deps) {
         throw new HttpsError('not-found', `Staff record not found for ${targetId}.`);
       }
 
+      const canonicalTargetId = targetStaff.id;
       const callerData = callerStaff?.data || {
         role: request.auth.token?.roleNormalized || request.auth.token?.role,
         isActive: true,
@@ -171,7 +190,7 @@ function registerPosPinAuthFunctions(exportsTarget, deps) {
       const allowed = canManageTargetStaff({
         callerEmail,
         callerData,
-        targetId,
+        targetId: canonicalTargetId,
         targetData: targetStaff.data,
       });
 
@@ -182,7 +201,7 @@ function registerPosPinAuthFunctions(exportsTarget, deps) {
         );
       }
 
-      const credRef = db.collection('pos_pin_credentials').doc(targetId);
+      const credRef = db.collection('pos_pin_credentials').doc(canonicalTargetId);
 
       if (clearPin) {
         await credRef.delete();
@@ -193,8 +212,8 @@ function registerPosPinAuthFunctions(exportsTarget, deps) {
           },
           { merge: true }
         );
-        logger.log(`[POS PIN] Cleared PIN for ${targetId} by ${callerEmail}`);
-        return { success: true, hasPosPin: false, staffId: targetId };
+        logger.log(`[POS PIN] Cleared PIN for ${canonicalTargetId} by ${callerEmail}`);
+        return { success: true, hasPosPin: false, staffId: canonicalTargetId };
       }
 
       const pinLookup = computePinLookup(rawPin);
@@ -204,7 +223,7 @@ function registerPosPinAuthFunctions(exportsTarget, deps) {
         .get();
 
       for (const existingDoc of existingMatches.docs) {
-        if (existingDoc.id === targetId) continue;
+        if (existingDoc.id === canonicalTargetId) continue;
         const owner = await findStaffDoc(db, existingDoc.id);
         if (owner && owner.data.isActive !== false) {
           throw new HttpsError(
@@ -220,7 +239,7 @@ function registerPosPinAuthFunctions(exportsTarget, deps) {
       const targetEmail = normalizeEmailId(targetStaff.data.email || targetStaff.id);
 
       await credRef.set({
-        staffId: targetId,
+        staffId: canonicalTargetId,
         email: targetEmail,
         pinLookup,
         pinHash: hash,
@@ -237,8 +256,8 @@ function registerPosPinAuthFunctions(exportsTarget, deps) {
         { merge: true }
       );
 
-      logger.log(`[POS PIN] Updated PIN for ${targetId} by ${callerEmail}`);
-      return { success: true, hasPosPin: true, staffId: targetId };
+      logger.log(`[POS PIN] Updated PIN for ${canonicalTargetId} by ${callerEmail}`);
+      return { success: true, hasPosPin: true, staffId: canonicalTargetId };
     }
   );
 

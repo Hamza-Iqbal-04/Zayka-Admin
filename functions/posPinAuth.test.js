@@ -43,6 +43,16 @@ test('canManageTargetStaff enforces self, branch scope, and super_admin boundary
     canManageTargetStaff({
       callerEmail: 'cashier1@chowking.qa',
       callerData: { role: 'cashier', isActive: true, branchIds: ['b1'] },
+      targetId: 'UidMixedCase123',
+      targetData: { email: 'cashier1@chowking.qa', role: 'cashier', branchIds: ['b1'] },
+    }),
+    true
+  );
+
+  assert.equal(
+    canManageTargetStaff({
+      callerEmail: 'cashier1@chowking.qa',
+      callerData: { role: 'cashier', isActive: true, branchIds: ['b1'] },
       targetId: 'cashier2@chowking.qa',
       targetData: { role: 'cashier', branchIds: ['b1'] },
     }),
