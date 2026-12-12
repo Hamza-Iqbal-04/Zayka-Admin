@@ -10,52 +10,44 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isDevAdminConfigUid() {
+      let uids = exists(/databases/$(database)/documents/admin_config/dev_admins)
+        ? get(/databases/$(database)/documents/admin_config/dev_admins).data.get('uids', [])
+        : [];
+      return uids is list && request.auth.uid in uids;
+    }
+
     function isDevAdminUid() {
-      return isAuthenticated() && (
-        ('role' in request.auth.token && request.auth.token.role != null && isDevAdminRole(request.auth.token.role)) ||
-        ('dev_admin' in request.auth.token && request.auth.token.dev_admin == true) ||
-        (exists(/databases/$(database)/documents/admin_config/dev_admins) &&
-         'uids' in get(/databases/$(database)/documents/admin_config/dev_admins).data &&
-         get(/databases/$(database)/documents/admin_config/dev_admins).data.uids is list &&
-         request.auth.uid in get(/databases/$(database)/documents/admin_config/dev_admins).data.uids)
+      return isAuthenticated() && request.auth.token != null && (
+        isDevAdminRole(request.auth.token.get('role', '')) ||
+        request.auth.token.get('dev_admin', false) == true ||
+        isDevAdminConfigUid()
       );
     }
 
     function authEmail() {
-      return isAuthenticated() && request.auth.token != null
-        ? (('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.size() > 0)
-            ? request.auth.token.email
-            : (('staffEmail' in request.auth.token && request.auth.token.staffEmail is string && request.auth.token.staffEmail.size() > 0)
-                ? request.auth.token.staffEmail
-                : null))
-        : null;
+      let t = request.auth != null && request.auth.token != null ? request.auth.token : {};
+      let e = t.get('email', '');
+      let se = t.get('staffEmail', '');
+      return e is string && e != '' ? e : (se is string && se != '' ? se : null);
     }
 
     function authStaffDocId() {
-      return isAuthenticated() && request.auth.token != null &&
-        'staffDocId' in request.auth.token &&
-        request.auth.token.staffDocId is string &&
-        request.auth.token.staffDocId.size() > 0
-        ? request.auth.token.staffDocId
-        : null;
+      let v = request.auth != null && request.auth.token != null
+        ? request.auth.token.get('staffDocId', '')
+        : '';
+      return v is string && v != '' ? v : null;
     }
 
     function authPhone() {
-      return isAuthenticated() && request.auth.token != null &&
-        'phone_number' in request.auth.token &&
-        request.auth.token.phone_number is string &&
-        request.auth.token.phone_number.size() > 0
-        ? request.auth.token.phone_number
-        : null;
+      let v = request.auth != null && request.auth.token != null
+        ? request.auth.token.get('phone_number', '')
+        : '';
+      return v is string && v != '' ? v : null;
     }
 
     function isDevAdminRole(role) {
-      return role == 'dev_admin' ||
-        role == 'devadmin' ||
-        role == 'Dev Admin' ||
-        role == 'Developer Admin' ||
-        role == 'master' ||
-        role == 'developer';
+      return role in ['dev_admin', 'devadmin', 'Dev Admin', 'Developer Admin', 'master', 'developer'];
     }
 
     // Check if user is in Users collection
@@ -82,6 +74,13 @@ service cloud.firestore {
       return isUser() || isDriver();
     }
 
+    function isPhoneProvider() {
+      let fb = request.auth != null && request.auth.token != null
+        ? request.auth.token.get('firebase', {})
+        : {};
+      return fb is map && fb.get('sign_in_provider', '') == 'phone';
+    }
+
     // High-performance staff existence check.
     // Prioritizes auth.uid (1 op), then server-minted staffDocId, then verified email/staffEmail, then phone with provider verification.
     function staffExists() {
@@ -93,12 +92,7 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/staff/$(request.auth.uid)) ||
         (staffDocId != null && exists(/databases/$(database)/documents/staff/$(staffDocId))) ||
         (email != null && exists(/databases/$(database)/documents/staff/$(email))) ||
-        (phone != null &&
-         'firebase' in request.auth.token &&
-         request.auth.token.firebase is map &&
-         'sign_in_provider' in request.auth.token.firebase &&
-         request.auth.token.firebase.sign_in_provider == 'phone' &&
-         exists(/databases/$(database)/documents/staff/$(phone)))
+        (phone != null && isPhoneProvider() && exists(/databases/$(database)/documents/staff/$(phone)))
       );
     }
 
@@ -114,7 +108,7 @@ service cloud.firestore {
             ? get(/databases/$(database)/documents/staff/$(staffDocId)).data
             : (email != null && exists(/databases/$(database)/documents/staff/$(email)))
               ? get(/databases/$(database)/documents/staff/$(email)).data
-              : (phone != null && exists(/databases/$(database)/documents/staff/$(phone)))
+              : (phone != null && isPhoneProvider() && exists(/databases/$(database)/documents/staff/$(phone)))
                 ? get(/databases/$(database)/documents/staff/$(phone)).data
                 : {};
     }
@@ -127,7 +121,7 @@ service cloud.firestore {
       let staffData = getStaffData();
       return isAuthenticated() && (
         isDriver() ||
-        ('staffType' in staffData && staffData.staffType == 'driver')
+        staffData.get('staffType', '') == 'driver'
       );
     }
 
@@ -141,71 +135,78 @@ service cloud.firestore {
         (staffDocId != null && staffId == staffDocId) ||
         (email != null && staffId == email) ||
         (phone != null && staffId == phone) ||
-        (resource != null && 'uid' in resource.data && resource.data.uid == request.auth.uid) ||
-        (resource != null && 'authUid' in resource.data && resource.data.authUid == request.auth.uid) ||
-        (resource != null && 'userId' in resource.data && resource.data.userId == request.auth.uid) ||
-        (resource != null && staffDocId != null && 'staffId' in resource.data && resource.data.staffId == staffDocId) ||
-        (resource != null && email != null && 'email' in resource.data && resource.data.email == email) ||
-        (resource != null && email != null && 'emailLowercase' in resource.data && resource.data.emailLowercase == email) ||
-        (resource != null && email != null && 'staffEmail' in resource.data && resource.data.staffEmail == email) ||
-        (resource != null && phone != null && 'phone' in resource.data && resource.data.phone == phone)
+        (resource != null && (
+          resource.data.get('uid', null) == request.auth.uid ||
+          resource.data.get('authUid', null) == request.auth.uid ||
+          resource.data.get('userId', null) == request.auth.uid ||
+          (staffDocId != null && resource.data.get('staffId', null) == staffDocId) ||
+          (email != null && (
+            resource.data.get('email', null) == email ||
+            resource.data.get('emailLowercase', null) == email ||
+            resource.data.get('staffEmail', null) == email
+          )) ||
+          (phone != null && resource.data.get('phone', null) == phone)
+        ))
       );
     }
 
     function tokenRole() {
-      return !isAuthenticated() || request.auth.token == null ? null : (
-        'roleNormalized' in request.auth.token
-          ? request.auth.token.roleNormalized
-          : ('role' in request.auth.token ? request.auth.token.role : null)
+      let t = request.auth != null && request.auth.token != null ? request.auth.token : {};
+      let rn = t.get('roleNormalized', null);
+      return rn != null ? rn : t.get('role', null);
+    }
+
+    function isSuperAdminRole(role) {
+      return role in ['super_admin', 'Super Admin', 'superadmin', 'Superadmin', 'dev_admin', 'devadmin', 'developer', 'admin', 'Admin'];
+    }
+
+    function isBranchAdminOnlyRole(role) {
+      return role in ['branch_admin', 'Branch Admin', 'branchadmin', 'Branchadmin', 'branch_manager', 'Branch Manager', 'Branch_manager', 'branchmanager', 'Branchmanager', 'manager', 'Manager'];
+    }
+
+    function staffRole(tRole, staffData) {
+      let rn = staffData.get('roleNormalized', null);
+      return tRole != null ? tRole : (rn != null ? rn : staffData.get('role', ''));
+    }
+
+    // Fast path for super admin check via token claims / dev_admins without reading /staff
+    function isFastSuperAdmin() {
+      return isAuthenticated() && (
+        isDevAdminUid() ||
+        isSuperAdminRole(tokenRole())
       );
     }
 
     // Check if user has super admin privileges
     function isSuperAdmin() {
+      return isFastSuperAdmin() || isSuperAdminFromDoc();
+    }
+
+    function isSuperAdminFromDoc() {
       let tRole = tokenRole();
-      let staffData = tRole == null ? getStaffData() : {};
-      let role = tRole != null
-        ? tRole
-        : ('roleNormalized' in staffData ? staffData.roleNormalized : ('role' in staffData ? staffData.role : ''));
+      return isAuthenticated() && tRole == null && isSuperAdminRole(staffRole(null, getStaffData()));
+    }
+
+    // Shared admin/branch-admin evaluator using already-fetched tRole and staffData
+    // (assumes isFastSuperAdmin() was already checked and returned false)
+    function isAdminOrBranchAdminFromDoc(tRole, staffData) {
+      let role = staffRole(tRole, staffData);
       return isAuthenticated() && (
-        isDevAdminUid() ||
-        (role != null && (
-          role == 'super_admin' ||
-          role == 'Super Admin' ||
-          role == 'superadmin' ||
-          role == 'Superadmin' ||
-          role == 'dev_admin' ||
-          role == 'devadmin' ||
-          role == 'developer' ||
-          role == 'admin' ||
-          role == 'Admin'
-        ))
+        (tRole == null && isSuperAdminRole(role)) ||
+        (isBranchAdminOnlyRole(role) &&
+          (tRole == null && authPhone() == null ? staffData.size() > 0 : isStaff()))
       );
     }
 
     // Check if user is branch admin or branch manager
     function isBranchAdmin() {
+      return isFastSuperAdmin() || isBranchAdminFromDoc();
+    }
+
+    function isBranchAdminFromDoc() {
       let tRole = tokenRole();
       let staffData = tRole == null ? getStaffData() : {};
-      let role = tRole != null
-        ? tRole
-        : ('roleNormalized' in staffData ? staffData.roleNormalized : ('role' in staffData ? staffData.role : ''));
-      return isStaff() && (
-        isSuperAdmin() ||
-        (role != null && (
-          role == 'branch_admin' ||
-          role == 'Branch Admin' ||
-          role == 'branchadmin' ||
-          role == 'Branchadmin' ||
-          role == 'branch_manager' ||
-          role == 'Branch Manager' ||
-          role == 'Branch_manager' ||
-          role == 'branchmanager' ||
-          role == 'Branchmanager' ||
-          role == 'manager' ||
-          role == 'Manager'
-        ))
-      );
+      return isAdminOrBranchAdminFromDoc(tRole, staffData);
     }
 
     function isManager() {
@@ -217,61 +218,100 @@ service cloud.firestore {
     // =========================================================================
 
     // Combines cryptographically verified Custom Claims with server-side staff doc fallback
-    function staffBranchIds() {
-      let tokenBranches = isAuthenticated() && request.auth.token != null && 'branchIds' in request.auth.token && request.auth.token.branchIds is list ? request.auth.token.branchIds : [];
-      let tokenSingle = isAuthenticated() && request.auth.token != null && 'branchId' in request.auth.token && request.auth.token.branchId is string ? [request.auth.token.branchId] : [];
-      let combinedToken = tokenBranches.concat(tokenSingle);
-      let data = combinedToken.size() > 0 ? {} : getStaffData();
-      let raw = 'branchIds' in data && data.branchIds is list ? data.branchIds : [];
-      let single = 'branchId' in data && data.branchId is string ? data.branchId : '';
-      let docBranches = single.size() > 0 ? raw.concat([single]) : raw;
+    function branchIdsFromStaffData(data) {
+      let t = request.auth != null && request.auth.token != null ? request.auth.token : {};
+      let rawTokenB = t.get('branchIds', []);
+      let tokenBranches = rawTokenB is list ? rawTokenB : [];
+      let tokenSingle = t.get('branchId', '');
+      let combinedToken = tokenSingle is string && tokenSingle != '' ? tokenBranches.concat([tokenSingle]) : tokenBranches;
+      let raw = data.get('branchIds', []);
+      let rb = raw is list ? raw : [];
+      let single = data.get('branchId', '');
+      let docBranches = single is string && single != '' ? rb.concat([single]) : rb;
       return combinedToken.size() > 0 ? combinedToken : docBranches;
+    }
+
+    function staffBranchIds() {
+      let t = request.auth != null && request.auth.token != null ? request.auth.token : {};
+      let rawTokenB = t.get('branchIds', []);
+      let tokenBranches = rawTokenB is list ? rawTokenB : [];
+      let tokenSingle = t.get('branchId', '');
+      let combinedToken = tokenSingle is string && tokenSingle != '' ? tokenBranches.concat([tokenSingle]) : tokenBranches;
+      let data = combinedToken.size() > 0 ? {} : getStaffData();
+      let raw = data.get('branchIds', []);
+      let rb = raw is list ? raw : [];
+      let single = data.get('branchId', '');
+      let docBranches = single is string && single != '' ? rb.concat([single]) : rb;
+      return combinedToken.size() > 0 ? combinedToken : docBranches;
+    }
+
+    function staffBranchesMatchId(branchId) {
+      let branches = staffBranchIds();
+      return branches.size() > 0 && (
+        'all' in branches ||
+        '*' in branches ||
+        branchId in branches
+      );
     }
 
     function hasAccessToBranch(branchId) {
       return isAuthenticated() && (
         isSuperAdmin() ||
-        (staffBranchIds().size() > 0 && (
-          'all' in staffBranchIds() ||
-          '*' in staffBranchIds() ||
-          branchId in staffBranchIds()
-        ))
+        staffBranchesMatchId(branchId)
+      );
+    }
+
+    function staffBranchesMatchList(branchList) {
+      let branches = staffBranchIds();
+      return branches.size() > 0 && (
+        'all' in branches ||
+        '*' in branches ||
+        (branchList is list && branchList.hasAny(branches))
       );
     }
 
     function canAccessBranchList(branchList) {
       return isAuthenticated() && (
         isSuperAdmin() ||
-        (staffBranchIds().size() > 0 && (
-          'all' in staffBranchIds() ||
-          '*' in staffBranchIds() ||
-          (branchList is list && branchList.hasAny(staffBranchIds()))
-        ))
+        staffBranchesMatchList(branchList)
+      );
+    }
+
+    function staffBranchesMatchOrderDoc(data) {
+      let branches = staffBranchIds();
+      return data != null && branches.size() > 0 && (
+        'all' in branches ||
+        '*' in branches ||
+        (data.get('branchIds', []) is list && data.get('branchIds', []).hasAny(branches)) ||
+        (data.get('branchId', null) is string && data.get('branchId', null) in branches)
       );
     }
 
     function canWriteOrderBranchScope(data) {
       return isStaff() && (
         isSuperAdmin() ||
-        (data != null && staffBranchIds().size() > 0 && (
-          'all' in staffBranchIds() ||
-          '*' in staffBranchIds() ||
-          ('branchIds' in data && data.branchIds is list && data.branchIds.hasAny(staffBranchIds())) ||
-          ('branchId' in data && data.branchId is string && data.branchId in staffBranchIds())
-        ))
+        staffBranchesMatchOrderDoc(data)
       );
+    }
+
+    function branchesMatchDoc(branches, data) {
+      return data != null && branches.size() > 0 && (
+        'all' in branches ||
+        '*' in branches ||
+        (data.get('branchIds', []) is list && data.get('branchIds', []).hasAny(branches)) ||
+        (data.get('branchId', null) is string && data.get('branchId', null) in branches) ||
+        (data.get('restaurantId', null) is string && data.get('restaurantId', null) in branches)
+      );
+    }
+
+    function staffBranchesMatchDoc(data) {
+      return branchesMatchDoc(staffBranchIds(), data);
     }
 
     function canAccessDocBranchScope(data) {
       return isAuthenticated() && (
         isSuperAdmin() ||
-        (staffBranchIds().size() > 0 && data != null && (
-          'all' in staffBranchIds() ||
-          '*' in staffBranchIds() ||
-          ('branchIds' in data && data.branchIds is list && data.branchIds.hasAny(staffBranchIds())) ||
-          ('branchId' in data && data.branchId is string && data.branchId in staffBranchIds()) ||
-          ('restaurantId' in data && data.restaurantId is string && data.restaurantId in staffBranchIds())
-        ))
+        staffBranchesMatchDoc(data)
       );
     }
 
@@ -279,55 +319,49 @@ service cloud.firestore {
       let email = authEmail();
       let phone = authPhone();
       return isAuthenticated() && data != null && (
-        ('userId' in data && data.userId == request.auth.uid) ||
-        ('customerUid' in data && data.customerUid == request.auth.uid) ||
-        ('uid' in data && data.uid == request.auth.uid) ||
-        (email != null && 'customerEmail' in data && data.customerEmail == email) ||
-        (email != null && 'email' in data && data.email == email) ||
-        (phone != null && 'customerPhone' in data && data.customerPhone == phone) ||
-        (phone != null && 'phone' in data && data.phone == phone)
+        data.get('userId', null) == request.auth.uid ||
+        data.get('customerUid', null) == request.auth.uid ||
+        data.get('uid', null) == request.auth.uid ||
+        (email != null && (
+          data.get('customerEmail', null) == email ||
+          data.get('email', null) == email
+        )) ||
+        (phone != null && (
+          data.get('customerPhone', null) == phone ||
+          data.get('phone', null) == phone
+        ))
       );
     }
 
     function isAssignedDriver(data) {
       return isDriver() && data != null && (
-        ('driverId' in data && data.driverId == request.auth.uid) ||
-        ('riderId' in data && data.riderId == request.auth.uid) ||
-        ('assignedDriverId' in data && data.assignedDriverId == request.auth.uid) ||
-        ('assignedRiderId' in data && data.assignedRiderId == request.auth.uid)
+        data.get('driverId', null) == request.auth.uid ||
+        data.get('riderId', null) == request.auth.uid ||
+        data.get('assignedDriverId', null) == request.auth.uid ||
+        data.get('assignedRiderId', null) == request.auth.uid
       );
     }
 
     function canDriverReadOrder(data) {
       return isDriver() && data != null && (
         isAssignedDriver(data) ||
-        ('status' in data && data.status in ['needs_rider_assignment', 'ready_for_pickup'])
+        data.get('status', '') in ['needs_rider_assignment', 'ready_for_pickup']
       );
     }
 
     // Safe permission map accessor (avoids CEL undefined-property runtime errors)
     function hasPerm(permissions, key) {
-      return permissions is map && key in permissions && permissions[key] == true;
+      return permissions is map && permissions.get(key, false) == true;
     }
 
-    // Module permission helpers
-    function canManageMenu() {
-      let staffData = getStaffData();
-      let permissions = 'permissions' in staffData && staffData.permissions is map ? staffData.permissions : {};
-      return isSuperAdmin() || isBranchAdmin() ||
-        hasPerm(permissions, 'canManageInventory') ||
-        hasPerm(permissions, 'canManageMenu') ||
-        hasPerm(permissions, 'canManageIngredients') ||
-        hasPerm(permissions, 'inventory') ||
-        hasPerm(permissions, 'menu') ||
-        hasPerm(permissions, 'recipes');
+    // Module permission helpers (single-lookup, zero redundant super/branch admin calls)
+    function staffPerms(staffData) {
+      let p = staffData.get('permissions', {});
+      return p is map ? p : {};
     }
 
-    function canManageInventory() {
-      let staffData = getStaffData();
-      let permissions = 'permissions' in staffData && staffData.permissions is map ? staffData.permissions : {};
-      return isSuperAdmin() || isBranchAdmin() ||
-        hasPerm(permissions, 'canManageInventory') ||
+    function hasInventoryManagePerm(permissions) {
+      return hasPerm(permissions, 'canManageInventory') ||
         hasPerm(permissions, 'canManageIngredients') ||
         hasPerm(permissions, 'canManageCentralKitchen') ||
         hasPerm(permissions, 'inventory') ||
@@ -336,19 +370,62 @@ service cloud.firestore {
         hasPerm(permissions, 'centralKitchen');
     }
 
-    function canManageWaste() {
+    function hasStaffManagePerm(permissions) {
+      return hasPerm(permissions, 'canManageStaff') ||
+        hasPerm(permissions, 'staff') ||
+        hasPerm(permissions, 'hr') ||
+        hasPerm(permissions, 'employees');
+    }
+
+    function canManageMenuFromDoc() {
+      let tRole = tokenRole();
       let staffData = getStaffData();
-      let permissions = 'permissions' in staffData && staffData.permissions is map ? staffData.permissions : {};
-      return canManageInventory() ||
+      let permissions = staffPerms(staffData);
+      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
+        hasPerm(permissions, 'canManageInventory') ||
+        hasPerm(permissions, 'canManageMenu') ||
+        hasPerm(permissions, 'canManageIngredients') ||
+        hasPerm(permissions, 'inventory') ||
+        hasPerm(permissions, 'menu') ||
+        hasPerm(permissions, 'recipes');
+    }
+
+    function canManageMenu() {
+      return isFastSuperAdmin() || canManageMenuFromDoc();
+    }
+
+    function canManageInventoryFromDoc() {
+      let tRole = tokenRole();
+      let staffData = getStaffData();
+      let permissions = staffPerms(staffData);
+      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
+        hasInventoryManagePerm(permissions);
+    }
+
+    function canManageInventory() {
+      return isFastSuperAdmin() || canManageInventoryFromDoc();
+    }
+
+    function canManageWasteFromDoc() {
+      let tRole = tokenRole();
+      let staffData = getStaffData();
+      let permissions = staffPerms(staffData);
+      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
+        hasInventoryManagePerm(permissions) ||
         hasPerm(permissions, 'canManageWaste') ||
         hasPerm(permissions, 'waste') ||
         hasPerm(permissions, 'spoilage');
     }
 
-    function canManagePurchases() {
+    function canManageWaste() {
+      return isFastSuperAdmin() || canManageWasteFromDoc();
+    }
+
+    function canManagePurchasesFromDoc() {
+      let tRole = tokenRole();
       let staffData = getStaffData();
-      let permissions = 'permissions' in staffData && staffData.permissions is map ? staffData.permissions : {};
-      return isSuperAdmin() || isBranchAdmin() ||
+      let permissions = staffPerms(staffData);
+      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
         hasPerm(permissions, 'canManagePurchases') ||
         hasPerm(permissions, 'canMakePurchaseOrder') ||
         hasPerm(permissions, 'purchases') ||
@@ -358,59 +435,86 @@ service cloud.firestore {
         hasPerm(permissions, 'purchaseOrder');
     }
 
-    function canManageExpenses() {
+    function canManagePurchases() {
+      return isFastSuperAdmin() || canManagePurchasesFromDoc();
+    }
+
+    function canManageExpensesFromDoc() {
+      let tRole = tokenRole();
       let staffData = getStaffData();
-      let permissions = 'permissions' in staffData && staffData.permissions is map ? staffData.permissions : {};
-      return isSuperAdmin() || isBranchAdmin() ||
+      let permissions = staffPerms(staffData);
+      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
         hasPerm(permissions, 'canManageExpenses') ||
         hasPerm(permissions, 'expenses') ||
         hasPerm(permissions, 'expense') ||
         hasPerm(permissions, 'finance');
     }
 
-    function canManageStaff() {
-      let staffData = getStaffData();
-      let permissions = 'permissions' in staffData && staffData.permissions is map ? staffData.permissions : {};
-      return isSuperAdmin() || isBranchAdmin() ||
-        hasPerm(permissions, 'canManageStaff') ||
-        hasPerm(permissions, 'staff') ||
-        hasPerm(permissions, 'hr') ||
-        hasPerm(permissions, 'employees');
+    function canManageExpenses() {
+      return isFastSuperAdmin() || canManageExpensesFromDoc();
     }
 
-    function canManageAttendance() {
+    function canManageStaffFromDoc() {
+      let tRole = tokenRole();
       let staffData = getStaffData();
-      let permissions = 'permissions' in staffData && staffData.permissions is map ? staffData.permissions : {};
-      return isSuperAdmin() || isBranchAdmin() ||
-        canManageStaff() ||
+      let permissions = staffPerms(staffData);
+      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
+        hasStaffManagePerm(permissions);
+    }
+
+    function canManageStaff() {
+      return isFastSuperAdmin() || canManageStaffFromDoc();
+    }
+
+    function canManageAttendanceFromDoc() {
+      let tRole = tokenRole();
+      let staffData = getStaffData();
+      let permissions = staffPerms(staffData);
+      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
+        hasStaffManagePerm(permissions) ||
         hasPerm(permissions, 'canManageAttendance') ||
         hasPerm(permissions, 'attendance') ||
         hasPerm(permissions, 'timeClock') ||
         hasPerm(permissions, 'clock');
     }
 
-    function canManagePayroll() {
+    function canManageAttendance() {
+      return isFastSuperAdmin() || canManageAttendanceFromDoc();
+    }
+
+    function canManagePayrollFromDoc() {
+      let tRole = tokenRole();
       let staffData = getStaffData();
-      let permissions = 'permissions' in staffData && staffData.permissions is map ? staffData.permissions : {};
-      return isSuperAdmin() || isBranchAdmin() ||
+      let permissions = staffPerms(staffData);
+      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
         hasPerm(permissions, 'canManagePayroll') ||
         hasPerm(permissions, 'payroll') ||
         hasPerm(permissions, 'salary');
     }
 
-    function canManageSettings() {
+    function canManagePayroll() {
+      return isFastSuperAdmin() || canManagePayrollFromDoc();
+    }
+
+    function canManageSettingsFromDoc() {
+      let tRole = tokenRole();
       let staffData = getStaffData();
-      let permissions = 'permissions' in staffData && staffData.permissions is map ? staffData.permissions : {};
-      return isSuperAdmin() || isBranchAdmin() ||
+      let permissions = staffPerms(staffData);
+      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
         hasPerm(permissions, 'canManageSettings') ||
         hasPerm(permissions, 'settings') ||
         hasPerm(permissions, 'setup');
     }
 
-    function canManagePromotions() {
+    function canManageSettings() {
+      return isFastSuperAdmin() || canManageSettingsFromDoc();
+    }
+
+    function canManagePromotionsFromDoc() {
+      let tRole = tokenRole();
       let staffData = getStaffData();
-      let permissions = 'permissions' in staffData && staffData.permissions is map ? staffData.permissions : {};
-      return isSuperAdmin() || isBranchAdmin() ||
+      let permissions = staffPerms(staffData);
+      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
         hasPerm(permissions, 'canManagePromotions') ||
         hasPerm(permissions, 'canManageCoupons') ||
         hasPerm(permissions, 'canManageCustomerOutreach') ||
@@ -419,34 +523,49 @@ service cloud.firestore {
         hasPerm(permissions, 'offers');
     }
 
-    function canViewAnalytics() {
+    function canManagePromotions() {
+      return isFastSuperAdmin() || canManagePromotionsFromDoc();
+    }
+
+    function canViewAnalyticsFromDoc() {
+      let tRole = tokenRole();
       let staffData = getStaffData();
-      let permissions = 'permissions' in staffData && staffData.permissions is map ? staffData.permissions : {};
-      return isSuperAdmin() || isBranchAdmin() ||
+      let permissions = staffPerms(staffData);
+      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
         hasPerm(permissions, 'canViewAnalytics') ||
         hasPerm(permissions, 'canManageAnalytics') ||
         hasPerm(permissions, 'analytics') ||
         hasPerm(permissions, 'reports');
     }
 
-    function canManageWallet() {
+    function canViewAnalytics() {
+      return isFastSuperAdmin() || canViewAnalyticsFromDoc();
+    }
+
+    function canManageWalletFromDoc() {
+      let tRole = tokenRole();
       let staffData = getStaffData();
-      let role = 'role' in staffData ? staffData.role : ('roleNormalized' in staffData ? staffData.roleNormalized : '');
-      let permissions = 'permissions' in staffData && staffData.permissions is map ? staffData.permissions : {};
-      return isSuperAdmin() || isBranchAdmin() ||
-        role == 'manager' || role == 'Manager' ||
+      let rn = staffData.get('role', null);
+      let role = rn != null ? rn : staffData.get('roleNormalized', '');
+      let permissions = staffPerms(staffData);
+      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
+        role in ['manager', 'Manager'] ||
         hasPerm(permissions, 'canManageWallet') ||
         hasPerm(permissions, 'wallet');
+    }
+
+    function canManageWallet() {
+      return isFastSuperAdmin() || canManageWalletFromDoc();
     }
 
     function isOwnWalletAccount() {
       let email = authEmail();
       let phone = authPhone();
       return isAuthenticated() && resource != null && (
-        ('linkedUid' in resource.data && resource.data.linkedUid == request.auth.uid) ||
-        ('uid' in resource.data && resource.data.uid == request.auth.uid) ||
-        (email != null && 'email' in resource.data && resource.data.email == email) ||
-        (phone != null && 'normalizedPhone' in resource.data && resource.data.normalizedPhone == phone)
+        resource.data.get('linkedUid', null) == request.auth.uid ||
+        resource.data.get('uid', null) == request.auth.uid ||
+        (email != null && resource.data.get('email', null) == email) ||
+        (phone != null && resource.data.get('normalizedPhone', null) == phone)
       );
     }
 
@@ -645,13 +764,18 @@ service cloud.firestore {
                       : '';
     }
 
+    function staffBranchesMatchPosOp(opData) {
+      let branches = staffBranchIds();
+      return branches.size() == 0 ||
+        'all' in branches ||
+        '*' in branches ||
+        opData.branchIds.hasAny(branches);
+    }
+
     function posOperationBranchAllowed(opData) {
       return ('branchIds' in opData && opData.branchIds is list) && (
         isSuperAdmin() ||
-        staffBranchIds().size() == 0 ||
-        'all' in staffBranchIds() ||
-        '*' in staffBranchIds() ||
-        opData.branchIds.hasAny(staffBranchIds())
+        staffBranchesMatchPosOp(opData)
       );
     }
 
@@ -815,7 +939,7 @@ service cloud.firestore {
     }
 
     function canDirectPoEmail() {
-      return isSuperAdmin() || isBranchAdmin() || canManagePurchases();
+      return canManagePurchases();
     }
 
     function isValidSupplierEmailRequestPayload() {
@@ -850,16 +974,21 @@ service cloud.firestore {
         request.resource.data.status in ['sent', 'pending_approval', 'rejected', 'cancelled'];
     }
 
+    function staffBranchesMatchTransfer(data) {
+      let branches = staffBranchIds();
+      return data != null && branches.size() > 0 && (
+        'all' in branches ||
+        '*' in branches ||
+        ('branchIds' in data && data.branchIds is list && data.branchIds.hasAny(branches)) ||
+        ('sourceBranchId' in data && data.sourceBranchId is string && data.sourceBranchId in branches) ||
+        ('destinationBranchId' in data && data.destinationBranchId is string && data.destinationBranchId in branches)
+      );
+    }
+
     function canReadStockTransfer() {
       return isStaff() && (
         isSuperAdmin() ||
-        (resource != null && staffBranchIds().size() > 0 && (
-          'all' in staffBranchIds() ||
-          '*' in staffBranchIds() ||
-          ('branchIds' in resource.data && resource.data.branchIds is list && resource.data.branchIds.hasAny(staffBranchIds())) ||
-          ('sourceBranchId' in resource.data && resource.data.sourceBranchId is string && resource.data.sourceBranchId in staffBranchIds()) ||
-          ('destinationBranchId' in resource.data && resource.data.destinationBranchId is string && resource.data.destinationBranchId in staffBranchIds())
-        ))
+        (resource != null && staffBranchesMatchTransfer(resource.data))
       );
     }
 
@@ -979,18 +1108,32 @@ service cloud.firestore {
     // =========================================================================
     // ORDERS COLLECTION (STRICT MULTI-BRANCH ISOLATION & CASHIER ANTI-THEFT)
     // =========================================================================
+    function canReadOrderNonFastSuperAdmin() {
+      let tRole = tokenRole();
+      let staffData = getStaffData();
+      let role = staffRole(tRole, staffData);
+      return (tRole == null && isSuperAdminRole(role)) ||
+        (resource != null && (
+          (staffData.size() > 0 && (
+            branchesMatchDoc(branchIdsFromStaffData(staffData), resource.data) ||
+            staffData.get('staffType', '') == 'driver'
+          )) ||
+          resource.data.get('qrSessionId', null) != null ||
+          isCustomerOrderOwner(resource.data) ||
+          isDriver()
+        ));
+    }
+
+    function canReadOrder() {
+      return isAuthenticated() && (
+        isFastSuperAdmin() ||
+        canReadOrderNonFastSuperAdmin()
+      );
+    }
+
     match /Orders/{orderId} {
       // Read access strictly branch-isolated: Branch A staff CANNOT see Branch B orders!
-      allow read: if isAuthenticated() && (
-        isSuperAdmin() ||
-        (resource != null && (
-          (isStaff() && canAccessDocBranchScope(resource.data)) ||
-          isRider() ||
-          isCustomerOrderOwner(resource.data) ||
-          canDriverReadOrder(resource.data) ||
-          ('qrSessionId' in resource.data && resource.data.qrSessionId != null)
-        ))
-      );
+      allow read: if canReadOrder();
 
       // Order creation:
       // 1. POS order creation with verified operation token
@@ -1212,56 +1355,60 @@ service cloud.firestore {
     // =========================================================================
     // STAFF & HR MANAGEMENT
     // =========================================================================
-    match /staff/{staffId} {
-      allow read: if isOwnStaffDoc(staffId) ||
+    function canReadStaffDoc(staffId) {
+      return isOwnStaffDoc(staffId) ||
         isSuperAdmin() ||
         (resource != null && (
-          ((isBranchAdmin() || canManageStaff()) && canAccessDocBranchScope(resource.data)) ||
-          (isStaff() && 'staffType' in resource.data && resource.data.staffType == 'driver')
+          (canManageStaff() && canAccessDocBranchScope(resource.data)) ||
+          (isStaff() && resource.data.get('staffType', '') == 'driver')
         ));
+    }
 
-      allow create: if isDevAdminUid() ||
-        ((isSuperAdmin() || ((isBranchAdmin() || canManageStaff()) && canAccessDocBranchScope(request.resource.data))) &&
-          (!('role' in request.resource.data) || !isDevAdminRole(request.resource.data.role)) &&
-          (!isSuperAdmin() ? (!('role' in request.resource.data) || (request.resource.data.role != 'super_admin' && request.resource.data.role != 'Super Admin')) : true));
+    function canCreateStaffDoc(reqData) {
+      let reqRole = reqData.get('role', '');
+      return isDevAdminUid() ||
+        (isSuperAdmin() && !isDevAdminRole(reqRole)) ||
+        (canManageStaff() &&
+          canAccessDocBranchScope(reqData) &&
+          !isDevAdminRole(reqRole) &&
+          !(reqRole in ['super_admin', 'Super Admin']));
+    }
 
-      allow update: if isDevAdminUid() ||
-        ((isSuperAdmin() || ((isBranchAdmin() || canManageStaff()) && canAccessDocBranchScope(resource.data) && canAccessDocBranchScope(request.resource.data))) &&
-          (!('role' in resource.data) || !isDevAdminRole(resource.data.role)) &&
-          (!('role' in request.resource.data) || !isDevAdminRole(request.resource.data.role)) &&
-          (!isSuperAdmin() ? (
-            (!('role' in request.resource.data) || (request.resource.data.role != 'super_admin' && request.resource.data.role != 'Super Admin')) &&
-            (!('role' in resource.data) || (resource.data.role != 'super_admin' && resource.data.role != 'Super Admin'))
-          ) : true)) ||
-        isOwnSafeProfileUpdate(staffId);
+    function canUpdateStaffDoc(staffId, oldData, newData) {
+      let oldRole = oldData.get('role', '');
+      let newRole = newData.get('role', '');
+      return isOwnSafeProfileUpdate(staffId) ||
+        isDevAdminUid() ||
+        (isSuperAdmin() &&
+          !isDevAdminRole(oldRole) &&
+          !isDevAdminRole(newRole)) ||
+        (canManageStaff() &&
+          canAccessDocBranchScope(oldData) &&
+          canAccessDocBranchScope(newData) &&
+          !isDevAdminRole(oldRole) &&
+          !isDevAdminRole(newRole) &&
+          !(oldRole in ['super_admin', 'Super Admin']) &&
+          !(newRole in ['super_admin', 'Super Admin']));
+    }
 
-      allow delete: if isDevAdminUid() ||
-        (isSuperAdmin() && (!('role' in resource.data) || !isDevAdminRole(resource.data.role)));
+    function canDeleteStaffDoc(oldData) {
+      return isDevAdminUid() ||
+        (isSuperAdmin() && !isDevAdminRole(oldData.get('role', '')));
+    }
+
+    match /staff/{staffId} {
+      allow read: if canReadStaffDoc(staffId);
+      allow create: if canCreateStaffDoc(request.resource.data);
+      allow update: if canUpdateStaffDoc(staffId, resource.data, request.resource.data);
+      allow delete: if canDeleteStaffDoc(resource.data);
     }
 
     // Capitalized Staff fallback for legacy accounts
     match /Staff/{staffId} {
-      allow read: if isOwnStaffDoc(staffId) ||
-        isSuperAdmin() ||
-        (resource != null && (
-          ((isBranchAdmin() || canManageStaff()) && canAccessDocBranchScope(resource.data)) ||
-          (isStaff() && 'staffType' in resource.data && resource.data.staffType == 'driver')
-        ));
-      allow create: if isDevAdminUid() ||
-        ((isSuperAdmin() || ((isBranchAdmin() || canManageStaff()) && canAccessDocBranchScope(request.resource.data))) &&
-          (!('role' in request.resource.data) || !isDevAdminRole(request.resource.data.role)) &&
-          (!isSuperAdmin() ? (!('role' in request.resource.data) || (request.resource.data.role != 'super_admin' && request.resource.data.role != 'Super Admin')) : true));
-      allow update: if isDevAdminUid() ||
-        ((isSuperAdmin() || ((isBranchAdmin() || canManageStaff()) && canAccessDocBranchScope(resource.data) && canAccessDocBranchScope(request.resource.data))) &&
-          (!('role' in resource.data) || !isDevAdminRole(resource.data.role)) &&
-          (!('role' in request.resource.data) || !isDevAdminRole(request.resource.data.role)) &&
-          (!isSuperAdmin() ? (
-            (!('role' in request.resource.data) || (request.resource.data.role != 'super_admin' && request.resource.data.role != 'Super Admin')) &&
-            (!('role' in resource.data) || (resource.data.role != 'super_admin' && resource.data.role != 'Super Admin'))
-          ) : true)) ||
-        isOwnSafeProfileUpdate(staffId);
-      allow delete: if isDevAdminUid() ||
-        (isSuperAdmin() && (!('role' in resource.data) || !isDevAdminRole(resource.data.role)));
+      allow read: if canReadStaffDoc(staffId);
+      allow create: if canCreateStaffDoc(request.resource.data);
+      allow update: if canUpdateStaffDoc(staffId, resource.data, request.resource.data);
+      allow delete: if canDeleteStaffDoc(resource.data);
     }
 
     match /staff/{staffId}/tokens/{tokenId} {
