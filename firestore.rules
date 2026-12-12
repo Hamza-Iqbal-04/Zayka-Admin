@@ -740,7 +740,9 @@ service cloud.firestore {
           'profileUpdatedAt',
           'profileUpdatedBy',
           'lastUpdated',
-          'lastUpdatedBy'
+          'lastUpdatedBy',
+          'hasAcceptedTerms',
+          'acceptedTermsAt'
         ]) &&
         (!('name' in request.resource.data) || isValidStringField(request.resource.data.name, 80)) &&
         (!('phone' in request.resource.data) || isValidStringField(request.resource.data.phone, 25)) &&
@@ -749,7 +751,15 @@ service cloud.firestore {
         (!('qid' in request.resource.data) || isValidStringField(request.resource.data.qid, 40)) &&
         (!('passportNumber' in request.resource.data) || isValidStringField(request.resource.data.passportNumber, 40)) &&
         (!('profileUpdatedBy' in request.resource.data) || isValidStringField(request.resource.data.profileUpdatedBy, 254)) &&
-        (!('lastUpdatedBy' in request.resource.data) || isValidStringField(request.resource.data.lastUpdatedBy, 254));
+        (!('lastUpdatedBy' in request.resource.data) || isValidStringField(request.resource.data.lastUpdatedBy, 254)) &&
+        (!changed.hasAny(['hasAcceptedTerms']) ||
+          ('hasAcceptedTerms' in request.resource.data &&
+           request.resource.data.hasAcceptedTerms is bool &&
+           request.resource.data.hasAcceptedTerms == true)) &&
+        (!changed.hasAny(['acceptedTermsAt']) ||
+          ('acceptedTermsAt' in request.resource.data &&
+           (request.resource.data.acceptedTermsAt == request.time ||
+            request.resource.data.acceptedTermsAt is timestamp)));
     }
 
     function isValidTriggerEmailPayload() {
