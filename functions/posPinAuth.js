@@ -238,9 +238,27 @@ function registerPosPinAuthFunctions(exportsTarget, deps) {
       const { salt, hash } = createSaltedPinSecret(rawPin);
       const targetEmail = normalizeEmailId(targetStaff.data.email || targetStaff.id);
 
+      let userRecord;
+      try {
+        userRecord = await admin.auth().getUserByEmail(targetEmail);
+      } catch (err) {
+        if (err?.code === 'auth/user-not-found') {
+          const displayName = (targetStaff.data.name || targetEmail.split('@')[0] || 'Staff').toString().trim();
+          userRecord = await admin.auth().createUser({
+            email: targetEmail,
+            emailVerified: true,
+            displayName,
+          });
+        } else {
+          logger.error('[POS PIN] Auth lookup failed while setting PIN:', err);
+          throw new HttpsError('internal', 'Unable to verify staff authentication account.');
+        }
+      }
+
       await credRef.set({
         staffId: canonicalTargetId,
         email: targetEmail,
+        uid: userRecord.uid,
         pinLookup,
         pinHash: hash,
         pinSalt: salt,
@@ -248,13 +266,14 @@ function registerPosPinAuthFunctions(exportsTarget, deps) {
         updatedBy: callerEmail,
       });
 
-      await targetStaff.ref.set(
-        {
-          hasPosPin: true,
-          posPinUpdatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
+      const staffPinPatch = {
+        hasPosPin: true,
+        posPinUpdatedAt: FieldValue.serverTimestamp(),
+      };
+      if (targetStaff.data.uid !== userRecord.uid) {
+        staffPinPatch.uid = userRecord.uid;
+      }
+      await targetStaff.ref.set(staffPinPatch, { merge: true });
 
       logger.log(`[POS PIN] Updated PIN for ${canonicalTargetId} by ${callerEmail}`);
       return { success: true, hasPosPin: true, staffId: canonicalTargetId };
@@ -377,6 +396,10 @@ function registerPosPinAuthFunctions(exportsTarget, deps) {
         }
       }
 
+      if (staffDoc.data.uid !== userRecord.uid) {
+        await staffDoc.ref.set({ uid: userRecord.uid }, { merge: true });
+      }
+
       if (userRecord.disabled) {
         throw new HttpsError(
           'permission-denied',
@@ -388,7 +411,10 @@ function registerPosPinAuthFunctions(exportsTarget, deps) {
         await rlRef.delete();
       } catch (_) {}
 
-      const customToken = await admin.auth().createCustomToken(userRecord.uid);
+      const customToken = await admin.auth().createCustomToken(userRecord.uid, {
+        staffEmail: email,
+        staffDocId: staffDoc.id,
+      });
       logger.log(`[POS PIN] Issued custom token for ${email} (uid=${userRecord.uid})`);
 
       return {

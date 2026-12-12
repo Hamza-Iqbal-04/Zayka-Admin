@@ -1576,6 +1576,11 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
                           icon: const Icon(Icons.restart_alt_rounded),
                           label: const Text('Reload app'),
                         ),
+                        OutlinedButton.icon(
+                          onPressed: () => context.read<AuthService>().signOut(),
+                          icon: const Icon(Icons.logout_rounded),
+                          label: const Text('Sign out'),
+                        ),
                       ],
                     ),
                   ],

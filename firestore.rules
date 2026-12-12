@@ -12,11 +12,39 @@ service cloud.firestore {
 
     function isDevAdminUid() {
       return isAuthenticated() && (
-        (request.auth.token.role != null && isDevAdminRole(request.auth.token.role)) ||
-        (request.auth.token.dev_admin == true) ||
+        ('role' in request.auth.token && request.auth.token.role != null && isDevAdminRole(request.auth.token.role)) ||
+        ('dev_admin' in request.auth.token && request.auth.token.dev_admin == true) ||
         (exists(/databases/$(database)/documents/admin_config/dev_admins) &&
          request.auth.uid in get(/databases/$(database)/documents/admin_config/dev_admins).data.uids)
       );
+    }
+
+    function authEmail() {
+      return isAuthenticated() && request.auth.token != null
+        ? (('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.size() > 0)
+            ? request.auth.token.email
+            : (('staffEmail' in request.auth.token && request.auth.token.staffEmail is string && request.auth.token.staffEmail.size() > 0)
+                ? request.auth.token.staffEmail
+                : null))
+        : null;
+    }
+
+    function authStaffDocId() {
+      return isAuthenticated() && request.auth.token != null &&
+        'staffDocId' in request.auth.token &&
+        request.auth.token.staffDocId is string &&
+        request.auth.token.staffDocId.size() > 0
+        ? request.auth.token.staffDocId
+        : null;
+    }
+
+    function authPhone() {
+      return isAuthenticated() && request.auth.token != null &&
+        'phone_number' in request.auth.token &&
+        request.auth.token.phone_number is string &&
+        request.auth.token.phone_number.size() > 0
+        ? request.auth.token.phone_number
+        : null;
     }
 
     function isDevAdminRole(role) {
@@ -30,19 +58,21 @@ service cloud.firestore {
 
     // Check if user is in Users collection
     function isUser() {
+      let email = authEmail();
       return isAuthenticated() && (
         exists(/databases/$(database)/documents/Users/$(request.auth.uid)) ||
-        (request.auth.token.email != null &&
-          exists(/databases/$(database)/documents/Users/$(request.auth.token.email)))
+        (email != null &&
+          exists(/databases/$(database)/documents/Users/$(email)))
       );
     }
 
     // Check if user is in Drivers collection
     function isDriver() {
+      let email = authEmail();
       return isAuthenticated() && (
         exists(/databases/$(database)/documents/Drivers/$(request.auth.uid)) ||
-        (request.auth.token.email != null &&
-          exists(/databases/$(database)/documents/Drivers/$(request.auth.token.email)))
+        (email != null &&
+          exists(/databases/$(database)/documents/Drivers/$(email)))
       );
     }
 
@@ -51,33 +81,40 @@ service cloud.firestore {
     }
 
     // High-performance staff existence check.
-    // Prioritizes auth.uid (1 op), then verified email, then phone with provider verification.
+    // Prioritizes auth.uid (1 op), then server-minted staffDocId, then verified email/staffEmail, then phone with provider verification.
     function staffExists() {
-      let uid = request.auth.uid;
-      let email = request.auth.token.email;
-      let phone = request.auth.token.phone_number;
+      let staffDocId = authStaffDocId();
+      let email = authEmail();
+      let phone = authPhone();
       return isAuthenticated() && (
         isDevAdminUid() ||
-        exists(/databases/$(database)/documents/staff/$(uid)) ||
+        exists(/databases/$(database)/documents/staff/$(request.auth.uid)) ||
+        (staffDocId != null && exists(/databases/$(database)/documents/staff/$(staffDocId))) ||
         (email != null && exists(/databases/$(database)/documents/staff/$(email))) ||
-        (phone != null && request.auth.token.firebase.sign_in_provider == 'phone' &&
+        (phone != null &&
+         'firebase' in request.auth.token &&
+         request.auth.token.firebase is map &&
+         'sign_in_provider' in request.auth.token.firebase &&
+         request.auth.token.firebase.sign_in_provider == 'phone' &&
          exists(/databases/$(database)/documents/staff/$(phone)))
       );
     }
 
     // Lean staff data resolver (capped to 1-2 runtime lookups, eliminating 10-call quota exhaustion)
     function getStaffData() {
-      let uid = request.auth.uid;
-      let email = request.auth.token.email;
-      let phone = request.auth.token.phone_number;
+      let staffDocId = authStaffDocId();
+      let email = authEmail();
+      let phone = authPhone();
       return !isAuthenticated() ? {}
-        : exists(/databases/$(database)/documents/staff/$(uid))
-          ? get(/databases/$(database)/documents/staff/$(uid)).data
-          : (email != null && exists(/databases/$(database)/documents/staff/$(email)))
-            ? get(/databases/$(database)/documents/staff/$(email)).data
-            : (phone != null && exists(/databases/$(database)/documents/staff/$(phone)))
-              ? get(/databases/$(database)/documents/staff/$(phone)).data
-              : {};
+        : exists(/databases/$(database)/documents/staff/$(request.auth.uid))
+          ? get(/databases/$(database)/documents/staff/$(request.auth.uid)).data
+          : (staffDocId != null && exists(/databases/$(database)/documents/staff/$(staffDocId)))
+            ? get(/databases/$(database)/documents/staff/$(staffDocId)).data
+            : (email != null && exists(/databases/$(database)/documents/staff/$(email)))
+              ? get(/databases/$(database)/documents/staff/$(email)).data
+              : (phone != null && exists(/databases/$(database)/documents/staff/$(phone)))
+                ? get(/databases/$(database)/documents/staff/$(phone)).data
+                : {};
     }
 
     function isStaff() {
@@ -85,37 +122,40 @@ service cloud.firestore {
     }
 
     function isRider() {
+      let staffData = getStaffData();
       return isAuthenticated() && (
         isDriver() ||
-        (exists(/databases/$(database)/documents/staff/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.staffType == 'driver') ||
-        (request.auth.token.email != null &&
-          exists(/databases/$(database)/documents/staff/$(request.auth.token.email)) &&
-          get(/databases/$(database)/documents/staff/$(request.auth.token.email)).data.staffType == 'driver')
+        ('staffType' in staffData && staffData.staffType == 'driver')
       );
     }
 
     // Allows a staff member to read their own profile during login bootstrapping
     function isOwnStaffDoc(staffId) {
-      let email = request.auth.token.email;
-      let phone = request.auth.token.phone_number;
+      let staffDocId = authStaffDocId();
+      let email = authEmail();
+      let phone = authPhone();
       return isAuthenticated() && (
         request.auth.uid == staffId ||
+        (staffDocId != null && staffId == staffDocId) ||
         (email != null && staffId == email) ||
         (phone != null && staffId == phone) ||
         (resource != null && 'uid' in resource.data && resource.data.uid == request.auth.uid) ||
         (resource != null && 'authUid' in resource.data && resource.data.authUid == request.auth.uid) ||
         (resource != null && 'userId' in resource.data && resource.data.userId == request.auth.uid) ||
+        (resource != null && staffDocId != null && 'staffId' in resource.data && resource.data.staffId == staffDocId) ||
         (resource != null && email != null && 'email' in resource.data && resource.data.email == email) ||
         (resource != null && email != null && 'emailLowercase' in resource.data && resource.data.emailLowercase == email) ||
+        (resource != null && email != null && 'staffEmail' in resource.data && resource.data.staffEmail == email) ||
         (resource != null && phone != null && 'phone' in resource.data && resource.data.phone == phone)
       );
     }
 
     function tokenRole() {
-      return 'roleNormalized' in request.auth.token
-        ? request.auth.token.roleNormalized
-        : ('role' in request.auth.token ? request.auth.token.role : null);
+      return !isAuthenticated() || request.auth.token == null ? null : (
+        'roleNormalized' in request.auth.token
+          ? request.auth.token.roleNormalized
+          : ('role' in request.auth.token ? request.auth.token.role : null)
+      );
     }
 
     // Check if user has super admin privileges
@@ -176,8 +216,8 @@ service cloud.firestore {
 
     // Combines cryptographically verified Custom Claims with server-side staff doc fallback
     function staffBranchIds() {
-      let tokenBranches = 'branchIds' in request.auth.token && request.auth.token.branchIds is list ? request.auth.token.branchIds : [];
-      let tokenSingle = 'branchId' in request.auth.token && request.auth.token.branchId is string ? [request.auth.token.branchId] : [];
+      let tokenBranches = isAuthenticated() && request.auth.token != null && 'branchIds' in request.auth.token && request.auth.token.branchIds is list ? request.auth.token.branchIds : [];
+      let tokenSingle = isAuthenticated() && request.auth.token != null && 'branchId' in request.auth.token && request.auth.token.branchId is string ? [request.auth.token.branchId] : [];
       let combinedToken = tokenBranches.concat(tokenSingle);
       let data = combinedToken.size() > 0 ? {} : getStaffData();
       let raw = 'branchIds' in data && data.branchIds is list ? data.branchIds : [];
@@ -234,8 +274,8 @@ service cloud.firestore {
     }
 
     function isCustomerOrderOwner(data) {
-      let email = request.auth.token.email;
-      let phone = request.auth.token.phone_number;
+      let email = authEmail();
+      let phone = authPhone();
       return isAuthenticated() && (
         ('userId' in data && data.userId == request.auth.uid) ||
         ('customerUid' in data && data.customerUid == request.auth.uid) ||
@@ -393,11 +433,13 @@ service cloud.firestore {
     }
 
     function isOwnWalletAccount() {
+      let email = authEmail();
+      let phone = authPhone();
       return isAuthenticated() && (
         resource.data.linkedUid == request.auth.uid ||
         resource.data.uid == request.auth.uid ||
-        (request.auth.token.email != null && resource.data.email == request.auth.token.email) ||
-        (request.auth.token.phone_number != null && resource.data.normalizedPhone == request.auth.token.phone_number)
+        (email != null && resource.data.email == email) ||
+        (phone != null && resource.data.normalizedPhone == phone)
       );
     }
 
@@ -710,22 +752,28 @@ service cloud.firestore {
     }
 
     function isRequesterCancellingOwnPoEmail() {
+      let staffDocId = authStaffDocId();
+      let email = authEmail();
       return resource.data.status == 'pending_approval' &&
         request.resource.data.status == 'cancelled' &&
         (
-          resource.data.requestedByUid == request.auth.uid ||
-          resource.data.requestedById == request.auth.uid ||
-          (request.auth.token.email != null && resource.data.requestedByEmail == request.auth.token.email)
+          ('requestedByUid' in resource.data && resource.data.requestedByUid == request.auth.uid) ||
+          ('requestedById' in resource.data && resource.data.requestedById == request.auth.uid) ||
+          (staffDocId != null && 'requestedById' in resource.data && resource.data.requestedById == staffDocId) ||
+          (email != null && 'requestedByEmail' in resource.data && resource.data.requestedByEmail == email)
         );
     }
 
     function isRequesterCancellingOwnSupplierEmail() {
+      let staffDocId = authStaffDocId();
+      let email = authEmail();
       return resource.data.status == 'pending_approval' &&
         request.resource.data.status == 'cancelled' &&
         (
-          resource.data.requestedByUid == request.auth.uid ||
-          resource.data.requestedById == request.auth.uid ||
-          (request.auth.token.email != null && resource.data.requestedByEmail == request.auth.token.email)
+          ('requestedByUid' in resource.data && resource.data.requestedByUid == request.auth.uid) ||
+          ('requestedById' in resource.data && resource.data.requestedById == request.auth.uid) ||
+          (staffDocId != null && 'requestedById' in resource.data && resource.data.requestedById == staffDocId) ||
+          (email != null && 'requestedByEmail' in resource.data && resource.data.requestedByEmail == email)
         );
     }
 
@@ -834,8 +882,8 @@ service cloud.firestore {
         (isAuthenticated() && (
           resource.data.actorUid == request.auth.uid ||
           resource.data.linkedUid == request.auth.uid ||
-          (request.auth.token.email != null && resource.data.customerEmail == request.auth.token.email) ||
-          (request.auth.token.phone_number != null && resource.data.customerPhone == request.auth.token.phone_number)
+          (authEmail() != null && resource.data.customerEmail == authEmail()) ||
+          (authPhone() != null && resource.data.customerPhone == authPhone())
         ));
       allow write: if false;
     }
@@ -844,8 +892,8 @@ service cloud.firestore {
       allow read: if canManageWallet() ||
         (isAuthenticated() && (
           resource.data.actorUid == request.auth.uid ||
-          (request.auth.token.phone_number != null &&
-            resource.data.customerKey == ('phone:' + request.auth.token.phone_number))
+          (authPhone() != null &&
+            resource.data.customerKey == ('phone:' + authPhone()))
         ));
       allow write: if false;
     }
@@ -854,17 +902,17 @@ service cloud.firestore {
     match /Users/{userId} {
       allow read: if isAuthenticated() && (
         request.auth.uid == userId ||
-        (request.auth.token.email != null && request.auth.token.email == userId) ||
+        (authEmail() != null && authEmail() == userId) ||
         isStaff()
       );
       allow create: if isAuthenticated() && (
         request.auth.uid == userId ||
-        (request.auth.token.email != null && request.auth.token.email == userId)
+        (authEmail() != null && authEmail() == userId)
       ) && !request.resource.data.keys().hasAny(['role', 'isStaff', 'staffType', 'permissions', 'walletBalance', 'points', 'hourlyWage', 'discountAuthority']);
       allow update: if isSuperAdmin() || (
         isAuthenticated() && (
           request.auth.uid == userId ||
-          (request.auth.token.email != null && request.auth.token.email == userId)
+          (authEmail() != null && authEmail() == userId)
         ) && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
           'role', 'isStaff', 'staffType', 'permissions', 'branchId', 'branchIds', 'walletBalance', 'points', 'hourlyWage', 'salary', 'discountAuthority'
         ])
@@ -875,13 +923,13 @@ service cloud.firestore {
     match /Drivers/{driverId} {
       allow read: if isAuthenticated() && (
         request.auth.uid == driverId ||
-        (request.auth.token.email != null && request.auth.token.email == driverId) ||
+        (authEmail() != null && authEmail() == driverId) ||
         isStaff()
       );
       allow create, update: if isSuperAdmin() || isBranchAdmin() || (
         isAuthenticated() && (
           request.auth.uid == driverId ||
-          (request.auth.token.email != null && request.auth.token.email == driverId)
+          (authEmail() != null && authEmail() == driverId)
         ) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'isVerified', 'rating', 'walletBalance'])
       );
       allow delete: if isSuperAdmin();
@@ -1163,8 +1211,9 @@ service cloud.firestore {
     match /staff/{staffId}/tokens/{tokenId} {
       allow read, write: if isAuthenticated() && (
         request.auth.uid == staffId ||
-        request.auth.token.email == staffId ||
-        request.auth.token.phone_number == staffId ||
+        (authStaffDocId() != null && authStaffDocId() == staffId) ||
+        (authEmail() != null && authEmail() == staffId) ||
+        (authPhone() != null && authPhone() == staffId) ||
         isSuperAdmin() ||
         (isBranchAdmin() && canAccessDocBranchScope(resource.data))
       );
@@ -1237,7 +1286,8 @@ service cloud.firestore {
     match /offline_attendance_operations/{opId} {
       allow read: if isSuperAdmin() || isBranchAdmin() || canManageAttendance() || (
         isStaff() && (
-          (request.auth.token.email != null && resource.data.createdBy == request.auth.token.email) ||
+          (authEmail() != null && resource.data.createdBy == authEmail()) ||
+          (authStaffDocId() != null && resource.data.createdBy == authStaffDocId()) ||
           (request.auth.uid == resource.data.createdBy)
         )
       );
@@ -1246,12 +1296,14 @@ service cloud.firestore {
         (request.resource.data.type == 'attendance.clock_in' || request.resource.data.type == 'attendance.clock_out') &&
         (
           request.resource.data.createdBy == request.auth.uid ||
-          (request.auth.token.email != null && request.resource.data.createdBy == request.auth.token.email)
+          (authStaffDocId() != null && request.resource.data.createdBy == authStaffDocId()) ||
+          (authEmail() != null && request.resource.data.createdBy == authEmail())
         ) &&
         (
           !('staffId' in request.resource.data) ||
           request.resource.data.staffId == request.auth.uid ||
-          (request.auth.token.email != null && request.resource.data.staffId == request.auth.token.email)
+          (authStaffDocId() != null && request.resource.data.staffId == authStaffDocId()) ||
+          (authEmail() != null && request.resource.data.staffId == authEmail())
         );
       allow update: if false;
       allow delete: if isSuperAdmin();

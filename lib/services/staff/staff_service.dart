@@ -304,6 +304,8 @@ class StaffService {
     final salary = hasSalary ? _doubleFromValue(data['salary']) : 0.0;
 
     final Map<String, dynamic> staffData = {
+      if (data['uid'] != null && data['uid'].toString().trim().isNotEmpty)
+        'uid': data['uid'].toString().trim(),
       'name': data['name'],
       'email': email,
       'phone': data['phone'] ?? '',

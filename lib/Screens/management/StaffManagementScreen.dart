@@ -1,4 +1,7 @@
+import 'dart:math';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -470,9 +473,19 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
   }
 
   Future<void> _addStaffMember(Map<String, dynamic> staffData) async {
-    final String email = staffData['email'];
+    final String email = (staffData['email'] ?? '').toString().trim().toLowerCase();
     final String currentUserEmail = context.read<UserScopeService>().userEmail;
+    final authService = context.read<AuthService>();
+    final String posPin = (staffData['posPin'] ?? '').toString().trim();
+    String password = (staffData['password'] ?? '').toString().trim();
+    if (password.isEmpty && posPin.isNotEmpty) {
+      const chars =
+          'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#\$%';
+      final rng = Random.secure();
+      password = List.generate(20, (_) => chars[rng.nextInt(chars.length)]).join();
+    }
 
+    bool authCreated = false;
     try {
       final docRef = _db.collection('staff').doc(email);
       final docSnapshot = await docRef.get();
@@ -485,8 +498,16 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
         return;
       }
 
+      User? createdUser;
+      if (password.isNotEmpty) {
+        createdUser = await authService.createStaffAuth(email, password);
+        authCreated = true;
+      }
+
       // ✅ IMPROVED: Clean staff document structure
       await docRef.set({
+        if (createdUser != null && createdUser.uid.isNotEmpty)
+          'uid': createdUser.uid,
         // Core user info
         'name': staffData['name'],
         'email': email,
@@ -510,13 +531,12 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
         'lastUpdated': FieldValue.serverTimestamp(),
       });
 
-      final posPin = (staffData['posPin'] ?? '').toString().trim();
       if (posPin.isNotEmpty && mounted) {
         try {
-          await context.read<AuthService>().setStaffPosPin(
-                staffId: email,
-                pin: posPin,
-              );
+          await authService.setStaffPosPin(
+            staffId: email,
+            pin: posPin,
+          );
         } catch (pinErr) {
           if (mounted) {
             _showSnackBar('Staff added, but POS PIN failed: $pinErr',
@@ -530,8 +550,30 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
         _showSnackBar('✅ Staff member "$email" added successfully');
       }
     } catch (e) {
+      if (authCreated && password.isNotEmpty) {
+        try {
+          await authService.deleteStaffAuth(email, password);
+        } catch (_) {}
+      }
       if (mounted) {
-        _showSnackBar('Error adding staff: $e', isError: true);
+        String message = '$e';
+        if (e is FirebaseAuthException) {
+          switch (e.code) {
+            case 'email-already-in-use':
+              message = 'This email is already registered in Authentication.';
+              break;
+            case 'weak-password':
+              message = 'The password is too weak.';
+              break;
+            case 'invalid-email':
+              message = 'The email address is invalid.';
+              break;
+            case 'operation-not-allowed':
+              message = 'Email/Password sign-in is not enabled in Firebase.';
+              break;
+          }
+        }
+        _showSnackBar('Error adding staff: $message', isError: true);
       }
     }
   }
@@ -924,7 +966,9 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
   final _licenseController = TextEditingController();
   final _vehiclePlateController = TextEditingController();
   final _posPinController = TextEditingController();
+  final _passwordController = TextEditingController();
   bool _obscurePosPin = true;
+  bool _obscurePassword = true;
   String _vehicleType = 'car';
 
   String _selectedRole = 'branch_admin';
@@ -1129,6 +1173,38 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                   keyboardType: TextInputType.phone,
                 ),
                 const SizedBox(height: 16),
+                if (!widget.isEditing) ...[
+                  TextFormField(
+                    controller: _passwordController,
+                    obscureText: _obscurePassword,
+                    decoration: _buildInputDecoration(
+                      'Initial Password (optional if POS PIN set)',
+                      Icons.lock_outline,
+                    ).copyWith(
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscurePassword
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                        ),
+                        onPressed: () => setState(
+                            () => _obscurePassword = !_obscurePassword),
+                      ),
+                    ),
+                    validator: (v) {
+                      final pwd = (v ?? '').trim();
+                      final pin = _posPinController.text.trim();
+                      if (pwd.isEmpty && pin.isEmpty) {
+                        return 'Enter a password (min 6 chars) or a POS PIN';
+                      }
+                      if (pwd.isNotEmpty && pwd.length < 6) {
+                        return 'Password must be at least 6 characters';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                ],
                 TextFormField(
                   controller: _posPinController,
                   obscureText: _obscurePosPin,
@@ -1519,6 +1595,9 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                 'branchIds': _selectedBranches,
                 'permissions': sanitizedPermissions,
                 'joiningDate': Timestamp.fromDate(_joiningDate),
+                if (!widget.isEditing &&
+                    _passwordController.text.trim().isNotEmpty)
+                  'password': _passwordController.text.trim(),
                 if (_posPinController.text.trim().isNotEmpty)
                   'posPin': _posPinController.text.trim(),
               });

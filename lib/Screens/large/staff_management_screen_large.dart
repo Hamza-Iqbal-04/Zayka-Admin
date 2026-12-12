@@ -3168,8 +3168,11 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
             .updateStaff(widget.staffId!, data, widget.currentUserEmail);
       } else {
         // ✅ ATOMIC STEP 1: Create Firebase Auth account
-        await authService.createStaffAuth(email, password);
+        final createdUser = await authService.createStaffAuth(email, password);
         authCreated = true;
+        if (createdUser?.uid != null && createdUser!.uid.isNotEmpty) {
+          data['uid'] = createdUser.uid;
+        }
 
         // ✅ ATOMIC STEP 2: Create Firestore record
         await widget.staffService.addStaff(data, widget.currentUserEmail);
