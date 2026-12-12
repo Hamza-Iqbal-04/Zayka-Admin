@@ -254,31 +254,58 @@ service cloud.firestore {
       );
     }
 
-    function hasAccessToBranch(branchId) {
-      return isAuthenticated() && (
-        isSuperAdmin() ||
-        staffBranchesMatchId(branchId)
+    function canReadBranchScopedNonFast(data) {
+      let tRole = tokenRole();
+      let staffData = getStaffData();
+      let role = staffRole(tRole, staffData);
+      return (tRole == null && isSuperAdminRole(role)) ||
+        (data != null && staffData.size() > 0 && branchesMatchDoc(branchIdsFromStaffData(staffData), data));
+    }
+
+    function branchesMatchList(branches, branchList) {
+      return branchList is list && branches.size() > 0 && (
+        'all' in branches ||
+        '*' in branches ||
+        branchList.hasAny(branches)
       );
     }
 
-    function staffBranchesMatchList(branchList) {
-      let branches = staffBranchIds();
-      return branches.size() > 0 && (
-        'all' in branches ||
-        '*' in branches ||
-        (branchList is list && branchList.hasAny(branches))
+    function hasAccessToBranch(branchId) {
+      return isAuthenticated() && (
+        isFastSuperAdmin() ||
+        canAccessBranchIdNonFast(branchId)
       );
+    }
+
+    function canAccessBranchIdNonFast(branchId) {
+      let tRole = tokenRole();
+      let staffData = getStaffData();
+      let role = staffRole(tRole, staffData);
+      let branches = branchIdsFromStaffData(staffData);
+      return (tRole == null && isSuperAdminRole(role)) ||
+        (staffData.size() > 0 && branches.size() > 0 && (
+          'all' in branches ||
+          '*' in branches ||
+          branchId in branches
+        ));
     }
 
     function canAccessBranchList(branchList) {
       return isAuthenticated() && (
-        isSuperAdmin() ||
-        staffBranchesMatchList(branchList)
+        isFastSuperAdmin() ||
+        canAccessBranchListNonFast(branchList)
       );
     }
 
-    function staffBranchesMatchOrderDoc(data) {
-      let branches = staffBranchIds();
+    function canAccessBranchListNonFast(branchList) {
+      let tRole = tokenRole();
+      let staffData = getStaffData();
+      let role = staffRole(tRole, staffData);
+      return (tRole == null && isSuperAdminRole(role)) ||
+        (staffData.size() > 0 && branchesMatchList(branchIdsFromStaffData(staffData), branchList));
+    }
+
+    function orderDocMatchesBranches(branches, data) {
       return data != null && branches.size() > 0 && (
         'all' in branches ||
         '*' in branches ||
@@ -287,11 +314,23 @@ service cloud.firestore {
       );
     }
 
+    function staffBranchesMatchOrderDoc(data) {
+      return orderDocMatchesBranches(staffBranchIds(), data);
+    }
+
     function canWriteOrderBranchScope(data) {
-      return isStaff() && (
-        isSuperAdmin() ||
-        staffBranchesMatchOrderDoc(data)
+      return isAuthenticated() && (
+        isFastSuperAdmin() ||
+        canWriteOrderBranchScopeNonFast(data)
       );
+    }
+
+    function canWriteOrderBranchScopeNonFast(data) {
+      let tRole = tokenRole();
+      let staffData = getStaffData();
+      let role = staffRole(tRole, staffData);
+      return (tRole == null && isSuperAdminRole(role)) ||
+        (staffData.size() > 0 && orderDocMatchesBranches(branchIdsFromStaffData(staffData), data));
     }
 
     function branchesMatchDoc(branches, data) {
@@ -310,8 +349,8 @@ service cloud.firestore {
 
     function canAccessDocBranchScope(data) {
       return isAuthenticated() && (
-        isSuperAdmin() ||
-        staffBranchesMatchDoc(data)
+        isFastSuperAdmin() ||
+        canReadBranchScopedNonFast(data)
       );
     }
 
@@ -764,90 +803,119 @@ service cloud.firestore {
                       : '';
     }
 
-    function staffBranchesMatchPosOp(opData) {
-      let branches = staffBranchIds();
-      return branches.size() == 0 ||
+    function posOperationBranchAllowedForScope(opData, isSuper, branches) {
+      return ('branchIds' in opData && opData.branchIds is list) && (
+        isSuper ||
+        branches.size() == 0 ||
         'all' in branches ||
         '*' in branches ||
-        opData.branchIds.hasAny(branches);
-    }
-
-    function posOperationBranchAllowed(opData) {
-      return ('branchIds' in opData && opData.branchIds is list) && (
-        isSuperAdmin() ||
-        staffBranchesMatchPosOp(opData)
+        opData.branchIds.hasAny(branches)
       );
     }
 
-    function hasMatchingPosOperation(data) {
+    function hasMatchingPosOperationForScope(data, isSuper, branches) {
       let opId = posOperationId(data);
       return opId is string &&
         opId.size() > 0 &&
         (
           (existsAfter(/databases/$(database)/documents/pos_client_operations/$(opId)) &&
-           'operationId' in getAfter(/databases/$(database)/documents/pos_client_operations/$(opId)).data &&
-           getAfter(/databases/$(database)/documents/pos_client_operations/$(opId)).data.operationId == opId &&
-           posOperationBranchAllowed(getAfter(/databases/$(database)/documents/pos_client_operations/$(opId)).data)) ||
+           getAfter(/databases/$(database)/documents/pos_client_operations/$(opId)).data.get('operationId', '') == opId &&
+           posOperationBranchAllowedForScope(getAfter(/databases/$(database)/documents/pos_client_operations/$(opId)).data, isSuper, branches)) ||
           (exists(/databases/$(database)/documents/pos_client_operations/$(opId)) &&
-           'operationId' in get(/databases/$(database)/documents/pos_client_operations/$(opId)).data &&
-           get(/databases/$(database)/documents/pos_client_operations/$(opId)).data.operationId == opId &&
-           posOperationBranchAllowed(get(/databases/$(database)/documents/pos_client_operations/$(opId)).data))
+           get(/databases/$(database)/documents/pos_client_operations/$(opId)).data.get('operationId', '') == opId &&
+           posOperationBranchAllowedForScope(get(/databases/$(database)/documents/pos_client_operations/$(opId)).data, isSuper, branches))
         );
     }
 
-    function hasMatchingRegisterOperation(data) {
+    function hasMatchingRegisterOperationForScope(data, isSuper, branches) {
       let opId = ('lastRegisterOperationId' in data && data.lastRegisterOperationId is string)
         ? data.lastRegisterOperationId
         : '';
       return opId is string &&
         opId.size() > 0 &&
         existsAfter(/databases/$(database)/documents/pos_client_operations/$(opId)) &&
-        'operationId' in getAfter(/databases/$(database)/documents/pos_client_operations/$(opId)).data &&
-        getAfter(/databases/$(database)/documents/pos_client_operations/$(opId)).data.operationId == opId &&
-        posOperationBranchAllowed(
-          getAfter(/databases/$(database)/documents/pos_client_operations/$(opId)).data
+        getAfter(/databases/$(database)/documents/pos_client_operations/$(opId)).data.get('operationId', '') == opId &&
+        posOperationBranchAllowedForScope(
+          getAfter(/databases/$(database)/documents/pos_client_operations/$(opId)).data,
+          isSuper,
+          branches
         );
     }
 
+    function canCreatePosOrderNonFast() {
+      let tRole = tokenRole();
+      let staffData = getStaffData();
+      let isSuper = tRole == null && isSuperAdminRole(staffRole(tRole, staffData));
+      let branches = isSuper ? [] : branchIdsFromStaffData(staffData);
+      return (isSuper || (staffData.size() > 0 && orderDocMatchesBranches(branches, request.resource.data))) &&
+        hasMatchingPosOperationForScope(request.resource.data, isSuper, branches);
+    }
+
     function canCreatePosOrder() {
-      return isStaff() &&
+      return isAuthenticated() &&
         isValidOrderData() &&
-        canWriteOrderBranchScope(request.resource.data) &&
         validPosTenderMethods(request.resource.data) &&
         validPosPaymentAmounts(request.resource.data) &&
         !hasPosPaymentProviderFields(request.resource.data) &&
-        hasMatchingPosOperation(request.resource.data);
+        (isFastSuperAdmin()
+          ? hasMatchingPosOperationForScope(request.resource.data, true, [])
+          : canCreatePosOrderNonFast());
+    }
+
+    function canStaffUpdateOrder() {
+      let fastSuper = isFastSuperAdmin();
+      let tRole = fastSuper ? null : tokenRole();
+      let staffData = fastSuper ? {} : getStaffData();
+      let isSuper = fastSuper || (tRole == null && isSuperAdminRole(staffRole(tRole, staffData)));
+      let branches = isSuper ? [] : branchIdsFromStaffData(staffData);
+      return isAuthenticated() &&
+        (isSuper || (
+          staffData.size() > 0 &&
+          orderDocMatchesBranches(branches, resource.data) &&
+          orderDocMatchesBranches(branches, request.resource.data)
+        )) && (
+          hasMatchingPosOperationForScope(request.resource.data, isSuper, branches) ||
+          (isValidOrderData() &&
+           !hasDirectPaymentCaptureOnUpdate() &&
+           isAntiTheftProtectedOrderUpdate())
+        );
     }
 
     function canWritePosOperationData(data, operationId) {
-      return isStaff() &&
-        'operationId' in data &&
-        data.operationId == operationId &&
-        'type' in data &&
-        data.type is string &&
-        data.type.size() > 0 &&
-        'branchIds' in data &&
-        data.branchIds is list &&
-        data.branchIds.size() > 0 &&
-        data.branchIds.size() <= 10 &&
-        canAccessBranchList(data.branchIds) &&
+      return isAuthenticated() &&
+        data.get('operationId', '') == operationId &&
+        data.get('type', '') is string &&
+        data.get('type', '').size() > 0 &&
+        data.get('branchIds', []) is list &&
+        data.get('branchIds', []).size() > 0 &&
+        data.get('branchIds', []).size() <= 10 &&
         (!('orderIds' in data) || data.orderIds is list) &&
         (!('syncStatus' in data) ||
           data.syncStatus in ['pending', 'synced', 'failed', 'conflict', 'completed', 'blocked']) &&
         (!('status' in data) ||
-          data.status in ['pending', 'synced', 'failed', 'conflict', 'completed', 'blocked']);
+          data.status in ['pending', 'synced', 'failed', 'conflict', 'completed', 'blocked']) &&
+        (isFastSuperAdmin() || canAccessBranchListNonFast(data.branchIds));
+    }
+
+    function canWritePosRegisterNonFast(data) {
+      let tRole = tokenRole();
+      let staffData = getStaffData();
+      let isSuper = tRole == null && isSuperAdminRole(staffRole(tRole, staffData));
+      let branches = isSuper ? [] : branchIdsFromStaffData(staffData);
+      return (isSuper || (staffData.size() > 0 && branchesMatchList(branches, data.branchIds))) &&
+        hasMatchingRegisterOperationForScope(data, isSuper, branches);
     }
 
     function canWritePosRegisterData(data) {
-      return isStaff() &&
-        'branchIds' in data &&
-        data.branchIds is list &&
-        data.branchIds.size() > 0 &&
-        canAccessBranchList(data.branchIds) &&
+      return isAuthenticated() &&
+        data.get('branchIds', []) is list &&
+        data.get('branchIds', []).size() > 0 &&
         (!('openingBalance' in data) || isValidNumber(data.openingBalance, 0, 999999.99)) &&
         (!('closingBalance' in data) || isValidNumber(data.closingBalance, 0, 999999.99)) &&
         (!('expectedBalance' in data) || isValidNumber(data.expectedBalance, 0, 999999.99)) &&
-        hasMatchingRegisterOperation(data);
+        (isFastSuperAdmin()
+          ? hasMatchingRegisterOperationForScope(data, true, [])
+          : canWritePosRegisterNonFast(data));
     }
 
     // Prevents staff privilege escalation: only safe profile fields allowed
@@ -1159,17 +1227,7 @@ service cloud.firestore {
       // 5. Customer updates on their OWN order (no status tampering, no direct payment tampering)
       // 6. Assigned driver telemetry updates
       allow update: if (
-        (isStaff() &&
-          hasMatchingPosOperation(request.resource.data) &&
-          canWriteOrderBranchScope(resource.data) &&
-          canWriteOrderBranchScope(request.resource.data)) ||
-
-        (isStaff() &&
-          isValidOrderData() &&
-          !hasDirectPaymentCaptureOnUpdate() &&
-          canWriteOrderBranchScope(resource.data) &&
-          canWriteOrderBranchScope(request.resource.data) &&
-          isAntiTheftProtectedOrderUpdate()) ||
+        canStaffUpdateOrder() ||
 
         ('lastUpdatedByCustomer' in request.resource.data &&
           request.resource.data.lastUpdatedByCustomer == true &&
@@ -1206,7 +1264,7 @@ service cloud.firestore {
     }
 
     match /pos_client_operations/{operationId} {
-      allow read: if isStaff() && (resource == null || ('branchIds' in resource.data && canAccessBranchList(resource.data.branchIds)));
+      allow read: if isAuthenticated() && (resource == null || canAccessBranchList(resource.data.get('branchIds', [])));
       allow create: if canWritePosOperationData(request.resource.data, operationId);
       allow update: if canWritePosOperationData(request.resource.data, operationId) &&
         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['operationId', 'createdAt', 'clientCreatedAt']);
@@ -1214,12 +1272,11 @@ service cloud.firestore {
     }
 
     match /pos_audit_events/{eventId} {
-      allow read: if isStaff() && (resource == null || ('branchIds' in resource.data && canAccessBranchList(resource.data.branchIds)));
-      allow create, update: if isStaff() &&
-        'operationId' in request.resource.data &&
-        request.resource.data.operationId is string &&
-        'branchIds' in request.resource.data &&
-        request.resource.data.branchIds is list &&
+      allow read: if isAuthenticated() && (resource == null || canAccessBranchList(resource.data.get('branchIds', [])));
+      allow create, update: if isAuthenticated() &&
+        request.resource.data.get('operationId', '') is string &&
+        request.resource.data.get('operationId', '').size() > 0 &&
+        request.resource.data.get('branchIds', []) is list &&
         canAccessBranchList(request.resource.data.branchIds);
       allow delete: if false;
     }
@@ -1230,7 +1287,7 @@ service cloud.firestore {
     }
 
     match /pos_registers/{registerId} {
-      allow read: if isSuperAdmin() || (isStaff() && resource != null && canAccessDocBranchScope(resource.data));
+      allow read: if isAuthenticated() && (isFastSuperAdmin() || (resource != null && canReadBranchScopedNonFast(resource.data)));
       allow create, update: if canWritePosRegisterData(request.resource.data);
       allow delete: if false;
     }
