@@ -262,6 +262,14 @@ service cloud.firestore {
         (data != null && staffData.size() > 0 && branchesMatchDoc(branchIdsFromStaffData(staffData), data));
     }
 
+    function canListBranchScopedNonFast(data) {
+      let tRole = tokenRole();
+      let staffData = getStaffData();
+      let role = staffRole(tRole, staffData);
+      return (tRole == null && isSuperAdminRole(role)) ||
+        (staffData.size() > 0 && branchesMatchQuery(branchIdsFromStaffData(staffData), data));
+    }
+
     function branchesMatchList(branches, branchList) {
       return branchList is list && branches.size() > 0 && (
         'all' in branches ||
@@ -335,11 +343,19 @@ service cloud.firestore {
 
     function branchesMatchDoc(branches, data) {
       return data != null && branches.size() > 0 && (
-        'all' in branches ||
-        '*' in branches ||
-        (data.get('branchIds', []) is list && data.get('branchIds', []).hasAny(branches)) ||
-        (data.get('branchId', null) is string && data.get('branchId', null) in branches) ||
-        (data.get('restaurantId', null) is string && data.get('restaurantId', null) in branches)
+        branches.hasAny(['all', '*']) ||
+        ('branchIds' in data && data.branchIds is list && data.branchIds.hasAny(branches)) ||
+        ('branchId' in data && data.branchId is string && data.branchId in branches) ||
+        ('restaurantId' in data && data.restaurantId is string && data.restaurantId in branches)
+      );
+    }
+
+    function branchesMatchQuery(branches, data) {
+      return branches.size() > 0 && (
+        branches.hasAny(['all', '*']) ||
+        data.branchIds.hasAny(branches) ||
+        (data.branchId in branches) ||
+        (data.restaurantId in branches)
       );
     }
 
@@ -1192,16 +1208,52 @@ service cloud.firestore {
         ));
     }
 
-    function canReadOrder() {
+    function canListOrderNonFastSuperAdmin() {
+      let tRole = tokenRole();
+      let staffData = getStaffData();
+      let role = staffRole(tRole, staffData);
+      let email = authEmail();
+      let phone = authPhone();
+      return (tRole == null && isSuperAdminRole(role)) ||
+        (staffData.size() > 0 && (
+          branchesMatchQuery(branchIdsFromStaffData(staffData), resource.data) ||
+          staffData.get('staffType', '') == 'driver'
+        )) ||
+        resource.data.qrSessionId != null ||
+        isDriver() ||
+        (
+          resource.data.userId == request.auth.uid ||
+          resource.data.customerUid == request.auth.uid ||
+          resource.data.uid == request.auth.uid ||
+          (email != null && (
+            resource.data.customerEmail == email ||
+            resource.data.email == email
+          )) ||
+          (phone != null && (
+            resource.data.customerPhone == phone ||
+            resource.data.phone == phone
+          ))
+        );
+    }
+
+    function canGetOrder() {
       return isAuthenticated() && (
         isFastSuperAdmin() ||
-        canReadOrderNonFastSuperAdmin()
+        (resource == null ? isStaff() : canReadOrderNonFastSuperAdmin())
+      );
+    }
+
+    function canListOrder() {
+      return isAuthenticated() && (
+        isFastSuperAdmin() ||
+        canListOrderNonFastSuperAdmin()
       );
     }
 
     match /Orders/{orderId} {
       // Read access strictly branch-isolated: Branch A staff CANNOT see Branch B orders!
-      allow read: if canReadOrder();
+      allow get: if canGetOrder();
+      allow list: if canListOrder();
 
       // Order creation:
       // 1. POS order creation with verified operation token
@@ -1264,7 +1316,8 @@ service cloud.firestore {
     }
 
     match /pos_client_operations/{operationId} {
-      allow read: if isAuthenticated() && (resource == null || canAccessBranchList(resource.data.get('branchIds', [])));
+      allow get: if isAuthenticated() && (resource == null || canAccessBranchList(resource.data.get('branchIds', [])));
+      allow list: if isAuthenticated() && (isFastSuperAdmin() || canListBranchScopedNonFast(resource.data));
       allow create: if canWritePosOperationData(request.resource.data, operationId);
       allow update: if canWritePosOperationData(request.resource.data, operationId) &&
         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['operationId', 'createdAt', 'clientCreatedAt']);
@@ -1272,7 +1325,8 @@ service cloud.firestore {
     }
 
     match /pos_audit_events/{eventId} {
-      allow read: if isAuthenticated() && (resource == null || canAccessBranchList(resource.data.get('branchIds', [])));
+      allow get: if isAuthenticated() && (resource == null || canAccessBranchList(resource.data.get('branchIds', [])));
+      allow list: if isAuthenticated() && (isFastSuperAdmin() || canListBranchScopedNonFast(resource.data));
       allow create, update: if isAuthenticated() &&
         request.resource.data.get('operationId', '') is string &&
         request.resource.data.get('operationId', '').size() > 0 &&
@@ -1287,9 +1341,22 @@ service cloud.firestore {
     }
 
     match /pos_registers/{registerId} {
-      allow read: if isAuthenticated() && (isFastSuperAdmin() || (resource != null && canReadBranchScopedNonFast(resource.data)));
+      allow get: if isAuthenticated() && (isFastSuperAdmin() || (resource == null ? isStaff() : canReadBranchScopedNonFast(resource.data)));
+      allow list: if isAuthenticated() && (isFastSuperAdmin() || canListBranchScopedNonFast(resource.data));
       allow create, update: if canWritePosRegisterData(request.resource.data);
       allow delete: if false;
+    }
+
+    match /pos_cash_movements/{movementId} {
+      allow read: if isStaff();
+      allow create: if isStaff() && canAccessDocBranchScope(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /cash_drawer_events/{eventId} {
+      allow read: if isStaff() && (resource == null || canAccessDocBranchScope(resource.data));
+      allow create: if isStaff() && canAccessDocBranchScope(request.resource.data);
+      allow update, delete: if false;
     }
 
     match /pos_pin_credentials/{docId} {
