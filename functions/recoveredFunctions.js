@@ -642,147 +642,63 @@ async function processInventoryOperation(ctx, orderId, operationId) {
         return { skipped: true, reason: "order_already_deducted" };
     }
 
-    const branchId = cleanString(opData.branchId || primaryBranchFromData(order, ctx.normalizeIdList), 120);
+    const preOrderData = orderSnap.data() || {};
+    const branchId = cleanString(opData.branchId || primaryBranchFromData(preOrderData, ctx.normalizeIdList), 120);
     const lineIds = new Set(ctx.normalizeIdList(opData.lineIds));
-    const rawItems = asArray(order.items || order.orderItems).filter((item) => {
+    const preRawItems = asArray(preOrderData.items || preOrderData.orderItems).filter((item) => {
         if (!lineIds.size) return true;
         return lineIds.has(cleanString(asMap(item).lineId, 180));
     });
-    const warnings = [];
-    const movementWrites = [];
-    const ingredientUpdates = new Map();
-    const operationBatchAllocations = {};
 
-    async function deductFromRecipe(recipeId, multiplier, itemMeta) {
-        if (!recipeId) return;
-        const recipeSnap = await ctx.db.collection("recipes").doc(recipeId).get();
-        if (!recipeSnap.exists) {
-            warnings.push(`Recipe ${recipeId} was not found.`);
-            return;
-        }
-        const recipe = recipeSnap.data() || {};
-        for (const rawLine of asArray(recipe.ingredients)) {
-            const line = asMap(rawLine);
-            const ingredientId = cleanString(line.ingredientId, 180);
-            const recipeQty = safePositiveNumber(line.quantity);
-            if (!ingredientId || recipeQty <= 0) continue;
-            const ingSnap = await ctx.db.collection("ingredients").doc(ingredientId).get();
-            if (!ingSnap.exists) {
-                warnings.push(`Ingredient ${ingredientId} was not found.`);
-                continue;
-            }
-            const ing = ingSnap.data() || {};
-            const ingUnit = cleanString(ing.unit, 80);
-            let requiredQty = recipeQty * multiplier;
-            const converted = convertUnit(requiredQty, cleanString(line.unit, 80), ingUnit);
-            if (converted === null) {
-                warnings.push(`Cannot convert ${line.unit || "-"} to ${ingUnit || "-"} for ${ing.name || ingredientId}.`);
-                continue;
-            }
-            requiredQty = converted;
-            if (requiredQty <= 0) continue;
-
-            const updateKey = ingredientId;
-            const existing = ingredientUpdates.get(updateKey) || {
-                ref: ctx.db.collection("ingredients").doc(ingredientId),
-                data: ing,
-                before: safePositiveNumber(asMap(ing.branchStocks)[branchId]),
-                after: safePositiveNumber(asMap(ing.branchStocks)[branchId]),
-                batches: ing.isPerishable === true ? batchesForBranch(ing, branchId) : null,
-            };
-
-            let effectiveQty = requiredQty;
-            let batchAllocations = [];
-            if (ing.isPerishable === true) {
-                const mutation = consumeFifo(ctx.admin, existing.batches || [], requiredQty);
-                effectiveQty = mutation.appliedQuantity;
-                existing.batches = mutation.batches;
-                batchAllocations = mutation.allocations;
-                if (mutation.clamped || effectiveQty + 0.0001 < requiredQty) {
-                    warnings.push(`Perishable stock for ${ing.name || ingredientId} was clamped to usable batches.`);
-                }
-                if (batchAllocations.length) {
-                    operationBatchAllocations[ingredientId] = [
-                        ...(operationBatchAllocations[ingredientId] || []),
-                        ...batchAllocations,
-                    ];
-                }
-            }
-
-            const after = Math.max(0, existing.after - effectiveQty);
-            const movement = {
-                branchIds: [branchId],
-                ingredientId,
-                ingredientName: cleanString(ing.name || ingredientId, 180),
-                movementType: "order_deduction",
-                operationId: `${operationId}_${itemMeta.index}_${itemMeta.addonKey || "base"}_${ingredientId}`,
-                sourceType: "order_inventory",
-                sourceScreen: "qr_order",
-                quantity: -effectiveQty,
-                unit: ingUnit,
-                balanceBefore: existing.after,
-                balanceAfter: after,
-                referenceId: orderId,
-                batchKey: cleanString(opData.batchKey || operationId, 120),
-                itemIndex: itemMeta.index,
-                menuItemId: itemMeta.menuItemId,
-                recipeId,
-                reason: itemMeta.isAddon ? "Order addon deduction" : "Order inventory deduction",
-                ...(requiredQty !== effectiveQty ? { requestedQuantity: requiredQty } : {}),
-                ...(batchAllocations.length ? { batchAllocations } : {}),
-                recordedBy: cleanString(opData.source || order.source || "order", 120),
-                createdAt: ctx.FieldValue.serverTimestamp(),
-            };
-            movementWrites.push(movement);
-            existing.after = after;
-            ingredientUpdates.set(updateKey, existing);
-        }
-    }
-
-    for (let index = 0; index < rawItems.length; index += 1) {
-        const item = asMap(rawItems[index]);
+    // Resolve fallback recipe IDs outside the transaction (query reads).
+    const fallbackRecipeByMenuId = new Map();
+    const candidateMenuIds = new Set();
+    const candidateRecipeIds = new Set();
+    for (const rawItem of preRawItems) {
+        const item = asMap(rawItem);
         const menuItemId = cleanString(item.menuItemId || item.itemId || item.productId, 180);
-        const itemQty = Math.max(1, Math.floor(safePositiveNumber(item.quantity, 1)));
-        if (!menuItemId) {
-            warnings.push(`Line ${index + 1}: missing menu item id.`);
-            continue;
-        }
-        const menuSnap = await ctx.db.collection("menu_items").doc(menuItemId).get();
-        const menu = menuSnap.exists ? menuSnap.data() || {} : {};
-        let recipeId = cleanString(menu.recipeId, 180);
-        if (!recipeId) recipeId = await resolveFallbackRecipeId(ctx, menuItemId);
-        if (!recipeId) {
-            warnings.push(`${cleanString(item.name || item.itemName || menu.name || menuItemId, 120)} has no recipe.`);
-        } else {
-            await deductFromRecipe(recipeId, itemQty, { index, menuItemId, isAddon: false });
-        }
-
-        // Also process item add-ons if present
+        if (menuItemId) candidateMenuIds.add(menuItemId);
+        const itemRecipeId = cleanString(item.recipeId, 180);
+        if (itemRecipeId) candidateRecipeIds.add(itemRecipeId);
         const rawAddons = asArray(item.addons || item.addOns || item.modifiers || item.extras || item.selectedAddOns);
-        for (let aIdx = 0; aIdx < rawAddons.length; aIdx += 1) {
-            const addon = asMap(rawAddons[aIdx]);
+        for (const rawAddon of rawAddons) {
+            const addon = asMap(rawAddon);
             const addonId = cleanString(addon.id || addon.addonId || addon.menuItemId, 180);
-            let addonRecipeId = cleanString(addon.recipeId, 180);
-            if (!addonRecipeId && addonId) {
-                addonRecipeId = await resolveFallbackRecipeId(ctx, addonId);
+            const addonRecipeId = cleanString(addon.recipeId, 180);
+            if (addonRecipeId) candidateRecipeIds.add(addonRecipeId);
+            else if (addonId && !fallbackRecipeByMenuId.has(addonId)) {
+                const resolved = await resolveFallbackRecipeId(ctx, addonId);
+                if (resolved) {
+                    fallbackRecipeByMenuId.set(addonId, resolved);
+                    candidateRecipeIds.add(resolved);
+                }
             }
-            if (!addonRecipeId) continue;
-            const addonQty = Math.max(1, Math.floor(safePositiveNumber(addon.count || addon.quantity || addon.qty || 1)));
-            await deductFromRecipe(addonRecipeId, itemQty * addonQty, {
-                index,
-                menuItemId: addonId || menuItemId,
-                addonKey: `addon_${aIdx}_${addonId || "item"}`,
-                isAddon: true,
-            });
+        }
+        if (menuItemId && !itemRecipeId && !fallbackRecipeByMenuId.has(menuItemId)) {
+            const resolved = await resolveFallbackRecipeId(ctx, menuItemId);
+            if (resolved) {
+                fallbackRecipeByMenuId.set(menuItemId, resolved);
+                candidateRecipeIds.add(resolved);
+            }
         }
     }
 
+    let finalResult = { applied: false, movementCount: 0, warnings: [] };
     await ctx.db.runTransaction(async (tx) => {
+        // ── PHASE 1: ALL READS INSIDE TRANSACTION (eliminates TOCTOU race) ──
         const freshOp = await tx.get(operationRef);
         const freshStatus = lower(freshOp.data()?.status);
-        if (freshStatus === "applied" || freshStatus === "skipped") return;
+        if (freshStatus === "applied" || freshStatus === "skipped") {
+            finalResult = { skipped: true, reason: freshStatus };
+            return;
+        }
 
         const freshOrder = await tx.get(orderRef);
+        if (!freshOrder.exists) {
+            tx.set(operationRef, { status: "failed", errorMessage: "Order was not found.", updatedAt: ctx.FieldValue.serverTimestamp() }, { merge: true });
+            finalResult = { failed: true, reason: "order_not_found" };
+            return;
+        }
         const orderData = freshOrder.data() || {};
         if (orderData.inventoryDeducted === true && opData.isAdjustment !== true) {
             tx.set(operationRef, {
@@ -790,9 +706,182 @@ async function processInventoryOperation(ctx, orderId, operationId) {
                 skipReason: "order_already_deducted",
                 updatedAt: ctx.FieldValue.serverTimestamp(),
             }, { merge: true });
+            finalResult = { skipped: true, reason: "order_already_deducted" };
             return;
         }
 
+        const rawItems = asArray(orderData.items || orderData.orderItems).filter((item) => {
+            if (!lineIds.size) return true;
+            return lineIds.has(cleanString(asMap(item).lineId, 180));
+        });
+        for (const rawItem of rawItems) {
+            const item = asMap(rawItem);
+            const mid = cleanString(item.menuItemId || item.itemId || item.productId, 180);
+            if (mid) candidateMenuIds.add(mid);
+            const rid = cleanString(item.recipeId, 180);
+            if (rid) candidateRecipeIds.add(rid);
+        }
+
+        const menuSnaps = new Map();
+        for (const mid of candidateMenuIds) {
+            const snap = await tx.get(ctx.db.collection("menu_items").doc(mid));
+            menuSnaps.set(mid, snap);
+            const mRecipeId = snap.exists ? cleanString(snap.data()?.recipeId, 180) : "";
+            if (mRecipeId) candidateRecipeIds.add(mRecipeId);
+        }
+
+        const recipeSnaps = new Map();
+        const candidateIngredientIds = new Set();
+        for (const rid of candidateRecipeIds) {
+            const rSnap = await tx.get(ctx.db.collection("recipes").doc(rid));
+            recipeSnaps.set(rid, rSnap);
+            if (rSnap.exists) {
+                for (const rawLine of asArray(rSnap.data()?.ingredients)) {
+                    const ingId = cleanString(asMap(rawLine).ingredientId, 180);
+                    if (ingId) candidateIngredientIds.add(ingId);
+                }
+            }
+        }
+
+        const ingredientSnaps = new Map();
+        for (const ingId of candidateIngredientIds) {
+            ingredientSnaps.set(ingId, await tx.get(ctx.db.collection("ingredients").doc(ingId)));
+        }
+
+        // ── PHASE 2: PURE COMPUTATION ON FRESH TRANSACTIONAL SNAPSHOTS ──
+        const warnings = [];
+        const movementWrites = [];
+        const ingredientUpdates = new Map();
+        const operationBatchAllocations = {};
+
+        function deductFromRecipe(recipeId, multiplier, itemMeta) {
+            if (!recipeId) return;
+            const recipeSnap = recipeSnaps.get(recipeId);
+            if (!recipeSnap || !recipeSnap.exists) {
+                warnings.push(`Recipe ${recipeId} was not found.`);
+                return;
+            }
+            const recipe = recipeSnap.data() || {};
+            for (const rawLine of asArray(recipe.ingredients)) {
+                const line = asMap(rawLine);
+                const ingredientId = cleanString(line.ingredientId, 180);
+                const recipeQty = safePositiveNumber(line.quantity);
+                if (!ingredientId || recipeQty <= 0) continue;
+                const ingSnap = ingredientSnaps.get(ingredientId);
+                if (!ingSnap || !ingSnap.exists) {
+                    warnings.push(`Ingredient ${ingredientId} was not found.`);
+                    continue;
+                }
+                const ing = ingSnap.data() || {};
+                const ingUnit = cleanString(ing.unit, 80);
+                let requiredQty = recipeQty * multiplier;
+                const converted = convertUnit(requiredQty, cleanString(line.unit, 80), ingUnit);
+                if (converted === null) {
+                    warnings.push(`Cannot convert ${line.unit || "-"} to ${ingUnit || "-"} for ${ing.name || ingredientId}.`);
+                    continue;
+                }
+                requiredQty = converted;
+                const rawYield = Number(line.yieldPercent ?? ing.yieldPercent ?? 100);
+                const effectiveYield = rawYield > 0 && rawYield <= 100 ? rawYield / 100.0 : 1.0;
+                requiredQty = requiredQty / effectiveYield;
+                if (requiredQty <= 0) continue;
+
+                const existing = ingredientUpdates.get(ingredientId) || {
+                    ref: ingSnap.ref,
+                    data: ing,
+                    before: safePositiveNumber(asMap(ing.branchStocks)[branchId]),
+                    after: safePositiveNumber(asMap(ing.branchStocks)[branchId]),
+                    batches: ing.isPerishable === true ? batchesForBranch(ing, branchId) : null,
+                };
+
+                let effectiveQty = requiredQty;
+                let batchAllocations = [];
+                if (ing.isPerishable === true) {
+                    const mutation = consumeFifo(ctx.admin, existing.batches || [], requiredQty);
+                    effectiveQty = mutation.appliedQuantity;
+                    existing.batches = mutation.batches;
+                    batchAllocations = mutation.allocations;
+                    if (mutation.clamped || effectiveQty + 0.0001 < requiredQty) {
+                        warnings.push(`Perishable stock for ${ing.name || ingredientId} was clamped to usable batches.`);
+                    }
+                    if (batchAllocations.length) {
+                        operationBatchAllocations[ingredientId] = [
+                            ...(operationBatchAllocations[ingredientId] || []),
+                            ...batchAllocations,
+                        ];
+                    }
+                }
+
+                const after = Math.max(0, existing.after - effectiveQty);
+                movementWrites.push({
+                    branchIds: [branchId],
+                    ingredientId,
+                    ingredientName: cleanString(ing.name || ingredientId, 180),
+                    movementType: "order_deduction",
+                    operationId: `${operationId}_${itemMeta.index}_${itemMeta.addonKey || "base"}_${ingredientId}`,
+                    sourceType: "order_inventory",
+                    sourceScreen: "qr_order",
+                    quantity: -effectiveQty,
+                    unit: ingUnit,
+                    balanceBefore: existing.after,
+                    balanceAfter: after,
+                    referenceId: orderId,
+                    batchKey: cleanString(opData.batchKey || operationId, 120),
+                    itemIndex: itemMeta.index,
+                    menuItemId: itemMeta.menuItemId,
+                    recipeId,
+                    reason: itemMeta.isAddon ? "Order addon deduction" : "Order inventory deduction",
+                    ...(requiredQty !== effectiveQty ? { requestedQuantity: requiredQty } : {}),
+                    ...(batchAllocations.length ? { batchAllocations } : {}),
+                    recordedBy: cleanString(opData.source || orderData.source || "order", 120),
+                    createdAt: ctx.FieldValue.serverTimestamp(),
+                });
+                existing.after = after;
+                ingredientUpdates.set(ingredientId, existing);
+            }
+        }
+
+        for (let index = 0; index < rawItems.length; index += 1) {
+            const item = asMap(rawItems[index]);
+            const menuItemId = cleanString(item.menuItemId || item.itemId || item.productId, 180);
+            const itemQty = item.quantity === undefined || item.quantity === null || item.quantity === ""
+                ? 1
+                : safePositiveNumber(item.quantity, 0);
+            if (!menuItemId) {
+                warnings.push(`Line ${index + 1}: missing menu item id.`);
+                continue;
+            }
+            if (itemQty <= 0) continue;
+            const menuSnap = menuSnaps.get(menuItemId);
+            const menu = menuSnap?.exists ? menuSnap.data() || {} : {};
+            const recipeId = cleanString(item.recipeId, 180) ||
+                cleanString(menu.recipeId, 180) ||
+                fallbackRecipeByMenuId.get(menuItemId) || "";
+            if (!recipeId) {
+                warnings.push(`${cleanString(item.name || item.itemName || menu.name || menuItemId, 120)} has no recipe.`);
+            } else {
+                deductFromRecipe(recipeId, itemQty, { index, menuItemId, isAddon: false });
+            }
+
+            const rawAddons = asArray(item.addons || item.addOns || item.modifiers || item.extras || item.selectedAddOns);
+            for (let aIdx = 0; aIdx < rawAddons.length; aIdx += 1) {
+                const addon = asMap(rawAddons[aIdx]);
+                const addonId = cleanString(addon.id || addon.addonId || addon.menuItemId, 180);
+                const addonRecipeId = cleanString(addon.recipeId, 180) ||
+                    (addonId ? (fallbackRecipeByMenuId.get(addonId) || "") : "");
+                if (!addonRecipeId) continue;
+                const addonQty = safePositiveNumber(addon.count || addon.quantity || addon.qty || 1, 1);
+                if (addonQty <= 0) continue;
+                deductFromRecipe(addonRecipeId, itemQty * addonQty, {
+                    index,
+                    menuItemId: addonId || menuItemId,
+                    addonKey: `addon_${aIdx}_${addonId || "item"}`,
+                    isAddon: true,
+                });
+            }
+        }
+
+        // ── PHASE 3: SINGLE UPDATE PER INGREDIENT DOC ──
         for (const entry of ingredientUpdates.values()) {
             const update = {
                 [`branchStocks.${branchId}`]: entry.after,
@@ -808,7 +897,7 @@ async function processInventoryOperation(ctx, orderId, operationId) {
                 ingredientName: movement.ingredientName,
                 menuItemId: movement.menuItemId,
                 menuItemName: cleanString(asMap(rawItems[movement.itemIndex]).name || asMap(rawItems[movement.itemIndex]).itemName, 180),
-                quantity: Math.abs(movement.quantity),
+                quantity: -movement.quantity,
                 unit: movement.unit,
                 orderId,
                 branchIds: [branchId],
@@ -833,9 +922,10 @@ async function processInventoryOperation(ctx, orderId, operationId) {
             inventoryDeducted: true,
             inventoryDeductionWarnings: warnings,
         }, { merge: true });
+        finalResult = { applied: true, movementCount: movementWrites.length, warnings };
     });
 
-    return { applied: true, movementCount: movementWrites.length, warnings };
+    return finalResult;
 }
 
 async function processReportJob(ctx, jobId) {
@@ -2017,6 +2107,16 @@ function registerRecoveredFunctions(exports, ctx) {
             ? (schedule.openReason || "Opened (Schedule Active)") 
             : (schedule.closedReason || "Closed (Schedule Active)");
 
+        const previousSchedule = evaluateBranchSchedule({
+            timezone: existingData.timezone,
+            workingHours: existingData.workingHours,
+            holidayClosures: existingData.holidayClosures,
+        });
+        const effectiveNowChanged =
+            previousSchedule.isScheduledOpen !== schedule.isScheduledOpen ||
+            JSON.stringify(previousSchedule.holidayOverride?.activeHoliday || null) !==
+                JSON.stringify(schedule.holidayOverride?.activeHoliday || null);
+
         const branchUpdatePayload = {
             ...allowed,
             normalizedScheduleTimezone: schedule.timezone,
@@ -2024,7 +2124,6 @@ function registerRecoveredFunctions(exports, ctx) {
             nextStatusTransitionAt: nextTransitionAt,
             nextStatusTransitionOpen: transition?.scheduledOpen ?? null,
             isScheduledOpen: schedule.isScheduledOpen,
-            statusReason: scheduleStatusReason,
             timingUpdatedAt: ctx.FieldValue.serverTimestamp(),
             timingUpdatedBy: actor.email || actor.name,
             statusRevision: ctx.FieldValue.increment(1),
@@ -2032,14 +2131,20 @@ function registerRecoveredFunctions(exports, ctx) {
         };
 
         let newIsOpen = previousOpen;
-        const timingScheduleChanged = allowed.workingHours !== undefined || allowed.holidayClosures !== undefined;
-        if (timingScheduleChanged) {
+        const timingScheduleChanged =
+            allowed.workingHours !== undefined || allowed.holidayClosures !== undefined;
+        // Only overwrite live isOpen & clear manual overrides if today's active schedule
+        // actually changed — adding a future holiday must NOT disrupt today's override.
+        if (timingScheduleChanged && effectiveNowChanged) {
             newIsOpen = schedule.isScheduledOpen;
             branchUpdatePayload.isOpen = newIsOpen;
             branchUpdatePayload.manuallyOpened = false;
             branchUpdatePayload.manuallyClosed = false;
+            branchUpdatePayload.statusReason = scheduleStatusReason;
             branchUpdatePayload.lastStatusUpdate = ctx.FieldValue.serverTimestamp();
             branchUpdatePayload.statusUpdatedBy = actor.email || actor.name;
+        } else if (!existingData.manuallyOpened && !existingData.manuallyClosed) {
+            branchUpdatePayload.statusReason = scheduleStatusReason;
         }
 
         await branchRef.set(branchUpdatePayload, { merge: true });

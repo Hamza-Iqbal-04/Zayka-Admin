@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:rxdart/rxdart.dart';
 
 import '../../../services/staff/leave_management_service.dart';
 import '../components/leave_request_list.dart';
@@ -38,11 +39,12 @@ class _LeaveTabState extends State<LeaveTab>
   @override
   bool get wantKeepAlive => true;
 
-  final _pendingLeavesCtrl = StreamController<List<LeaveRequest>>.broadcast();
-  final _allLeavesCtrl = StreamController<List<LeaveRequest>>.broadcast();
+  final _pendingLeavesCtrl = BehaviorSubject<List<LeaveRequest>>();
+  final _allLeavesCtrl = BehaviorSubject<List<LeaveRequest>>();
 
   StreamSubscription<List<LeaveRequest>>? _pendingLeavesSub;
   StreamSubscription<List<LeaveRequest>>? _allLeavesSub;
+  Timer? _preloadTimer;
   List<String>? _lastLeaveBranchIds;
 
   @override
@@ -50,15 +52,19 @@ class _LeaveTabState extends State<LeaveTab>
     super.initState();
     _leaveService = context.read<LeaveManagementService>();
     // Preload "All Requests" stream in background after 2 seconds to warm up cache (resolves UI-06)
-    Future.delayed(const Duration(seconds: 2), () {
+    _preloadTimer = Timer(const Duration(seconds: 2), () {
       if (!mounted) return;
       final branchIds = normalizeBranchIds(widget.branchIds);
       if (_allLeavesSub == null) {
         _allLeavesSub = _leaveService
             .getLeaveRequestsStream(branchIds: branchIds)
             .listen(
-              _allLeavesCtrl.add,
-              onError: _allLeavesCtrl.addError,
+              (data) {
+                if (!_allLeavesCtrl.isClosed) _allLeavesCtrl.add(data);
+              },
+              onError: (Object err, StackTrace st) {
+                if (!_allLeavesCtrl.isClosed) _allLeavesCtrl.addError(err, st);
+              },
               cancelOnError: false,
             );
       }
@@ -75,6 +81,7 @@ class _LeaveTabState extends State<LeaveTab>
 
   @override
   void dispose() {
+    _preloadTimer?.cancel();
     _pendingLeavesSub?.cancel();
     _allLeavesSub?.cancel();
     _pendingLeavesCtrl.close();

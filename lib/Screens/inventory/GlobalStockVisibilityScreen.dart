@@ -7,13 +7,13 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import '../../services/inventory/central_kitchen_service.dart';
-import '../../services/ingredients/ingredient_service.dart';
 import 'package:provider/provider.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/inventory/stock_status.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/SafeDropdown.dart';
+import '../../Widgets/qore_shimmer.dart';
 import '../../main.dart';
 import '../../services/inventory/replenishment_service.dart';
 import '../../services/export/csv_export_service.dart';
@@ -34,6 +34,11 @@ class _Debouncer {
       _timer!.cancel();
     }
     _timer = Timer(Duration(milliseconds: milliseconds), action);
+  }
+
+  void cancel() {
+    _timer?.cancel();
+    _timer = null;
   }
 }
 
@@ -104,9 +109,39 @@ class _GlobalStockVisibilityScreenState
   String _categoryFilter = 'all';
   String _statusFilter = 'all';
   String? _selectedIngredientId;
+  Stream<Map<String, String>>? _branchNamesStream;
+  Stream<List<NetworkStockSummary>>? _networkStockStream;
+  String _networkStreamKey = '';
+
+  Stream<List<NetworkStockSummary>> _getNetworkStockStream(
+    List<String> branchIds,
+    Map<String, String> branchNames,
+    bool isSuperAdmin,
+  ) {
+    final sortedBranches = List<String>.from(branchIds)..sort();
+    final sortedNames = branchNames.keys.toList()..sort();
+    final key =
+        '${sortedBranches.join('|')}::$isSuperAdmin::${sortedNames.join(',')}';
+    if (_networkStockStream == null || _networkStreamKey != key) {
+      _networkStreamKey = key;
+      _networkStockStream = _replenishmentService.streamNetworkStock(
+        branchIds: branchIds,
+        branchNames: branchNames,
+        isSuperAdmin: isSuperAdmin,
+      );
+    }
+    return _networkStockStream!;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _branchNamesStream = _replenishmentService.streamBranchNames();
+  }
 
   @override
   void dispose() {
+    _debouncer.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -122,7 +157,7 @@ class _GlobalStockVisibilityScreenState
     final branchIds = userScope.branchIds;
 
     return StreamBuilder<Map<String, String>>(
-        stream: _replenishmentService.streamBranchNames(),
+        stream: _branchNamesStream,
         builder: (context, branchSnap) {
           if (branchSnap.hasError) {
             return _buildUnavailableState(
@@ -132,16 +167,16 @@ class _GlobalStockVisibilityScreenState
             );
           }
           if (!branchSnap.hasData) {
-            return Center(child: CircularProgressIndicator(color: primary));
+            return const QoreAnalyticsSkeleton(showChart: false, tableRows: 7);
           }
 
           final branchNames = branchSnap.data ?? const <String, String>{};
 
           return StreamBuilder<List<NetworkStockSummary>>(
-            stream: _replenishmentService.streamNetworkStock(
-              branchIds: branchIds,
-              branchNames: branchNames,
-              isSuperAdmin: userScope.isSuperAdmin,
+            stream: _getNetworkStockStream(
+              branchIds,
+              branchNames,
+              userScope.isSuperAdmin,
             ),
             builder: (context, snapshot) {
               if (snapshot.hasError) {

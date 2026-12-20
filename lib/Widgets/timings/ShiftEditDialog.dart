@@ -19,19 +19,23 @@ class _ShiftEditDialogState extends State<ShiftEditDialog> {
   late String _close;
   late int _staff;
   late int _required;
+  late bool _is24Hours;
   bool _isValidating = false;
   String? _errorMsg;
 
   @override
   void initState() {
     super.initState();
-    _open = widget.initialData['open'] ??
-        widget.initialData['startTime'] ??
+    _open = widget.initialData['open']?.toString() ??
+        widget.initialData['startTime']?.toString() ??
         '09:00';
-    _close =
-        widget.initialData['close'] ?? widget.initialData['endTime'] ?? '22:00';
-    _staff = widget.initialData['staffCount'] ?? 4;
-    _required = widget.initialData['requiredStaff'] ?? 4;
+    _close = widget.initialData['close']?.toString() ??
+        widget.initialData['endTime']?.toString() ??
+        '22:00';
+    _staff = (widget.initialData['staffCount'] as num?)?.toInt() ?? 4;
+    final rawReq = (widget.initialData['requiredStaff'] as num?)?.toInt() ?? 4;
+    _required = rawReq < 1 ? 1 : rawReq;
+    _is24Hours = widget.initialData['is24Hours'] == true;
   }
 
   @override
@@ -45,128 +49,211 @@ class _ShiftEditDialogState extends State<ShiftEditDialog> {
         isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
     final primary = theme.colorScheme.primary;
 
-    return Dialog(
-      backgroundColor: cardBg,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      child: Container(
-        width: 400,
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'EDIT SHIFT',
-              style: TextStyle(
-                  color: theme.textTheme.bodyLarge?.color,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: 1.5),
-            ),
-            const SizedBox(height: 24),
-            _buildTimePicker(
-                'START TIME',
-                _open,
-                (v) => setState(() => _open = v),
-                innerBoxBg,
-                glassBorder,
-                primary,
-                theme),
-            const SizedBox(height: 16),
-            _buildTimePicker(
-                'END TIME',
-                _close,
-                (v) => setState(() => _close = v),
-                innerBoxBg,
-                glassBorder,
-                primary,
-                theme),
-            if (_errorMsg != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 16),
-                child: Row(
+    final maxWidth =
+        (MediaQuery.sizeOf(context).width - 48).clamp(280.0, 420.0).toDouble();
+    return PopScope(
+      canPop: !_isValidating,
+      child: Dialog(
+        backgroundColor: cardBg,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        child: Container(
+          width: maxWidth,
+          padding: const EdgeInsets.all(28),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'EDIT SHIFT',
+                  style: TextStyle(
+                      color: theme.textTheme.bodyLarge?.color,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 1.5),
+                ),
+                const SizedBox(height: 20),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  value: _is24Hours,
+                  title: Text(
+                    'Open 24 Hours',
+                    style: TextStyle(
+                      color: theme.textTheme.bodyLarge?.color,
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Keeps this shift open continuously across midnight',
+                    style: TextStyle(color: theme.hintColor, fontSize: 11),
+                  ),
+                  onChanged: _isValidating
+                      ? null
+                      : (v) => setState(() {
+                            _is24Hours = v;
+                            _errorMsg = null;
+                            if (v) {
+                              _open = '00:00';
+                              _close = '00:00';
+                            } else if (_open == _close) {
+                              _open = '09:00';
+                              _close = '22:00';
+                            }
+                          }),
+                ),
+                if (!_is24Hours) ...[
+                  const SizedBox(height: 12),
+                  _buildTimePicker(
+                      'START TIME',
+                      _open,
+                      (v) => setState(() {
+                            _open = v;
+                            _errorMsg = null;
+                          }),
+                      innerBoxBg,
+                      glassBorder,
+                      primary,
+                      theme),
+                  const SizedBox(height: 16),
+                  _buildTimePicker(
+                      'END TIME',
+                      _close,
+                      (v) => setState(() {
+                            _close = v;
+                            _errorMsg = null;
+                          }),
+                      innerBoxBg,
+                      glassBorder,
+                      primary,
+                      theme),
+                ],
+                if (_errorMsg != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 16),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.error_outline,
+                            color: Colors.red, size: 16),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _errorMsg!,
+                            style: const TextStyle(
+                                color: Colors.red, fontSize: 12),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 24),
+                _buildCounter(
+                    'STAFF ON DUTY',
+                    _staff,
+                    (v) => setState(() => _staff = v),
+                    primary,
+                    theme,
+                    isDark,
+                    min: 0),
+                const SizedBox(height: 16),
+                _buildCounter(
+                    'REQUIRED STAFF',
+                    _required,
+                    (v) => setState(() => _required = v),
+                    primary,
+                    theme,
+                    isDark,
+                    min: 1),
+                const SizedBox(height: 28),
+                Row(
                   children: [
-                    const Icon(Icons.error_outline, color: Colors.red, size: 16),
-                    const SizedBox(width: 8),
                     Expanded(
-                      child: Text(
-                        _errorMsg!,
-                        style: const TextStyle(color: Colors.red, fontSize: 12),
+                      child: TextButton(
+                        onPressed: _isValidating
+                            ? null
+                            : () => Navigator.pop(context),
+                        child: Text('CANCEL',
+                            style: TextStyle(
+                                color: theme.hintColor,
+                                fontWeight: FontWeight.bold)),
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: ElevatedButton(
+                        onPressed: _isValidating
+                            ? null
+                            : () async {
+                                if (!_is24Hours && _open == _close) {
+                                  setState(() {
+                                    _errorMsg =
+                                        'Start and end time cannot be identical. Enable "Open 24 Hours" for a full-day shift.';
+                                  });
+                                  return;
+                                }
+                                final draft = <String, dynamic>{
+                                  'open': _is24Hours ? '00:00' : _open,
+                                  'close': _is24Hours ? '00:00' : _close,
+                                  'staffCount': _staff,
+                                  'requiredStaff': _required < 1 ? 1 : _required,
+                                  if (_is24Hours) 'is24Hours': true,
+                                };
+
+                                if (widget.onValidate != null) {
+                                  setState(() {
+                                    _isValidating = true;
+                                    _errorMsg = null;
+                                  });
+                                  try {
+                                    final error =
+                                        await widget.onValidate!(draft);
+                                    if (!mounted) return;
+                                    if (error != null) {
+                                      setState(() {
+                                        _isValidating = false;
+                                        _errorMsg = error;
+                                      });
+                                      return;
+                                    }
+                                  } catch (_) {
+                                    if (!mounted) return;
+                                    setState(() {
+                                      _isValidating = false;
+                                      _errorMsg =
+                                          'Could not validate shift. Please try again.';
+                                    });
+                                    return;
+                                  }
+                                }
+
+                                if (mounted) Navigator.pop(context, draft);
+                              },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: primary,
+                          foregroundColor: theme.colorScheme.onPrimary,
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12)),
+                          elevation: 0,
+                        ),
+                        child: _isValidating
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Text('SAVE',
+                                style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    letterSpacing: 1)),
                       ),
                     ),
                   ],
                 ),
-              ),
-            const SizedBox(height: 24),
-            _buildCounter('STAFF ON DUTY', _staff,
-                (v) => setState(() => _staff = v), primary, theme, isDark),
-            const SizedBox(height: 16),
-            _buildCounter('REQUIRED STAFF', _required,
-                (v) => setState(() => _required = v), primary, theme, isDark),
-            const SizedBox(height: 32),
-            Row(
-              children: [
-                Expanded(
-                  child: TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: Text('CANCEL',
-                        style: TextStyle(
-                            color: theme.hintColor,
-                            fontWeight: FontWeight.bold)),
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: _isValidating
-                        ? null
-                        : () async {
-                            final draft = {
-                              'open': _open,
-                              'close': _close,
-                              'staffCount': _staff,
-                              'requiredStaff': _required,
-                            };
-                            
-                            if (widget.onValidate != null) {
-                              setState(() {
-                                _isValidating = true;
-                                _errorMsg = null;
-                              });
-                              final error = await widget.onValidate!(draft);
-                              if (!context.mounted) return;
-                              if (error != null) {
-                                setState(() {
-                                  _isValidating = false;
-                                  _errorMsg = error;
-                                });
-                                return;
-                              }
-                            }
-                            
-                            Navigator.pop(context, draft);
-                          },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: primary,
-                      foregroundColor: theme.colorScheme.onPrimary,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
-                      elevation: 0,
-                    ),
-                    child: _isValidating 
-                        ? const SizedBox(
-                            width: 16, height: 16, 
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)
-                          )
-                        : const Text('SAVE',
-                            style: TextStyle(
-                                fontWeight: FontWeight.bold, letterSpacing: 1)),
-                  ),
-                ),
               ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -177,10 +264,16 @@ class _ShiftEditDialogState extends State<ShiftEditDialog> {
     return InkWell(
       onTap: () async {
         final parts = value.split(':');
+        final parsedHour =
+            parts.isNotEmpty ? (int.tryParse(parts[0]) ?? 9) : 9;
+        final parsedMinute =
+            parts.length > 1 ? (int.tryParse(parts[1]) ?? 0) : 0;
         final time = await showTimePicker(
           context: context,
           initialTime: TimeOfDay(
-              hour: int.parse(parts[0]), minute: int.parse(parts[1])),
+            hour: parsedHour.clamp(0, 23),
+            minute: parsedMinute.clamp(0, 59),
+          ),
           builder: (context, child) {
             return Theme(
               data: Theme.of(context).copyWith(
@@ -232,7 +325,8 @@ class _ShiftEditDialogState extends State<ShiftEditDialog> {
   }
 
   Widget _buildCounter(String label, int value, Function(int) onChanged,
-      Color primary, ThemeData theme, bool isDark) {
+      Color primary, ThemeData theme, bool isDark,
+      {int min = 0}) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -244,7 +338,7 @@ class _ShiftEditDialogState extends State<ShiftEditDialog> {
         Row(
           children: [
             _buildRoundBtn(Icons.remove, () {
-              if (value > 0) onChanged(value - 1);
+              if (value > min) onChanged(value - 1);
             }, theme, isDark),
             SizedBox(
               width: 48,

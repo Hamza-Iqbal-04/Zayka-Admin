@@ -98,9 +98,11 @@ test("server function requirements reference known feature gates", () => {
 test("server function requirements are enforced or explicitly exempted", () => {
     const indexSource = [
         fs.readFileSync(path.join(__dirname, "index.js"), "utf8"),
+        fs.readFileSync(path.join(__dirname, "tailExports.js"), "utf8"),
         fs.readFileSync(path.join(__dirname, "recoveredFunctions.js"), "utf8"),
         fs.readFileSync(path.join(__dirname, "walletFunctions.js"), "utf8"),
         fs.readFileSync(path.join(__dirname, "centralKitchenV2.js"), "utf8"),
+        fs.readFileSync(path.join(__dirname, "posForceClearPin.js"), "utf8"),
     ].join("\n");
     for (const name of Object.keys(SERVER_FUNCTION_FEATURE_REQUIREMENTS)) {
         const requirePattern = new RegExp(`requireServerFunctionFeature\\(['"]${name}['"]\\)`);
@@ -201,4 +203,20 @@ test("POS register callables require cash register while diagnostics require POS
     assert.equal(serverFunctionAllows(cashRegisterEnabled, "posOpenRegisterSession"), true);
     assert.equal(serverFunctionAllows(cashRegisterEnabled, "posCloseRegisterSession"), true);
     assert.equal(serverFunctionAllows(cashRegisterEnabled, "posRepairRegisterSession"), true);
+});
+
+test("POS bulk order V2 callables work when pos.bulk_orders is enabled even without central_kitchen", () => {
+    const posBulkOnly = normalizeServerFeatureMap({
+        pos: {
+            enabled: true,
+            bulk_orders: true,
+        },
+        inventory: {
+            enabled: true,
+            central_kitchen: false,
+        },
+    });
+    assert.equal(serverFunctionAllows(posBulkOnly, "bulkFulfillOrderV2"), true);
+    assert.equal(serverFunctionAllows(posBulkOnly, "bulkCancelOrderV2"), true);
+    assert.equal(serverFunctionAllows(posBulkOnly, "resolveBulkCancellationV2"), true);
 });

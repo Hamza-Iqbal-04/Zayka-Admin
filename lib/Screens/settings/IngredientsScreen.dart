@@ -10,6 +10,7 @@ import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/IngredientFormSheet.dart';
 import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/SafeDropdown.dart';
+import '../../Widgets/qore_shimmer.dart';
 import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../services/inventory/bulk_import_service.dart';
 import '../inventory/bulk_upload_studio.dart';
@@ -29,6 +30,24 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
   bool _serviceInitialized = false;
   String _searchQuery = '';
   String _selectedCategory = 'all';
+  Stream<List<IngredientModel>>? _ingredientsStream;
+  String? _streamKey;
+
+  Stream<List<IngredientModel>> _getIngredientsStream(
+    List<String> branchIds,
+    bool isSuperAdmin,
+  ) {
+    final sorted = List<String>.from(branchIds)..sort();
+    final key = '${sorted.join('|')}::$isSuperAdmin';
+    if (_ingredientsStream == null || _streamKey != key) {
+      _streamKey = key;
+      _ingredientsStream = _ingredientService.streamAllIngredients(
+        branchIds,
+        isSuperAdmin: isSuperAdmin,
+      );
+    }
+    return _ingredientsStream!;
+  }
 
   @override
   void didChangeDependencies() {
@@ -58,11 +77,15 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
               if (!isLargeScreen) _buildSearchAndFilter(),
               Expanded(
                 child: StreamBuilder<List<IngredientModel>>(
-                  stream: _ingredientService.streamAllIngredients(branchIds),
+                  stream: _getIngredientsStream(
+                    branchIds,
+                    userScope.isSuperAdmin,
+                  ),
                   builder: (context, snapshot) {
                     if (snapshot.connectionState == ConnectionState.waiting) {
-                      return Center(
-                        child: CircularProgressIndicator(color: colors.primary),
+                      return const QoreAnalyticsSkeleton(
+                        showChart: false,
+                        tableRows: 7,
                       );
                     }
                     if (snapshot.hasError) {

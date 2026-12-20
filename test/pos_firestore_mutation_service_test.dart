@@ -130,4 +130,43 @@ void main() {
       expect(base, isNot(diffSalt));
     });
   });
+
+  group('PosFirestoreMutationService.tableRootKeyForTesting', () {
+    test('prefers the root map that actually contains target tableId', () {
+      expect(
+        PosFirestoreMutationService.tableRootKeyForTesting(
+          {
+            'Tables': <String, dynamic>{},
+            'DineInTables': {'T5': {'status': 'available'}},
+          },
+          tableId: 'T5',
+        ),
+        'DineInTables',
+      );
+      expect(
+        PosFirestoreMutationService.tableRootKeyForTesting(
+          {
+            'Tables': <String, dynamic>{},
+            'tables': {'T2': {'status': 'occupied'}},
+          },
+          tableId: 'T2',
+        ),
+        'tables',
+      );
+    });
+
+    test('falls back to first non-empty table map when tableId is absent', () {
+      expect(
+        PosFirestoreMutationService.tableRootKeyForTesting({
+          'Tables': <String, dynamic>{},
+          'DineInTables': {'T1': {'status': 'available'}},
+        }),
+        'DineInTables',
+      );
+      expect(
+        PosFirestoreMutationService.tableRootKeyForTesting(null),
+        'Tables',
+      );
+    });
+  });
 }

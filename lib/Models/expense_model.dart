@@ -362,6 +362,7 @@ class ExpenseModel {
     String? id,
     String? title,
     String? description,
+    bool clearDescription = false,
     ExpenseCategory? category,
     ExpenseFrequency? frequency,
     double? amount,
@@ -369,6 +370,7 @@ class ExpenseModel {
     DateTime? startDate,
     DateTime? endDate,
     DateTime? nextDueDate,
+    bool clearNextDueDate = false,
     DateTime? lastPaidDate,
     List<String>? branchIds,
     String? createdBy,
@@ -379,7 +381,9 @@ class ExpenseModel {
     String? receiptUrl,
     List<Map<String, dynamic>>? attachments,
     String? vendorName,
+    bool clearVendorName = false,
     String? vendorContact,
+    bool clearVendorContact = false,
     List<String>? tags,
     bool? isRecurring,
     List<ExpensePurchasedIngredient>? purchasedIngredients,
@@ -388,14 +392,14 @@ class ExpenseModel {
     return ExpenseModel(
       id: id ?? this.id,
       title: title ?? this.title,
-      description: description ?? this.description,
+      description: clearDescription ? null : (description ?? this.description),
       category: category ?? this.category,
       frequency: frequency ?? this.frequency,
       amount: amount ?? this.amount,
       status: status ?? this.status,
       startDate: startDate ?? this.startDate,
       endDate: endDate ?? this.endDate,
-      nextDueDate: nextDueDate ?? this.nextDueDate,
+      nextDueDate: clearNextDueDate ? null : (nextDueDate ?? this.nextDueDate),
       lastPaidDate: lastPaidDate ?? this.lastPaidDate,
       branchIds: branchIds ?? this.branchIds,
       createdBy: createdBy ?? this.createdBy,
@@ -405,8 +409,9 @@ class ExpenseModel {
       paymentHistory: paymentHistory ?? this.paymentHistory,
       receiptUrl: receiptUrl ?? this.receiptUrl,
       attachments: attachments ?? this.attachments,
-      vendorName: vendorName ?? this.vendorName,
-      vendorContact: vendorContact ?? this.vendorContact,
+      vendorName: clearVendorName ? null : (vendorName ?? this.vendorName),
+      vendorContact:
+          clearVendorContact ? null : (vendorContact ?? this.vendorContact),
       tags: tags ?? this.tags,
       isRecurring: isRecurring ?? this.isRecurring,
       purchasedIngredients:
@@ -547,6 +552,7 @@ class ExpensePayment {
   final DateTime paidAt;
   final String paidBy; // userId
   final String paidByName;
+  final String? paymentMethod;
   final String? notes;
   final String? receiptUrl;
   final List<Map<String, dynamic>> attachments;
@@ -557,6 +563,7 @@ class ExpensePayment {
     required this.paidAt,
     required this.paidBy,
     required this.paidByName,
+    this.paymentMethod,
     this.notes,
     this.receiptUrl,
     this.attachments = const [],
@@ -568,6 +575,7 @@ class ExpensePayment {
         DateTime.now();
     final amount = ExpenseModel._doubleFromValue(data['amount']) ?? 0.0;
     final rawId = data['id']?.toString().trim();
+    final method = data['paymentMethod']?.toString().trim();
     return ExpensePayment(
       id: rawId?.isNotEmpty == true
           ? rawId!
@@ -576,6 +584,7 @@ class ExpensePayment {
       paidAt: paidAt,
       paidBy: data['paidBy']?.toString() ?? '',
       paidByName: data['paidByName']?.toString() ?? 'Unknown',
+      paymentMethod: (method == null || method.isEmpty) ? null : method,
       notes: data['notes']?.toString(),
       receiptUrl: data['receiptUrl']?.toString(),
       attachments: ExpenseModel._mapListFromValue(data['attachments']),
@@ -589,6 +598,8 @@ class ExpensePayment {
       'paidAt': Timestamp.fromDate(paidAt),
       'paidBy': paidBy,
       'paidByName': paidByName,
+      if (paymentMethod != null && paymentMethod!.isNotEmpty)
+        'paymentMethod': paymentMethod,
       'notes': notes,
       'receiptUrl': receiptUrl,
       'attachments': attachments,
@@ -601,6 +612,7 @@ class ExpensePayment {
     DateTime? paidAt,
     String? paidBy,
     String? paidByName,
+    String? paymentMethod,
     String? notes,
     String? receiptUrl,
     List<Map<String, dynamic>>? attachments,
@@ -611,6 +623,7 @@ class ExpensePayment {
       paidAt: paidAt ?? this.paidAt,
       paidBy: paidBy ?? this.paidBy,
       paidByName: paidByName ?? this.paidByName,
+      paymentMethod: paymentMethod ?? this.paymentMethod,
       notes: notes ?? this.notes,
       receiptUrl: receiptUrl ?? this.receiptUrl,
       attachments: attachments ?? this.attachments,

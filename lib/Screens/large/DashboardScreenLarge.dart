@@ -35,6 +35,7 @@ import '../../utils/currency_formatter.dart';
 import '../../utils/responsive_helper.dart';
 import '../../utils/safe_firestore_value.dart';
 import '../../Widgets/large_kpi_card.dart';
+import '../../Widgets/qore_shimmer.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../services/core/industry_context_service.dart';
 import '../../Models/industry_model.dart';
@@ -391,11 +392,15 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       setState(() {
         _ordersStream = null;
         _expensesStream = null;
+        _ingredientsStream = null;
+        _clockedInStaffStream = null;
+        _pendingTransfersStream = null;
         _dashboardStatsStream = null;
         _pnlFuture = null;
         _lastPnlDate = null;
         _lastDateRange = null;
       });
+      _updateStreamsAndFutures(context);
     });
   }
 
@@ -421,7 +426,12 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
   }
 
   bool _areListsEqual(List<String> a, List<String> b) {
-    return const ListEquality<String>().equals(a, b);
+    if (a.length != b.length) return false;
+    final setA = a.toSet();
+    for (final item in b) {
+      if (!setA.contains(item)) return false;
+    }
+    return true;
   }
 
   void _updateStreamsAndFutures(BuildContext context) {
@@ -566,6 +576,13 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     _openDashboardTarget(context, target);
   }
 
+  static int _ordersStreamLimitForRange(_DashboardDateRange range) {
+    return (range == _DashboardDateRange.today ||
+            range == _DashboardDateRange.yesterday)
+        ? 700
+        : 1600;
+  }
+
   // ─── Data Streams ───────────────────────────────────────────────────────
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _getOrdersStream(
     BuildContext context,
@@ -583,10 +600,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
             isGreaterThanOrEqualTo: Timestamp.fromDate(window.start))
         .where('timestamp', isLessThan: Timestamp.fromDate(window.end))
         .orderBy('timestamp', descending: true)
-        .limit(range == _DashboardDateRange.today ||
-                range == _DashboardDateRange.yesterday
-            ? 700
-            : 1600);
+        .limit(_ordersStreamLimitForRange(range));
     return BranchQuerySnapshotHelper.streamByBranches(
       baseQuery: base,
       branchIds:
@@ -805,6 +819,10 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       backgroundColor: Colors.transparent,
       body: Column(
         children: [
+          QoreTopLoadingBar(
+            visible: _resumeRefreshing || (orderState.isLoading && stats != null),
+            color: primary,
+          ),
           Expanded(
             child: SingleChildScrollView(
               padding: EdgeInsets.fromLTRB(
@@ -1542,11 +1560,13 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
             0,
             () => hasOrderError ? 0.0 : _safeRevenue(docs),
           );
-    final aggregatorSummary = hasStatsData
+    // Prefer live order breakdown whenever docs are loaded so aggregator
+    // active/delivered counts and per-company breakdowns stay 100% accurate.
+    final aggregatorSummary = (hasStatsData && isLoading && docs.isEmpty)
         ? _AggregatorDashboardSummary(
             totalOrders: stats.aggregatorSummary.orderCount,
-            activeOrders: stats.activeOrders,
-            deliveredOrders: stats.deliveredOrders,
+            activeOrders: 0,
+            deliveredOrders: 0,
             grossSales: stats.aggregatorSummary.grossSales,
             deductions: stats.aggregatorSummary.aggregatorDeductions,
             netReceivable: stats.aggregatorSummary.netReceivable,
@@ -1801,6 +1821,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                 stream: _expensesStream,
                 builder: (context, snap) {
                   final hasError = snap.hasError;
+                  if (hasError) _scheduleStreamErrorRecovery();
                   final loading = !snap.hasData && !hasError;
                   final total = _safeDashboardValue<double>(
                     'overview.totalExpenses',
@@ -1946,6 +1967,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                 stream: clockedInStream,
                 builder: (context, snap) {
                   final hasError = snap.hasError;
+                  if (hasError) _scheduleStreamErrorRecovery();
                   final count = snap.hasData ? (snap.data ?? 0) : 0;
                   return _safeKpiCard(
                     source: 'DashboardScreenLarge.kpi.clockedInStaff',
@@ -1980,6 +2002,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                 stream: ingredientsStream,
                 builder: (context, snap) {
                   final hasError = snap.hasError;
+                  if (hasError) _scheduleStreamErrorRecovery();
                   final count = _safeDashboardValue<int>(
                     'overview.lowStockAlerts',
                     0,
@@ -2027,6 +2050,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                 stream: ckTransfersStream,
                 builder: (context, snap) {
                   final hasError = snap.hasError;
+                  if (hasError) _scheduleStreamErrorRecovery();
                   final count = _safeDashboardValue<int>(
                     'overview.pendingTransfers',
                     0,
@@ -2281,15 +2305,22 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         builder: (context) {
           final docs = orderState.docs;
           final dateWindow = _dateWindow(_selectedDateRange);
+          final orderLimit = _ordersStreamLimitForRange(_selectedDateRange);
+          final isTruncated = docs.length >= orderLimit;
           final hourlyData = <_HourlyOrderData>[];
           var totalRevenue = 0.0;
           var totalOrders = 0;
+          var totalOrdersLabel = 'paid orders';
           final hourlyCount = <int, int>{};
           final hourlyRevenue = <int, double>{};
 
           final hasStatsData = stats != null && (stats.orderCount > 0 || docs.isEmpty);
+          if (orderState.isLoading && !hasStatsData) {
+            return const QoreChartSkeleton(height: 310);
+          }
           if (hasStatsData) {
             totalOrders = stats.orderCount;
+            totalOrdersLabel = 'orders';
             totalRevenue = stats.totalRevenue;
             for (final h in stats.hourlyData) {
               final hourInt = int.tryParse(h.hour) ?? 0;
@@ -2301,6 +2332,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                 .where((doc) => AppConstants.isRevenueOrder(doc.data()))
                 .toList();
             totalOrders = revenueDocs.length;
+            totalOrdersLabel = 'paid orders';
             totalRevenue = _safeRevenue(docs);
             for (final doc in revenueDocs) {
               final data = doc.data();
@@ -2309,7 +2341,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
               if (timestamp != null) {
                 final qatarTime = TimeUtils.getRestaurantTime(timestamp);
                 final hour = qatarTime.hour;
-                final amount = _doubleValue(data['totalAmount']);
+                final amount = OrderService.orderRevenueAmount(data);
                 hourlyRevenue[hour] = (hourlyRevenue[hour] ?? 0) + amount;
                 hourlyCount[hour] = (hourlyCount[hour] ?? 0) + 1;
               }
@@ -2379,7 +2411,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                         Text(
                           orderState.hasError
                               ? '--'
-                              : (orderState.isLoading
+                              : (orderState.isLoading && !hasStatsData
                                   ? '...'
                                   : CurrencyFormatter.format(totalRevenue)),
                           style: TextStyle(
@@ -2404,7 +2436,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                               child: Text(
                                 orderState.hasError
                                     ? 'Orders unavailable'
-                                    : '$totalOrders orders (${dateWindow.shortLabel})',
+                                    : '$totalOrders $totalOrdersLabel (${dateWindow.shortLabel})',
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontSize: compactChart ? 12 : 13,
@@ -2415,6 +2447,14 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                             ),
                           ],
                         ),
+                        if (isTruncated && !hasStatsData) ...[
+                          const SizedBox(height: 8),
+                          _DashboardInlineNotice(
+                            text:
+                                'Showing latest $orderLimit orders. Open Reports for full totals.',
+                            color: Colors.amber.shade800,
+                          ),
+                        ],
                         if (orderState.hasError) ...[
                           const SizedBox(height: 8),
                           _DashboardInlineNotice(
@@ -2439,12 +2479,16 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                                 Icon(Icons.local_fire_department_rounded,
                                     size: 14, color: Colors.orange[800]),
                                 const SizedBox(width: 6),
-                                Text(
-                                  'Peak: ${peakHour.toString().padLeft(2, '0')}:00 - ${(peakHour + 1).toString().padLeft(2, '0')}:00 (${peakPercentage.toStringAsFixed(1)}%)',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.orange[800],
+                                Flexible(
+                                  child: Text(
+                                    'Peak: ${peakHour.toString().padLeft(2, '0')}:00 - ${((peakHour + 1) % 24).toString().padLeft(2, '0')}:00 (${peakPercentage.toStringAsFixed(1)}%)',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.orange[800],
+                                    ),
                                   ),
                                 ),
                               ],
@@ -3263,13 +3307,9 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
           child: Builder(
             builder: (context) {
               if (orderState.isLoading) {
-                return Padding(
-                  padding: const EdgeInsets.all(48),
-                  child: Center(
-                    child: CircularProgressIndicator(
-                      valueColor: AlwaysStoppedAnimation(primary),
-                    ),
-                  ),
+                return const Padding(
+                  padding: EdgeInsets.all(20),
+                  child: QoreListCardSkeleton(count: 4, padding: EdgeInsets.zero),
                 );
               }
 
@@ -3560,24 +3600,39 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         border: Border.all(color: glassBorder),
         boxShadow: premiumShadow,
       ),
-      padding: const EdgeInsets.all(48),
-      child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            CircularProgressIndicator(
-                valueColor: AlwaysStoppedAnimation(primary)),
-            const SizedBox(height: 14),
-            Text(
-              message,
-              style: TextStyle(
-                color: primary,
-                fontWeight: FontWeight.w800,
-                fontSize: 13,
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  valueColor: AlwaysStoppedAnimation(primary),
+                ),
               ),
-            ),
-          ],
-        ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Text(
+                  message,
+                  style: TextStyle(
+                    color: primary,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          const QoreKpiGridSkeleton(count: 4, cardHeight: 92),
+          const SizedBox(height: 16),
+          const QoreTableSkeleton(rows: 4, columns: 4),
+        ],
       ),
     );
   }
@@ -3982,6 +4037,40 @@ class _PremiumKpiCard extends StatelessWidget {
     String? tooltip,
     VoidCallback? onTap,
   }) {
+    final compact = MediaQuery.sizeOf(context).width < 1120;
+    if (value == '...') {
+      return QoreShimmer(
+        child: Container(
+          height: compact ? 102 : 114,
+          padding: EdgeInsets.all(compact ? 14 : 18),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: glassBorder),
+            boxShadow: premiumShadow,
+          ),
+          child: const Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Flexible(
+                    child: QoreSkeletonBox(width: 96, height: 12, radius: 6),
+                  ),
+                  SizedBox(width: 8),
+                  QoreSkeletonBox(width: 30, height: 30, radius: 9),
+                ],
+              ),
+              QoreSkeletonBox(width: 118, height: 22, radius: 7),
+              QoreSkeletonBox(width: 72, height: 10, radius: 5),
+            ],
+          ),
+        ),
+      );
+    }
+
     final metric = LargeKpiMetric(
       label: title,
       value: value,
@@ -3996,7 +4085,7 @@ class _PremiumKpiCard extends StatelessWidget {
     final theme = Theme.of(context);
     return LargeKpiCard(
       metric: metric,
-      compact: MediaQuery.sizeOf(context).width < 1120,
+      compact: compact,
       cardBg: cardBg,
       glassBorder: glassBorder,
       premiumShadow: premiumShadow,

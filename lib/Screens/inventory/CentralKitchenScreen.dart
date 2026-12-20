@@ -1,12 +1,17 @@
+import 'dart:async';
+import 'dart:math';
 import 'dart:ui' show PointerDeviceKind;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../constants.dart';
+import '../../Widgets/qore_shimmer.dart';
 import '../../main.dart';
 import '../../Models/IngredientModel.dart';
 import '../../services/inventory/central_kitchen_service.dart';
+import '../../services/inventory/inventory_branch_query_helper.dart';
+import '../../services/inventory/transfer_packing_slip_pdf_service.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/LargeScreenErrorState.dart';
@@ -20,6 +25,7 @@ import '../../services/pos/bulk_order_model.dart';
 import '../../services/pos/bulk_order_service.dart';
 import '../../services/inventory/dish_stock_service.dart';
 import '../../Widgets/large_segmented_tabs.dart';
+import 'components/production_batches_tab.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
 /// CENTRAL KITCHEN DASHBOARD
@@ -45,14 +51,52 @@ class _CentralKitchenScreenState extends State<CentralKitchenScreen>
   final CentralKitchenService _ckService = CentralKitchenService();
   bool _isTableView = true;
 
+  // Single shared transfer subscription powering KPI row + all 4 transfer tabs.
+  StreamSubscription<List<Map<String, dynamic>>>? _transfersSub;
+  String _transfersScopeKey = '';
+  List<Map<String, dynamic>>? _sharedTransfers;
+  Object? _sharedTransfersError;
+
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(length: 5, vsync: this);
+  }
+
+  void _ensureTransfersStream(List<String> branchIds, bool isSuperAdmin) {
+    final sorted = List<String>.from(branchIds)..sort();
+    final key = '${sorted.join('|')}::$isSuperAdmin';
+    if (_transfersScopeKey == key && _transfersSub != null) return;
+    _transfersScopeKey = key;
+    final oldSub = _transfersSub;
+    _transfersSub = null;
+    if (oldSub != null) {
+      Future.microtask(oldSub.cancel);
+    }
+    _sharedTransfers = null;
+    _sharedTransfersError = null;
+    _transfersSub = _ckService
+        .streamTransfers(branchIds, isSuperAdmin: isSuperAdmin)
+        .listen(
+      (data) {
+        if (!mounted || _transfersScopeKey != key) return;
+        setState(() {
+          _sharedTransfers = data;
+          _sharedTransfersError = null;
+        });
+      },
+      onError: (Object error) {
+        if (!mounted || _transfersScopeKey != key) return;
+        setState(() {
+          _sharedTransfersError = error;
+        });
+      },
+    );
   }
 
   @override
   void dispose() {
+    _transfersSub?.cancel();
     _tabController.dispose();
     super.dispose();
   }
@@ -101,6 +145,7 @@ class _CentralKitchenScreenState extends State<CentralKitchenScreen>
     final actionService = context.watch<ScreenActionService>();
     final searchService = context.watch<GlobalSearchService>();
     final currentSearchQuery = searchService.query;
+    _ensureTransfersStream(filterBranchIds, userScope.isSuperAdmin);
 
     if (actionService.pendingAction == ScreenAction.newTransfer) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -201,10 +246,9 @@ class _CentralKitchenScreenState extends State<CentralKitchenScreen>
                         ResponsiveHelper.isCompactWithinLarge(context) ? 16 : 32,
                   ),
                   child: _StatsRow(
-                    branchIds: filterBranchIds,
-                    ckService: _ckService,
+                    transfers: _sharedTransfers,
+                    error: _sharedTransfersError,
                     primary: primary,
-                    isSuperAdmin: userScope.isSuperAdmin,
                   ),
                 ),
                 SizedBox(
@@ -228,12 +272,14 @@ class _CentralKitchenScreenState extends State<CentralKitchenScreen>
                             'Pending Approval',
                             'Incoming',
                             'History',
+                            'Production',
                           ],
                           icons: const [
                             Icons.sync_alt_rounded,
                             Icons.pending_actions_rounded,
                             Icons.move_to_inbox_rounded,
                             Icons.history_rounded,
+                            Icons.precision_manufacturing_rounded,
                           ],
                         ),
                       ),
@@ -284,14 +330,16 @@ class _CentralKitchenScreenState extends State<CentralKitchenScreen>
           controller: _tabController,
           children: [
             _AllTransfersTab(
-              branchIds: filterBranchIds,
+              transfers: _sharedTransfers,
+              error: _sharedTransfersError,
               ckService: _ckService,
-              isSuperAdmin: userScope.isSuperAdmin,
               userEmail: userScope.userEmail,
               searchQuery: currentSearchQuery,
               isTableView: _isTableView && isDesktop,
             ),
             _PendingApprovalTab(
+              transfers: _sharedTransfers,
+              error: _sharedTransfersError,
               branchIds: filterBranchIds,
               ckService: _ckService,
               userEmail: userScope.userEmail,
@@ -300,6 +348,8 @@ class _CentralKitchenScreenState extends State<CentralKitchenScreen>
               isTableView: _isTableView && isDesktop,
             ),
             _IncomingTab(
+              transfers: _sharedTransfers,
+              error: _sharedTransfersError,
               branchIds: filterBranchIds,
               ckService: _ckService,
               userEmail: userScope.userEmail,
@@ -308,11 +358,17 @@ class _CentralKitchenScreenState extends State<CentralKitchenScreen>
               isTableView: _isTableView && isDesktop,
             ),
             _HistoryTab(
-              branchIds: filterBranchIds,
+              transfers: _sharedTransfers,
+              error: _sharedTransfersError,
               ckService: _ckService,
-              isSuperAdmin: userScope.isSuperAdmin,
               searchQuery: currentSearchQuery,
               isTableView: _isTableView && isDesktop,
+            ),
+            ProductionBatchesTab(
+              branchIds: filterBranchIds,
+              isSuperAdmin: userScope.isSuperAdmin,
+              userEmail: userScope.userEmail,
+              searchQuery: currentSearchQuery,
             ),
           ],
         ),
@@ -336,16 +392,14 @@ class _CentralKitchenScreenState extends State<CentralKitchenScreen>
 //  STATS ROW
 // ═══════════════════════════════════════════════════════════════════════════
 class _StatsRow extends StatelessWidget {
-  final List<String> branchIds;
-  final CentralKitchenService ckService;
+  final List<Map<String, dynamic>>? transfers;
+  final Object? error;
   final Color primary;
-  final bool isSuperAdmin;
 
   const _StatsRow({
-    required this.branchIds,
-    required this.ckService,
+    required this.transfers,
+    required this.error,
     required this.primary,
-    required this.isSuperAdmin,
   });
 
   Widget _buildScrollableCardRow(BuildContext context, List<Widget> cards) {
@@ -402,57 +456,54 @@ class _StatsRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: ckService.streamTransfers(branchIds, isSuperAdmin: isSuperAdmin),
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return _buildUnavailableStats(theme, context);
-        }
-        if (!snapshot.hasData) {
-          return _buildLoadingStats(theme, context);
-        }
-        final transfers = snapshot.data ?? [];
-        final pending = transfers
-            .where((t) => t['status'] == AppConstants.transferStatusPending)
-            .length;
-        final inTransit = transfers
-            .where((t) => t['status'] == AppConstants.transferStatusInTransit)
-            .length;
-        final received = transfers
-            .where((t) => t['status'] == AppConstants.transferStatusReceived || t['status'] == 'received_with_variance')
-            .length;
-        final total = transfers.length;
+    if (error != null) {
+      return _buildUnavailableStats(theme, context);
+    }
+    if (transfers == null) {
+      return _buildLoadingStats(theme, context);
+    }
+    final list = transfers!;
+    final pending = list
+        .where((t) => t['status'] == AppConstants.transferStatusPending)
+        .length;
+    final inTransit = list
+        .where((t) => t['status'] == AppConstants.transferStatusInTransit)
+        .length;
+    final received = list
+        .where((t) =>
+            t['status'] == AppConstants.transferStatusReceived ||
+            t['status'] == 'received_with_variance')
+        .length;
+    final total = list.length;
 
-        final cards = [
-          _StatCard(
-              label: 'Total Transfers',
-              value: '$total',
-              icon: Icons.swap_horiz,
-              color: primary,
-              theme: theme),
-          _StatCard(
-              label: 'Pending Approval',
-              value: '$pending',
-              icon: Icons.pending_actions,
-              color: Colors.orange,
-              theme: theme),
-          _StatCard(
-              label: 'In Transit',
-              value: '$inTransit',
-              icon: Icons.local_shipping,
-              color: Colors.blue,
-              theme: theme),
-          _StatCard(
-              label: 'Received',
-              value: '$received',
-              icon: Icons.check_circle,
-              color: Colors.green,
-              theme: theme),
-        ];
+    final cards = [
+      _StatCard(
+          label: 'Total Transfers',
+          value: '$total',
+          icon: Icons.swap_horiz,
+          color: primary,
+          theme: theme),
+      _StatCard(
+          label: 'Pending Approval',
+          value: '$pending',
+          icon: Icons.pending_actions,
+          color: Colors.orange,
+          theme: theme),
+      _StatCard(
+          label: 'In Transit',
+          value: '$inTransit',
+          icon: Icons.local_shipping,
+          color: Colors.blue,
+          theme: theme),
+      _StatCard(
+          label: 'Received',
+          value: '$received',
+          icon: Icons.check_circle,
+          color: Colors.green,
+          theme: theme),
+    ];
 
-        return _buildScrollableCardRow(context, cards);
-      },
-    );
+    return _buildScrollableCardRow(context, cards);
   }
 
   Widget _buildLoadingStats(ThemeData theme, BuildContext context) {
@@ -611,17 +662,17 @@ class _StatCard extends StatelessWidget {
 //  ALL TRANSFERS TAB
 // ═══════════════════════════════════════════════════════════════════════════
 class _AllTransfersTab extends StatelessWidget {
-  final List<String> branchIds;
+  final List<Map<String, dynamic>>? transfers;
+  final Object? error;
   final CentralKitchenService ckService;
-  final bool isSuperAdmin;
   final String userEmail;
   final String searchQuery;
   final bool isTableView;
 
   const _AllTransfersTab({
-    required this.branchIds,
+    required this.transfers,
+    required this.error,
     required this.ckService,
-    required this.isSuperAdmin,
     required this.userEmail,
     required this.searchQuery,
     this.isTableView = false,
@@ -629,34 +680,31 @@ class _AllTransfersTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: ckService.streamTransfers(branchIds, isSuperAdmin: isSuperAdmin),
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return LargeScreenErrorState(
-            title: 'Transfers could not load',
-            message:
-                'Refresh this screen. If transfers still do not load, contact an admin.',
-            source: 'CentralKitchenScreen.allTransfers',
-            error: snapshot.error,
-          );
-        }
-        if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        final transfers = snapshot.data!;
-        if (transfers.isEmpty) {
-          return _buildEmptyState(context, 'No transfers yet',
-              'Create your first stock transfer to distribute inventory.');
-        }
-        return _TransferListView(
-          transfers: transfers,
-          ckService: ckService,
-          userEmail: userEmail,
-          searchQuery: searchQuery,
-          isTableView: isTableView,
-        );
-      },
+    if (error != null) {
+      return LargeScreenErrorState(
+        title: 'Transfers could not load',
+        message:
+            'Refresh this screen. If transfers still do not load, contact an admin.',
+        source: 'CentralKitchenScreen.allTransfers',
+        error: error,
+      );
+    }
+    if (transfers == null) {
+      return const SingleChildScrollView(
+        padding: EdgeInsets.all(24),
+        child: QoreListCardSkeleton(count: 5, padding: EdgeInsets.zero),
+      );
+    }
+    if (transfers!.isEmpty) {
+      return _buildEmptyState(context, 'No transfers yet',
+          'Create your first stock transfer to distribute inventory.');
+    }
+    return _TransferListView(
+      transfers: transfers!,
+      ckService: ckService,
+      userEmail: userEmail,
+      searchQuery: searchQuery,
+      isTableView: isTableView,
     );
   }
 }
@@ -666,6 +714,8 @@ class _AllTransfersTab extends StatelessWidget {
 //  Shows transfers WHERE this branch is the SOURCE (needs to approve/dispatch)
 // ═══════════════════════════════════════════════════════════════════════════
 class _PendingApprovalTab extends StatelessWidget {
+  final List<Map<String, dynamic>>? transfers;
+  final Object? error;
   final List<String> branchIds;
   final CentralKitchenService ckService;
   final bool isSuperAdmin;
@@ -674,6 +724,8 @@ class _PendingApprovalTab extends StatelessWidget {
   final bool isTableView;
 
   const _PendingApprovalTab({
+    required this.transfers,
+    required this.error,
     required this.branchIds,
     required this.ckService,
     required this.userEmail,
@@ -684,35 +736,33 @@ class _PendingApprovalTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: ckService.streamTransfersByStatus(
-        branchIds: branchIds,
-        status: AppConstants.transferStatusPending,
-        isSuperAdmin: isSuperAdmin,
-        roleFilter: 'source',
-      ),
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return _buildEmptyState(context, 'Transfers unavailable',
-              'Pending transfers could not be refreshed. Please try again.');
-        }
-        if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        final transfers = snapshot.data!;
-        if (transfers.isEmpty) {
-          return _buildEmptyState(context, 'No pending transfers',
-              'Transfers you need to approve will appear here.');
-        }
-        return _TransferListView(
-          transfers: transfers,
-          ckService: ckService,
-          userEmail: userEmail,
-          showApproveActions: true,
-          searchQuery: searchQuery,
-          isTableView: isTableView,
-        );
-      },
+    if (error != null) {
+      return _buildEmptyState(context, 'Transfers unavailable',
+          'Pending transfers could not be refreshed. Please try again.');
+    }
+    if (transfers == null) {
+      return const SingleChildScrollView(
+        padding: EdgeInsets.all(24),
+        child: QoreListCardSkeleton(count: 5, padding: EdgeInsets.zero),
+      );
+    }
+    final filtered = transfers!.where((t) {
+      if (t['status'] != AppConstants.transferStatusPending) return false;
+      if (isSuperAdmin && branchIds.isEmpty) return true;
+      final sourceId = (t['sourceBranchId'] ?? '').toString();
+      return branchIds.contains(sourceId);
+    }).toList();
+    if (filtered.isEmpty) {
+      return _buildEmptyState(context, 'No pending transfers',
+          'Transfers you need to approve will appear here.');
+    }
+    return _TransferListView(
+      transfers: filtered,
+      ckService: ckService,
+      userEmail: userEmail,
+      showApproveActions: true,
+      searchQuery: searchQuery,
+      isTableView: isTableView,
     );
   }
 }
@@ -722,6 +772,8 @@ class _PendingApprovalTab extends StatelessWidget {
 //  Shows transfers WHERE this branch is the DESTINATION (needs to receive)
 // ═══════════════════════════════════════════════════════════════════════════
 class _IncomingTab extends StatelessWidget {
+  final List<Map<String, dynamic>>? transfers;
+  final Object? error;
   final List<String> branchIds;
   final CentralKitchenService ckService;
   final String userEmail;
@@ -730,6 +782,8 @@ class _IncomingTab extends StatelessWidget {
   final bool isTableView;
 
   const _IncomingTab({
+    required this.transfers,
+    required this.error,
     required this.branchIds,
     required this.ckService,
     required this.userEmail,
@@ -740,35 +794,33 @@ class _IncomingTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: ckService.streamTransfersByStatus(
-        branchIds: branchIds,
-        status: AppConstants.transferStatusInTransit,
-        isSuperAdmin: isSuperAdmin,
-        roleFilter: 'destination',
-      ),
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return _buildEmptyState(context, 'Incoming transfers unavailable',
-              'Incoming transfers could not be refreshed. Please try again.');
-        }
-        if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        final transfers = snapshot.data!;
-        if (transfers.isEmpty) {
-          return _buildEmptyState(context, 'No incoming transfers',
-              'Transfers being sent to this branch will appear here.');
-        }
-        return _TransferListView(
-          transfers: transfers,
-          ckService: ckService,
-          userEmail: userEmail,
-          showReceiveActions: true,
-          searchQuery: searchQuery,
-          isTableView: isTableView,
-        );
-      },
+    if (error != null) {
+      return _buildEmptyState(context, 'Incoming transfers unavailable',
+          'Incoming transfers could not be refreshed. Please try again.');
+    }
+    if (transfers == null) {
+      return const SingleChildScrollView(
+        padding: EdgeInsets.all(24),
+        child: QoreListCardSkeleton(count: 5, padding: EdgeInsets.zero),
+      );
+    }
+    final filtered = transfers!.where((t) {
+      if (t['status'] != AppConstants.transferStatusInTransit) return false;
+      if (isSuperAdmin && branchIds.isEmpty) return true;
+      final destId = (t['destinationBranchId'] ?? '').toString();
+      return branchIds.contains(destId);
+    }).toList();
+    if (filtered.isEmpty) {
+      return _buildEmptyState(context, 'No incoming transfers',
+          'Transfers being sent to this branch will appear here.');
+    }
+    return _TransferListView(
+      transfers: filtered,
+      ckService: ckService,
+      userEmail: userEmail,
+      showReceiveActions: true,
+      searchQuery: searchQuery,
+      isTableView: isTableView,
     );
   }
 }
@@ -778,51 +830,48 @@ class _IncomingTab extends StatelessWidget {
 //  Shows received/cancelled transfers. Branch sees only their own history.
 // ═══════════════════════════════════════════════════════════════════════════
 class _HistoryTab extends StatelessWidget {
-  final List<String> branchIds;
+  final List<Map<String, dynamic>>? transfers;
+  final Object? error;
   final CentralKitchenService ckService;
-  final bool isSuperAdmin;
   final String searchQuery;
   final bool isTableView;
 
   const _HistoryTab({
-    required this.branchIds,
+    required this.transfers,
+    required this.error,
     required this.ckService,
-    required this.isSuperAdmin,
     required this.searchQuery,
     this.isTableView = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: ckService.streamTransfers(branchIds, isSuperAdmin: isSuperAdmin),
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return _buildEmptyState(context, 'History unavailable',
-              'Transfer history could not be refreshed. Please try again.');
-        }
-        if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        // Only completed/cancelled transfers
-        final transfers = snapshot.data!
-            .where((t) =>
-                t['status'] == AppConstants.transferStatusReceived ||
-                t['status'] == 'received_with_variance' ||
-                t['status'] == AppConstants.transferStatusCancelled)
-            .toList();
-        if (transfers.isEmpty) {
-          return _buildEmptyState(context, 'No history yet',
-              'Completed transfers will appear here.');
-        }
-        return _TransferListView(
-          transfers: transfers,
-          ckService: ckService,
-          userEmail: '', // Not needed for history
-          searchQuery: searchQuery,
-          isTableView: isTableView,
-        );
-      },
+    if (error != null) {
+      return _buildEmptyState(context, 'History unavailable',
+          'Transfer history could not be refreshed. Please try again.');
+    }
+    if (transfers == null) {
+      return const SingleChildScrollView(
+        padding: EdgeInsets.all(24),
+        child: QoreListCardSkeleton(count: 5, padding: EdgeInsets.zero),
+      );
+    }
+    final filtered = transfers!
+        .where((t) =>
+            t['status'] == AppConstants.transferStatusReceived ||
+            t['status'] == 'received_with_variance' ||
+            t['status'] == AppConstants.transferStatusCancelled)
+        .toList();
+    if (filtered.isEmpty) {
+      return _buildEmptyState(context, 'No history yet',
+          'Completed transfers will appear here.');
+    }
+    return _TransferListView(
+      transfers: filtered,
+      ckService: ckService,
+      userEmail: '',
+      searchQuery: searchQuery,
+      isTableView: isTableView,
     );
   }
 }
@@ -887,6 +936,31 @@ class _TransferListView extends StatefulWidget {
 
 class _TransferListViewState extends State<_TransferListView> {
   final Map<String, String> _processingActionByTransferId = {};
+  final Map<String, String> _actionOperationIds = {};
+
+  String _stableOpId(String transferId, String action) {
+    final key = '$transferId:$action';
+    return _actionOperationIds.putIfAbsent(
+      key,
+      () =>
+          'ck_${action}_${transferId}_${DateTime.now().microsecondsSinceEpoch}_${Random.secure().nextInt(0x7fffffff).toRadixString(36)}',
+    );
+  }
+
+  void _clearOpId(String transferId, String action) {
+    _actionOperationIds.remove('$transferId:$action');
+  }
+
+  List<String> _transferBranchIds(String transferId) {
+    final match = widget.transfers
+        .where((t) => (t['id'] ?? '').toString() == transferId)
+        .firstOrNull;
+    if (match == null) return const [];
+    return [
+      (match['sourceBranchId'] ?? '').toString(),
+      (match['destinationBranchId'] ?? '').toString(),
+    ].where((id) => id.isNotEmpty).toList();
+  }
 
   bool _isProcessing(String transferId) =>
       _processingActionByTransferId.containsKey(transferId);
@@ -1901,13 +1975,18 @@ class _TransferListViewState extends State<_TransferListView> {
   Future<void> _approveTransfer(BuildContext context, String transferId) async {
     if (!_beginProcessing(transferId, 'approve')) return;
     final messenger = ScaffoldMessenger.of(context);
+    final opId = _stableOpId(transferId, 'approve');
     try {
       await widget.ckService.approveAndDispatch(
-          transferId: transferId, approvedBy: widget.userEmail);
-      await Future.delayed(const Duration(milliseconds: 1000));
+        transferId: transferId,
+        approvedBy: widget.userEmail,
+        operationId: opId,
+        branchIds: _transferBranchIds(transferId),
+      );
+      _clearOpId(transferId, 'approve');
       if (mounted) {
         messenger.showSnackBar(const SnackBar(
-          content: Text('✅ Transfer approved and dispatched!'),
+          content: Text('Transfer approved and dispatched.'),
           backgroundColor: Colors.green,
         ));
       }
@@ -1933,13 +2012,13 @@ class _TransferListViewState extends State<_TransferListView> {
       builder: (ctx) => _ReceiveInspectionDialog(
         transfer: transfer,
         items: items,
-        onConfirm: (receivedItems, notes) {
-          Navigator.pop(ctx);
-          _receiveTransfer(
+        onConfirm: (receivedItems, notes) async {
+          await _receiveTransfer(
             context,
             transferId,
             receivedItems: receivedItems,
             notes: notes,
+            rethrowOnError: true,
           );
         },
       ),
@@ -1951,24 +2030,29 @@ class _TransferListViewState extends State<_TransferListView> {
     String transferId, {
     List<Map<String, dynamic>>? receivedItems,
     String? notes,
+    bool rethrowOnError = false,
   }) async {
     if (!_beginProcessing(transferId, 'receive')) return;
     final messenger = ScaffoldMessenger.of(context);
+    final opId = _stableOpId(transferId, 'receive');
     try {
       await widget.ckService.receiveTransfer(
         transferId: transferId,
         receivedBy: widget.userEmail,
         notes: notes,
         receivedItems: receivedItems,
+        operationId: opId,
+        branchIds: _transferBranchIds(transferId),
       );
-      await Future.delayed(const Duration(milliseconds: 600));
+      _clearOpId(transferId, 'receive');
       if (mounted) {
         messenger.showSnackBar(const SnackBar(
-          content: Text('✅ Transfer received and stock updated successfully!'),
+          content: Text('Transfer received and stock updated successfully.'),
           backgroundColor: Colors.green,
         ));
       }
     } catch (e) {
+      if (rethrowOnError) rethrow;
       if (!context.mounted) return;
       showAppErrorDialog(context, Exception(_cleanError(e)));
     } finally {
@@ -1980,6 +2064,11 @@ class _TransferListViewState extends State<_TransferListView> {
     if (!_beginProcessing(transferId, 'cancel')) return;
     final messenger = ScaffoldMessenger.of(context);
     final colors = context.appColors;
+    final match = widget.transfers
+        .where((t) => (t['id'] ?? '').toString() == transferId)
+        .firstOrNull;
+    final isInTransit = (match?['status'] ?? '').toString() == 'in_transit';
+    final reasonCtrl = TextEditingController();
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1990,14 +2079,32 @@ class _TransferListViewState extends State<_TransferListView> {
         ),
         title: Text('Cancel Transfer?',
             style: TextStyle(color: colors.textPrimary)),
-        content: Text(
-          'This will cancel the transfer. If stock was already moved, it will be rolled back.',
-          style: TextStyle(color: colors.textSecondary),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              isInTransit
+                  ? 'This transfer is in transit. Cancelling will restore stock and original FEFO batches back to the source branch.'
+                  : 'This pending transfer will be cancelled. No stock has been moved yet.',
+              style: TextStyle(color: colors.textSecondary, fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: reasonCtrl,
+              decoration: InputDecoration(
+                labelText: 'Cancellation reason (optional)',
+                hintText: 'e.g. Incorrect quantities, vehicle delay',
+                border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ],
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: Text('No', style: TextStyle(color: colors.textMuted)),
+            child: Text('Keep', style: TextStyle(color: colors.textMuted)),
           ),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
@@ -2010,28 +2117,34 @@ class _TransferListViewState extends State<_TransferListView> {
         ],
       ),
     );
-    if (!mounted) {
-      _endProcessing(transferId);
-      return;
-    }
-    if (confirmed != true) {
+    final reason = reasonCtrl.text.trim();
+    reasonCtrl.dispose();
+    if (!mounted || confirmed != true) {
       _endProcessing(transferId);
       return;
     }
 
+    final opId = _stableOpId(transferId, 'cancel');
     try {
       await widget.ckService.cancelTransfer(
-          transferId: transferId, cancelledBy: widget.userEmail);
-      await Future.delayed(const Duration(milliseconds: 1000));
+        transferId: transferId,
+        cancelledBy: widget.userEmail,
+        reason: reason.isEmpty ? 'Cancelled by staff' : reason,
+        operationId: opId,
+        branchIds: _transferBranchIds(transferId),
+      );
+      _clearOpId(transferId, 'cancel');
       if (mounted) {
-        messenger.showSnackBar(const SnackBar(
-          content: Text('Transfer cancelled. Stock & dish portions restored.'),
+        messenger.showSnackBar(SnackBar(
+          content: Text(isInTransit
+              ? 'Transfer cancelled. Stock & FEFO batches restored to source.'
+              : 'Pending transfer cancelled.'),
           backgroundColor: Colors.orange,
         ));
       }
     } catch (e) {
       if (!context.mounted) return;
-      showAppErrorDialog(context, e);
+      showAppErrorDialog(context, Exception(_cleanError(e)));
     } finally {
       _endProcessing(transferId);
     }
@@ -2454,6 +2567,27 @@ class _TransferListViewState extends State<_TransferListView> {
                         ),
                       ],
                     ),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        try {
+                          await TransferPackingSlipPdfService.printOrDownload(
+                              transfer);
+                        } catch (e) {
+                          if (!context.mounted) return;
+                          showAppErrorDialog(
+                              context, Exception(_cleanError(e)));
+                        }
+                      },
+                      icon: const Icon(Icons.print_outlined, size: 16),
+                      label: const Text('Packing Slip'),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 12),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
                     if (status == 'in_transit' && canReceive)
                       ElevatedButton.icon(
                         onPressed: () {
@@ -2607,6 +2741,8 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
   final List<_TransferItem> _items = [];
   bool _isLoading = false;
   String? _loadError;
+  String _createOperationId =
+      'ck_v2_create_${DateTime.now().microsecondsSinceEpoch}_${Random.secure().nextInt(0x7fffffff).toRadixString(36)}';
 
   List<Map<String, dynamic>> _branches = [];
   List<Map<String, dynamic>> _ingredients = [];
@@ -2683,7 +2819,12 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
         });
       }
     } catch (e) {
-      if (mounted) setState(() => _isLoadingBulkOrders = false);
+      if (mounted) {
+        setState(() {
+          _isLoadingBulkOrders = false;
+          _loadError = 'Could not load active bulk orders: $e';
+        });
+      }
     }
   }
 
@@ -2807,13 +2948,17 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
 
   Future<void> _loadData() async {
     try {
+      final userScope = context.read<UserScopeService>();
       final branches = await widget.ckService.getAllBranches();
-      final ingredientSnap = await FirebaseFirestore.instance
-          .collection(AppConstants.collectionIngredients)
-          .where('isActive', isEqualTo: true)
-          .get();
+      final ingDocs = await InventoryBranchQueryHelper.getBranchDocs(
+        baseQuery: FirebaseFirestore.instance
+            .collection(AppConstants.collectionIngredients)
+            .where('isActive', isEqualTo: true),
+        branchIds: userScope.branchIds,
+        isSuperAdmin: userScope.isSuperAdmin,
+      );
       final ingredients =
-          ingredientSnap.docs.map((d) => {...d.data(), 'id': d.id}).toList();
+          ingDocs.map((d) => {...d.data(), 'id': d.id}).toList();
       final menuItems = await widget.ckService.getMenuItems();
 
       if (mounted) {
@@ -3801,7 +3946,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
           return model.getAvailable(key);
         }
       }
-      if (model.isGlobal || model.branchStocks.length <= 1) {
+      if (model.isGlobal) {
         return model.currentStock;
       }
       return model.getAvailable(bId);
@@ -4249,21 +4394,33 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
         _showError('Please select an ingredient for all ingredient items.');
         return;
       }
+    }
 
-      // Check available stock for ingredients
-      if (item.itemType == AppConstants.transferItemTypeIngredient) {
-        final ingData = _ingredients.firstWhere(
-          (ing) => (ing['id'] ?? '').toString() == item.ingredientId,
-          orElse: () => <String, dynamic>{},
-        );
-        if (ingData.isNotEmpty) {
-          final available = _getAvailableStock(ingData);
-          if (available < item.quantity) {
-            _showError(
-              'Insufficient stock for "${item.itemName}": Available ${available.toStringAsFixed(2)}, Requested ${item.quantity}',
-            );
-            return;
-          }
+    // Aggregate duplicate ingredient rows before checking source stock.
+    final requestedByIngredient = <String, double>{};
+    final nameByIngredient = <String, String>{};
+    for (final item in _items) {
+      if (item.itemType != AppConstants.transferItemTypeIngredient ||
+          item.ingredientId == null) {
+        continue;
+      }
+      final id = item.ingredientId!;
+      requestedByIngredient[id] =
+          (requestedByIngredient[id] ?? 0.0) + item.quantity;
+      nameByIngredient[id] = item.itemName;
+    }
+    for (final entry in requestedByIngredient.entries) {
+      final ingData = _ingredients.firstWhere(
+        (ing) => (ing['id'] ?? '').toString() == entry.key,
+        orElse: () => <String, dynamic>{},
+      );
+      if (ingData.isNotEmpty) {
+        final available = _getAvailableStock(ingData);
+        if (available + 0.0001 < entry.value) {
+          _showError(
+            'Insufficient stock for "${nameByIngredient[entry.key] ?? entry.key}": Available ${available.toStringAsFixed(2)}, Requested total ${entry.value.toStringAsFixed(2)}',
+          );
+          return;
         }
       }
     }
@@ -4272,7 +4429,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
 
     try {
       final userScope = context.read<UserScopeService>();
-      await widget.ckService.createTransfer(
+      final result = await widget.ckService.createTransfer(
         sourceBranchId: _sourceBranchId!,
         sourceBranchName: _sourceBranchName ?? '',
         destinationBranchId: _destBranchId!,
@@ -4307,12 +4464,20 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
         }).toList(),
         createdBy: userScope.userEmail,
         notes: _notesCtrl.text.trim(),
+        operationId: _createOperationId,
       );
+      final queuedOffline = result.startsWith('offline_') ||
+          result.startsWith('queued_') ||
+          result.contains('OFFLINE');
+      _createOperationId =
+          'ck_v2_create_${DateTime.now().microsecondsSinceEpoch}_${Random.secure().nextInt(0x7fffffff).toRadixString(36)}';
       if (mounted) {
         Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Transfer created successfully!'),
-          backgroundColor: Colors.green,
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(queuedOffline
+              ? 'Offline: transfer queued and will sync automatically when connected.'
+              : 'Transfer created successfully!'),
+          backgroundColor: queuedOffline ? Colors.orange : Colors.green,
         ));
       }
     } catch (e) {
@@ -5166,7 +5331,8 @@ class _TransferItem {
 class _ReceiveInspectionDialog extends StatefulWidget {
   final Map<String, dynamic> transfer;
   final List<Map<String, dynamic>> items;
-  final void Function(List<Map<String, dynamic>>? receivedItems, String? notes) onConfirm;
+  final Future<void> Function(
+      List<Map<String, dynamic>>? receivedItems, String? notes) onConfirm;
 
   const _ReceiveInspectionDialog({
     required this.transfer,
@@ -5183,6 +5349,8 @@ class _ReceiveInspectionDialogState extends State<_ReceiveInspectionDialog> {
   late final List<TextEditingController> _receivedControllers;
   late final List<String> _discrepancyReasons;
   final TextEditingController _notesCtrl = TextEditingController();
+  bool _isSubmitting = false;
+  String? _validationError;
 
   static const List<String> _reasons = [
     'Spoiled / Quality Rejection',
@@ -5228,19 +5396,36 @@ class _ReceiveInspectionDialogState extends State<_ReceiveInspectionDialog> {
     return false;
   }
 
-  void _submit() {
+  Future<void> _submit() async {
+    if (_isSubmitting) return;
     final List<Map<String, dynamic>> receivedItems = [];
     for (int i = 0; i < widget.items.length; i++) {
       final item = Map<String, dynamic>.from(widget.items[i]);
       final dispatched = _dispatchedQuantities[i];
-      final rawReceived =
-          double.tryParse(_receivedControllers[i].text) ?? dispatched;
-      final clampedReceived = rawReceived.clamp(0.0, dispatched);
+      final rawText = _receivedControllers[i].text.trim();
+      final parsed = double.tryParse(rawText);
+      final name = (item['itemName'] ?? item['ingredientName'] ?? 'Item ${i + 1}')
+          .toString();
+      if (rawText.isEmpty || parsed == null || !parsed.isFinite) {
+        setState(() => _validationError =
+            'Enter a valid numeric received quantity for "$name".');
+        return;
+      }
+      if (parsed < 0) {
+        setState(() => _validationError =
+            'Received quantity cannot be negative for "$name".');
+        return;
+      }
+      if (parsed > dispatched + 0.0001) {
+        setState(() => _validationError =
+            'Received quantity ($parsed) exceeds dispatched ($dispatched) for "$name". Record overages separately.');
+        return;
+      }
       final damaged =
-          double.parse((dispatched - clampedReceived).toStringAsFixed(4));
+          double.parse((dispatched - parsed).clamp(0.0, dispatched).toStringAsFixed(4));
 
-      item['receivedQuantity'] = clampedReceived;
-      item['quantity'] = clampedReceived;
+      item['receivedQuantity'] = parsed;
+      item['quantity'] = parsed;
       item['damagedQuantity'] = damaged;
       item['discrepancyReason'] =
           damaged > 0.0001 ? _discrepancyReasons[i] : null;
@@ -5249,7 +5434,44 @@ class _ReceiveInspectionDialogState extends State<_ReceiveInspectionDialog> {
 
     final notes =
         _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim();
-    widget.onConfirm(receivedItems, notes);
+    setState(() {
+      _isSubmitting = true;
+      _validationError = null;
+    });
+    try {
+      await widget.onConfirm(receivedItems, notes);
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _validationError = e.toString().replaceFirst('Exception: ', '');
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
+  }
+
+  Future<void> _quickAcceptAll() async {
+    if (_isSubmitting) return;
+    final notes =
+        _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim();
+    setState(() {
+      _isSubmitting = true;
+      _validationError = null;
+    });
+    try {
+      await widget.onConfirm(null, notes);
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _validationError = e.toString().replaceFirst('Exception: ', '');
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
   }
 
   @override
@@ -5555,23 +5777,40 @@ class _ReceiveInspectionDialogState extends State<_ReceiveInspectionDialog> {
               ),
               const SizedBox(height: 16),
 
+              if (_validationError != null)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.red.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                        color: Colors.red.withValues(alpha: 0.3)),
+                  ),
+                  child: Text(
+                    _validationError!,
+                    style: const TextStyle(
+                        fontSize: 12,
+                        color: Colors.red,
+                        fontWeight: FontWeight.w600),
+                  ),
+                ),
+
               // Actions
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
                   TextButton(
-                    onPressed: () => Navigator.pop(context),
+                    onPressed: _isSubmitting
+                        ? null
+                        : () => Navigator.pop(context),
                     child: Text('Cancel',
                         style: TextStyle(color: colors.textMuted)),
                   ),
                   const SizedBox(width: 8),
                   OutlinedButton(
-                    onPressed: () {
-                      final notes = _notesCtrl.text.trim().isEmpty
-                          ? null
-                          : _notesCtrl.text.trim();
-                      widget.onConfirm(null, notes);
-                    },
+                    onPressed: _isSubmitting ? null : _quickAcceptAll,
                     style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 16, vertical: 12),
@@ -5584,7 +5823,7 @@ class _ReceiveInspectionDialogState extends State<_ReceiveInspectionDialog> {
                   ),
                   const SizedBox(width: 8),
                   ElevatedButton(
-                    onPressed: _submit,
+                    onPressed: _isSubmitting ? null : _submit,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.green,
                       foregroundColor: Colors.white,
@@ -5594,8 +5833,15 @@ class _ReceiveInspectionDialogState extends State<_ReceiveInspectionDialog> {
                           borderRadius: BorderRadius.circular(10)),
                       elevation: 0,
                     ),
-                    child: const Text('Confirm Intake',
-                        style: TextStyle(fontWeight: FontWeight.bold)),
+                    child: _isSubmitting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Text('Confirm Intake',
+                            style: TextStyle(fontWeight: FontWeight.bold)),
                   ),
                 ],
               ),
@@ -5654,7 +5900,7 @@ class _ItemSearchPickerDialogState extends State<_ItemSearchPickerDialog> {
           return model.getAvailable(key);
         }
       }
-      if (model.isGlobal || model.branchStocks.length <= 1) {
+      if (model.isGlobal) {
         return model.currentStock;
       }
       return model.getAvailable(bId);

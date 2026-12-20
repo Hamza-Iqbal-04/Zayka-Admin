@@ -240,170 +240,199 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
               // ── Header ──
-              Row(
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: colors.primary.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child:
-                        Icon(Icons.table_bar, color: colors.primary, size: 28),
-                  ),
-                  const SizedBox(width: 16),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Text('Floor Plan',
-                          style: TextStyle(
-                              fontSize: 24,
-                              fontWeight: FontWeight.bold,
-                              color: colors.textPrimary)),
-                      Text(
-                        activeEditMode
-                            ? 'Edit mode: Tap tables to modify or add new ones'
-                            : 'Select a table to manage orders',
-                        style: TextStyle(
-                            fontSize: 14,
-                            color: activeEditMode
-                                ? Colors.orange[800]
-                                : colors.textMuted),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: colors.primary.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Icon(Icons.table_bar,
+                                color: colors.primary, size: 28),
+                          ),
+                          const SizedBox(width: 16),
+                          Flexible(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('Floor Plan',
+                                    style: TextStyle(
+                                        fontSize: 24,
+                                        fontWeight: FontWeight.bold,
+                                        color: colors.textPrimary)),
+                                Text(
+                                  activeEditMode
+                                      ? 'Edit mode: Tap tables to modify or add new ones'
+                                      : 'Select a table to manage orders',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                      fontSize: 14,
+                                      color: activeEditMode
+                                          ? Colors.orange[800]
+                                          : colors.textMuted),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          // ── Service Requests Button ──
+                          StreamBuilder<QuerySnapshot>(
+                            stream: _getPendingRequestsStream(currentBranchId),
+                            builder: (context, snapshot) {
+                              final pendingCount =
+                                  snapshot.data?.docs.length ?? 0;
+                              final requestColor =
+                                  pendingCount > 0 ? Colors.red : Colors.blue;
+                              return Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  Tooltip(
+                                    message: 'Service requests',
+                                    child: SizedBox.square(
+                                      dimension: 44,
+                                      child: ElevatedButton(
+                                        onPressed: () =>
+                                            _showServiceRequestsDialog(context),
+                                        style: ElevatedButton.styleFrom(
+                                          padding: EdgeInsets.zero,
+                                          backgroundColor:
+                                              requestColor.withValues(alpha: 0.1),
+                                          foregroundColor: requestColor,
+                                          elevation: 0,
+                                          side: BorderSide(
+                                              color: requestColor, width: 1),
+                                          shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(12)),
+                                        ),
+                                        child: const Icon(
+                                            Icons.front_hand_rounded,
+                                            size: 20),
+                                      ),
+                                    ),
+                                  ),
+                                  if (pendingCount > 0)
+                                    Positioned(
+                                      right: -5,
+                                      top: -5,
+                                      child: Container(
+                                        padding: const EdgeInsets.all(4),
+                                        decoration: const BoxDecoration(
+                                            color: Colors.red,
+                                            shape: BoxShape.circle),
+                                        constraints: const BoxConstraints(
+                                            minWidth: 18, minHeight: 18),
+                                        child: Text(
+                                          '$pendingCount',
+                                          style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.bold),
+                                          textAlign: TextAlign.center,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              );
+                            },
+                          ),
+                          // Table Management Controls
+                          if (canManageTables) ...[
+                            if (activeEditMode)
+                              ElevatedButton.icon(
+                                onPressed: () => _showAddTableDialog(
+                                  context,
+                                  currentBranchId,
+                                  allTables: _lastKnownTables,
+                                ),
+                                icon: const Icon(Icons.add),
+                                label: const Text('Add Table'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: colors.primary,
+                                  foregroundColor: colors.onPrimary,
+                                ),
+                              ),
+                            Tooltip(
+                              message: activeEditMode
+                                  ? 'Done editing floor plan'
+                                  : 'Edit floor plan',
+                              child: SizedBox.square(
+                                dimension: 44,
+                                child: ElevatedButton(
+                                  onPressed: () {
+                                    setState(() {
+                                      _isEditMode = !_isEditMode;
+                                    });
+                                  },
+                                  style: ElevatedButton.styleFrom(
+                                    padding: EdgeInsets.zero,
+                                    backgroundColor: activeEditMode
+                                        ? Colors.green
+                                        : colors.surfaceSubtle,
+                                    foregroundColor: activeEditMode
+                                        ? Colors.white
+                                        : colors.primary,
+                                    elevation: 0,
+                                    side: BorderSide(
+                                      color: activeEditMode
+                                          ? Colors.green
+                                          : colors.primary
+                                              .withValues(alpha: 0.22),
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                  ),
+                                  child: Icon(
+                                    activeEditMode
+                                        ? Icons.check_rounded
+                                        : Icons.edit_rounded,
+                                    size: 20,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ],
                   ),
-                  const Spacer(),
-                  // ── Service Requests Button ──
-                  StreamBuilder<QuerySnapshot>(
-                    stream: _getPendingRequestsStream(currentBranchId),
-                    builder: (context, snapshot) {
-                      final pendingCount = snapshot.data?.docs.length ?? 0;
-                      final requestColor =
-                          pendingCount > 0 ? Colors.red : Colors.blue;
-                      return Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          Tooltip(
-                            message: 'Service requests',
-                            child: SizedBox.square(
-                              dimension: 44,
-                              child: ElevatedButton(
-                                onPressed: () =>
-                                    _showServiceRequestsDialog(context),
-                                style: ElevatedButton.styleFrom(
-                                    padding: EdgeInsets.zero,
-                                    backgroundColor:
-                                        requestColor.withValues(alpha: 0.1),
-                                    foregroundColor: requestColor,
-                                    elevation: 0,
-                                    side:
-                                        BorderSide(color: requestColor, width: 1),
-                                    shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12)),
-                                ),
-                                child: const Icon(Icons.front_hand_rounded,
-                                    size: 20),
-                              ),
-                            ),
-                          ),
-                          if (pendingCount > 0)
-                            Positioned(
-                              right: -5,
-                              top: -5,
-                              child: Container(
-                                padding: const EdgeInsets.all(4),
-                                decoration: const BoxDecoration(
-                                    color: Colors.red, shape: BoxShape.circle),
-                                constraints: const BoxConstraints(
-                                    minWidth: 18, minHeight: 18),
-                                child: Text(
-                                  '$pendingCount',
-                                  style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.bold),
-                                  textAlign: TextAlign.center,
-                                ),
-                              ),
-                            ),
-                        ],
-                      );
-                    },
-                  ),
-                  const SizedBox(width: 12),
-                  // Table Management Controls
-                  if (canManageTables) ...[
-                    if (activeEditMode)
-                      ElevatedButton.icon(
-                        onPressed: () => _showAddTableDialog(
-                          context,
-                          currentBranchId,
-                          allTables: _lastKnownTables,
-                        ),
-                        icon: const Icon(Icons.add),
-                        label: const Text('Add Table'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: colors.primary,
-                          foregroundColor: colors.onPrimary,
-                        ),
-                      ),
-                    const SizedBox(width: 12),
-                    Tooltip(
-                      message: activeEditMode
-                          ? 'Done editing floor plan'
-                          : 'Edit floor plan',
-                      child: SizedBox.square(
-                        dimension: 44,
-                        child: ElevatedButton(
-                          onPressed: () {
-                            setState(() {
-                              _isEditMode = !_isEditMode;
-                            });
-                          },
-                          style: ElevatedButton.styleFrom(
-                            padding: EdgeInsets.zero,
-                            backgroundColor: activeEditMode
-                                ? Colors.green
-                                : colors.surfaceSubtle,
-                            foregroundColor:
-                                activeEditMode ? Colors.white : colors.primary,
-                            elevation: 0,
-                            side: BorderSide(
-                              color: activeEditMode
-                                  ? Colors.green
-                                  : colors.primary.withValues(alpha: 0.22),
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                          child: Icon(
-                            activeEditMode
-                                ? Icons.check_rounded
-                                : Icons.edit_rounded,
-                            size: 20,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(width: 24),
+                  const SizedBox(height: 12),
                   // Legend
-                  _buildLegendDot(Colors.green, 'Available'),
-                  const SizedBox(width: 16),
-                  _buildLegendDot(Colors.red, 'Occupied'),
-                  const SizedBox(width: 16),
-                  if (showReservations) ...[
-                    _buildLegendDot(Colors.orange, 'Reserved'),
-                    const SizedBox(width: 16),
-                  ],
-                  _buildLegendDot(Colors.brown, 'Needs Cleaning'),
-                  const SizedBox(width: 16),
-                  _buildLegendDot(Colors.cyan, 'QR Active'),
-                  const SizedBox(width: 16),
-                  _buildLegendDot(Colors.purple, 'Bill Requested'),
-                  const SizedBox(width: 16),
-                  _buildLegendDot(Colors.deepOrange, 'Waiter Called'),
+                  Wrap(
+                    spacing: 16,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      _buildLegendDot(Colors.green, 'Available'),
+                      _buildLegendDot(Colors.red, 'Occupied'),
+                      if (showReservations)
+                        _buildLegendDot(Colors.orange, 'Reserved'),
+                      _buildLegendDot(Colors.amber, 'Stuck'),
+                      _buildLegendDot(Colors.brown, 'Needs Cleaning'),
+                      _buildLegendDot(Colors.cyan, 'QR Active'),
+                      _buildLegendDot(Colors.purple, 'Bill Requested'),
+                      _buildLegendDot(Colors.deepOrange, 'Waiter Called'),
+                    ],
+                  ),
                 ],
               ),
               const SizedBox(height: 24),
@@ -506,16 +535,18 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                             final nowQatar = TimeUtils.nowQatar();
                             for (final reservation
                                 in reservationSnapshot.data ?? const []) {
-                              if (reservation.tableId.trim().isEmpty) continue;
+                              if (reservation.effectiveTableIds.isEmpty) continue;
                               final isToday =
                                   reservation.dateTime.year == nowQatar.year &&
                                       reservation.dateTime.month ==
                                           nowQatar.month &&
                                       reservation.dateTime.day == nowQatar.day;
                               if (!isToday) continue;
-                              reservationsByTable
-                                  .putIfAbsent(reservation.tableId, () => [])
-                                  .add(reservation);
+                              for (final tId in reservation.effectiveTableIds) {
+                                reservationsByTable
+                                    .putIfAbsent(tId, () => [])
+                                    .add(reservation);
+                              }
                             }
 
                             return StreamBuilder(
@@ -1000,35 +1031,48 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
       BuildContext context, TableReservation hold, String branchId) async {
     final userScope = context.read<UserScopeService>();
     final pos = context.read<PosService>();
-    pos.setCustomer(hold.customerName, phone: hold.customerPhone);
-    pos.setSelectedReservationId(hold.id);
-    unawaited(pos.switchToTable(
-      hold.tableId,
-      hold.tableName,
-      guestCount: hold.partySize,
-      branchIds: [branchId],
-    ));
-    widget.onSwitchToPos();
-
-    unawaited(_reservationService.seatReservation(
-      branchId: branchId,
-      reservationId: hold.id,
-      tableId: hold.tableId,
-      handledBy: userScope.userIdentifier.isNotEmpty
-          ? userScope.userIdentifier
-          : 'Staff',
-    ).then((result) {
-      if (result.status != ReservationStatus.seated && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(result.message),
-            backgroundColor: Colors.red,
-          ),
+    try {
+      final result = await _reservationService.seatReservation(
+        branchId: branchId,
+        reservationId: hold.id,
+        tableId: hold.tableId,
+        handledBy: userScope.userIdentifier.isNotEmpty
+            ? userScope.userIdentifier
+            : 'Staff',
+      );
+      if (result.status != ReservationStatus.seated) {
+        if (context.mounted) {
+          showAppErrorDialog(
+            context,
+            Exception(result.message),
+            title: 'Cannot Seat Reservation',
+          );
+        }
+        return;
+      }
+      if (pos.selectedTableId != null &&
+          pos.selectedTableId != hold.tableId &&
+          pos.cartItems.isNotEmpty) {
+        pos.clearCartItemsOnly();
+      }
+      pos.setCustomer(hold.customerName, phone: hold.customerPhone);
+      pos.setSelectedReservationId(hold.id);
+      await pos.switchToTable(
+        hold.tableId,
+        hold.tableName,
+        guestCount: hold.partySize,
+        branchIds: [branchId],
+      );
+      widget.onSwitchToPos();
+    } catch (e) {
+      if (context.mounted) {
+        showAppErrorDialog(
+          context,
+          Exception(ReservationService.displayReservationError(e)),
+          title: 'Cannot Seat Reservation',
         );
       }
-    }).catchError((e) {
-      debugPrint('⚠️ [DineInFloorPlanPanel] Background seatReservation error: $e');
-    }));
+    }
   }
 
   Future<void> _handleTableSelect(
@@ -1220,6 +1264,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
       context: context,
       builder: (ctx) {
         String selectedStatus = 'pending';
+        final busyActionsByRequestId = <String, String>{};
         final statusOptions = <String, String>{
           'pending': 'Pending',
           'acknowledged': 'Acknowledged',
@@ -1357,12 +1402,24 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                           separatorBuilder: (_, __) =>
                               const SizedBox(height: 12),
                           itemBuilder: (itemContext, i) {
+                            final docId = docs[i].id;
                             final data = docs[i].data();
                             return _buildServiceRequestCard(
                               context,
-                              requestId: docs[i].id,
+                              requestId: docId,
                               data: data,
                               status: selectedStatus,
+                              busyAction: busyActionsByRequestId[docId],
+                              onBusyChanged: (action) {
+                                if (!context.mounted) return;
+                                setDialogState(() {
+                                  if (action == null) {
+                                    busyActionsByRequestId.remove(docId);
+                                  } else {
+                                    busyActionsByRequestId[docId] = action;
+                                  }
+                                });
+                              },
                             );
                           },
                         );
@@ -1386,6 +1443,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
     required String requestId,
     required Map<String, dynamic> data,
     required String status,
+    required String? busyAction,
+    required void Function(String? action) onBusyChanged,
   }) {
     final type = (data['type'] ?? 'call_waiter').toString();
     final tableId = (data['tableId'] ?? '').toString();
@@ -1399,25 +1458,21 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
     final acknowledgedAt = (data['acknowledgedAt'] as Timestamp?)?.toDate();
     final resolvedAt = (data['resolvedAt'] as Timestamp?)?.toDate();
     final color = _serviceRequestColor(type);
-    // NOTE: userScope is read inside StatefulBuilder using `cardContext`
-    // (a live context tied to the card's own state) instead of the outer
-    // `dialogContext` which may already be unmounted by the time the user taps.
     final rawStatus = (data['status'] ?? status).toString().toLowerCase();
     final isResolved =
         rawStatus == 'resolved' || status == 'resolved' || resolvedAt != null;
     final displayStatus = isResolved ? 'resolved' : rawStatus;
 
-    String? busyAction;
-    return StatefulBuilder(
-      builder: (cardContext, setCardState) {
-        // Read userScope here so we always use a mounted context.
+    return Builder(
+      builder: (cardContext) {
+        // Read userScope from a live mounted cardContext so it survives parent rebuilds.
         final userScope = cardContext.read<UserScopeService>();
         Future<void> runAction(
           String action,
           Future<void> Function() task,
         ) async {
           if (busyAction != null) return;
-          setCardState(() => busyAction = action);
+          onBusyChanged(action);
           try {
             await task();
           } catch (e) {
@@ -1428,9 +1483,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                 : 'Could not update this request. Please refresh and try again.';
             showAppErrorDialog(cardContext, Exception(message));
           } finally {
-            if (cardContext.mounted) {
-              setCardState(() => busyAction = null);
-            }
+            onBusyChanged(null);
           }
         }
 
@@ -1824,29 +1877,24 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
 
   Future<void> _showForceClearDialog(BuildContext context, String tableId,
       String tableName, String branchId) async {
-    final managerPin = await showForceClearPinDialog(
-      context,
-      tableName: tableName,
-      message:
-          'This will forcefully reset the table status to available and unbind any stuck orders or QR sessions. Only use it if the table is stuck after payment.',
-    );
-    if (managerPin == null || !context.mounted) return;
     try {
       final userScope = context.read<UserScopeService>();
       final pos = context.read<PosService>();
-      final result = await pos.forceClearTable(
+      final result = await executeForceClearWithPrompts(
+        context,
+        posService: pos,
+        userScope: userScope,
         branchId: branchId,
         tableId: tableId,
         tableName: tableName,
-        userScope: userScope,
-        managerPin: managerPin,
       );
+      if (result == null) return;
 
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Table $tableName cleared. Closed ${result.ordersClosed} order(s), ${result.qrSessionsClosed} QR session(s).',
+              formatForceClearSummary(result, tableName: tableName),
             ),
           ),
         );
@@ -2066,8 +2114,9 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
         pos.getOptimisticTableStatus(tableId)?.trim().toLowerCase();
     final String tableStatus;
     if (optimisticStatus != null && optimisticStatus.isNotEmpty) {
-      if ((rawFirestoreStatus == 'dirty' || rawFirestoreStatus == 'available') &&
-          optimisticStatus == 'occupied') {
+      if (rawFirestoreStatus == optimisticStatus ||
+          ((rawFirestoreStatus == 'dirty' || rawFirestoreStatus == 'available') &&
+              optimisticStatus == 'occupied')) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           pos.clearOptimisticTableStatus(tableId);
         });
@@ -2096,8 +2145,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
             durationMinutes: reservation.durationMinutes,
           ),
     );
-    final bool isReserved = tableStatus == 'reserved' || isReservationHold;
-    final bool isDirty = tableStatus == 'dirty';
+    final bool isDirtyRaw = tableStatus == 'dirty';
     final bool isQrActive = (tableData['qrSessionActive'] == true) &&
         (tableData['qrSessionId']?.toString().trim().isNotEmpty ?? false);
     final bool isReservationOccupied =
@@ -2152,13 +2200,20 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
         occupiedSource != 'walkin' &&
         occupiedSource != 'pos' &&
         occupiedSource != 'pos_order';
-    final bool isOccupied = (isOccupiedByOrder ||
-            isReservationOccupied ||
-            isActiveSeatingHold ||
-            (isReservationSeated && !isStaleOccupied)) &&
+    // Precedence: live orders / active hold (occupied) > dirty > reserved > available.
+    final bool isOccupied = isOccupiedByOrder ||
+        isActiveSeatingHold ||
+        ((isReservationOccupied || (isReservationSeated && !isStaleOccupied)) &&
+            !isDirtyRaw);
+    final bool isDirty = !isOccupied && isDirtyRaw;
+    final bool isReserved = !isOccupied &&
+        !isDirty &&
+        (tableStatus == 'reserved' || isReservationHold);
+    final bool isAvailable = !isOccupied &&
         !isReserved &&
-        !isDirty;
-    final bool isAvailable = !isOccupied && !isReserved && !isDirty;
+        !isDirty &&
+        !isStaleOccupied &&
+        tableStatus != 'occupied';
 
     // Color coding
     Color borderColor;
@@ -2190,10 +2245,14 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
       borderColor = Colors.cyan;
       bgColor = Colors.cyan.withValues(alpha: 0.08);
       textColor = Colors.cyan[800]!;
-    } else if (isOccupied) {
+    } else if (isOccupied || (tableStatus == 'occupied' && !isStaleOccupied)) {
       borderColor = Colors.red;
       bgColor = Colors.red.withValues(alpha: 0.08);
       textColor = Colors.red[800]!;
+    } else if (isStaleOccupied) {
+      borderColor = Colors.amber;
+      bgColor = Colors.amber.withValues(alpha: 0.12);
+      textColor = Colors.amber[900]!;
     } else if (isReserved) {
       borderColor = Colors.orange;
       bgColor = Colors.orange.withValues(alpha: 0.08);
@@ -2288,14 +2347,19 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
               );
               if (clean == true && context.mounted) {
                 final pos = context.read<PosService>();
-                final userScope = context.read<UserScopeService>();
-                final branchFilter = context.read<BranchFilterService>();
-                final effectiveBranchIds =
-                    branchFilter.getFilterBranchIds(userScope.branchIds);
-                unawaited(pos.markTableClean(
-                  branchIds: effectiveBranchIds,
-                  tableId: tableId,
-                ));
+                try {
+                  await pos.markTableClean(
+                    branchIds: [branchId],
+                    tableId: tableId,
+                  );
+                } catch (e) {
+                  if (context.mounted) {
+                    showAppErrorDialog(
+                      context,
+                      Exception(PosService.displayTableActionError(e)),
+                    );
+                  }
+                }
               }
             } else if (isAvailable) {
               onSelect(tableId, tableName);
@@ -2324,14 +2388,25 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
               } else if (action == ReservedTableAction.seatWalkInCancelReservation) {
                 if (hold != null) {
                   final userScope = context.read<UserScopeService>();
-                  unawaited(effectiveReservationService.cancelReservation(
-                    branchId: branchId,
-                    reservationId: hold.id,
-                    tableId: tableId,
-                    handledBy: userScope.userIdentifier.isNotEmpty
-                        ? userScope.userIdentifier
-                        : 'Staff',
-                  ));
+                  try {
+                    await effectiveReservationService.cancelReservation(
+                      branchId: branchId,
+                      reservationId: hold.id,
+                      tableId: tableId,
+                      handledBy: userScope.userIdentifier.isNotEmpty
+                          ? userScope.userIdentifier
+                          : 'Staff',
+                    );
+                  } catch (e) {
+                    if (context.mounted) {
+                      showAppErrorDialog(
+                        context,
+                        Exception(
+                            ReservationService.displayReservationError(e)),
+                      );
+                    }
+                    return;
+                  }
                 }
                 if (!context.mounted) return;
                 final pos = context.read<PosService>();
@@ -2484,17 +2559,22 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                         message: 'Mark Table Clean',
                         child: InkWell(
                           borderRadius: BorderRadius.circular(20),
-                          onTap: () {
+                          onTap: () async {
                             final pos = context.read<PosService>();
-                            final userScope = context.read<UserScopeService>();
-                            final branchFilter =
-                                context.read<BranchFilterService>();
-                            final effectiveBranchIds = branchFilter
-                                .getFilterBranchIds(userScope.branchIds);
-                            unawaited(pos.markTableClean(
-                              branchIds: effectiveBranchIds,
-                              tableId: tableId,
-                            ));
+                            try {
+                              await pos.markTableClean(
+                                branchIds: [branchId],
+                                tableId: tableId,
+                              );
+                            } catch (e) {
+                              if (context.mounted) {
+                                showAppErrorDialog(
+                                  context,
+                                  Exception(
+                                      PosService.displayTableActionError(e)),
+                                );
+                              }
+                            }
                           },
                           child: Container(
                             padding: const EdgeInsets.all(8),
@@ -2516,7 +2596,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                       ),
                     ),
                   )
-                else if (isOccupied)
+                else if (isOccupied || isStaleOccupied)
                   Positioned(
                     top: 6,
                     right: 6,

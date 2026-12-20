@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import 'package:fl_chart/fl_chart.dart';
@@ -19,6 +18,7 @@ import '../../services/core/global_search_service.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/large_kpi_card.dart';
+import '../../Widgets/qore_shimmer.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 
 enum ExpenseSortOption {
@@ -40,7 +40,8 @@ class ExpensesScreen extends StatefulWidget {
 class _ExpensesScreenState extends State<ExpensesScreen> {
   DateTimeRange _dateRange = DateTimeRange(
     start: DateTime(DateTime.now().year, DateTime.now().month, 1),
-    end: DateTime(DateTime.now().year, DateTime.now().month + 1, 0, 23, 59, 59),
+    end: DateTime(
+        DateTime.now().year, DateTime.now().month + 1, 0, 23, 59, 59, 999),
   );
 
   ExpenseCategory? _selectedCategory;
@@ -53,7 +54,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   Timer? _searchDebounceTimer;
 
   Future<List<ExpenseModel>>? _expensesFuture;
-  List<String> _currentBranchIds = [];
+  String _currentScopeKey = '';
   String? _lastBudgetBranchId;
 
   @override
@@ -83,10 +84,24 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         );
       },
     );
-    if (picked != null && picked != _dateRange) {
-      setState(() {
-        _dateRange = picked;
-      });
+    if (picked != null) {
+      final normalized = DateTimeRange(
+        start: DateTime(picked.start.year, picked.start.month, picked.start.day),
+        end: DateTime(
+          picked.end.year,
+          picked.end.month,
+          picked.end.day,
+          23,
+          59,
+          59,
+          999,
+        ),
+      );
+      if (normalized != _dateRange) {
+        setState(() {
+          _dateRange = normalized;
+        });
+      }
     }
   }
 
@@ -132,13 +147,29 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   Future<void> _showDetailSheet(ExpenseModel expense) async {
+    String? nextAction;
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => ExpenseDetailSheet(expense: expense),
+      builder: (ctx) => ExpenseDetailSheet(
+        expense: expense,
+        onEdit: () {
+          nextAction = 'edit';
+          Navigator.pop(ctx);
+        },
+        onRecordPayment: () {
+          nextAction = 'pay';
+          Navigator.pop(ctx);
+        },
+      ),
     );
-    if (mounted) {
+    if (!mounted) return;
+    if (nextAction == 'edit') {
+      await _showEditExpenseForm(expense);
+    } else if (nextAction == 'pay') {
+      await _showPaymentDialog(expense);
+    } else {
       setState(() {
         _expensesFuture = null;
       });
@@ -150,6 +181,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final role =
         scope.role.trim().toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '_');
     return scope.isSuperAdmin ||
+        scope.isDevAdmin ||
+        role == 'admin' ||
         role == 'branch_admin' ||
         role == 'branch_manager' ||
         role == 'branchadmin' ||
@@ -169,7 +202,15 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
     final expenseService = context.watch<ExpenseService>();
-    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final effectiveUserBranches = userScope.branchIds.isNotEmpty
+        ? userScope.branchIds
+        : (userScope.isSuperAdmin
+            ? branchFilter.branchNames.keys.toList()
+            : const <String>[]);
+    final branchIds = branchFilter.getFilterBranchIds(effectiveUserBranches);
+    final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+    final scopeKey =
+        '${userScope.userIdentifier}|${userScope.isSuperAdmin}|${normalizedBranchIds.join(",")}';
     final isDesktop = ResponsiveHelper.isLargeWorkspace(context);
     final theme = Theme.of(context);
     final colors = context.appColors;
@@ -180,11 +221,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
     // ── Re-fetch budgets when selected branch changes ──
     final selectedBudgetBranchId = branchFilter.selectedBranchId ??
-        (branchIds.length == 1 ? branchIds.first : '');
+        (normalizedBranchIds.length == 1 ? normalizedBranchIds.first : '');
     if (_lastBudgetBranchId != selectedBudgetBranchId) {
       _lastBudgetBranchId = selectedBudgetBranchId;
-      Future.microtask(
-          () => expenseService.fetchBudgets(selectedBudgetBranchId));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        context.read<ExpenseService>().fetchBudgets(selectedBudgetBranchId);
+      });
     }
 
     // ✅ Premium UI Setup
@@ -195,17 +238,19 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
     if (actionService.pendingAction == ScreenAction.newExpense) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
         actionService.clearAction();
         _showAddExpenseForm();
       });
     } else if (actionService.pendingAction == ScreenAction.setBudgets) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
         actionService.clearAction();
         _showBudgetConfigDialog();
       });
     }
 
-    if (branchIds.isEmpty) {
+    if (normalizedBranchIds.isEmpty) {
       return const QoreMobileAsyncState(
         title: 'No branch scope available',
         message: 'Assign a branch or select one branch to manage expenses.',
@@ -213,10 +258,10 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       );
     }
 
-    // Initialize or update future if branchIds changed
-    if (_expensesFuture == null || !listEquals(_currentBranchIds, branchIds)) {
-      _currentBranchIds = List.from(branchIds);
-      _expensesFuture = expenseService.fetchExpenses(_currentBranchIds);
+    // Initialize or update future if branch scope changed (order-independent)
+    if (_expensesFuture == null || _currentScopeKey != scopeKey) {
+      _currentScopeKey = scopeKey;
+      _expensesFuture = expenseService.fetchExpenses(normalizedBranchIds);
     }
 
     return Scaffold(
@@ -252,20 +297,32 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
             List<ExpenseModel> allExpenses = snapshot.data ?? [];
 
+            final isRefreshingWithData =
+                snapshot.connectionState == ConnectionState.waiting &&
+                    snapshot.hasData;
             final now = DateTime.now();
-            final dueThreshold = now.add(const Duration(days: 4));
+            final todayStart = DateTime(now.year, now.month, now.day);
+            final dueThreshold = DateTime(
+                now.year, now.month, now.day + 3, 23, 59, 59, 999);
             final rangeStart = _dateRange.start;
             final rangeEnd = _dateRange.end;
 
             final currentMonthStart = DateTime(now.year, now.month, 1);
             final currentMonthEnd =
-                DateTime(now.year, now.month + 1, 0, 23, 59, 59);
+                DateTime(now.year, now.month + 1, 0, 23, 59, 59, 999);
             final bool isCurrentMonth =
                 rangeStart.year == currentMonthStart.year &&
                     rangeStart.month == currentMonthStart.month &&
                     rangeStart.day == currentMonthStart.day &&
                     rangeEnd.year == currentMonthEnd.year &&
-                    rangeEnd.month == currentMonthEnd.month;
+                    rangeEnd.month == currentMonthEnd.month &&
+                    rangeEnd.day == currentMonthEnd.day;
+
+            final bool isFullCalendarMonth = rangeStart.day == 1 &&
+                rangeStart.year == rangeEnd.year &&
+                rangeStart.month == rangeEnd.month &&
+                rangeEnd.day ==
+                    DateTime(rangeEnd.year, rangeEnd.month + 1, 0).day;
 
             final String rangeLabel = isCurrentMonth
                 ? 'This Month'
@@ -284,7 +341,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               if (ExpenseService.isCancelledOrVoided(e)) continue;
               final policy = ExpenseMutationPolicy.fromExpense(e);
               final proration = ExpenseService.prorationFactorForBranches(
-                  e.branchIds, branchIds);
+                  e.branchIds, normalizedBranchIds);
               double amountToCount = 0;
               if (e.paymentHistory.isNotEmpty) {
                 for (var p in e.paymentHistory) {
@@ -319,17 +376,30 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               if (e.status == ExpenseStatus.active &&
                   !policy.isManagerReviewRequired &&
                   e.nextDueDate != null) {
-                if (e.nextDueDate!.isBefore(dueThreshold)) {
+                if (!e.nextDueDate!.isAfter(dueThreshold)) {
                   dueSoonCount++;
                 }
               }
             }
 
-            // MoM comparison
-            final diff = rangeEnd.difference(rangeStart);
-            final prevStart = rangeStart.subtract(diff);
-            final prevEnd =
-                rangeStart.subtract(const Duration(milliseconds: 1));
+            // MoM / previous-period comparison
+            final DateTime prevStart;
+            final DateTime prevEnd;
+            if (isFullCalendarMonth) {
+              prevStart = DateTime(rangeStart.year, rangeStart.month - 1, 1);
+              prevEnd = DateTime(
+                  rangeStart.year, rangeStart.month, 0, 23, 59, 59, 999);
+            } else {
+              final daySpan = DateTime(rangeEnd.year, rangeEnd.month, rangeEnd.day)
+                      .difference(DateTime(
+                          rangeStart.year, rangeStart.month, rangeStart.day))
+                      .inDays +
+                  1;
+              prevStart = DateTime(
+                  rangeStart.year, rangeStart.month, rangeStart.day - daySpan);
+              prevEnd = DateTime(rangeStart.year, rangeStart.month,
+                  rangeStart.day - 1, 23, 59, 59, 999);
+            }
 
             double prevTotal = 0;
             bool inPrevRange(DateTime dt) =>
@@ -338,7 +408,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             for (final e in allExpenses) {
               if (ExpenseService.isCancelledOrVoided(e)) continue;
               final proration = ExpenseService.prorationFactorForBranches(
-                  e.branchIds, branchIds);
+                  e.branchIds, normalizedBranchIds);
               if (e.paymentHistory.isNotEmpty) {
                 for (var p in e.paymentHistory) {
                   if (inPrevRange(p.paidAt)) prevTotal += p.amount * proration;
@@ -393,7 +463,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
                 final bool isOverdue = e.status == ExpenseStatus.active &&
                     e.nextDueDate != null &&
-                    e.nextDueDate!.isBefore(DateTime.now());
+                    e.nextDueDate!.isBefore(todayStart);
 
                 if (!isOverdue &&
                     (dDate.isBefore(_dateRange.start) ||
@@ -416,14 +486,20 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               return true;
             }).toList();
 
+            double proratedAmount(ExpenseModel e) {
+              final factor = ExpenseService.prorationFactorForBranches(
+                  e.branchIds, normalizedBranchIds);
+              return e.amount * (factor > 0 ? factor : 1.0);
+            }
+
             filteredList.sort((a, b) {
               switch (_sortOption) {
                 case ExpenseSortOption.dateAddedDesc:
                   return b.createdAt.compareTo(a.createdAt);
                 case ExpenseSortOption.amountDesc:
-                  return b.amount.compareTo(a.amount);
+                  return proratedAmount(b).compareTo(proratedAmount(a));
                 case ExpenseSortOption.amountAsc:
-                  return a.amount.compareTo(b.amount);
+                  return proratedAmount(a).compareTo(proratedAmount(b));
                 case ExpenseSortOption.dueDateAsc:
                   final ad = a.nextDueDate ?? a.startDate;
                   final bd = b.nextDueDate ?? b.startDate;
@@ -435,6 +511,11 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               }
             });
 
+            final bool hasActiveFilters = effectiveSearch.isNotEmpty ||
+                _selectedCategory != null ||
+                _selectedFrequency != null ||
+                _selectedStatus != null;
+
             return RefreshIndicator(
               onRefresh: () async => setState(() {
                 _expensesFuture = null;
@@ -443,6 +524,46 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               child: CustomScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
+                  SliverToBoxAdapter(
+                    child: QoreTopLoadingBar(
+                      visible: isRefreshingWithData,
+                      color: colors.primary,
+                    ),
+                  ),
+                  if (expenseService.lastFetchTruncated)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                            isDesktop ? 24 : 16, 12, isDesktop ? 24 : 16, 0),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: colors.warning.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: colors.warning.withValues(alpha: 0.35),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.info_outline,
+                                  size: 18, color: colors.warning),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'Showing up to 1,000 expense records per branch scope. Narrow your branch filter to see older entries.',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: colors.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   if (!isDesktop)
                     SliverToBoxAdapter(
                       child: QoreMobileActionBar(
@@ -785,8 +906,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     sliver: filteredList.isEmpty
                         ? SliverFillRemaining(
                             hasScrollBody: false,
-                            child: _buildEmptyState(
-                                theme, _searchQuery.isNotEmpty),
+                            child: _buildEmptyState(theme, hasActiveFilters),
                           )
                         : SliverList(
                             delegate: SliverChildBuilderDelegate(
@@ -794,8 +914,14 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                 final expense = filteredList[index];
                                 return Padding(
                                   padding: const EdgeInsets.only(bottom: 12),
-                                  child: _buildExpenseCard(expense, isDark,
-                                      cardBg, glassBorder, premiumShadow),
+                                  child: _buildExpenseCard(
+                                    expense,
+                                    isDark,
+                                    cardBg,
+                                    glassBorder,
+                                    premiumShadow,
+                                    normalizedBranchIds,
+                                  ),
                                 );
                               },
                               childCount: filteredList.length,
@@ -828,7 +954,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   void _showBudgetConfigDialog() {
-    final colors = context.appColors;
     final branchFilter = context.read<BranchFilterService>();
     final userScope = context.read<UserScopeService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
@@ -846,103 +971,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     }
 
     final service = context.read<ExpenseService>();
-    final budgets = Map<String, double>.from(service.categoryBudgets);
-
-    bool isSaving = false;
-
-    showDialog(
-        context: context,
-        builder: (context) {
-          return StatefulBuilder(builder: (context, setState) {
-            return AlertDialog(
-              title: const Text('Set Category Budgets'),
-              content: SizedBox(
-                width: (MediaQuery.sizeOf(context).width - 48)
-                    .clamp(280.0, 420.0)
-                    .toDouble(),
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: ExpenseCategory.values.map((cat) {
-                      final val = budgets[cat.name] ?? 0.0;
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 12.0),
-                        child: Row(
-                          children: [
-                            Icon(_getCategoryIcon(cat),
-                                size: 20, color: colors.primary),
-                            const SizedBox(width: 12),
-                            Expanded(
-                                child: Text(_capitalize(cat.name))),
-                            SizedBox(
-                              width: 120,
-                              child: TextFormField(
-                                initialValue:
-                                    val > 0 ? val.toStringAsFixed(0) : '',
-                                decoration: InputDecoration(
-                                  hintText: 'No budget',
-                                  prefixText: AppConstants.currencySymbol,
-                                  contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 8, vertical: 8),
-                                  isDense: true,
-                                ),
-                                keyboardType: const TextInputType.numberWithOptions(
-                                    decimal: true),
-                                onChanged: (v) {
-                                  final parsed = double.tryParse(
-                                      v.replaceAll(',', '').trim());
-                                  if (parsed != null && parsed > 0) {
-                                    budgets[cat.name] = parsed;
-                                  } else {
-                                    budgets.remove(cat.name);
-                                  }
-                                },
-                              ),
-                            )
-                          ],
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ),
-              ),
-              actions: [
-                TextButton(
-                    onPressed: isSaving ? null : () => Navigator.pop(context),
-                    child: const Text('Cancel')),
-                ElevatedButton(
-                  onPressed: isSaving
-                      ? null
-                      : () async {
-                          setState(() => isSaving = true);
-                          try {
-                            await service.setBudgets(budgets,
-                                budgetBranchScope: budgetBranchId);
-                            if (context.mounted) Navigator.pop(context);
-                          } catch (e) {
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('Failed to save budgets: $e'),
-                                  backgroundColor: colors.danger,
-                                ),
-                              );
-                              setState(() => isSaving = false);
-                            }
-                          }
-                        },
-                  child: isSaving
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Text('Save'),
-                ),
-              ],
-            );
-          });
-        });
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _BudgetConfigDialog(
+        budgetBranchId: budgetBranchId,
+        initialBudgets: Map<String, double>.from(service.categoryBudgets),
+        iconBuilder: _getCategoryIcon,
+        capitalize: _capitalize,
+      ),
+    );
   }
 
   Widget _buildBudgetProgressCard({
@@ -1048,21 +1086,35 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     );
   }
 
-  Widget _buildExpenseCard(ExpenseModel expense, bool isDark, Color cardBg,
-      Color glassBorder, List<BoxShadow> premiumShadow) {
+  Widget _buildExpenseCard(
+    ExpenseModel expense,
+    bool isDark,
+    Color cardBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+    List<String> activeBranchIds,
+  ) {
     final colors = context.appColors;
     final policy = ExpenseMutationPolicy.fromExpense(expense);
+    final proration = ExpenseService.prorationFactorForBranches(
+        expense.branchIds, activeBranchIds);
+    final isProrated = proration > 0 && proration < 0.999;
+    final displayedAmount =
+        isProrated ? expense.amount * proration : expense.amount;
     bool isOverdue = false;
     bool isDueSoon = false;
     final now = DateTime.now();
+    final todayStart = DateTime(now.year, now.month, now.day);
+    final dueThreshold =
+        DateTime(now.year, now.month, now.day + 3, 23, 59, 59, 999);
 
     final DateTime checkDate = expense.nextDueDate ?? expense.startDate;
     if (expense.status == ExpenseStatus.active &&
         !policy.isCancelledOrVoided &&
         !policy.isManagerReviewRequired) {
-      if (checkDate.isBefore(DateTime(now.year, now.month, now.day))) {
+      if (checkDate.isBefore(todayStart)) {
         isOverdue = true;
-      } else if (checkDate.isBefore(now.add(const Duration(days: 3)))) {
+      } else if (!checkDate.isAfter(dueThreshold)) {
         isDueSoon = true;
       }
     }
@@ -1200,12 +1252,19 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             alignEnd ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         children: [
           Text(
-            CurrencyFormatter.format(expense.amount),
+            CurrencyFormatter.format(displayedAmount),
             style: TextStyle(
                 color: colors.textPrimary,
                 fontWeight: FontWeight.w900,
                 fontSize: 20),
           ),
+          if (isProrated) ...[
+            const SizedBox(height: 2),
+            Text(
+              'Share of ${CurrencyFormatter.format(expense.amount)} (${expense.branchIds.length} branches)',
+              style: TextStyle(color: colors.textMuted, fontSize: 11),
+            ),
+          ],
           const SizedBox(height: 6),
           if (expense.status == ExpenseStatus.active &&
               !policy.isCancelledOrVoided)
@@ -1342,7 +1401,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       case ExpenseCategory.packaging:
         return Icons.all_inbox_outlined;
       case ExpenseCategory.other:
-      default:
         return Icons.receipt_long_outlined;
     }
   }
@@ -1375,6 +1433,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
     final sortedEntries = spentPerCategory.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
+    final List<MapEntry<String, double>> chartEntries;
+    if (sortedEntries.length > 5) {
+      final top5 = sortedEntries.take(5).toList();
+      final otherSum = sortedEntries
+          .skip(5)
+          .fold<double>(0.0, (sum, entry) => sum + entry.value);
+      chartEntries = [...top5, MapEntry('other_grouped', otherSum)];
+    } else {
+      chartEntries = sortedEntries;
+    }
     final total = spentPerCategory.values.isEmpty
         ? 0.0
         : spentPerCategory.values.reduce((a, b) => a + b);
@@ -1386,7 +1454,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       context.appColors.warning,
       context.appColors.danger,
       const Color(0xFF8B5CF6),
-      const Color(0xFF14B8A6),
     ];
 
     final chartWidget = SizedBox(
@@ -1398,7 +1465,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             PieChartData(
               sectionsSpace: 4,
               centerSpaceRadius: 60,
-              sections: sortedEntries.asMap().entries.map((entry) {
+              sections: chartEntries.asMap().entries.map((entry) {
                 final idx = entry.key;
                 final data = entry.value;
                 return PieChartSectionData(
@@ -1436,10 +1503,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final legendWidget = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisAlignment: MainAxisAlignment.center,
-      children: sortedEntries.take(5).toList().asMap().entries.map((entry) {
+      children: chartEntries.asMap().entries.map((entry) {
         final idx = entry.key;
         final data = entry.value;
         final pct = total > 0 ? (data.value / total) * 100 : 0.0;
+        final label =
+            data.key == 'other_grouped' ? 'Other Categories' : _capitalize(data.key);
         return Padding(
           padding: const EdgeInsets.only(bottom: 14),
           child: Row(
@@ -1454,7 +1523,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  _capitalize(data.key),
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                       color: context.appColors.textPrimary,
                       fontSize: 14,
@@ -1667,11 +1738,17 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           children: [
             Icon(icon, size: 16, color: colors.primary),
             const SizedBox(width: 10),
-            Text(label,
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                     color: colors.textPrimary,
                     fontSize: 14,
-                    fontWeight: FontWeight.w600)),
+                    fontWeight: FontWeight.w600),
+              ),
+            ),
           ],
         ),
       ),
@@ -1704,7 +1781,11 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           final safeValue = SafeDropdown.value<T>(value, safeItems);
           return DropdownButton<T>(
             value: safeValue,
-            hint: Text(hint, style: const TextStyle(fontSize: 14)),
+            isExpanded: true,
+            hint: Text(hint,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 14)),
             items: safeItems,
             onChanged: safeItems.isEmpty ? null : onChanged,
             dropdownColor: colors.surface,
@@ -1744,6 +1825,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   SafeDropdown.fallbackValue(safeItems);
           return DropdownButton<ExpenseSortOption>(
             value: safeValue,
+            isExpanded: true,
             items: safeItems,
             onChanged: safeItems.isEmpty
                 ? null
@@ -1815,61 +1897,226 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   Widget _buildSkeletonLoader(ThemeData theme, bool isDark, bool isDesktop) {
-    return Padding(
+    return SingleChildScrollView(
       padding: EdgeInsets.all(isDesktop ? 24.0 : 16.0),
       child: Column(
-        children: [
-          Row(
-            children: List.generate(
-                4,
-                (i) => Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.only(right: 12),
-                        child: _skeletonBox(double.infinity, 100, isDark),
-                      ),
-                    )),
-          ),
-          const SizedBox(height: 24),
-          Expanded(
-              child: _skeletonBox(double.infinity, double.infinity, isDark)),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: const [
+          QoreKpiGridSkeleton(count: 4, cardHeight: 112),
+          SizedBox(height: 24),
+          QoreChartSkeleton(height: 240),
+          SizedBox(height: 24),
+          QoreListCardSkeleton(count: 4, padding: EdgeInsets.zero),
         ],
-      ),
-    );
-  }
-
-  Widget _skeletonBox(double w, double h, bool isDark) {
-    final colors = context.appColors;
-    return Container(
-      width: w,
-      height: h,
-      decoration: BoxDecoration(
-        color: colors.surfaceSubtle,
-        borderRadius: BorderRadius.circular(24),
       ),
     );
   }
 
   Widget _buildErrorState(ThemeData theme, dynamic error) {
     final colors = context.appColors;
+    final raw = error?.toString() ?? '';
+    final friendlyMessage = raw.contains('permission-denied') ||
+            raw.contains('PERMISSION')
+        ? 'You do not have permission to view these expenses.'
+        : (raw.contains('unavailable') || raw.contains('offline')
+            ? 'Network unavailable. Please check your connection and retry.'
+            : 'Could not load expense records right now. Please try again.');
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.error_outline, size: 64, color: colors.danger),
-          const SizedBox(height: 16),
-          Text('Oops! Something went wrong',
-              style: TextStyle(
-                  color: colors.textPrimary,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          Text('$error', style: TextStyle(color: colors.textMuted)),
-          const SizedBox(height: 24),
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.error_outline, size: 64, color: colors.danger),
+            const SizedBox(height: 16),
+            Text('Unable to load expenses',
+                style: TextStyle(
+                    color: colors.textPrimary,
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            Text(
+              friendlyMessage,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: colors.textMuted),
+            ),
+            const SizedBox(height: 24),
+            ElevatedButton(
+                onPressed: () => setState(() {
+                      _expensesFuture = null;
+                    }),
+                child: const Text('Try Again')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BudgetConfigDialog extends StatefulWidget {
+  final String budgetBranchId;
+  final Map<String, double> initialBudgets;
+  final IconData Function(ExpenseCategory) iconBuilder;
+  final String Function(String) capitalize;
+
+  const _BudgetConfigDialog({
+    required this.budgetBranchId,
+    required this.initialBudgets,
+    required this.iconBuilder,
+    required this.capitalize,
+  });
+
+  @override
+  State<_BudgetConfigDialog> createState() => _BudgetConfigDialogState();
+}
+
+class _BudgetConfigDialogState extends State<_BudgetConfigDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late final Map<ExpenseCategory, TextEditingController> _controllers;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controllers = {
+      for (final cat in ExpenseCategory.values)
+        cat: TextEditingController(
+          text: (widget.initialBudgets[cat.name] ?? 0.0) > 0
+              ? widget.initialBudgets[cat.name]!.toStringAsFixed(0)
+              : '',
+        ),
+    };
+  }
+
+  @override
+  void dispose() {
+    for (final ctrl in _controllers.values) {
+      ctrl.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_isSaving) return;
+    if (!_formKey.currentState!.validate()) return;
+
+    final budgets = <String, double>{};
+    for (final entry in _controllers.entries) {
+      final raw = entry.value.text.replaceAll(',', '').trim();
+      if (raw.isEmpty) continue;
+      final parsed = double.tryParse(raw);
+      if (parsed != null && parsed > 0) {
+        budgets[entry.key.name] = parsed;
+      }
+    }
+
+    setState(() => _isSaving = true);
+    try {
+      await context.read<ExpenseService>().setBudgets(
+            budgets,
+            budgetBranchScope: widget.budgetBranchId,
+          );
+      if (mounted) Navigator.pop(context);
+    } catch (_) {
+      if (mounted) {
+        final colors = context.appColors;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text(
+              'Could not save budgets right now. Please try again.',
+            ),
+            backgroundColor: colors.danger,
+          ),
+        );
+        setState(() => _isSaving = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return PopScope(
+      canPop: !_isSaving,
+      child: AlertDialog(
+        title: const Text('Set Category Budgets'),
+        content: SizedBox(
+          width: (MediaQuery.sizeOf(context).width - 48)
+              .clamp(280.0, 420.0)
+              .toDouble(),
+          child: SingleChildScrollView(
+            child: Form(
+              key: _formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: ExpenseCategory.values.map((cat) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 12.0),
+                    child: Row(
+                      children: [
+                        Icon(widget.iconBuilder(cat),
+                            size: 20, color: colors.primary),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            widget.capitalize(cat.name),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          width: 132,
+                          child: TextFormField(
+                            controller: _controllers[cat],
+                            enabled: !_isSaving,
+                            decoration: InputDecoration(
+                              hintText: 'No budget',
+                              prefixText: AppConstants.currencySymbol,
+                              contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 8),
+                              isDense: true,
+                            ),
+                            keyboardType: const TextInputType.numberWithOptions(
+                                decimal: true),
+                            validator: (v) {
+                              final raw =
+                                  (v ?? '').replaceAll(',', '').trim();
+                              if (raw.isEmpty) return null;
+                              final parsed = double.tryParse(raw);
+                              if (parsed == null ||
+                                  parsed.isNaN ||
+                                  parsed.isInfinite) {
+                                return 'Invalid';
+                              }
+                              if (parsed < 0) return '>= 0';
+                              return null;
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _isSaving ? null : () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
           ElevatedButton(
-              onPressed: () => setState(() {
-                    _expensesFuture = null;
-                  }),
-              child: const Text('Try Again')),
+            onPressed: _isSaving ? null : _save,
+            child: _isSaving
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Text('Save'),
+          ),
         ],
       ),
     );

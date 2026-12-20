@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import '../../Models/IngredientModel.dart';
 import '../../utils/perishable_batch_utils.dart';
+import '../inventory/inventory_branch_query_helper.dart';
 import 'dart:math' as math;
 
 class AIDataFetcher {
@@ -203,15 +204,16 @@ class AIDataFetcher {
       List<String> branchIds) async {
     if (branchIds.isEmpty) return [];
 
-    final snapshot =
-        await _db.collection(AppConstants.collectionIngredients).get();
+    final ingredientDocs = await InventoryBranchQueryHelper.getBranchDocs(
+      baseQuery: _db.collection(AppConstants.collectionIngredients),
+      branchIds: branchIds,
+    );
 
     List<Map<String, dynamic>> lowStock = [];
-    for (var doc in snapshot.docs) {
+    for (var doc in ingredientDocs) {
       if (!doc.exists) continue;
       final data = doc.data();
-      final ingredient = IngredientModel.fromFirestore(
-          doc as DocumentSnapshot<Map<String, dynamic>>);
+      final ingredient = IngredientModel.fromFirestore(doc);
 
       if (!ingredient.isActive) continue;
 
@@ -269,29 +271,24 @@ class AIDataFetcher {
 
     final startTime = DateTime.now().subtract(Duration(days: days));
 
-    Query query = _db.collection(AppConstants.collectionStockMovements);
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        query = query.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        query = query.where('branchIds',
-            arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
-
-    QuerySnapshot snapshot;
+    final baseMovements = _db.collection(AppConstants.collectionStockMovements);
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> movementDocs;
     try {
-      snapshot = await query
-          .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(startTime))
-          .get();
+      movementDocs = await InventoryBranchQueryHelper.getBranchDocs(
+        baseQuery: baseMovements.where(
+          'createdAt',
+          isGreaterThanOrEqualTo: Timestamp.fromDate(startTime),
+        ),
+        branchIds: branchIds,
+      );
     } catch (e) {
-      debugPrint('⚠️ [AI DATA FETCHER] Index/query fallback for stock movements: $e');
-      // Resilient fallback: Query by createdAt only and filter branchIds client-side
+      debugPrint(
+          '⚠️ [AI DATA FETCHER] Index fallback for stock movements (branch-scoped): $e');
       try {
-        snapshot = await _db.collection(AppConstants.collectionStockMovements)
-          .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(startTime))
-          .orderBy('createdAt', descending: true)
-          .get();
+        movementDocs = await InventoryBranchQueryHelper.getBranchDocs(
+          baseQuery: baseMovements,
+          branchIds: branchIds,
+        );
       } catch (e2) {
         debugPrint('❌ [AI DATA FETCHER] Stock movements query failed: $e2');
         return {};
@@ -299,8 +296,8 @@ class AIDataFetcher {
     }
 
     Map<String, double> totalConsumption = {};
-    for (var doc in snapshot.docs) {
-      final data = doc.data() as Map<String, dynamic>;
+    for (var doc in movementDocs) {
+      final data = doc.data();
       final type = (data['movementType'] ?? data['type'] ?? '').toString();
       final ingName = data['ingredientName'];
 
@@ -444,12 +441,14 @@ class AIDataFetcher {
         print("Input branchIds: $branchIds");
       }
 
-      final snapshot =
-          await _db.collection(AppConstants.collectionIngredients).get();
+      final ingredientDocs = await InventoryBranchQueryHelper.getBranchDocs(
+        baseQuery: _db.collection(AppConstants.collectionIngredients),
+        branchIds: branchIds,
+      );
 
       final List<Map<String, dynamic>> ingredients = [];
 
-      for (final doc in snapshot.docs) {
+      for (final doc in ingredientDocs) {
         final data = doc.data();
         final isActive = data['isActive'] as bool? ?? true;
         if (!isActive) {
@@ -1112,18 +1111,19 @@ class AIDataFetcher {
     if (branchIds.isEmpty) return {'expired': [], 'expiringSoon': []};
 
     try {
-      final snapshot =
-          await _db.collection(AppConstants.collectionIngredients).get();
+      final ingredientDocs = await InventoryBranchQueryHelper.getBranchDocs(
+        baseQuery: _db.collection(AppConstants.collectionIngredients),
+        branchIds: branchIds,
+      );
 
       final List<Map<String, dynamic>> expiredItems = [];
       final List<Map<String, dynamic>> expiringSoonItems = [];
 
       final now = DateTime.now();
 
-      for (final doc in snapshot.docs) {
+      for (final doc in ingredientDocs) {
         if (!doc.exists) continue;
-        final ingredient = IngredientModel.fromFirestore(
-            doc as DocumentSnapshot<Map<String, dynamic>>);
+        final ingredient = IngredientModel.fromFirestore(doc);
         if (!ingredient.isActive || !ingredient.isPerishable) continue;
 
         // Check if ingredient belongs to user's branchIds

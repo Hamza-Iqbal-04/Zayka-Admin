@@ -107,10 +107,22 @@ class PosRegisterSession {
     final data = rawData is Map
         ? Map<String, dynamic>.from(rawData)
         : <String, dynamic>{};
+    final rawBranchIds = data['branchIds'];
+    final parsedBranchIds = rawBranchIds is Iterable
+        ? rawBranchIds
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList()
+        : <String>[];
+    if (parsedBranchIds.isEmpty) {
+      final legacyBranchId = data['branchId']?.toString().trim() ?? '';
+      if (legacyBranchId.isNotEmpty) {
+        parsedBranchIds.add(legacyBranchId);
+      }
+    }
     return PosRegisterSession(
       id: doc.id,
-      branchIds:
-          data['branchIds'] is List ? List<String>.from(data['branchIds']) : [],
+      branchIds: parsedBranchIds,
       openedBy: data['openedBy'] ?? '',
       openingBalance: (data['openingBalance'] as num?)?.toDouble() ?? 0.0,
       openedAt:
@@ -201,6 +213,7 @@ class RegisterSessionMetrics {
   final double totalCashSales;
   final double totalCardSales;
   final double totalOnlineSales;
+  final double totalWalletSales;
   final double totalRefunds;
   final double totalCashDrops;
   final double totalPaidOuts;
@@ -213,6 +226,7 @@ class RegisterSessionMetrics {
     required this.totalCashSales,
     required this.totalCardSales,
     required this.totalOnlineSales,
+    this.totalWalletSales = 0.0,
     required this.totalRefunds,
     this.totalCashDrops = 0.0,
     this.totalPaidOuts = 0.0,
@@ -226,6 +240,7 @@ class RegisterSessionMetrics {
         totalCashSales: 0,
         totalCardSales: 0,
         totalOnlineSales: 0,
+        totalWalletSales: 0,
         totalRefunds: 0,
         totalCashDrops: 0,
         totalPaidOuts: 0,
@@ -245,25 +260,38 @@ class PosRegisterService {
 
   /// Check if there's an open register session for this branch today
   Future<PosRegisterSession?> getOpenSession(String branchId) async {
-    if (branchId.isEmpty) return null;
+    final cleanBranchId = branchId.trim();
+    if (cleanBranchId.isEmpty) return null;
     final today = _todayString();
     final query = await _db
         .collection('pos_registers')
-        .where('branchIds', arrayContains: branchId)
+        .where('branchId', isEqualTo: cleanBranchId)
         .where('date', isEqualTo: today)
         .where('closedAt', isNull: true)
         .limit(1)
         .get();
 
-    if (query.docs.isEmpty) return null;
-    return PosRegisterSession.fromFirestore(query.docs.first);
+    if (query.docs.isNotEmpty) {
+      return PosRegisterSession.fromFirestore(query.docs.first);
+    }
+
+    final fallback = await _db
+        .collection('pos_registers')
+        .where('branchIds', arrayContains: cleanBranchId)
+        .where('date', isEqualTo: today)
+        .where('closedAt', isNull: true)
+        .limit(1)
+        .get();
+    if (fallback.docs.isEmpty) return null;
+    return PosRegisterSession.fromFirestore(fallback.docs.first);
   }
 
   /// INDUSTRY GRADE: Detect stale register sessions from previous days that
   /// were never closed. Returns the most recent orphaned session.
   Future<PosRegisterSession?> getStaleOpenSession(String branchId,
       {bool? isOnline}) async {
-    if (branchId.isEmpty) return null;
+    final cleanBranchId = branchId.trim();
+    if (cleanBranchId.isEmpty) return null;
     final today = _todayString();
 
     // Bypass cached reads when online to prevent showing closed register warnings again
@@ -271,22 +299,45 @@ class PosRegisterService {
     final options =
         GetOptions(source: online ? Source.server : Source.serverAndCache);
 
-    final query = await _db
+    final byBranchId = await _db
         .collection('pos_registers')
-        .where('branchIds', arrayContains: branchId)
+        .where('branchId', isEqualTo: cleanBranchId)
         .where('closedAt', isNull: true)
-        .orderBy('openedAt', descending: true)
-        .limit(10) // Limit to 10 to allow skipping locally closed sessions
+        .limit(20)
         .get(options);
 
-    if (query.docs.isEmpty) return null;
+    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{
+      for (final doc in byBranchId.docs) doc.id: doc,
+    };
+    if (docsById.isEmpty) {
+      final byBranchIds = await _db
+          .collection('pos_registers')
+          .where('branchIds', arrayContains: cleanBranchId)
+          .where('closedAt', isNull: true)
+          .limit(20)
+          .get(options);
+      for (final doc in byBranchIds.docs) {
+        docsById[doc.id] = doc;
+      }
+    }
 
-    for (final doc in query.docs) {
+    if (docsById.isEmpty) return null;
+
+    final docs = docsById.values.toList(growable: false)
+      ..sort((a, b) {
+        final aOpened = a.data()['openedAt'];
+        final bOpened = b.data()['openedAt'];
+        final aMs = aOpened is Timestamp ? aOpened.millisecondsSinceEpoch : 0;
+        final bMs = bOpened is Timestamp ? bOpened.millisecondsSinceEpoch : 0;
+        return bMs.compareTo(aMs);
+      });
+
+    for (final doc in docs) {
       if (_locallyForceClosedSessionIds.contains(doc.id)) {
         continue;
       }
       final data = doc.data();
-      final sessionDate = data['date']?.toString() ?? '';
+      final sessionDate = data['date']?.toString().trim() ?? '';
       if (sessionDate == today) continue; // Today's session — not stale
       return PosRegisterSession.fromFirestore(doc);
     }
@@ -297,45 +348,66 @@ class PosRegisterService {
   Future<void> forceCloseStaleSession(PosRegisterSession staleSession) async {
     if (staleSession.id.isEmpty) return;
     final branchId =
-        staleSession.branchIds.isNotEmpty ? staleSession.branchIds.first : '';
+        staleSession.branchIds.isNotEmpty ? staleSession.branchIds.first.trim() : '';
     if (branchId.isEmpty) {
       throw Exception('Register branch is missing. Refresh POS and try again.');
     }
 
     final today = _todayString();
 
-    // Fetch all stale registers for this branch that were never closed
-    final snap = await _db
-        .collection('pos_registers')
-        .where('branchIds', arrayContains: branchId)
-        .where('closedAt', isNull: true)
-        .get(const GetOptions(source: Source.server));
+    try {
+      // Fetch all stale registers for this branch that were never closed
+      final snap = await _db
+          .collection('pos_registers')
+          .where('branchId', isEqualTo: branchId)
+          .where('closedAt', isNull: true)
+          .get(const GetOptions(source: Source.server))
+          .timeout(const Duration(seconds: 20));
 
-    final staleIds = <String>{};
-    for (final doc in snap.docs) {
-      final dateStr = doc.data()['date']?.toString() ?? '';
-      if (dateStr.isNotEmpty && dateStr != today) {
-        staleIds.add(doc.id);
+      final staleIds = <String>{};
+      for (final doc in snap.docs) {
+        final dateStr = doc.data()['date']?.toString().trim() ?? '';
+        if (dateStr != today) {
+          staleIds.add(doc.id);
+        }
       }
+
+      // Also check legacy docs that only populated branchIds
+      final branchIdsSnap = await _db
+          .collection('pos_registers')
+          .where('branchIds', arrayContains: branchId)
+          .where('closedAt', isNull: true)
+          .get(const GetOptions(source: Source.server))
+          .timeout(const Duration(seconds: 20));
+      for (final doc in branchIdsSnap.docs) {
+        final dateStr = doc.data()['date']?.toString().trim() ?? '';
+        if (dateStr != today) {
+          staleIds.add(doc.id);
+        }
+      }
+
+      // Ensure the input staleSession.id is included
+      staleIds.add(staleSession.id);
+
+      // Serialize repairs so multiple orphaned sessions do not launch a burst of
+      // overlapping Firestore transactions. Keep each success locally visible if
+      // a later session fails, so retry only needs to repair the remaining ones.
+      final orderedStaleIds = staleIds.toList()..sort();
+      for (final id in orderedStaleIds) {
+        await PosFirestoreMutationService.instance.forceCloseRegister(
+          branchId: branchId,
+          sessionId: id,
+          operationId: _operationId('repair_register_$id'),
+          actor: PosMutationActor.current(
+            fallbackId: 'pos_register_repair',
+            branchIds: [branchId],
+          ),
+        );
+        _locallyForceClosedSessionIds.add(id);
+      }
+    } catch (error) {
+      throw Exception(displayError(error));
     }
-
-    // Ensure the input staleSession.id is included
-    staleIds.add(staleSession.id);
-
-    // Force close all stale sessions in parallel
-    await Future.wait(
-      staleIds
-          .map((id) => PosFirestoreMutationService.instance.forceCloseRegister(
-                branchId: branchId,
-                sessionId: id,
-                operationId: _operationId('repair_register_$id'),
-                actor:
-                    PosMutationActor.current(fallbackId: 'pos_register_repair'),
-              )),
-    );
-
-    // Track them as force closed locally to bypass cache/index replication delay
-    _locallyForceClosedSessionIds.addAll(staleIds);
   }
 
   /// Stream open register session for this branch today
@@ -344,7 +416,7 @@ class PosRegisterService {
     final today = _todayString();
     return _db
         .collection('pos_registers')
-        .where('branchIds', arrayContains: branchId)
+        .where('branchId', isEqualTo: branchId)
         .where('date', isEqualTo: today)
         .where('closedAt', isNull: true)
         .limit(1)
@@ -363,7 +435,7 @@ class PosRegisterService {
     final queries = PosOrderQueryService.chunks(cleanBranchIds, 10)
         .map((ids) => _db
             .collection('pos_registers')
-            .where('branchIds', arrayContainsAny: ids)
+            .where('branchId', whereIn: ids)
             .where('date', isEqualTo: today)
             .where('closedAt', isNull: true))
         .toList();
@@ -428,7 +500,10 @@ class PosRegisterService {
         openingBalance: openingBalance,
         notes: notes,
         operationId: _operationId('open_register_$branchId'),
-        actor: PosMutationActor.current(fallbackId: openedBy),
+        actor: PosMutationActor.current(
+          fallbackId: openedBy,
+          branchIds: <String>[branchId],
+        ),
       );
       return _sessionFromCallable(session);
     } catch (error) {
@@ -476,6 +551,7 @@ class PosRegisterService {
     if (sessionId != null && sessionId.isNotEmpty) {
       final sessionSnap = await _db
           .collection(AppConstants.collectionOrders)
+          .where('branchIds', arrayContains: branchId)
           .where('registerSessionId', isEqualTo: sessionId)
           .limit(5000)
           .get();
@@ -508,6 +584,7 @@ class PosRegisterService {
     double totalCash = 0;
     double totalCard = 0;
     double totalOnline = 0;
+    double totalWallet = 0;
     double totalRefunds = 0;
 
     for (final doc in docsById.values) {
@@ -520,6 +597,11 @@ class PosRegisterService {
         continue;
       }
 
+      final refundedAmt = (data['refundedAmount'] as num?)?.toDouble() ?? 0.0;
+      if (refundedAmt > 0) {
+        totalRefunds += refundedAmt;
+      }
+
       // Parse payments array for method-level breakdown
       final payments = data['payments'] as List<dynamic>? ?? [];
       if (payments.isNotEmpty) {
@@ -529,7 +611,8 @@ class PosRegisterService {
           final applied = (p['appliedAmount'] as num?)?.toDouble() ?? 0.0;
 
           // Check for nested split payments
-          final nestedPayments = p['payments'] as List<dynamic>?;
+          final nestedPayments =
+              (p['payments'] as List<dynamic>?) ?? (p['splits'] as List<dynamic>?);
           if (nestedPayments != null && nestedPayments.isNotEmpty) {
             for (final np in nestedPayments) {
               if (np is! Map) continue;
@@ -540,13 +623,15 @@ class PosRegisterService {
               _addToMethod(nestedMethod, nestedApplied,
                   cashRef: (v) => totalCash += v,
                   cardRef: (v) => totalCard += v,
-                  onlineRef: (v) => totalOnline += v);
+                  onlineRef: (v) => totalOnline += v,
+                  walletRef: (v) => totalWallet += v);
             }
           } else {
             _addToMethod(method, applied,
                 cashRef: (v) => totalCash += v,
                 cardRef: (v) => totalCard += v,
-                onlineRef: (v) => totalOnline += v);
+                onlineRef: (v) => totalOnline += v,
+                walletRef: (v) => totalWallet += v);
           }
         }
       } else {
@@ -560,7 +645,8 @@ class PosRegisterService {
           _addToMethod(method, amount,
               cashRef: (v) => totalCash += v,
               cardRef: (v) => totalCard += v,
-              onlineRef: (v) => totalOnline += v);
+              onlineRef: (v) => totalOnline += v,
+              walletRef: (v) => totalWallet += v);
         }
       }
     }
@@ -570,25 +656,24 @@ class PosRegisterService {
     double totalPaidIns = 0;
 
     if (sessionId != null && sessionId.isNotEmpty) {
-      try {
-        final movementsSnap = await _db
-            .collection('pos_cash_movements')
-            .where('registerSessionId', isEqualTo: sessionId)
-            .get();
-        for (final doc in movementsSnap.docs) {
-          final mData = doc.data();
-          final type = mData['type']?.toString().toLowerCase();
-          final amt = (mData['amount'] as num?)?.toDouble() ?? 0.0;
-          if (type == 'cash_drop') {
-            totalCashDrops += amt;
-          } else if (type == 'paid_out') {
-            totalPaidOuts += amt;
-          } else if (type == 'paid_in') {
-            totalPaidIns += amt;
-          }
+      final movementsSnap = await _db
+          .collection('pos_cash_movements')
+          .where('branchId', isEqualTo: branchId)
+          .where('registerSessionId', isEqualTo: sessionId)
+          .get();
+      for (final doc in movementsSnap.docs) {
+        final mData = doc.data();
+        final type = mData['type']?.toString().toLowerCase();
+        final amt = (mData['amount'] as num?)?.toDouble() ?? 0.0;
+        if (type == 'cash_drop') {
+          totalCashDrops += amt;
+        } else if (type == 'paid_out') {
+          totalPaidOuts += amt;
+        } else if (type == 'paid_in') {
+          totalPaidIns += amt;
+        } else if (type == 'refund' || type == 'cash_refund') {
+          totalRefunds += amt;
         }
-      } catch (e) {
-        debugPrint('Cash movements fetch non-fatal error: $e');
       }
     }
 
@@ -598,11 +683,12 @@ class PosRegisterService {
       totalCashSales: _round(totalCash),
       totalCardSales: _round(totalCard),
       totalOnlineSales: _round(totalOnline),
+      totalWalletSales: _round(totalWallet),
       totalRefunds: _round(totalRefunds),
       totalCashDrops: _round(totalCashDrops),
       totalPaidOuts: _round(totalPaidOuts),
       totalPaidIns: _round(totalPaidIns),
-      totalSales: _round(totalCash + totalCard + totalOnline),
+      totalSales: _round(totalCash + totalCard + totalOnline + totalWallet),
     );
   }
 
@@ -725,16 +811,17 @@ class PosRegisterService {
     required void Function(double) cashRef,
     required void Function(double) cardRef,
     required void Function(double) onlineRef,
+    void Function(double)? walletRef,
   }) {
     if (method == 'cash') {
       cashRef(amount);
     } else if (method == 'card') {
       cardRef(amount);
-    } else if (method == 'online' || method == 'wallet_points') {
-      onlineRef(amount);
+    } else if (method == 'wallet_points' || method == 'wallet') {
+      (walletRef ?? onlineRef)(amount);
     } else {
-      // Default unrecognized methods to cash
-      cashRef(amount);
+      // Digital/online/split/other non-cash tenders must not inflate expected cash till
+      onlineRef(amount);
     }
   }
 
@@ -772,6 +859,9 @@ class PosRegisterService {
                 'totalCardSales': metrics.totalCardSales,
                 'totalOnlineSales': metrics.totalOnlineSales,
                 'totalRefunds': metrics.totalRefunds,
+                'totalCashDrops': metrics.totalCashDrops,
+                'totalPaidOuts': metrics.totalPaidOuts,
+                'totalPaidIns': metrics.totalPaidIns,
               },
         operationId: _operationId('close_register_$sessionId'),
         actor: PosMutationActor.current(fallbackId: closedBy),
@@ -792,6 +882,7 @@ class PosRegisterService {
     if (sessionId != null && sessionId.isNotEmpty) {
       final sessionSnap = await _db
           .collection(AppConstants.collectionOrders)
+          .where('branchIds', arrayContains: branchId)
           .where('registerSessionId', isEqualTo: sessionId)
           .limit(5000)
           .get();
@@ -845,7 +936,7 @@ class PosRegisterService {
     for (final ids in PosOrderQueryService.chunks(cleanBranchIds, 10)) {
       final query = await _db
           .collection('pos_registers')
-          .where('branchIds', arrayContainsAny: ids)
+          .where('branchId', whereIn: ids)
           .where('openedAt',
               isGreaterThanOrEqualTo: Timestamp.fromDate(startDate))
           .where('openedAt',
@@ -935,18 +1026,35 @@ class PosRegisterService {
     );
   }
 
+  static dynamic _extractBoxedError(dynamic error) {
+    dynamic current = error;
+    for (int i = 0; i < 3; i++) {
+      try {
+        final nested = (current as dynamic).error;
+        if (nested == null || identical(nested, current)) break;
+        current = nested;
+      } catch (_) {
+        break;
+      }
+    }
+    return current;
+  }
+
   /// User-friendly error messages for register operations.
   static String displayError(dynamic error) {
+    if (error == null) return 'Unknown error';
+    final unboxed = _extractBoxedError(error);
     try {
-      final details = (error as dynamic).details;
+      final details = (unboxed as dynamic).details;
       final reason = details is Map ? details['reason']?.toString() ?? '' : '';
       switch (reason) {
         case 'cash_register_disabled':
           return 'Cash register management is not enabled for this tier.';
         case 'register_already_open':
-          return error.message ?? 'A register is already open for this branch.';
+          return (unboxed as dynamic).message?.toString() ??
+              'A register is already open for this branch.';
         case 'register_already_closed':
-          return error.message ??
+          return (unboxed as dynamic).message?.toString() ??
               'This register was already closed. Refresh POS.';
         case 'missing_branch':
           return 'Select one branch before using the register.';
@@ -957,16 +1065,51 @@ class PosRegisterService {
         case 'pos_permission_denied':
           return 'POS register permission is required.';
       }
-      final message = (error as dynamic).message?.toString().trim();
-      if (message != null && message.isNotEmpty) return message;
     } catch (_) {}
-    if (error == null) return 'Unknown error';
-    final raw = error.toString().trim();
-    const prefix = 'Exception: ';
-    final message =
-        raw.startsWith(prefix) ? raw.substring(prefix.length).trim() : raw;
+
+    String rawMessage;
+    if (unboxed is FirebaseException) {
+      final code = unboxed.code.trim().toLowerCase();
+      final msg = (unboxed.message ?? '').trim();
+      if (code == 'permission-denied') {
+        return 'Permission denied. Verify your branch assignment and POS access, then try again.';
+      }
+      if (code == 'failed-precondition') {
+        return 'Register lookup is not ready yet. Please wait a moment and try again. If it continues, deploy the Firestore indexes.';
+      }
+      if (code == 'unavailable' || code == 'deadline-exceeded') {
+        return 'Firestore is temporarily unavailable. Please check the connection and try again.';
+      }
+      if (code == 'aborted') {
+        return 'Another terminal updated the register at the same time. Please refresh POS and try again.';
+      }
+      rawMessage = msg.isNotEmpty ? msg : code;
+    } else {
+      String? dynamicMessage;
+      try {
+        dynamicMessage = (unboxed as dynamic).message?.toString().trim();
+      } catch (_) {}
+      rawMessage = (dynamicMessage != null && dynamicMessage.isNotEmpty)
+          ? dynamicMessage
+          : unboxed.toString().trim();
+    }
+
+    const excPrefix = 'Exception: ';
+    const badStatePrefix = 'Bad state: ';
+    var message = rawMessage;
+    if (message.startsWith(excPrefix)) {
+      message = message.substring(excPrefix.length).trim();
+    }
+    if (message.startsWith(badStatePrefix)) {
+      message = message.substring(badStatePrefix.length).trim();
+    }
     final normalized = message.toLowerCase();
 
+    if (normalized.contains('dart exception thrown from converted future') ||
+        normalized.contains('dart exception') ||
+        normalized.contains('javascript error')) {
+      return 'Could not complete the register update due to a connection or permission sync issue. Refresh POS and try again.';
+    }
     if (normalized.contains('already open') ||
         normalized.contains('already closed')) {
       return message;
@@ -991,7 +1134,7 @@ class PosRegisterService {
     if (normalized.contains('network') || normalized.contains('timeout')) {
       return 'Network error. Please check your connection and try again.';
     }
-    return message;
+    return message.isEmpty ? 'Something went wrong. Please try again.' : message;
   }
 
   /// Records physical cash drawer kicks to Firestore for loss-prevention audits.

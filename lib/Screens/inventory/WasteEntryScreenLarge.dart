@@ -43,6 +43,38 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
   String _itemName = '';
   DateTime _wasteDate = DateTime.now();
   bool _isLoading = false;
+  String _loadingMessage = 'Saving waste entry & updating stock balance...';
+  Stream<List<Map<String, dynamic>>>? _itemsStream;
+  String _itemsStreamKey = '';
+  String _lastBranchKey = '';
+  static const int _maxPhotos = 5;
+
+  double? _parseNum(dynamic value) {
+    if (value is num) {
+      final d = value.toDouble();
+      return d.isFinite ? d : null;
+    }
+    if (value is String) {
+      final d = double.tryParse(value.trim());
+      return (d != null && d.isFinite) ? d : null;
+    }
+    return null;
+  }
+
+  Stream<List<Map<String, dynamic>>> _getItemsStream(
+    List<String> branchIds,
+    bool isSuperAdmin,
+  ) {
+    final sorted = List<String>.from(branchIds)..sort();
+    final key = '${sorted.join('|')}::$isSuperAdmin::$_itemType';
+    if (_itemsStream == null || _itemsStreamKey != key) {
+      _itemsStreamKey = key;
+      _itemsStream = _itemType == 'ingredient'
+          ? _service.streamIngredients(branchIds, isSuperAdmin: isSuperAdmin)
+          : _service.streamMenuItems(branchIds, isSuperAdmin: isSuperAdmin);
+    }
+    return _itemsStream!;
+  }
 
   @override
   void didChangeDependencies() {
@@ -93,15 +125,22 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     final qty = double.tryParse(_qtyCtrl.text.trim()) ?? 0.0;
     double unitCost = 0.0;
     if (_itemType == 'ingredient') {
-      unitCost = (selected['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+      unitCost = _parseNum(selected['costPerUnit']) ??
+          _parseNum(selected['unitCost']) ??
+          _parseNum(selected['cost']) ??
+          0.0;
     } else {
-      // For prepared menu items, prefer actual recipe/ingredient cost basis (COGS)
+      // For prepared menu items, prefer canonical recipe/ingredient COGS (dishCost)
       // over retail menu price so food waste KPI reflects true inventory loss.
-      final directCost = (selected['cost'] ?? selected['costPrice'] ?? selected['recipeCost'] ?? selected['unitCost'] as num?)?.toDouble();
+      final directCost = _parseNum(selected['dishCost']) ??
+          _parseNum(selected['recipeCost']) ??
+          _parseNum(selected['cost']) ??
+          _parseNum(selected['costPrice']) ??
+          _parseNum(selected['unitCost']);
       if (directCost != null && directCost > 0) {
         unitCost = directCost;
       } else {
-        unitCost = (selected['price'] as num?)?.toDouble() ?? 0.0;
+        unitCost = _parseNum(selected['price']) ?? 0.0;
       }
     }
     _lossCtrl.text = (qty * unitCost).toStringAsFixed(2);
@@ -169,14 +208,27 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
 
     if (confirm != true) return;
 
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _loadingMessage = 'Saving waste entry & updating stock balance...';
+    });
 
+    final uploadedRefs = <Reference>[];
     try {
-      final wasteId = FirebaseFirestore.instance.collection('wasteEntries').doc().id;
+      final wasteId = FirebaseFirestore.instance
+          .collection(AppConstants.collectionWasteEntries)
+          .doc()
+          .id;
       final urls = <String>[];
 
       final uploadWarnings = <String>[];
       for (int i = 0; i < _photos.length; i++) {
+        if (mounted) {
+          setState(() {
+            _loadingMessage =
+                'Uploading photo ${i + 1} of ${_photos.length}...';
+          });
+        }
         try {
           final photo = _photos[i];
           var bytes = _photoBytes[photo.path] ?? await photo.readAsBytes();
@@ -202,10 +254,17 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
             SettableMetadata(contentType: _contentTypeFor(extension)),
           );
           final url = await ref.getDownloadURL();
+          uploadedRefs.add(ref);
           urls.add(url);
         } catch (e) {
           uploadWarnings.add('Photo ${i + 1} could not be uploaded.');
         }
+      }
+
+      if (mounted) {
+        setState(() {
+          _loadingMessage = 'Saving waste entry & updating stock balance...';
+        });
       }
 
       await _service.addWasteEntry(
@@ -228,9 +287,27 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
         entryId: wasteId,
       );
 
-      _showSuccess('Waste entry recorded successfully!');
+      if (uploadWarnings.isNotEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: context.appColors.warning,
+              content: Text(
+                'Waste saved, but ${uploadWarnings.length} photo(s) failed to upload.',
+              ),
+              duration: const Duration(seconds: 5),
+            ),
+          );
+        }
+      } else {
+        _showSuccess('Waste entry recorded successfully!');
+      }
       if (mounted) Navigator.pop(context);
     } catch (e) {
+      // Clean up any uploaded photos so failed writes don't leave orphaned files.
+      for (final ref in uploadedRefs) {
+        ref.delete().catchError((_) {});
+      }
       _showError(
           'Failed to record waste entry: ${WasteService.displayError(e)}');
     } finally {
@@ -247,6 +324,14 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final branchKey = (List<String>.from(branchIds)..sort()).join('|');
+    if (_lastBranchKey.isNotEmpty && _lastBranchKey != branchKey) {
+      _itemId = null;
+      _itemName = '';
+      _unitCtrl.clear();
+      _lossCtrl.clear();
+    }
+    _lastBranchKey = branchKey;
 
     final recorderId = userScope.userIdentifier.isNotEmpty
         ? userScope.userIdentifier
@@ -261,15 +346,27 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
           Column(
             children: [
               // ── Header bar ──────────────────────────────────────
-              _buildHeader(branchIds, recorderId),
+              _buildHeader(branchFilter, branchIds, recorderId),
               // ── Body ────────────────────────────────────────────
               Expanded(
                 child: StreamBuilder<List<Map<String, dynamic>>>(
-                  stream: _itemType == 'ingredient'
-                      ? _service.streamIngredients(branchIds)
-                      : _service.streamMenuItems(branchIds),
+                  stream: _getItemsStream(branchIds, userScope.isSuperAdmin),
                   builder: (context, snapshot) {
+                    if (snapshot.hasError) {
+                      return Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Text(
+                            'Could not load items for this branch. Please refresh and try again.',
+                            style: TextStyle(color: colors.danger),
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      );
+                    }
                     final items = snapshot.data ?? [];
+                    final activeBranchId =
+                        branchIds.isNotEmpty ? branchIds.first : '';
 
                     return SingleChildScrollView(
                       padding: const EdgeInsets.all(24),
@@ -283,7 +380,10 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                                 final isStacked = constraints.maxWidth < 950;
                                 final leftCol = Column(
                                   children: [
-                                    _buildItemDetailsCard(items),
+                                    _buildItemDetailsCard(
+                                      items,
+                                      activeBranchId: activeBranchId,
+                                    ),
                                     const SizedBox(height: 20),
                                     _buildWasteReasonCard(),
                                   ],
@@ -353,7 +453,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                         ),
                         const SizedBox(height: 16),
                         Text(
-                          'Saving waste entry & updating stock balance...',
+                          _loadingMessage,
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 16,
@@ -383,8 +483,18 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
   //  HEADER
   // ══════════════════════════════════════════════════════════════
 
-  Widget _buildHeader(List<String> branchIds, String recorderId) {
+  Widget _buildHeader(
+    BranchFilterService branchFilter,
+    List<String> branchIds,
+    String recorderId,
+  ) {
     final colors = context.appColors;
+    final branchLabels = branchIds.isEmpty
+        ? 'No branch selected'
+        : branchIds.map((id) {
+            final name = branchFilter.getBranchName(id).trim();
+            return name.isEmpty ? id : name;
+          }).join(', ');
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
       decoration: BoxDecoration(
@@ -406,12 +516,15 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
               children: [
                 Row(
                   children: [
-                    Text(
-                      'Log Waste Entry',
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold,
-                        color: colors.textPrimary,
+                    Flexible(
+                      child: Text(
+                        'Log Waste Entry',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                          color: colors.textPrimary,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -436,7 +549,8 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                   ],
                 ),
                 Text(
-                  'Branches: ${branchIds.join(", ")}  •  Recording as: $recorderId',
+                  'Branches: $branchLabels  •  Recording as: $recorderId',
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12,
                     color: colors.textMuted,
@@ -489,7 +603,10 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
   //  ITEM DETAILS
   // ══════════════════════════════════════════════════════════════
 
-  Widget _buildItemDetailsCard(List<Map<String, dynamic>> items) {
+  Widget _buildItemDetailsCard(
+    List<Map<String, dynamic>> items, {
+    required String activeBranchId,
+  }) {
     final colors = context.appColors;
     return _card(
       icon: Icons.inventory_2_outlined,
@@ -548,18 +665,18 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
             ],
           ),
           const SizedBox(height: 20),
-          _buildItemSelector(items),
+          _buildItemSelector(items, activeBranchId: activeBranchId),
           if (_itemType == 'menu_item')
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Row(
                 children: [
-                  Icon(Icons.info_outline, size: 16, color: colors.warning),
+                  Icon(Icons.info_outline, size: 16, color: colors.info),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Note: Logging menu item waste does not deduct raw ingredients from stock.',
-                      style: TextStyle(color: colors.warning, fontSize: 13),
+                      'Note: Menu item waste deducts available prepared dish portions first, then linked recipe raw ingredients for any remainder.',
+                      style: TextStyle(color: colors.info, fontSize: 13),
                     ),
                   ),
                 ],
@@ -609,7 +726,10 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     );
   }
 
-  Widget _buildItemSelector(List<Map<String, dynamic>> items) {
+  Widget _buildItemSelector(
+    List<Map<String, dynamic>> items, {
+    required String activeBranchId,
+  }) {
     final colors = context.appColors;
     return FormField<String>(
       validator: (v) =>
@@ -617,7 +737,11 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
       builder: (state) {
         final hasSelection = _itemId != null && _itemId!.isNotEmpty;
         return InkWell(
-          onTap: () => _showItemPickerSheet(items, state),
+          onTap: () => _showItemPickerSheet(
+            items,
+            state,
+            activeBranchId: activeBranchId,
+          ),
           borderRadius: BorderRadius.circular(10),
           child: InputDecorator(
             decoration: InputDecoration(
@@ -663,7 +787,10 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
   }
 
   void _showItemPickerSheet(
-      List<Map<String, dynamic>> items, FormFieldState<String> state) {
+    List<Map<String, dynamic>> items,
+    FormFieldState<String> state, {
+    required String activeBranchId,
+  }) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -672,6 +799,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
         items: items,
         currentId: _itemId,
         itemType: _itemType,
+        activeBranchId: activeBranchId,
         onSelect: (id, name, item) {
           setState(() {
             _itemId = id;
@@ -949,9 +1077,13 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
   }
 
   Future<void> _pickPhoto() async {
+    if (_photos.length >= _maxPhotos) {
+      _showError('You can attach up to $_maxPhotos photos per waste entry.');
+      return;
+    }
     final source = await showDialog<ImageSource>(
       context: context,
-      builder: (_) => AlertDialog(
+      builder: (dialogCtx) => AlertDialog(
         title: const Text('Add Photo'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -959,12 +1091,12 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
             ListTile(
               leading: const Icon(Icons.camera_alt_outlined),
               title: const Text('Camera'),
-              onTap: () => Navigator.pop(context, ImageSource.camera),
+              onTap: () => Navigator.pop(dialogCtx, ImageSource.camera),
             ),
             ListTile(
               leading: const Icon(Icons.photo_library_outlined),
               title: const Text('Gallery'),
-              onTap: () => Navigator.pop(context, ImageSource.gallery),
+              onTap: () => Navigator.pop(dialogCtx, ImageSource.gallery),
             ),
           ],
         ),
@@ -975,6 +1107,10 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     if (picked != null && mounted) {
       final bytes = await picked.readAsBytes();
       if (!mounted) return;
+      if (bytes.lengthInBytes > 10 * 1024 * 1024) {
+        _showError('Photo is too large (max 10 MB).');
+        return;
+      }
       setState(() {
         _photos.add(picked);
         _photoBytes[picked.path] = bytes;
@@ -1262,12 +1398,14 @@ class _ItemPickerSheet extends StatefulWidget {
   final List<Map<String, dynamic>> items;
   final String? currentId;
   final String itemType;
+  final String activeBranchId;
   final Function(String, String, Map<String, dynamic>) onSelect;
 
   const _ItemPickerSheet({
     required this.items,
     required this.currentId,
     required this.itemType,
+    required this.activeBranchId,
     required this.onSelect,
   });
 
@@ -1352,8 +1490,25 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
                       )),
                   subtitle: Text(
                       widget.itemType == 'ingredient'
-                          ? 'Stock: ${item['currentStock']} ${item['unit']} | Cost: QAR ${item['costPerUnit']}'
-                          : 'Price: QAR ${item['price']}',
+                          ? () {
+                              final rawStocks = item['branchStocks'];
+                              final branchStock = (rawStocks is Map &&
+                                      widget.activeBranchId.isNotEmpty)
+                                  ? rawStocks[widget.activeBranchId]
+                                  : item['currentStock'];
+                              final stockVal = branchStock is num
+                                  ? branchStock.toDouble().toStringAsFixed(2)
+                                  : (branchStock?.toString() ?? '0');
+                              return 'Stock: $stockVal ${item['unit'] ?? ''} | Cost: QAR ${item['costPerUnit'] ?? 0}';
+                            }()
+                          : () {
+                              final cogs = item['dishCost'] ??
+                                  item['recipeCost'] ??
+                                  item['cost'];
+                              return cogs is num && cogs > 0
+                                  ? 'COGS: QAR ${cogs.toStringAsFixed(2)} | Price: QAR ${item['price'] ?? 0}'
+                                  : 'Price: QAR ${item['price'] ?? 0}';
+                            }(),
                       style: TextStyle(color: colors.textMuted, fontSize: 13)),
                   trailing: isSelected
                       ? Icon(Icons.check, color: colors.primary)

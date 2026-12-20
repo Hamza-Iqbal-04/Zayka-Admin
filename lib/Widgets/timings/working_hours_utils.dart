@@ -191,6 +191,21 @@ class WorkingHoursUtils {
             ),
           );
         }
+
+        if (open != null &&
+            close != null &&
+            open == close &&
+            slot['is24Hours'] != true) {
+          issues.add(
+            WorkingHoursValidationIssue(
+              code: 'zero_duration_slot',
+              message:
+                  '${_labelForDay(day)} shift ${index + 1} has the same opening and closing time.',
+              day: day,
+              slotIndex: index,
+            ),
+          );
+        }
       }
 
       for (var first = 0; first < slots.length; first++) {
@@ -277,6 +292,7 @@ class WorkingHoursUtils {
     final normalizedSlot = <String, dynamic>{
       'open': normalizeTimeString(rawOpen) ?? defaultOpenTime,
       'close': normalizeTimeString(rawClose) ?? defaultCloseTime,
+      if (rawSlot['is24Hours'] == true) 'is24Hours': true,
     };
 
     final includesStaffing = includeStaffingDefaults ||

@@ -21,6 +21,7 @@ import '../orders/ManualAssignmentScreen.dart';
 import '../purchases/SuppliersScreen.dart';
 import '../settings/SettingsScreen.dart';
 import '../operations/RestaurantTimingScreen.dart';
+import '../large/RestaurantTimingScreenLarge.dart';
 import '../../utils/responsive_helper.dart';
 import '../pos/PosScreen.dart';
 import '../pos/KitchenDisplayScreen.dart';
@@ -1219,6 +1220,35 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  void _openTimingSettingsScreen(BuildContext context, {String? branchId}) {
+    final userScope = context.read<UserScopeService>();
+    final branchFilter = context.read<BranchFilterService>();
+    final targetBranchId = (branchId ?? '').trim().isNotEmpty
+        ? branchId!.trim()
+        : (_restaurantStatusService?.restaurantId ??
+            branchFilter.effectiveSelectedBranchId(userScope.branchIds) ??
+            (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : ''));
+
+    if (ResponsiveHelper.isLargeWorkspace(context) &&
+        targetBranchId.isNotEmpty) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => Scaffold(
+            appBar: AppBar(title: const Text('Timing Management')),
+            body: RestaurantTimingScreenLarge(branchId: targetBranchId),
+          ),
+        ),
+      );
+      return;
+    }
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (context) => const RestaurantTimingScreen()),
+    );
+  }
+
   void _showClosingWarningDialog(
     BuildContext context, {
     bool allowDeferral = true,
@@ -1254,11 +1284,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ElevatedButton(
             onPressed: () {
               Navigator.pop(context);
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (context) => const RestaurantTimingScreen()),
-              );
+              _openTimingSettingsScreen(context);
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: Theme.of(context).colorScheme.primary,
@@ -1325,36 +1351,41 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           )
         else if (hasMultipleBranches && currentBranchId == null)
-          // SuperAdmin with multiple branches and "All Branches" selected: Show selector button
-          GestureDetector(
-            onTap: _showBranchSelectorForToggle,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: statusService.isOpen
-                    ? Colors.green.withOpacity(0.15)
-                    : Colors.red.withOpacity(0.15),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: statusService.isOpen ? Colors.green : Colors.red,
-                  width: 1.5,
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    statusService.isOpen
-                        ? Icons.power_settings_new
-                        : Icons.power_off,
-                    color:
-                        statusService.isOpen ? Colors.green : Colors.red,
-                    size: 18,
+          // SuperAdmin with multiple branches and "All Branches" selected:
+          // Show neutral multi-branch selector rather than one arbitrary branch's status.
+          Tooltip(
+            message: 'Select a branch to toggle open/closed status',
+            child: GestureDetector(
+              onTap: _showBranchSelectorForToggle,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .primary
+                      .withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .primary
+                        .withValues(alpha: 0.45),
+                    width: 1.5,
                   ),
-                  const SizedBox(width: 4),
-                  const Icon(Icons.arrow_drop_down,
-                      size: 18, color: Colors.grey),
-                ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.store_mall_directory_outlined,
+                      color: Theme.of(context).colorScheme.primary,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 4),
+                    const Icon(Icons.arrow_drop_down,
+                        size: 18, color: Colors.grey),
+                  ],
+                ),
               ),
             ),
           )
@@ -1416,11 +1447,7 @@ class _HomeScreenState extends State<HomeScreen> {
             TextButton.icon(
               onPressed: () {
                 Navigator.pop(context);
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (context) => const RestaurantTimingScreen()),
-                );
+                _openTimingSettingsScreen(context);
               },
               icon: const Icon(Icons.edit_calendar, size: 16),
               label: const Text('Update Timings'),
@@ -5598,11 +5625,25 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
                 onPressed: () {
                   Navigator.pop(dialogContext);
                   Navigator.pop(context);
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                        builder: (context) => const RestaurantTimingScreen()),
-                  );
+                  if (ResponsiveHelper.isLargeWorkspace(context)) {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => Scaffold(
+                          appBar:
+                              AppBar(title: const Text('Timing Management')),
+                          body:
+                              RestaurantTimingScreenLarge(branchId: branchId),
+                        ),
+                      ),
+                    );
+                  } else {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (context) => const RestaurantTimingScreen()),
+                    );
+                  }
                 },
                 icon: const Icon(Icons.edit_calendar, size: 16),
                 label: const Text('Update Timings'),

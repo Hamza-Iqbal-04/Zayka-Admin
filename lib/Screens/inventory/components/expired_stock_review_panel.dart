@@ -35,8 +35,25 @@ class ExpiredStockReviewPanel extends StatefulWidget {
 class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
   final Set<String> _busyKeys = <String>{};
   final Set<String> _completedKeys = <String>{};
+  Stream<List<Map<String, dynamic>>>? _candidatesStream;
+  String _candidatesStreamKey = '';
 
   WasteService get _service => context.read<WasteService>();
+
+  Stream<List<Map<String, dynamic>>> _getCandidatesStream(
+    String branchId,
+    bool isSuperAdmin,
+  ) {
+    final key = '$branchId::$isSuperAdmin';
+    if (_candidatesStream == null || _candidatesStreamKey != key) {
+      _candidatesStreamKey = key;
+      _candidatesStream = _service.streamExpiredStockCandidates(
+        [branchId],
+        isSuperAdmin: isSuperAdmin,
+      );
+    }
+    return _candidatesStream!;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -71,10 +88,7 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
     final branchId = branchIds.first;
 
     return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: _service.streamExpiredStockCandidates(
-        [branchId],
-        isSuperAdmin: widget.userScope.isSuperAdmin,
-      ),
+      stream: _getCandidatesStream(branchId, widget.userScope.isSuperAdmin),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting &&
             !snapshot.hasData) {

@@ -18,6 +18,14 @@ import '../services/print/printer_config_service.dart';
 import '../utils/order_address_formatter.dart';
 import '../utils/safe_web_map.dart';
 
+enum KotTicketType {
+  initial,
+  addOn,
+  cancel,
+  modify,
+  reprint,
+}
+
 /// Internal job definition for FIFO sequential printing
 class _PrintJob {
   final String id;
@@ -25,7 +33,7 @@ class _PrintJob {
   final PrinterSlot slot;
   final Future<Uint8List> Function(PdfPageFormat format) onLayout;
   final BuildContext? context;
-  final Completer<void> completer;
+  final Completer<bool> completer;
 
   _PrintJob({
     required this.id,
@@ -119,6 +127,54 @@ class PrintingService {
     _recentPrintJobs.remove(key);
   }
 
+  /// Automatically prints the customer receipt/bill after POS payment when
+  /// `PrinterConfigService.instance.autoPrintReceiptOnPayment` is enabled.
+  static Future<bool> autoPrintReceiptAfterPayment(
+    BuildContext context, {
+    String? orderId,
+    DocumentSnapshot? orderDoc,
+    bool showFeedback = false,
+  }) async {
+    if (!PrinterConfigService.instance.autoPrintReceiptOnPayment) {
+      return false;
+    }
+    if (!context.mounted) return false;
+    try {
+      DocumentSnapshot? targetDoc = orderDoc;
+      final cleanId = (orderId ?? orderDoc?.id ?? '').trim();
+      if ((targetDoc == null || !targetDoc.exists) && cleanId.isNotEmpty) {
+        for (int i = 0; i < 15; i++) {
+          final snap = await FirebaseFirestore.instance
+              .collection(AppConstants.collectionOrders)
+              .doc(cleanId)
+              .get();
+          if (snap.exists) {
+            targetDoc = snap;
+            break;
+          }
+          await Future.delayed(const Duration(milliseconds: 250));
+        }
+      }
+      if (targetDoc == null || !targetDoc.exists || !context.mounted) {
+        return false;
+      }
+      await printReceipt(context, targetDoc);
+      if (showFeedback && context.mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(
+            content: Text('Customer bill printed automatically'),
+            duration: Duration(seconds: 2),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+      return true;
+    } catch (e) {
+      debugPrint('⚠️ [PrintingService] Auto-print receipt after payment failed: $e');
+      return false;
+    }
+  }
+
   /// Checks if a Receipt print was dispatched within the debounce window or is in flight
   static bool hasRecentlyPrintedReceipt(String orderId, {Duration? window}) {
     final cleanId = orderId.trim();
@@ -158,13 +214,13 @@ class PrintingService {
   static bool _isQueueProcessing = false;
 
   /// Internal dispatcher: Enqueues jobs into FIFO queue for serialized, thread-safe execution
-  static Future<void> _dispatchPrintJob({
+  static Future<bool> _dispatchPrintJob({
     required BuildContext? context,
     required String jobName,
     required PrinterSlot slot,
     required Future<Uint8List> Function(PdfPageFormat format) onLayout,
   }) {
-    final completer = Completer<void>();
+    final completer = Completer<bool>();
     final job = _PrintJob(
       id: '${DateTime.now().microsecondsSinceEpoch}',
       jobName: jobName,
@@ -185,9 +241,9 @@ class PrintingService {
     while (_printQueue.isNotEmpty) {
       final job = _printQueue.removeAt(0);
       try {
-        await _executeSinglePrintJob(job);
+        final ok = await _executeSinglePrintJob(job);
         if (!job.completer.isCompleted) {
-          job.completer.complete();
+          job.completer.complete(ok);
         }
       } catch (e, st) {
         debugPrint('❌ [PrintingService] Print job ${job.jobName} failed: $e\n$st');
@@ -203,7 +259,7 @@ class PrintingService {
     _isQueueProcessing = false;
   }
 
-  static Future<void> _executeSinglePrintJob(_PrintJob job) async {
+  static Future<bool> _executeSinglePrintJob(_PrintJob job) async {
     final config = PrinterConfigService.instance;
     final targetPrinterName = config.getPrinterName(job.slot);
 
@@ -223,7 +279,7 @@ class PrintingService {
         if (success) {
           debugPrint(
               '✅ [PrintingService] QoreHardware success for ${job.jobName} -> $targetPrinterName');
-          return;
+          return true;
         }
       } catch (e) {
         debugPrint(
@@ -248,7 +304,7 @@ class PrintingService {
           debugPrint(
               '⚠️ [PrintingService] directPrintPdf returned false for ${targetPrinter.name}');
         }
-        return;
+        return success;
       } else {
         // Configured printer is missing / offline - DO NOT fall back to printers.first
         final configuredName =
@@ -259,13 +315,13 @@ class PrintingService {
             '⚠️ [PrintingService] $slotLabel Printer "$configuredName" is offline or not found.');
         _notifyPrinterOffline(
             job.context, slotLabel, configuredName, job.jobName, job.onLayout);
-        return;
+        return false;
       }
     }
 
     // Interactive fallback: Shows system print dialog
     debugPrint('🖨️ [PrintingService] Interactive layout print: ${job.jobName}');
-    await Printing.layoutPdf(
+    return await Printing.layoutPdf(
       name: job.jobName,
       onLayout: job.onLayout,
       format: config.pdfPageFormat,
@@ -1371,9 +1427,15 @@ class PrintingService {
               pageFormat: PrinterConfigService.instance.pdfPageFormat,
               margin: const pw.EdgeInsets.fromLTRB(4, 6, 4, 8),
               build: (pw.Context pdfContext) {
-                final orderTitle = receipt.tokenNumber.isNotEmpty &&
-                        receipt.tokenNumber != receipt.orderNumber
-                    ? 'Order #${receipt.orderNumber} (Token #${receipt.tokenNumber})'
+                final shortToken = receipt.tokenNumber.isNotEmpty
+                    ? OrderNumberHelper.formatShortNumber(
+                        receipt.tokenNumber,
+                        orderSequence: null,
+                      )
+                    : '';
+                final orderTitle = shortToken.isNotEmpty &&
+                        shortToken != receipt.orderNumber
+                    ? 'Order #${receipt.orderNumber} (Token #$shortToken)'
                     : 'Order #${receipt.orderNumber}';
                 final tableGuestInfo = [
                   if (receipt.tableName.isNotEmpty) 'Table: ${receipt.tableName}',
@@ -1748,11 +1810,10 @@ class PrintingService {
       _safeMap(order['payment'])['method'],
       payments.isNotEmpty ? payments.map((p) => p.method).join(', ') : null,
     ], fallback: 'not recorded'));
-    final orderNumber =
-        OrderNumberHelper.getDisplayNumber(order, orderId: orderId)
-            .replaceAll('#', '')
-            .trim();
-    final receiptOrderNumber = orderNumber.isEmpty ? orderId : orderNumber;
+    final receiptOrderNumber = OrderNumberHelper.formatShortFromOrder(
+      order,
+      orderId: orderId,
+    );
     final totalItemCount = items.fold<double>(
       0,
       (running, item) => running + (item.isVoided ? 0 : item.quantity),
@@ -2511,40 +2572,102 @@ class PrintingService {
   }
 
   /// Print Kitchen Order Ticket (KOT)
-  /// Simplified ticket: items + quantities only, no prices, larger fonts
-  static Future<void> printKOT(
-      BuildContext context, DocumentSnapshot orderDoc, {
-      int? targetRound,
-      bool forceReprint = false,
+  /// - Kitchen printer(s): KOTs only
+  /// - POS printer: Customer bills only, unless `alsoPrintKotAtPos` is enabled
+  /// - Supports clear stamps: `ADD-ON` (new items only), `CANCEL`, `MODIFY`, `REPRINT`
+  static Future<bool> printKOT(
+    BuildContext context,
+    DocumentSnapshot orderDoc, {
+    int? targetRound,
+    bool forceReprint = false,
+    KotTicketType? ticketType,
+    List<Map<String, dynamic>>? changeItems,
+    String? changeReason,
+    bool? isReprint,
   }) async {
     final Map<String, dynamic> order = _safeMap(orderDoc.data());
     final int docRound = (order['addOnRound'] as num?)?.toInt() ?? 1;
     final int effectiveRound = targetRound != null && targetRound > 1
         ? targetRound
         : (docRound > 1 ? docRound : 1);
+    final bool hasChangeOverride =
+        ticketType == KotTicketType.cancel || ticketType == KotTicketType.modify;
+    final bool showReprintStamp =
+        (isReprint ?? (forceReprint && !hasChangeOverride)) ||
+            ticketType == KotTicketType.reprint;
+    final bool isAddOnOrder =
+        effectiveRound > 1 || order['hasActiveAddOns'] == true;
+    final String normalizedOrderStatus = AppConstants.normalizeStatus(
+      (order['status'] ?? order['orderStatus'])?.toString(),
+    ).toLowerCase();
+
+    final KotTicketType effectiveType = ticketType ??
+        (showReprintStamp
+            ? KotTicketType.reprint
+            : isAddOnOrder
+                ? KotTicketType.addOn
+                : (normalizedOrderStatus == AppConstants.statusCancelled
+                    ? KotTicketType.cancel
+                    : KotTicketType.initial));
+
     final jobKey = getKotJobKey(orderDoc.id, round: effectiveRound);
+    final bool bypassDedup = forceReprint ||
+        showReprintStamp ||
+        effectiveType == KotTicketType.cancel ||
+        effectiveType == KotTicketType.modify;
 
     // ── Petpooja-Grade Deduplication Guard ─────────────────────────────────
-    if (!forceReprint &&
+    if (!bypassDedup &&
         (_inFlightKotJobs.contains(jobKey) ||
             hasRecentlyPrintedKot(orderDoc.id, round: effectiveRound))) {
       debugPrint(
           '🖨️ [PrintingService] Suppressed duplicate KOT print for order ${orderDoc.id} (R$effectiveRound). Already printed in last 60s.');
-      return;
+      return true;
     }
-    _inFlightKotJobs.add(jobKey);
-    recordKotPrinted(orderDoc.id, round: effectiveRound);
+
+    final config = PrinterConfigService.instance;
+    final resolvedSlots = config.resolveKotTargetSlots();
+    if (resolvedSlots.isEmpty) {
+      final hasPosReceiptOnly = config.isConfigured(PrinterSlot.receipt);
+      if (!forceReprint && !hasChangeOverride) {
+        // Automatic KOT triggers never leak onto POS printer when Kitchen isn't
+        // set and "Also print KOT at POS" is OFF.
+        debugPrint(
+            '🖨️ [PrintingService] Skipping auto-KOT for ${orderDoc.id}: no Kitchen printer configured and "Also print KOT at POS" is OFF.');
+        return false;
+      }
+      if (hasPosReceiptOnly) {
+        if (context.mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(
+              content: Text(
+                'No Kitchen printer configured. Assign a Kitchen printer or turn on "Also print KOT at POS" in Printer Settings.',
+              ),
+              duration: Duration(seconds: 4),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+        return false;
+      }
+      // Neither Kitchen nor Receipt printer is configured: allow manual
+      // interactive browser/OS print dialog for Kitchen slot.
+      resolvedSlots.add(PrinterSlot.kitchen);
+    }
+
+    if (!hasChangeOverride) {
+      _inFlightKotJobs.add(jobKey);
+    }
 
     try {
-
       await _loadAssets();
       pw.Font? regularFont = _cachedRegularFont;
       pw.Font? arabicFont = _cachedArabicFont;
 
-      final String dailyOrderNumber =
-          OrderNumberHelper.getDisplayNumber(order, orderId: orderDoc.id)
-              .replaceAll('#', '');
-      final bool isRoundTicket = effectiveRound > 1 || order['hasActiveAddOns'] == true;
+      final String dailyOrderNumber = OrderNumberHelper.formatShortFromOrder(
+        order,
+        orderId: orderDoc.id,
+      );
 
       final branchData = await _branchDataForOrder(order);
       final restaurantName = _firstNonEmpty([
@@ -2560,48 +2683,131 @@ class PrintingService {
         order['branchName'],
       ], fallback: '');
 
-      if (!context.mounted) return;
+      if (!context.mounted) return false;
+      if (!hasChangeOverride) {
+        recordKotPrinted(orderDoc.id, round: effectiveRound);
+      }
 
-      final roundSuffix = isRoundTicket ? '_R$effectiveRound' : '';
+      final roundSuffix = isAddOnOrder ? '_R$effectiveRound' : '';
       final timestampSuffix = '_${DateTime.now().millisecondsSinceEpoch}';
 
-      await _dispatchPrintJob(
-          context: context,
-          jobName: 'Order_${_safeFilePart(dailyOrderNumber)}_KOT$roundSuffix$timestampSuffix.pdf',
-          slot: PrinterSlot.kitchen,
-          onLayout: (PdfPageFormat format) async {
+      Future<Uint8List> buildKotPdf(PdfPageFormat format) async {
         final List<dynamic> rawItems = _safeList(order['items']);
-        final List<dynamic> rawCancelled =
-            _safeList(order['cancelledItems']);
+        final List<dynamic> rawCancelled = _safeList(order['cancelledItems']);
+        final int previousItemCount =
+            (order['previousItemCount'] as num?)?.toInt() ?? 0;
 
-        // Combine active and cancelled items
-        final List<Map<String, dynamic>> combinedItems = [
-          ...rawItems.map((e) {
-            final m = _safeMap(e);
-            final bool cancelled = PosOrderLifecycle.isItemCancelled(m);
-            return {...m, 'isCancelled': cancelled};
-          }),
-          ...rawCancelled.map((e) =>
-              {..._safeMap(e), 'isCancelled': true}),
-        ];
+        // Build canonical item rows according to ticket type.
+        late final List<Map<String, dynamic>> selectedRawItems;
+        if (effectiveType == KotTicketType.cancel) {
+          if (changeItems != null && changeItems.isNotEmpty) {
+            selectedRawItems = changeItems
+                .map((m) => {...m, 'isCancelled': true, '_changeStamp': 'CANCEL'})
+                .toList();
+          } else if (rawCancelled.isNotEmpty) {
+            selectedRawItems = rawCancelled
+                .map((e) =>
+                    {..._safeMap(e), 'isCancelled': true, '_changeStamp': 'CANCEL'})
+                .toList();
+          } else {
+            selectedRawItems = rawItems
+                .map((e) =>
+                    {..._safeMap(e), 'isCancelled': true, '_changeStamp': 'CANCEL'})
+                .toList();
+          }
+        } else if (effectiveType == KotTicketType.modify) {
+          if (changeItems != null && changeItems.isNotEmpty) {
+            selectedRawItems = changeItems
+                .map((m) => {...m, '_changeStamp': 'MODIFY'})
+                .toList();
+          } else {
+            selectedRawItems = rawItems
+                .map((e) => {..._safeMap(e), '_changeStamp': 'MODIFY'})
+                .toList();
+          }
+        } else if (effectiveType == KotTicketType.addOn ||
+            (showReprintStamp && targetRound != null && targetRound > 1)) {
+          // Added items on an existing order: print ONLY the new items!
+          final indexed = rawItems.asMap().entries.where((entry) {
+            final m = _safeMap(entry.value);
+            return !PosOrderLifecycle.isItemCancelled(m);
+          }).toList();
 
-        final items = combinedItems.map((m) {
-          final bool isCancelled = PosOrderLifecycle.isItemCancelled(m);
-          final String baseName = (m['name'] ?? 'Item').toString();
+          var roundMatches = indexed.where((entry) {
+            final m = _safeMap(entry.value);
+            return (m['addOnRound'] as num?)?.toInt() == effectiveRound;
+          }).toList();
+
+          if (roundMatches.isEmpty && previousItemCount > 0 && previousItemCount < rawItems.length) {
+            roundMatches = indexed
+                .where((entry) => entry.key >= previousItemCount)
+                .toList();
+          }
+          if (roundMatches.isEmpty) {
+            roundMatches = indexed
+                .where((entry) => _safeMap(entry.value)['isAddOnItem'] == true)
+                .toList();
+          }
+          if (roundMatches.isEmpty) {
+            roundMatches = indexed;
+          }
+
+          selectedRawItems = roundMatches
+              .map((entry) => {
+                    ..._safeMap(entry.value),
+                    '_changeStamp': 'ADD-ON',
+                  })
+              .toList();
+        } else {
+          // Standard initial order or manual full reprint: include active items
+          // (and any explicitly cancelled items if not already active).
+          selectedRawItems = [
+            ...rawItems.map((e) {
+              final m = _safeMap(e);
+              final bool cancelled = PosOrderLifecycle.isItemCancelled(m);
+              return {
+                ...m,
+                'isCancelled': cancelled,
+                if (cancelled) '_changeStamp': 'CANCEL',
+              };
+            }),
+            ...rawCancelled.map((e) => {
+                  ..._safeMap(e),
+                  'isCancelled': true,
+                  '_changeStamp': 'CANCEL',
+                }),
+          ];
+        }
+
+        final items = selectedRawItems.map((m) {
+          final bool isCancelled =
+              effectiveType == KotTicketType.cancel || PosOrderLifecycle.isItemCancelled(m);
+          final String stamp = (m['_changeStamp'] ?? '').toString().trim();
+          final String baseName = _firstNonEmpty(
+            [m['name'], m['menuItemName'], m['itemName'], m['dishName']],
+            fallback: 'Item',
+          );
           final String baseNameAr =
               (m['name_ar'] ?? m['nameAr'] ?? '').toString();
           final dynamic rawQty = m['quantity'] ?? m['qty'] ?? m['count'] ?? 1;
           final int qty = (rawQty is num)
               ? rawQty.toInt()
               : (int.tryParse(rawQty?.toString() ?? '') ?? 1);
+          final int? oldQty = (m['previousQuantity'] as num?)?.toInt() ??
+              (m['oldQty'] as num?)?.toInt();
+          final String itemNotes =
+              (m['notes'] ?? m['note'] ?? m['specialInstructions'] ?? '')
+                  .toString()
+                  .trim();
 
           return {
-            'name': (isCancelled ? '$baseName (CANCELLED)' : baseName),
-            'name_ar': (isCancelled && baseNameAr.isNotEmpty
-                ? '$baseNameAr (ملغاة)'
-                : baseNameAr),
+            'name': baseName,
+            'name_ar': baseNameAr,
             'isCancelled': isCancelled,
+            'stamp': stamp,
             'qty': qty,
+            'oldQty': oldQty,
+            'notes': itemNotes,
             'addons': (m['addons'] ?? m['addOns'] ?? m['modifiers'] ?? m['extras']) is Iterable
                 ? ((m['addons'] ?? m['addOns'] ?? m['modifiers'] ?? m['extras']) as Iterable).toList()
                 : const <dynamic>[],
@@ -2622,16 +2828,14 @@ class PrintingService {
             (order['tableName'] ?? order['tableNumber'] ?? '').toString();
         final String previousTableName =
             (order['previousTableName'] ?? '').toString();
-        final String specialInstructions =
-            (order['specialInstructions'] ?? order['notes'] ?? '').toString();
-        final int docRound = (order['addOnRound'] as num?)?.toInt() ?? 1;
-        final int addOnRound = targetRound != null && targetRound > 1
-            ? targetRound
-            : (docRound > 1 ? docRound : 1);
-        final bool hasActiveAddOns = order['hasActiveAddOns'] == true;
-        final bool isAddOnRound = addOnRound > 1 || hasActiveAddOns;
-        final int previousItemCount =
-            (order['previousItemCount'] as num?)?.toInt() ?? 0;
+        final String specialInstructions = _firstNonEmpty([
+          changeReason,
+          order['specialInstructions'],
+          order['notes'],
+          order['kitchenNotes'],
+          order['allergyNote'],
+          order['allergenWarnings'],
+        ], fallback: '');
 
         final pdf = pw.Document();
         final pw.TextStyle fontLarge = pw.TextStyle(
@@ -2643,7 +2847,6 @@ class PrintingService {
         final pw.TextStyle fontSmall =
             pw.TextStyle(font: regularFont, fontSize: 10);
 
-        // Arabic styles
         final pw.TextStyle fontArLarge = arabicFont != null
             ? pw.TextStyle(
                 font: arabicFont, fontSize: 14, fontWeight: pw.FontWeight.bold)
@@ -2653,14 +2856,67 @@ class PrintingService {
                 font: arabicFont, fontSize: 12, fontWeight: pw.FontWeight.bold)
             : fontMedBold;
 
+        // Determine clear header stamps
+        String? headerStamp;
+        String? headerSubStamp;
+        if (showReprintStamp) {
+          headerStamp = 'REPRINT';
+          headerSubStamp = isAddOnOrder
+              ? 'ADD-ON ROUND #$effectiveRound • DO NOT DOUBLE COOK'
+              : 'DO NOT DOUBLE COOK';
+        } else if (effectiveType == KotTicketType.cancel) {
+          headerStamp = 'CANCEL';
+          headerSubStamp = 'STOP PREPARATION IMMEDIATELY';
+        } else if (effectiveType == KotTicketType.modify) {
+          headerStamp = 'MODIFY';
+          headerSubStamp = 'ORDER ITEM UPDATED';
+        } else if (effectiveType == KotTicketType.addOn) {
+          headerStamp = 'ADD-ON';
+          headerSubStamp = 'ROUND #$effectiveRound • NEW ITEMS ONLY';
+        }
+
         pdf.addPage(pw.Page(
-            pageFormat: PrinterConfigService.instance.pdfPageFormat,
+            pageFormat: config.pdfPageFormat,
             margin: const pw.EdgeInsets.fromLTRB(4, 6, 4, 6),
             build: (pw.Context context) {
               return pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
-                    // Header: Restaurant & Branch Branding
+                    if (headerStamp != null) ...[
+                      pw.Container(
+                        width: double.infinity,
+                        padding: const pw.EdgeInsets.symmetric(
+                            vertical: 5, horizontal: 6),
+                        decoration: pw.BoxDecoration(
+                          color: PdfColors.black,
+                          borderRadius: pw.BorderRadius.circular(3),
+                        ),
+                        child: pw.Column(
+                          children: [
+                            pw.Text(
+                              '*** $headerStamp ***',
+                              style: fontLarge.copyWith(
+                                fontSize: 15,
+                                color: PdfColors.white,
+                                fontWeight: pw.FontWeight.bold,
+                              ),
+                              textAlign: pw.TextAlign.center,
+                            ),
+                            if (headerSubStamp != null)
+                              pw.Text(
+                                headerSubStamp,
+                                style: fontSmall.copyWith(
+                                  fontSize: 8.5,
+                                  color: PdfColors.white,
+                                  fontWeight: pw.FontWeight.bold,
+                                ),
+                                textAlign: pw.TextAlign.center,
+                              ),
+                          ],
+                        ),
+                      ),
+                      pw.SizedBox(height: 5),
+                    ],
                     if (restaurantName.isNotEmpty) ...[
                       pw.Center(
                           child: pw.Text(restaurantName.toUpperCase(),
@@ -2675,24 +2931,17 @@ class PrintingService {
                       pw.Center(
                           child: pw.Text('Branch: $branchName',
                               style: fontMed.copyWith(
-                                  fontSize: 10,
-                                  color: PdfColors.grey800))),
+                                  fontSize: 10, color: PdfColors.grey800))),
                       pw.SizedBox(height: 2),
                     ],
                     pw.Center(
                         child: pw.Text(
-                            isAddOnRound
-                                ? 'KITCHEN ORDER TICKET (ROUND #$addOnRound)'
+                            effectiveType == KotTicketType.addOn
+                                ? 'KITCHEN ORDER TICKET (ADD-ON #$effectiveRound)'
                                 : 'KITCHEN ORDER TICKET',
                             style: fontLarge.copyWith(
                                 fontSize: 12,
                                 fontWeight: pw.FontWeight.bold))),
-                    pw.Center(
-                        child: pw.Text(
-                            isAddOnRound
-                                ? '--- ADD-ON KOT (ROUND #$addOnRound) ---'
-                                : '--- KOT ---',
-                            style: fontMed.copyWith(fontSize: 9))),
                     pw.SizedBox(height: 5),
                     pw.Divider(thickness: 1.5),
                     pw.SizedBox(height: 5),
@@ -2701,14 +2950,18 @@ class PrintingService {
                     pw.Row(
                         mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                         children: [
-                          pw.Text('Order #$dailyOrderNumber', style: fontLarge.copyWith(fontSize: 12)),
-                          pw.Text(formattedTime, style: fontMed.copyWith(fontSize: 10)),
+                          pw.Text('Order #$dailyOrderNumber',
+                              style: fontLarge.copyWith(fontSize: 12)),
+                          pw.Text(formattedTime,
+                              style: fontMed.copyWith(fontSize: 10)),
                         ]),
                     pw.SizedBox(height: 3),
-                    pw.Text('Type: $orderType', style: fontMedBold.copyWith(fontSize: 11)),
+                    pw.Text('Type: $orderType',
+                        style: fontMedBold.copyWith(fontSize: 11)),
                     if (tableName.isNotEmpty)
                       pw.Row(children: [
-                        pw.Text('Table: $tableName', style: fontMedBold.copyWith(fontSize: 11)),
+                        pw.Text('Table: $tableName',
+                            style: fontMedBold.copyWith(fontSize: 11)),
                         if (previousTableName.isNotEmpty) ...[
                           pw.SizedBox(width: 4),
                           pw.Text('<- from $previousTableName',
@@ -2722,80 +2975,94 @@ class PrintingService {
                     pw.Divider(thickness: 1),
                     pw.SizedBox(height: 6),
 
-                    // Items - large font, no prices
-                    ...List.generate(items.length, (index) {
-                      final item = items[index];
-                      final bool isPriorRound = isAddOnRound &&
-                          previousItemCount > 0 &&
-                          index < previousItemCount;
-                      final bool isFirstNewAddon = isAddOnRound &&
-                          ((previousItemCount > 0 && index == previousItemCount) ||
-                              (previousItemCount <= 0 && addOnRound > 1 && index == 0));
+                    // Items - large font, no prices, crisp change stamps
+                    ...items.map((item) {
                       final bool isCancelled = item['isCancelled'] == true;
+                      final String stamp = (item['stamp'] ?? '').toString();
+                      final int qty = (item['qty'] as num?)?.toInt() ?? 1;
+                      final int? oldQty = item['oldQty'] as int?;
+                      final String itemNotes =
+                          (item['notes'] ?? '').toString().trim();
+                      final String prefix =
+                          stamp.isNotEmpty ? '[$stamp] ' : '';
 
-                      final itemNameText = isPriorRound
-                          ? '${item['name']} [PREV ROUND - DO NOT RE-COOK]'
-                          : item['name'].toString();
-
-                      final itemRow = pw.Padding(
+                      return pw.Padding(
                           padding: const pw.EdgeInsets.symmetric(vertical: 3),
                           child: pw.Row(
                               mainAxisAlignment:
                                   pw.MainAxisAlignment.spaceBetween,
+                              crossAxisAlignment: pw.CrossAxisAlignment.start,
                               children: [
                                 pw.Expanded(
                                   child: pw.Column(
                                     crossAxisAlignment:
                                         pw.CrossAxisAlignment.start,
                                     children: [
-                                      pw.Text(itemNameText,
+                                      pw.Text(
+                                          '$prefix${item['name']}',
                                           style: fontLarge.copyWith(
-                                            fontSize: isPriorRound ? 10 : 12,
-                                            decoration: (isCancelled || isPriorRound)
+                                            fontSize: 12,
+                                            decoration: isCancelled
                                                 ? pw.TextDecoration.lineThrough
                                                 : null,
                                             color: isCancelled
                                                 ? PdfColors.red
-                                                : isPriorRound
-                                                    ? PdfColors.grey700
-                                                    : PdfColors.black,
+                                                : PdfColors.black,
                                           )),
                                       if (item['name_ar'] != null &&
-                                          item['name_ar'].toString().trim().isNotEmpty &&
-                                          item['name_ar'].toString() != 'null' &&
+                                          item['name_ar']
+                                              .toString()
+                                              .trim()
+                                              .isNotEmpty &&
+                                          item['name_ar'].toString() !=
+                                              'null' &&
                                           arabicFont != null)
                                         pw.Text(
                                             item['name_ar'].toString(),
                                             style: fontArLarge.copyWith(
-                                                fontSize: isPriorRound ? 9 : 11,
-                                                decoration:
-                                                    (isCancelled || isPriorRound)
-                                                        ? pw.TextDecoration.lineThrough
-                                                        : null,
+                                                fontSize: 11,
+                                                decoration: isCancelled
+                                                    ? pw.TextDecoration
+                                                        .lineThrough
+                                                    : null,
                                                 color: isCancelled
                                                     ? PdfColors.red
-                                                    : isPriorRound
-                                                        ? PdfColors.grey700
-                                                        : PdfColors.black),
+                                                    : PdfColors.black),
                                             textDirection:
                                                 pw.TextDirection.rtl),
+                                      if (itemNotes.isNotEmpty)
+                                        pw.Text('Note: $itemNotes',
+                                            style: fontSmall.copyWith(
+                                                fontStyle:
+                                                    pw.FontStyle.italic)),
                                       if (_safeList(item['addons']).isNotEmpty)
-                                        ..._safeList(item['addons']).map((addon) {
+                                        ..._safeList(item['addons'])
+                                            .map((addon) {
                                           final a = _safeMap(addon);
                                           if (a.isNotEmpty) {
-                                            final String aName = a['name'] ?? a['title'] ?? '';
+                                            final String aName =
+                                                a['name'] ?? a['title'] ?? '';
                                             final String aNameAr =
-                                                a['name_ar'] ?? a['nameAr'] ?? '';
-                                            final rawCount = a['count'] ?? a['quantity'] ?? a['qty'] ?? 1;
+                                                a['name_ar'] ??
+                                                    a['nameAr'] ??
+                                                    '';
+                                            final rawCount = a['count'] ??
+                                                a['quantity'] ??
+                                                a['qty'] ??
+                                                1;
                                             final int count = (rawCount is num)
                                                 ? rawCount.toInt()
-                                                : (int.tryParse(rawCount.toString()) ?? 1);
-                                            final countPrefix = count > 1 ? '${count}x ' : '';
+                                                : (int.tryParse(
+                                                        rawCount.toString()) ??
+                                                    1);
+                                            final countPrefix =
+                                                count > 1 ? '${count}x ' : '';
                                             return pw.Column(
                                               crossAxisAlignment:
                                                   pw.CrossAxisAlignment.start,
                                               children: [
-                                                pw.Text("  + $countPrefix$aName",
+                                                pw.Text(
+                                                    "  + $countPrefix$aName",
                                                     style: fontMedBold.copyWith(
                                                         fontSize: 10,
                                                         color:
@@ -2812,15 +3079,21 @@ class PrintingService {
                                                                 fontSize: 9,
                                                                 color: PdfColors
                                                                     .grey800),
-                                                        textDirection:
-                                                            pw.TextDirection.rtl),
+                                                        textDirection: pw
+                                                            .TextDirection.rtl),
                                                   ),
                                               ],
                                             );
                                           } else {
-                                            final str = addon?.toString().trim() ?? '';
-                                            if (str.isEmpty) return pw.SizedBox.shrink();
-                                            return pw.Text(str.startsWith('+') ? "  $str" : "  + $str",
+                                            final str =
+                                                addon?.toString().trim() ?? '';
+                                            if (str.isEmpty) {
+                                              return pw.SizedBox.shrink();
+                                            }
+                                            return pw.Text(
+                                                str.startsWith('+')
+                                                    ? "  $str"
+                                                    : "  + $str",
                                                 style: fontMedBold.copyWith(
                                                     fontSize: 10,
                                                     color: PdfColors.grey800));
@@ -2831,48 +3104,24 @@ class PrintingService {
                                 ),
                                 pw.Padding(
                                   padding: const pw.EdgeInsets.only(left: 6),
-                                  child: pw.Text('x${item['qty'] ?? 1}',
+                                  child: pw.Text(
+                                      (oldQty != null && oldQty != qty)
+                                          ? 'x$oldQty -> x$qty'
+                                          : 'x$qty',
                                       style: fontLarge.copyWith(
-                                          fontSize: isPriorRound ? 11 : 13,
+                                          fontSize: 13,
                                           fontWeight: pw.FontWeight.bold,
-                                          color: isPriorRound
-                                              ? PdfColors.grey700
+                                          color: isCancelled
+                                              ? PdfColors.red
                                               : PdfColors.black)),
                                 ),
                               ]));
-
-                      if (isFirstNewAddon) {
-                        return pw.Column(
-                          crossAxisAlignment: pw.CrossAxisAlignment.start,
-                          children: [
-                            pw.SizedBox(height: 5),
-                            pw.Container(
-                              width: double.infinity,
-                              padding: const pw.EdgeInsets.symmetric(
-                                  vertical: 3, horizontal: 4),
-                              color: PdfColors.grey300,
-                              child: pw.Center(
-                                child: pw.Text(
-                                  '*** NEW ITEMS (ROUND #$addOnRound - COOK NOW) ***',
-                                  style: fontMedBold.copyWith(
-                                      fontSize: 9,
-                                      fontWeight: pw.FontWeight.bold),
-                                ),
-                              ),
-                            ),
-                            pw.SizedBox(height: 5),
-                            itemRow,
-                          ],
-                        );
-                      }
-
-                      return itemRow;
                     }),
 
                     pw.SizedBox(height: 8),
                     pw.Divider(thickness: 1),
 
-                    // Special Instructions
+                    // Special Instructions / Cancellation / Modification Reason
                     if (specialInstructions.isNotEmpty) ...[
                       pw.SizedBox(height: 8),
                       pw.Container(
@@ -2884,7 +3133,12 @@ class PrintingService {
                           child: pw.Column(
                               crossAxisAlignment: pw.CrossAxisAlignment.start,
                               children: [
-                                pw.Text('SPECIAL INSTRUCTIONS:',
+                                pw.Text(
+                                    effectiveType == KotTicketType.cancel
+                                        ? 'CANCELLATION REASON:'
+                                        : effectiveType == KotTicketType.modify
+                                            ? 'MODIFICATION NOTE:'
+                                            : 'SPECIAL INSTRUCTIONS:',
                                     style: fontMedBold),
                                 pw.SizedBox(height: 4),
                                 pw.Text(specialInstructions, style: fontMed),
@@ -2894,20 +3148,47 @@ class PrintingService {
                     pw.SizedBox(height: 12),
                     pw.Center(
                         child: pw.Text(
-                            'Total Items: ${items.fold<int>(0, (total, i) => total + ((i['qty'] as num?)?.toInt() ?? int.tryParse(i['qty']?.toString() ?? '') ?? 1))}',
+                            effectiveType == KotTicketType.cancel
+                                ? 'Cancelled Items: ${items.fold<int>(0, (total, i) => total + ((i['qty'] as num?)?.toInt() ?? 1))}'
+                                : 'Total Items: ${items.where((i) => i['isCancelled'] != true).fold<int>(0, (total, i) => total + ((i['qty'] as num?)?.toInt() ?? int.tryParse(i['qty']?.toString() ?? '') ?? 1))}',
                             style: fontSmall)),
                   ]);
             }));
 
         return pdf.save();
-      });
+      }
+
+      bool anyPrinted = false;
+      for (final slot in resolvedSlots) {
+        if (!context.mounted) break;
+        final slotTag = slot == PrinterSlot.receipt ? '_POSCOPY' : '';
+        final ok = await _dispatchPrintJob(
+          context: context,
+          jobName:
+              'Order_${_safeFilePart(dailyOrderNumber)}_KOT$roundSuffix$slotTag$timestampSuffix.pdf',
+          slot: slot,
+          onLayout: buildKotPdf,
+        );
+        if (ok) anyPrinted = true;
+      }
+
+      if (!anyPrinted && !hasChangeOverride) {
+        clearKotPrintedRecord(orderDoc.id, round: effectiveRound);
+      }
+      return anyPrinted;
     } catch (e, st) {
+      if (!hasChangeOverride) {
+        clearKotPrintedRecord(orderDoc.id, round: effectiveRound);
+      }
       debugPrint("Error printing KOT: $e $st");
       if (context.mounted) {
         showAppErrorDialog(context, Exception("KOT Print Error: $e"));
       }
+      return false;
     } finally {
-      _inFlightKotJobs.remove(jobKey);
+      if (!hasChangeOverride) {
+        _inFlightKotJobs.remove(jobKey);
+      }
     }
   }
 
@@ -2926,7 +3207,7 @@ class PrintingService {
           slot: PrinterSlot.receipt,
           onLayout: (PdfPageFormat format) async {
             final String formattedDate =
-                DateFormat('dd/MM/yyyy hh:mm a').format(order.eventDate);
+                DateFormat('dd/MM/yyyy hh:mm a').format(order.restaurantEventDate);
 
             String branchName = "Chowking Restaurant";
             String branchNameAr = "مطعم تشاوكينغ";
@@ -3118,7 +3399,19 @@ class PrintingService {
                                   width: 150,
                                   child: pw.Column(children: [
                                     bilingualRow("Subtotal", "المجموع",
-                                        order.totalAmount.toStringAsFixed(2)),
+                                        order.effectiveSubtotal.toStringAsFixed(2)),
+                                    if (order.discountAmount > 0.005)
+                                      bilingualRow("Discount", "خصم",
+                                          "- ${order.discountAmount.toStringAsFixed(2)}",
+                                          isBold: false),
+                                    if (order.taxAmount > 0.005)
+                                      bilingualRow("Tax", "الضريبة",
+                                          order.taxAmount.toStringAsFixed(2),
+                                          isBold: false),
+                                    if (order.serviceFeeAmount > 0.005)
+                                      bilingualRow("Service Fee", "رسوم الخدمة",
+                                          order.serviceFeeAmount.toStringAsFixed(2),
+                                          isBold: false),
                                     pw.Divider(thickness: 1),
                                     pw.Row(
                                         mainAxisAlignment:
@@ -3132,10 +3425,14 @@ class PrintingService {
                                               style: fontBold.copyWith(
                                                   fontSize: 14)),
                                         ]),
-                                    if (order.advanceDeposit > 0) ...[
+                                    if (order.paidAmount > 0 || order.advanceDeposit > 0) ...[
                                       pw.SizedBox(height: 4),
-                                      bilingualRow("Advance Deposit", "",
-                                          "- ${order.advanceDeposit.toStringAsFixed(2)}",
+                                      bilingualRow(
+                                          order.paidAmount > order.advanceDeposit + 0.01
+                                              ? "Amount Paid"
+                                              : "Advance Deposit",
+                                          "",
+                                          "- ${(order.paidAmount > 0 ? order.paidAmount : order.advanceDeposit).toStringAsFixed(2)}",
                                           isBold: false),
                                       pw.Divider(thickness: 1),
                                       pw.Row(
@@ -3145,12 +3442,16 @@ class PrintingService {
                                             pw.Text("BALANCE DUE",
                                                 style: fontBold.copyWith(
                                                     fontSize: 12,
-                                                    color: PdfColors.red)),
+                                                    color: order.remainingBalance <= 0.01
+                                                        ? PdfColors.green900
+                                                        : PdfColors.red)),
                                             pw.Text(
                                                 "${AppConstants.currencySymbol}${order.remainingBalance.toStringAsFixed(2)}",
                                                 style: fontBold.copyWith(
                                                     fontSize: 12,
-                                                    color: PdfColors.red)),
+                                                    color: order.remainingBalance <= 0.01
+                                                        ? PdfColors.green900
+                                                        : PdfColors.red)),
                                           ]),
                                     ],
                                   ]))
@@ -3183,115 +3484,170 @@ class PrintingService {
   }
 
   static Future<void> printBulkOrderKOT(
-      BuildContext context, BulkOrder order) async {
+      BuildContext context, BulkOrder order,
+      {bool isReprint = false}) async {
     try {
+      final config = PrinterConfigService.instance;
+      final resolvedSlots = config.resolveKotTargetSlots();
+      if (resolvedSlots.isEmpty) {
+        if (config.isConfigured(PrinterSlot.receipt)) {
+          if (context.mounted) {
+            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'No Kitchen printer configured. Assign a Kitchen printer or turn on "Also print KOT at POS" in Printer Settings.',
+                ),
+                duration: Duration(seconds: 4),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
+          return;
+        }
+        resolvedSlots.add(PrinterSlot.kitchen);
+      }
+
       await _loadAssets();
       pw.Font? regularFont = _cachedRegularFont;
 
-      await _dispatchPrintJob(
+      Future<Uint8List> buildBulkKotPdf(PdfPageFormat format) async {
+        final pdf = pw.Document();
+        final pw.TextStyle fontLarge = pw.TextStyle(
+            font: regularFont, fontSize: 14, fontWeight: pw.FontWeight.bold);
+        final pw.TextStyle fontMed =
+            pw.TextStyle(font: regularFont, fontSize: 12);
+        final pw.TextStyle fontMedBold = pw.TextStyle(
+            font: regularFont, fontSize: 12, fontWeight: pw.FontWeight.bold);
+        final pw.TextStyle fontSmall =
+            pw.TextStyle(font: regularFont, fontSize: 10);
+
+        final String formattedDate =
+            DateFormat('dd/MM/yyyy hh:mm a').format(order.restaurantEventDate);
+
+        pdf.addPage(pw.Page(
+            pageFormat: config.pdfPageFormat,
+            margin: const pw.EdgeInsets.fromLTRB(4, 6, 4, 6),
+            build: (pw.Context context) {
+              return pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    if (isReprint) ...[
+                      pw.Container(
+                        width: double.infinity,
+                        padding: const pw.EdgeInsets.symmetric(
+                            vertical: 4, horizontal: 6),
+                        color: PdfColors.black,
+                        child: pw.Center(
+                          child: pw.Text(
+                            '*** REPRINT ***',
+                            style: fontLarge.copyWith(
+                              color: PdfColors.white,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
+                      ),
+                      pw.SizedBox(height: 4),
+                    ],
+                    pw.Center(
+                        child: pw.Text('BULK ORDER KOT',
+                            style: fontLarge.copyWith(fontSize: 16))),
+                    pw.Center(
+                        child: pw.Text('--- KITCHEN TICKET ---',
+                            style: fontMed)),
+                    pw.SizedBox(height: 8),
+                    pw.Divider(thickness: 2),
+                    pw.SizedBox(height: 8),
+                    pw.Text('Event: ${order.eventName}', style: fontLarge),
+                    pw.SizedBox(height: 4),
+                    pw.Text('Type: ${order.fulfillmentType.displayName}',
+                        style: fontMedBold),
+                    pw.Text('Date/Time: $formattedDate', style: fontMedBold),
+                    pw.Text('Party Size: ${order.partySize}',
+                        style: fontMedBold),
+                    if (order.effectiveTableIds.isNotEmpty)
+                      pw.Text(
+                          'Tables: ${order.effectiveTableNames.isNotEmpty ? order.effectiveTableNames.join(', ') : (order.tableName ?? order.effectiveTableIds.join(', '))}',
+                          style: fontMedBold),
+                    if (order.fulfillmentType ==
+                        BulkOrderFulfillmentType.cateringDelivery) ...[
+                      if (order.deliveryAddress?.trim().isNotEmpty == true)
+                        pw.Text('Address: ${order.deliveryAddress!.trim()}',
+                            style: fontSmall),
+                      if (order.dispatchTime != null)
+                        pw.Text(
+                            'Dispatch: ${DateFormat('dd/MM/yyyy hh:mm a').format(TimeUtils.getRestaurantTime(order.dispatchTime!))}',
+                            style: fontSmall),
+                    ],
+                    pw.SizedBox(height: 8),
+                    pw.Divider(thickness: 1),
+                    pw.SizedBox(height: 8),
+                    ...order.lineItems.map((item) {
+                      return pw.Padding(
+                          padding: const pw.EdgeInsets.symmetric(vertical: 4),
+                          child: pw.Row(
+                              mainAxisAlignment:
+                                  pw.MainAxisAlignment.spaceBetween,
+                              children: [
+                                pw.Expanded(
+                                  child: pw.Column(
+                                    crossAxisAlignment:
+                                        pw.CrossAxisAlignment.start,
+                                    children: [
+                                      pw.Text(item.menuItemName,
+                                          style: fontLarge),
+                                      if (item.notes != null &&
+                                          item.notes!.isNotEmpty)
+                                        pw.Text('Note: ${item.notes}',
+                                            style: fontMed.copyWith(
+                                                fontStyle:
+                                                    pw.FontStyle.italic)),
+                                    ],
+                                  ),
+                                ),
+                                pw.Text('x${item.quantity}',
+                                    style: fontLarge.copyWith(fontSize: 16)),
+                              ]));
+                    }),
+                    pw.SizedBox(height: 8),
+                    pw.Divider(thickness: 1),
+                    if (order.notes != null && order.notes!.isNotEmpty) ...[
+                      pw.SizedBox(height: 8),
+                      pw.Container(
+                          padding: const pw.EdgeInsets.all(8),
+                          decoration: pw.BoxDecoration(
+                              border: pw.Border.all(
+                                  color: PdfColors.grey600, width: 1),
+                              borderRadius: pw.BorderRadius.circular(4)),
+                          child: pw.Column(
+                              crossAxisAlignment: pw.CrossAxisAlignment.start,
+                              children: [
+                                pw.Text('EVENT NOTES:', style: fontMedBold),
+                                pw.SizedBox(height: 4),
+                                pw.Text(order.notes!, style: fontMed),
+                              ])),
+                    ],
+                    pw.SizedBox(height: 12),
+                    pw.Center(
+                        child: pw.Text(
+                            'Total Items: ${order.lineItems.fold<int>(0, (total, i) => total + i.quantity)}',
+                            style: fontSmall)),
+                  ]);
+            }));
+        return pdf.save();
+      }
+
+      for (final slot in resolvedSlots) {
+        if (!context.mounted) break;
+        final suffix = slot == PrinterSlot.receipt ? '_POSCOPY' : '';
+        await _dispatchPrintJob(
           context: context,
-          jobName: 'Bulk_Order_KOT_${order.eventName.replaceAll(' ', '_')}',
-          slot: PrinterSlot.kitchen,
-          onLayout: (PdfPageFormat format) async {
-            final pdf = pw.Document();
-            final pw.TextStyle fontLarge = pw.TextStyle(
-                font: regularFont,
-                fontSize: 14,
-                fontWeight: pw.FontWeight.bold);
-            final pw.TextStyle fontMed =
-                pw.TextStyle(font: regularFont, fontSize: 12);
-            final pw.TextStyle fontMedBold = pw.TextStyle(
-                font: regularFont,
-                fontSize: 12,
-                fontWeight: pw.FontWeight.bold);
-            final pw.TextStyle fontSmall =
-                pw.TextStyle(font: regularFont, fontSize: 10);
-
-            final String formattedDate =
-                DateFormat('dd/MM/yyyy hh:mm a').format(order.eventDate);
-
-            pdf.addPage(pw.Page(
-                pageFormat: PrinterConfigService.instance.pdfPageFormat,
-                margin: const pw.EdgeInsets.fromLTRB(4, 6, 4, 6),
-                build: (pw.Context context) {
-                  return pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Center(
-                            child: pw.Text('BULK ORDER KOT',
-                                style: fontLarge.copyWith(fontSize: 16))),
-                        pw.Center(
-                            child: pw.Text('--- KITCHEN TICKET ---',
-                                style: fontMed)),
-                        pw.SizedBox(height: 8),
-                        pw.Divider(thickness: 2),
-                        pw.SizedBox(height: 8),
-                        pw.Text('Event: ${order.eventName}', style: fontLarge),
-                        pw.SizedBox(height: 4),
-                        pw.Text('Date/Time: $formattedDate',
-                            style: fontMedBold),
-                        pw.Text('Party Size: ${order.partySize}',
-                            style: fontMedBold),
-                        pw.SizedBox(height: 8),
-                        pw.Divider(thickness: 1),
-                        pw.SizedBox(height: 8),
-                        ...order.lineItems.map((item) {
-                          return pw.Padding(
-                              padding:
-                                  const pw.EdgeInsets.symmetric(vertical: 4),
-                              child: pw.Row(
-                                  mainAxisAlignment:
-                                      pw.MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    pw.Expanded(
-                                      child: pw.Column(
-                                        crossAxisAlignment:
-                                            pw.CrossAxisAlignment.start,
-                                        children: [
-                                          pw.Text(item.menuItemName,
-                                              style: fontLarge),
-                                          if (item.notes != null &&
-                                              item.notes!.isNotEmpty)
-                                            pw.Text('Note: ${item.notes}',
-                                                style: fontMed.copyWith(
-                                                    fontStyle:
-                                                        pw.FontStyle.italic)),
-                                        ],
-                                      ),
-                                    ),
-                                    pw.Text('x${item.quantity}',
-                                        style:
-                                            fontLarge.copyWith(fontSize: 16)),
-                                  ]));
-                        }),
-                        pw.SizedBox(height: 8),
-                        pw.Divider(thickness: 1),
-                        if (order.notes != null && order.notes!.isNotEmpty) ...[
-                          pw.SizedBox(height: 8),
-                          pw.Container(
-                              padding: const pw.EdgeInsets.all(8),
-                              decoration: pw.BoxDecoration(
-                                  border: pw.Border.all(
-                                      color: PdfColors.grey600, width: 1),
-                                  borderRadius: pw.BorderRadius.circular(4)),
-                              child: pw.Column(
-                                  crossAxisAlignment:
-                                      pw.CrossAxisAlignment.start,
-                                  children: [
-                                    pw.Text('EVENT NOTES:', style: fontMedBold),
-                                    pw.SizedBox(height: 4),
-                                    pw.Text(order.notes!, style: fontMed),
-                                  ])),
-                        ],
-                        pw.SizedBox(height: 12),
-                        pw.Center(
-                            child: pw.Text(
-                                'Total Items: ${order.lineItems.fold<int>(0, (total, i) => total + i.quantity)}',
-                                style: fontSmall)),
-                      ]);
-                }));
-            return pdf.save();
-          });
+          jobName:
+              'Bulk_Order_KOT_${_safeFilePart(order.eventName)}$suffix',
+          slot: slot,
+          onLayout: buildBulkKotPdf,
+        );
+      }
     } catch (e, st) {
       debugPrint("Error printing bulk order KOT: $e $st");
       if (context.mounted) {
@@ -3306,15 +3662,17 @@ class PrintingService {
     try {
       await _loadAssets();
       pw.Font? regularFont = _cachedRegularFont;
+      pw.Font? arabicFont = _cachedArabicFont;
 
       final pw.ImageProvider? logoImage = _cachedLogo != null
           ? pw.MemoryImage(_cachedLogo!.buffer.asUint8List(
               _cachedLogo!.offsetInBytes, _cachedLogo!.lengthInBytes))
           : null;
 
-      await Printing.layoutPdf(
-          name: "QR_${tableName.replaceAll(' ', '_')}",
-          format: PrinterConfigService.instance.pdfPageFormat,
+      await _dispatchPrintJob(
+          context: context,
+          jobName: "QR_${tableName.replaceAll(' ', '_')}",
+          slot: PrinterSlot.receipt,
           onLayout: (PdfPageFormat format) async {
             final pdf = pw.Document();
             pdf.addPage(pw.Page(
@@ -3334,6 +3692,7 @@ class PrintingService {
                         pw.Text("ORDER FROM YOUR PHONE",
                             style: pw.TextStyle(
                                 font: regularFont,
+                                fontFallback: [if (arabicFont != null) arabicFont],
                                 fontSize: 10,
                                 fontWeight: pw.FontWeight.bold)),
                         pw.SizedBox(height: 10),
@@ -3350,6 +3709,7 @@ class PrintingService {
                         pw.Text(tableName,
                             style: pw.TextStyle(
                                 font: regularFont,
+                                fontFallback: [if (arabicFont != null) arabicFont],
                                 fontSize: 16,
                                 fontWeight: pw.FontWeight.bold)),
                         pw.SizedBox(height: 5),

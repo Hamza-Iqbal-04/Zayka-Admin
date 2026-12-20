@@ -169,19 +169,24 @@ class PosCartItem {
     return (basePrice + addonsPrice).toDouble();
   }
 
-  /// Tax amount per unit (exclusive or extracted from inclusive price)
+  /// Tax amount per unit after line discount (exclusive or extracted from inclusive price)
   double get unitTaxAmount {
     if (taxPercent <= 0) return 0.0;
-    final base = PosMoney.fromDouble(unitGrossPrice);
+    final gross = PosMoney.fromDouble(unitGrossPrice);
+    final effectiveUnit = discountPercent > 0
+        ? (gross -
+                PosMoney.fromDouble(gross.toDouble() * (discountPercent / 100)))
+            .clampZero()
+        : gross;
     if (isTaxInclusive) {
       // Extract tax: tax = price - (price / (1 + rate))
       final divisor = 1.0 + (taxPercent / 100.0);
-      final preTax = PosMoney.fromDouble(base.toDouble() / divisor);
-      return (base - preTax).toDouble();
+      final preTax = PosMoney.fromDouble(effectiveUnit.toDouble() / divisor);
+      return (effectiveUnit - preTax).toDouble();
     } else {
       // Add tax: tax = price * rate
       return PosMoney.fromDouble(
-        base.toDouble() * (taxPercent / 100.0),
+        effectiveUnit.toDouble() * (taxPercent / 100.0),
       ).toDouble();
     }
   }

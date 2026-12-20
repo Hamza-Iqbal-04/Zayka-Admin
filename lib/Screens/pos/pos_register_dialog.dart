@@ -5,12 +5,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import '../../services/pos/pos_firestore_mutation_service.dart';
 import '../../services/pos/pos_register_service.dart';
 import '../../services/pos/z_report_service.dart';
 import '../../services/print/printer_config_service.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/app_form_components.dart';
 import '../../Widgets/pos_touch_keyboard.dart';
+import 'force_clear_pin_dialog.dart';
 import '../../utils/currency_formatter.dart';
 import '../../constants.dart';
 import '../../Widgets/TimeUtils.dart';
@@ -23,6 +25,8 @@ class PosRegisterOpeningDialog extends StatefulWidget {
   final String userEmail;
   final PosRegisterService registerService;
   final PosRegisterSession? staleSession;
+  final String? staleCheckWarning;
+  final bool requireManagerPinForForceClose;
 
   const PosRegisterOpeningDialog({
     super.key,
@@ -31,6 +35,8 @@ class PosRegisterOpeningDialog extends StatefulWidget {
     required this.userEmail,
     required this.registerService,
     this.staleSession,
+    this.staleCheckWarning,
+    this.requireManagerPinForForceClose = false,
   });
 
   @override
@@ -50,6 +56,10 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
 
   PosRegisterSession? _staleSession;
   bool _isForceClosingStale = false;
+  bool _hasAttemptedSubmit = false;
+  bool _drawerOpenedForSession = false;
+  bool _isKickingDrawer = false;
+  String? _forceCloseError;
 
   @override
   void initState() {
@@ -59,6 +69,57 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
       vsync: this,
       duration: const Duration(milliseconds: 600),
     );
+    // Auto-kick cash drawer while opening the register so the cashier can count the opening float.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _staleSession != null) return;
+      final config = PrinterConfigService.instance;
+      if (config.autoKickDrawerOnRegister) {
+        unawaited(_kickDrawerForOpening(silentOnSuccess: true));
+      }
+    });
+  }
+
+  Future<void> _kickDrawerForOpening({bool silentOnSuccess = false}) async {
+    if (_isKickingDrawer) return;
+    if (mounted) setState(() => _isKickingDrawer = true);
+    try {
+      final config = PrinterConfigService.instance;
+      var result = await config.kickCashDrawerDetailed();
+      if (!result.success) {
+        result = await config.kickCashDrawerDetailed(pulseBothPins: true);
+      }
+      if (result.success) {
+        _drawerOpenedForSession = true;
+        if (!silentOnSuccess && mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(
+              content: Text('Cash drawer opened.'),
+              backgroundColor: Colors.green,
+              behavior: SnackBarBehavior.floating,
+              duration: Duration(seconds: 2),
+            ),
+          );
+        }
+      } else if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text('Could not open cash drawer: ${result.message}'),
+            backgroundColor: Colors.orange.shade800,
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 5),
+            action: SnackBarAction(
+              label: 'Retry',
+              textColor: Colors.white,
+              onPressed: () {
+                unawaited(_kickDrawerForOpening(silentOnSuccess: false));
+              },
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isKickingDrawer = false);
+    }
   }
 
   @override
@@ -150,7 +211,23 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                   style: TextStyle(fontWeight: FontWeight.bold)),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
+          OutlinedButton.icon(
+            onPressed: (_isOpening || _isForceClosingStale || _isKickingDrawer)
+                ? null
+                : () => _kickDrawerForOpening(silentOnSuccess: false),
+            style: AppFormStyles.outlineButton(context),
+            icon: _isKickingDrawer
+                ? const SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.point_of_sale_outlined, size: 18),
+            label: const Text('Open Drawer',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+          const SizedBox(width: 10),
           Expanded(
             child: ElevatedButton.icon(
               onPressed:
@@ -176,10 +253,9 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
           ),
         ],
         child: TouchDialogKeyboardHost(
-          child: SingleChildScrollView(
-            child: Form(
-              key: _formKey,
-              child: Builder(
+          child: Form(
+            key: _formKey,
+            child: Builder(
                 builder: (formContext) {
                   final balanceFieldSection = Column(
                     mainAxisSize: MainAxisSize.min,
@@ -192,38 +268,71 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                           color: colors.danger,
                           message:
                               'A register from ${DateFormat('yyyy-MM-dd').format(TimeUtils.getRestaurantTime(_staleSession!.openedAt))} was never closed. Force-close it now to ensure session analytics remain accurate.',
-                          action: SizedBox(
-                            width: double.infinity,
-                            child: ElevatedButton.icon(
-                              onPressed:
-                                  _isForceClosingStale ? null : _forceCloseStale,
-                              style: AppFormStyles.dangerButton(context),
-                              icon: _isForceClosingStale
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: Colors.white,
-                                      ),
-                                    )
-                                  : const Icon(Icons.close, size: 16),
-                              label: Text(
-                                _isForceClosingStale
-                                    ? 'Force Closing...'
-                                    : 'Force Close Previous Register',
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.bold),
+                          action: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              ElevatedButton.icon(
+                                onPressed: _isForceClosingStale
+                                    ? null
+                                    : _forceCloseStale,
+                                style: AppFormStyles.dangerButton(context),
+                                icon: _isForceClosingStale
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Colors.white,
+                                        ),
+                                      )
+                                    : const Icon(Icons.close, size: 16),
+                                label: Text(
+                                  _isForceClosingStale
+                                      ? 'Force Closing...'
+                                      : 'Force Close Previous Register',
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold),
+                                ),
                               ),
-                            ),
+                              if (_forceCloseError != null) ...[
+                                const SizedBox(height: 8),
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Icon(Icons.error_outline,
+                                        size: 16, color: colors.danger),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        _forceCloseError!,
+                                        style: TextStyle(
+                                          color: colors.danger,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ],
                           ),
                         )
-                      else
+                      else ...[
+                        if (widget.staleCheckWarning != null) ...[
+                          AppFormInfoBanner(
+                            icon: Icons.info_outline,
+                            color: colors.warning,
+                            message: widget.staleCheckWarning!,
+                          ),
+                          const SizedBox(height: 12),
+                        ],
                         AppFormInfoBanner(
                           color: colors.info,
                           message:
                               'Count the cash in your register and enter the opening balance to start the day.',
                         ),
+                      ],
                       const SizedBox(height: 16),
                       // Cashier
                       AppFormReadonlyTile(
@@ -308,6 +417,11 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                     presets: const ['0.00', '100', '200', '500', '1000'],
                     presetPrefix: '${AppConstants.currencySymbol.trim()} ',
                     compact: true,
+                    onChanged: (_) {
+                      if (_hasAttemptedSubmit) {
+                        _formKey.currentState?.validate();
+                      }
+                    },
                   );
 
                   return LayoutBuilder(
@@ -336,17 +450,61 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
               ),
             ),
           ),
-        ),
       ),
     );
   }
 
   Future<void> _forceCloseStale() async {
-    if (_staleSession == null) return;
-    setState(() => _isForceClosingStale = true);
+    if (_staleSession == null || _isForceClosingStale) return;
+    final staleSession = _staleSession!;
+
+    if (widget.requireManagerPinForForceClose) {
+      final pin = await showForceClearPinDialog(
+        context,
+        tableName: 'Previous Register (${widget.branchName})',
+        message:
+            'A previous shift is still open. Enter the Manager PIN to force-close the stale register session.',
+      );
+      if (!mounted || pin == null || pin.trim().isEmpty) return;
+      try {
+        await runWithPosLoadingOverlay(
+          context,
+          message: 'Verifying Manager PIN...',
+          task: () => PosFirestoreMutationService.instance.verifyManagerPin(
+            branchId: widget.branchId,
+            tableId: 'stale_register_${staleSession.id}',
+            managerPin: pin,
+            actor: PosMutationActor(
+              id: widget.userEmail,
+              name: widget.userEmail,
+              role: 'cashier',
+              branchIds: [widget.branchId],
+            ),
+          ),
+        );
+      } catch (e) {
+        if (mounted) {
+          setState(() => _forceCloseError = PosRegisterService.displayError(e));
+        }
+        return;
+      }
+      if (!mounted) return;
+    }
+
+    setState(() {
+      _isForceClosingStale = true;
+      _forceCloseError = null;
+    });
 
     try {
-      await widget.registerService.forceCloseStaleSession(_staleSession!);
+      await runWithPosLoadingOverlay(
+        context,
+        message: 'Force closing stale register...',
+        subtitle: 'Reconciling previous shift',
+        task: () => widget.registerService
+            .forceCloseStaleSession(staleSession)
+            .timeout(const Duration(seconds: 45)),
+      );
       if (mounted) {
         setState(() {
           _staleSession = null;
@@ -363,9 +521,15 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
     } catch (e) {
       if (mounted) {
         final errorMessage = PosRegisterService.displayError(e);
-        showAppErrorDialog(
-          context,
-          Exception('Failed to force close: $errorMessage'),
+        setState(() {
+          _forceCloseError = 'Force close failed: $errorMessage';
+        });
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text('Force close failed: $errorMessage'),
+            backgroundColor: Colors.red.shade700,
+            duration: const Duration(seconds: 6),
+          ),
         );
       }
     } finally {
@@ -377,6 +541,7 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
 
   Future<void> _openRegister() async {
     if (_isOpening || _isForceClosingStale) return;
+    _hasAttemptedSubmit = true;
     if (!_formKey.currentState!.validate()) return;
 
     final balance = double.tryParse(_balanceController.text.trim()) ?? 0.0;
@@ -416,23 +581,30 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
           );
         },
       );
-      if (confirm != true) return;
+      if (!mounted || confirm != true) return;
     }
 
     if (_isOpening || _isForceClosingStale) return;
     setState(() => _isOpening = true);
     try {
-      final session = await widget.registerService.openRegister(
-        branchId: widget.branchId,
-        openedBy: widget.userEmail,
-        openingBalance: balance,
-        notes: _notesController.text.trim(),
+      final session = await runWithPosLoadingOverlay(
+        context,
+        message: 'Opening register...',
+        subtitle: 'Starting cash drawer session for ${widget.branchName}',
+        task: () => widget.registerService.openRegister(
+          branchId: widget.branchId,
+          openedBy: widget.userEmail,
+          openingBalance: balance,
+          notes: _notesController.text.trim(),
+        ),
       );
       if (mounted) {
-        // Kick cash drawer for opening float count
+        // Kick cash drawer for opening float count (if not already kicked on dialog open)
         final config = PrinterConfigService.instance;
         if (config.autoKickDrawerOnRegister) {
-          unawaited(config.kickCashDrawer());
+          if (!_drawerOpenedForSession) {
+            unawaited(_kickDrawerForOpening(silentOnSuccess: true));
+          }
           unawaited(
             widget.registerService.logCashDrawerEvent(
               branchId: widget.branchId,
@@ -501,21 +673,34 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
   bool _isClosing = false;
   bool _isPrintingZReport = false;
   bool _succeeded = false;
+  bool _hasAttemptedSubmit = false;
+  String? _closeErrorMessage;
   late final AnimationController _successAnim;
 
 
   /// INDUSTRY GRADE: Expected amount of cash physically in the register drawer.
-  /// Card and online payments never enter the till, so only cash sales are added.
-  /// Cash refunds paid out of the till are deducted to prevent false shortages.
+  /// Expected Cash = Opening Float + Cash Sales + Paid Ins - Cash Drops - Paid Outs - Cash Refunds
   double get _expectedCashBalance {
     final cashSales = widget.metrics?.totalCashSales ?? 0.0;
+    final paidIns = widget.metrics?.totalPaidIns ?? widget.session.totalPaidIns;
+    final cashDrops = widget.metrics?.totalCashDrops ?? widget.session.totalCashDrops;
+    final paidOuts = widget.metrics?.totalPaidOuts ?? widget.session.totalPaidOuts;
     final totalRefunds = widget.metrics?.totalRefunds ?? 0.0;
-    return widget.session.openingBalance + cashSales - totalRefunds;
+    return double.parse(
+      (widget.session.openingBalance +
+              cashSales +
+              paidIns -
+              cashDrops -
+              paidOuts -
+              totalRefunds)
+          .toStringAsFixed(2),
+    );
   }
 
   double get _variance {
     final closing =
-        double.tryParse(_closingBalanceController.text) ?? _expectedCashBalance;
+        double.tryParse(_closingBalanceController.text.trim()) ??
+            _expectedCashBalance;
     return closing - _expectedCashBalance;
   }
 
@@ -925,6 +1110,11 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                       presets: [expectedStr, '0.00'],
                       presetPrefix: '${AppConstants.currencySymbol.trim()} ',
                       compact: true,
+                      onChanged: (_) {
+                        if (_hasAttemptedSubmit) {
+                          _formKey.currentState?.validate();
+                        }
+                      },
                     );
 
                     return LayoutBuilder(
@@ -951,6 +1141,38 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                     );
                   },
                 ),
+                if (_closeErrorMessage != null) ...[
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: colors.danger.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: colors.danger.withValues(alpha: 0.3),
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.error_outline,
+                            size: 18, color: colors.danger),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _closeErrorMessage!,
+                            style: TextStyle(
+                              color: colors.danger,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 const SizedBox(height: 24),
                 LayoutBuilder(
                   builder: (context, constraints) {
@@ -1107,14 +1329,14 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
 
   Future<void> _closeRegister() async {
     if (_isClosing || _isPrintingZReport) return;
+    _hasAttemptedSubmit = true;
     if (!_formKey.currentState!.validate()) return;
 
+    final absVariance = _variance.abs();
     if (_hasLargeVariance) {
       if (_notesController.text.trim().isEmpty) {
-        showAppErrorDialog(
-          context,
-          Exception('Please add a note explaining the large cash variance.'),
-        );
+        setState(() => _closeErrorMessage =
+            'Add a note explaining the large cash variance before closing.');
         return;
       }
 
@@ -1135,7 +1357,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
               ],
             ),
             content: Text(
-              'The variance is ${CurrencyFormatter.format(_variance.abs())} (${_variance < 0 ? "short" : "over"}). Are you sure you want to close the register?',
+              'The variance is ${CurrencyFormatter.format(absVariance)} (${_variance < 0 ? "short" : "over"}). Are you sure you want to close the register?',
               style: TextStyle(color: dialogColors.textSecondary),
             ),
             actions: [
@@ -1152,26 +1374,74 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
           );
         },
       );
-      if (proceed != true) return;
+      if (!mounted || proceed != true) return;
+    }
+
+    String? varianceApprovedBy = widget.isSuperAdmin ? widget.userEmail : null;
+    if (absVariance > 2.0 && !widget.isSuperAdmin) {
+      final branchId = widget.session.branchIds.isNotEmpty
+          ? widget.session.branchIds.first
+          : '';
+      final pin = await showForceClearPinDialog(
+        context,
+        tableName: 'Register Variance (${CurrencyFormatter.format(absVariance)})',
+        message:
+            'Cash variance of ${CurrencyFormatter.format(absVariance)} exceeds the allowed ${CurrencyFormatter.format(2.0)} threshold. Enter Manager PIN to approve closing.',
+      );
+      if (!mounted || pin == null || pin.trim().isEmpty) return;
+      try {
+        await runWithPosLoadingOverlay(
+          context,
+          message: 'Verifying Manager PIN...',
+          task: () => PosFirestoreMutationService.instance.verifyManagerPin(
+            branchId: branchId,
+            tableId: 'register_variance_${widget.session.id}',
+            managerPin: pin,
+            actor: PosMutationActor(
+              id: widget.userEmail,
+              name: widget.userEmail,
+              role: 'cashier',
+              branchIds: widget.session.branchIds,
+            ),
+          ),
+        );
+        varianceApprovedBy = 'Manager PIN (${widget.userEmail})';
+      } catch (e) {
+        if (mounted) {
+          setState(() => _closeErrorMessage = PosRegisterService.displayError(e));
+        }
+        return;
+      }
+      if (!mounted) return;
     }
 
     if (_isClosing || _isPrintingZReport) return;
-    setState(() => _isClosing = true);
+    setState(() {
+      _isClosing = true;
+      _closeErrorMessage = null;
+    });
     final durationMinutes =
         TimeUtils.nowQatar().difference(widget.session.openedAt).inMinutes;
 
     try {
-      await widget.registerService.closeRegister(
-        sessionId: widget.session.id,
-        closingBalance: double.tryParse(_closingBalanceController.text.trim()) ?? _expectedCashBalance,
-        expectedBalance: _expectedCashBalance,
-        closedBy: widget.userEmail,
-        notes: _notesController.text.trim(),
-        metrics: widget.metrics,
-        isForceClosed: widget.isForceClosed,
-        overriddenBy: widget.isForceClosed ? widget.userEmail : null,
-        activeOrdersAtClose: widget.activeOrderCount,
-        sessionDurationMinutes: durationMinutes,
+      await runWithPosLoadingOverlay(
+        context,
+        message: widget.isForceClosed
+            ? 'Force closing register...'
+            : 'Closing register...',
+        subtitle: 'Saving Z-report & shift audit ledger',
+        task: () => widget.registerService.closeRegisterWithAudit(
+          sessionId: widget.session.id,
+          closingBalance: double.tryParse(_closingBalanceController.text.trim()) ?? _expectedCashBalance,
+          expectedBalance: _expectedCashBalance,
+          closedBy: widget.userEmail,
+          managerPinOverride: varianceApprovedBy,
+          notes: _notesController.text.trim(),
+          metrics: widget.metrics,
+          isForceClosed: widget.isForceClosed,
+          activeOrdersAtClose: widget.activeOrderCount,
+          sessionDurationMinutes: durationMinutes,
+        ),
       );
       if (mounted) {
         // Show success animation, then dismiss after a short delay
@@ -1185,7 +1455,14 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
     } catch (e) {
       if (mounted) {
         final errorMessage = PosRegisterService.displayError(e);
-        showAppErrorDialog(context, Exception(errorMessage));
+        setState(() => _closeErrorMessage = errorMessage);
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text(errorMessage),
+            backgroundColor: Colors.red.shade700,
+            duration: const Duration(seconds: 6),
+          ),
+        );
       }
     } finally {
       if (mounted && !_succeeded) setState(() => _isClosing = false);

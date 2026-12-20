@@ -8,6 +8,8 @@ void main() {
       for (final rawRole in [
         'cashier',
         'pos_user',
+        'POS User',
+        'pos-user',
         'pos_operator',
         'pos_cashier',
         'POS Cashier',
@@ -89,5 +91,30 @@ void main() {
       expect(kdsStaff.isKitchenOnlyUser, isTrue);
       expect(kdsStaff.isPosOnlyUser, isFalse);
     });
+  });
+
+  test(
+      'POS User and extended cashier role variants grant POS access even when legacy permissions are absent',
+      () {
+    for (final rawRole in [
+      'POS User',
+      'pos_user',
+      'pos_operator',
+      'pos_cashier',
+      'pos_staff',
+      'POS Staff',
+      'cashier_staff',
+      'counter',
+      'counter_staff',
+      'pos',
+    ]) {
+      final scope = UserScopeService()
+        ..setRoleAndPermissionsForTesting(role: rawRole, permissions: {});
+
+      expect(scope.role, 'cashier', reason: 'rawRole=$rawRole');
+      expect(scope.can(Permissions.canManagePOS), isTrue,
+          reason: 'rawRole=$rawRole');
+      expect(scope.isPosOnlyUser, isTrue, reason: 'rawRole=$rawRole');
+    }
   });
 }

@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:csv/csv.dart';
-import 'package:excel/excel.dart';
 import 'package:file_picker/file_picker.dart';
 
 import '../../Models/IngredientModel.dart';
@@ -11,6 +10,7 @@ import '../../Models/inventory/supplier_item_price.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../constants.dart';
 import '../core/branch_query_snapshot_helper.dart';
+import '../../utils/currency_formatter.dart';
 import '../../utils/unit_utils.dart';
 import '../../utils/excel_sanitizer.dart';
 import '../../utils/web_download_stub.dart'
@@ -58,15 +58,18 @@ class SupplierPriceService {
     List<String> branchIds,
   ) {
     final cleanSupplierId = supplierId.trim();
+    final cleanBranchIds = _normalizeBranchIds(branchIds);
     if (cleanSupplierId.isEmpty) return Stream.value(const []);
-    return _priceCol
-        .where('supplierId', isEqualTo: cleanSupplierId)
-        .limit(1000)
-        .snapshots()
-        .map((snap) {
+    final baseQuery = _priceCol.where('supplierId', isEqualTo: cleanSupplierId);
+    return BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: baseQuery,
+      branchIds: cleanBranchIds,
+      isSuperAdmin: cleanBranchIds.isEmpty,
+      operation: 'Supplier prices',
+    ).map((snap) {
       final prices = snap.docs
           .map((doc) => SupplierItemPrice.fromMap(doc.id, doc.data()))
-          .where((price) => price.matchesBranches(branchIds))
+          .where((price) => price.matchesBranches(cleanBranchIds))
           .toList()
         ..sort(_comparePriceRows);
       return prices;
@@ -78,14 +81,18 @@ class SupplierPriceService {
     List<String> branchIds,
   ) async {
     final cleanSupplierId = supplierId.trim();
+    final cleanBranchIds = _normalizeBranchIds(branchIds);
     if (cleanSupplierId.isEmpty) return const [];
-    final snap = await _priceCol
-        .where('supplierId', isEqualTo: cleanSupplierId)
-        .limit(1000)
-        .get();
-    final prices = snap.docs
+    final baseQuery = _priceCol.where('supplierId', isEqualTo: cleanSupplierId);
+    final docs = await BranchQuerySnapshotHelper.getByBranches(
+      baseQuery: baseQuery,
+      branchIds: cleanBranchIds,
+      isSuperAdmin: cleanBranchIds.isEmpty,
+      operation: 'Supplier prices',
+    );
+    final prices = docs
         .map((doc) => SupplierItemPrice.fromMap(doc.id, doc.data()))
-        .where((price) => price.matchesBranches(branchIds))
+        .where((price) => price.matchesBranches(cleanBranchIds))
         .toList()
       ..sort(_comparePriceRows);
     return prices;
@@ -167,6 +174,9 @@ class SupplierPriceService {
     if (bytes == null || bytes.isEmpty) {
       throw const FormatException('Unable to read the selected file.');
     }
+    if (bytes.length > 15 * 1024 * 1024) {
+      throw const FormatException('The selected file is larger than 15 MB.');
+    }
 
     onProgress('Reading ${file.name}');
     final rows = _parseRows(file.name, bytes);
@@ -243,7 +253,10 @@ class SupplierPriceService {
 
     final supplierLookup = _SupplierLookup(suppliers);
     final ingredientLookup = _IngredientLookup(ingredients);
-    final existing = await _fetchExistingPrices();
+    final existing = await _fetchExistingPrices(
+      branchIds: cleanBranchIds,
+      supplierId: defaultSupplier?.id,
+    );
     final existingByKey = <String, SupplierItemPrice>{
       for (final price in existing) price.dedupeKey: price,
     };
@@ -316,7 +329,23 @@ class SupplierPriceService {
       }
       final minQty = _readDouble(row, minQtyIndex);
       final leadTime = _readInt(row, leadTimeIndex);
-      final imported = SupplierItemPrice(
+      if (minQty < 0 || leadTime < 0) {
+        skipped++;
+        warnings.add(
+          'Row ${rowIndex + 1}: skipped. Min qty and lead time must be zero or greater.',
+        );
+        continue;
+      }
+      final validFrom = _readDate(row, validFromIndex);
+      final validTo = _readDate(row, validToIndex);
+      if (validFrom != null && validTo != null && validTo.isBefore(validFrom)) {
+        skipped++;
+        warnings.add(
+          'Row ${rowIndex + 1}: skipped. valid_to cannot be before valid_from.',
+        );
+        continue;
+      }
+      final probeKey = SupplierItemPrice(
         id: '',
         supplierId: supplier.id,
         supplierName: supplier.companyName,
@@ -328,24 +357,42 @@ class SupplierPriceService {
         conversionFactorToStockUnit: conversion,
         pricePerPurchaseUnit: price,
         normalizedUnitCost: price / conversion,
+      ).dedupeKey;
+      final existingPrice = existingByKey[probeKey];
+      final mergedBranchIds = _normalizeBranchIds([
+        ...?existingPrice?.branchIds,
+        ...cleanBranchIds,
+      ]);
+      final imported = SupplierItemPrice(
+        id: existingPrice?.id ?? '',
+        supplierId: supplier.id,
+        supplierName: supplier.companyName,
+        ingredientId: ingredient.id,
+        ingredientName: ingredient.name,
+        branchIds: mergedBranchIds,
+        purchaseUnit: purchaseUnit,
+        stockUnit: stockUnit,
+        conversionFactorToStockUnit: conversion,
+        pricePerPurchaseUnit: price,
+        normalizedUnitCost: price / conversion,
+        currency: CurrencyFormatter.defaultSymbol.trim().isEmpty
+            ? 'QAR'
+            : CurrencyFormatter.defaultSymbol.trim(),
         minOrderQty: minQty,
         leadTimeDays: leadTime,
-        validFrom: _readDate(row, validFromIndex),
-        validTo: _readDate(row, validToIndex),
+        validFrom: validFrom,
+        validTo: validTo,
         vendorSku: _readString(row, vendorSkuIndex),
         notes: _readString(row, notesIndex),
         source: 'import',
         updatedBy: updatedBy,
       );
-      final existingPrice = existingByKey[imported.dedupeKey];
       final docRef = existingPrice == null
           ? _priceCol.doc()
           : _priceCol.doc(existingPrice.id);
       batch.set(
         docRef,
-        imported
-            .copyWith(id: existingPrice?.id ?? '')
-            .toMap(includeCreatedAt: existingPrice == null),
+        imported.toMap(includeCreatedAt: existingPrice == null),
         SetOptions(merge: true),
       );
       existingByKey[imported.dedupeKey] =
@@ -438,27 +485,22 @@ class SupplierPriceService {
       }
     }
     final filtered = byDedupeId.values.toList();
+    final warningsById = <String, String>{
+      for (final price in filtered)
+        price.id: comparisonWarning(
+          price: price,
+          supplier: suppliersById[price.supplierId],
+          now: now,
+          requestedQty: requestedQty,
+          requestedUnit: requestedUnit,
+          branchIds: branchIds,
+        ),
+    };
     filtered.sort((a, b) {
       final supplierA = suppliersById[a.supplierId];
       final supplierB = suppliersById[b.supplierId];
-      final warningA = comparisonWarning(
-        price: a,
-        supplier: supplierA,
-        now: now,
-        requestedQty: requestedQty,
-        requestedUnit: requestedUnit,
-        branchIds: branchIds,
-      );
-      final warningB = comparisonWarning(
-        price: b,
-        supplier: supplierB,
-        now: now,
-        requestedQty: requestedQty,
-        requestedUnit: requestedUnit,
-        branchIds: branchIds,
-      );
-      final selectableA = warningA.isEmpty;
-      final selectableB = warningB.isEmpty;
+      final selectableA = (warningsById[a.id] ?? '').isEmpty;
+      final selectableB = (warningsById[b.id] ?? '').isEmpty;
       if (selectableA != selectableB) return selectableA ? -1 : 1;
       final costCompare = a.normalizedUnitCost.compareTo(b.normalizedUnitCost);
       if (costCompare != 0) return costCompare;
@@ -474,29 +516,13 @@ class SupplierPriceService {
     });
 
     final recommended = filtered.cast<SupplierItemPrice?>().firstWhere(
-          (price) =>
-              price != null &&
-              comparisonWarning(
-                price: price,
-                supplier: suppliersById[price.supplierId],
-                now: now,
-                requestedQty: requestedQty,
-                requestedUnit: requestedUnit,
-                branchIds: branchIds,
-              ).isEmpty,
+          (price) => price != null && (warningsById[price.id] ?? '').isEmpty,
           orElse: () => null,
         );
 
     return filtered.take(limit).map((price) {
       final supplier = suppliersById[price.supplierId];
-      final warning = comparisonWarning(
-        price: price,
-        supplier: supplier,
-        now: now,
-        requestedQty: requestedQty,
-        requestedUnit: requestedUnit,
-        branchIds: branchIds,
-      );
+      final warning = warningsById[price.id] ?? '';
       final comparison = price.toComparisonMap(
         supplierRating: supplier?.rating ?? 0,
         supplierRatingAvg: supplier?.ratingAvg ?? 0,
@@ -625,9 +651,22 @@ class SupplierPriceService {
   static String _normalizeText(String value) =>
       value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
 
-  Future<List<SupplierItemPrice>> _fetchExistingPrices() async {
-    final snap = await _priceCol.limit(10000).get();
-    return snap.docs
+  Future<List<SupplierItemPrice>> _fetchExistingPrices({
+    required List<String> branchIds,
+    String? supplierId,
+  }) async {
+    Query<Map<String, dynamic>> baseQuery = _priceCol;
+    if (supplierId != null && supplierId.trim().isNotEmpty) {
+      baseQuery = baseQuery.where('supplierId', isEqualTo: supplierId.trim());
+    }
+    final cleanBranchIds = _normalizeBranchIds(branchIds);
+    final docs = await BranchQuerySnapshotHelper.getByBranches(
+      baseQuery: baseQuery,
+      branchIds: cleanBranchIds,
+      isSuperAdmin: cleanBranchIds.isEmpty,
+      operation: 'Existing supplier prices',
+    );
+    return docs
         .map((doc) => SupplierItemPrice.fromMap(doc.id, doc.data()))
         .toList();
   }
@@ -654,13 +693,14 @@ class SupplierPriceService {
     final conversion = price.conversionFactorToStockUnit > 0
         ? price.conversionFactorToStockUnit
         : autoConversion;
+    final activeCurrency = CurrencyFormatter.defaultSymbol.trim();
     return price.copyWith(
       branchIds: _normalizeBranchIds(price.branchIds),
       purchaseUnit: purchaseUnit,
       stockUnit: stockUnit,
       conversionFactorToStockUnit: conversion,
       normalizedUnitCost: price.pricePerPurchaseUnit / conversion,
-      currency: 'QAR',
+      currency: activeCurrency.isEmpty ? 'QAR' : activeCurrency,
       source: price.source.trim().isEmpty ? 'manual' : price.source.trim(),
       updatedBy: updatedBy,
     );

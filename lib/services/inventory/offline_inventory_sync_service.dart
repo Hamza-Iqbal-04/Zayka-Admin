@@ -20,12 +20,23 @@ import '../../utils/safe_firestore_value.dart';
 import 'inventory_feature_guard.dart';
 
 class OfflineInventorySyncService extends ChangeNotifier {
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  static const int _maxAttempts = 3;
+  static const Duration _leaseDuration = Duration(minutes: 5);
+
+  final FirebaseFirestore _db;
+  final String _workerId;
   Timer? _debounce;
   bool _isReconciling = false;
   DateTime? _lastRunAt;
   int _lastSyncedCount = 0;
   int _lastFailedCount = 0;
+
+  OfflineInventorySyncService({
+    FirebaseFirestore? firestore,
+    String? workerId,
+  })  : _db = firestore ?? FirebaseFirestore.instance,
+        _workerId = workerId ??
+            'inv_worker_${DateTime.now().microsecondsSinceEpoch}';
 
   bool get isReconciling => _isReconciling;
   DateTime? get lastRunAt => _lastRunAt;
@@ -58,38 +69,79 @@ class OfflineInventorySyncService extends ChangeNotifier {
     var synced = 0;
     var failed = 0;
     try {
-      final allowedBranches = branchIds.toSet();
+      final scope = OfflineInventoryQueue.normalizeBranchIds(branchIds);
+      if (scope.isEmpty) return;
+      final allowedBranches = scope.toSet();
+      final col = _db.collection(OfflineInventoryQueue.collection);
+      final fiveMinutesAgo =
+          DateTime.now().subtract(_leaseDuration);
 
-      // 1. Reclaim stale processing operations (>5 minutes old)
-      final fiveMinutesAgo = DateTime.now().subtract(const Duration(minutes: 5));
-      try {
-        final staleProcessingSnap = await _db
-            .collection(OfflineInventoryQueue.collection)
-            .where('status', isEqualTo: OfflineInventoryQueue.processing)
-            .limit(20)
-            .get();
-        for (final doc in staleProcessingSnap.docs) {
-          final procTime = SafeFirestoreValue.timestamp(
-              doc.data()['processingAt'] ?? doc.data()['updatedAt']);
-          if (procTime != null && procTime.isBefore(fiveMinutesAgo)) {
-            await doc.reference.update({
-              'status': OfflineInventoryQueue.pending,
-              'reclaimedAt': FieldValue.serverTimestamp(),
-              'reclaimReason': 'Stale processing lease expired (>5m)',
-              'updatedAt': FieldValue.serverTimestamp(),
+      // 1. Reclaim or quarantine stale processing leases per branch scope (INV-07)
+      for (final chunk in _chunks(scope, 10)) {
+        try {
+          final staleProcessingSnap = await col
+              .where('branchIds', arrayContainsAny: chunk)
+              .where('status', isEqualTo: OfflineInventoryQueue.processing)
+              .limit(50)
+              .get();
+          for (final doc in staleProcessingSnap.docs) {
+            final procTime = SafeFirestoreValue.timestamp(
+                doc.data()['leaseUntil'] ??
+                    doc.data()['processingAt'] ??
+                    doc.data()['updatedAt']);
+            final leaseExpired = doc.data()['leaseUntil'] != null
+                ? SafeFirestoreValue.timestamp(doc.data()['leaseUntil'])
+                        ?.isBefore(DateTime.now()) ??
+                    false
+                : (procTime != null && procTime.isBefore(fiveMinutesAgo));
+            if (!leaseExpired) continue;
+
+            await _db.runTransaction<void>((tx) async {
+              final fresh = await tx.get(doc.reference);
+              if (!fresh.exists) return;
+              final d = fresh.data() ?? const <String, dynamic>{};
+              if (d['status'] != OfflineInventoryQueue.processing) return;
+              final attempts = (d['attempts'] as num?)?.toInt() ?? 0;
+              if (attempts >= _maxAttempts) {
+                // Never blindly replay a job that repeatedly crashes mid-processing.
+                tx.update(doc.reference, {
+                  'status': OfflineInventoryQueue.needsReview,
+                  'lastError':
+                      'Processing lease expired after $attempts attempts; manual review required to avoid duplicate replay.',
+                  'quarantinedAt': FieldValue.serverTimestamp(),
+                  'updatedAt': FieldValue.serverTimestamp(),
+                });
+              } else {
+                tx.update(doc.reference, {
+                  'status': OfflineInventoryQueue.pending,
+                  'leaseOwner': null,
+                  'leaseUntil': null,
+                  'reclaimedAt': FieldValue.serverTimestamp(),
+                  'reclaimReason': 'Stale processing lease expired (>5m)',
+                  'updatedAt': FieldValue.serverTimestamp(),
+                });
+              }
             });
           }
+        } catch (staleErr) {
+          debugPrint('⚠️ Stale processing check failed (continuing): $staleErr');
         }
-      } catch (staleErr) {
-        debugPrint('⚠️ Stale processing check failed (continuing): $staleErr');
       }
 
-      final snap = await _db
-          .collection(OfflineInventoryQueue.collection)
-          .where('status', isEqualTo: OfflineInventoryQueue.pending)
-          .limit(50)
-          .get();
-      final docs = snap.docs.toList()
+      // 2. Branch-scoped queries for pending records (INV-01 / list rule safety)
+      final pendingById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      for (final chunk in _chunks(scope, 10)) {
+        final snap = await col
+            .where('branchIds', arrayContainsAny: chunk)
+            .where('status', isEqualTo: OfflineInventoryQueue.pending)
+            .limit(100)
+            .get();
+        for (final doc in snap.docs) {
+          pendingById[doc.id] = doc;
+        }
+      }
+
+      final docs = pendingById.values.toList()
         ..sort((a, b) {
           final da = SafeFirestoreValue.timestamp(a.data()['createdAt']) ??
               DateTime(0);
@@ -129,6 +181,61 @@ class OfflineInventorySyncService extends ChangeNotifier {
     }
   }
 
+  Future<String> _claimOperationLease(
+    DocumentReference<Map<String, dynamic>> ref, {
+    required String performedBy,
+  }) async {
+    return _db.runTransaction<String>((tx) async {
+      final snap = await tx.get(ref);
+      if (!snap.exists) return 'missing';
+      final live = snap.data() ?? const <String, dynamic>{};
+      final status = live['status']?.toString() ?? '';
+      if (status == OfflineInventoryQueue.completed ||
+          status == OfflineInventoryQueue.skippedFeatureDisabled) {
+        return 'already_done';
+      }
+      if (status == OfflineInventoryQueue.needsReview) {
+        return 'needs_review';
+      }
+      final now = DateTime.now();
+      if (status == OfflineInventoryQueue.processing) {
+        final leaseUntil = SafeFirestoreValue.timestamp(live['leaseUntil']);
+        final owner = live['leaseOwner']?.toString() ?? '';
+        if (owner != _workerId &&
+            leaseUntil != null &&
+            leaseUntil.isAfter(now)) {
+          return 'already_claimed';
+        }
+      } else if (status != OfflineInventoryQueue.pending) {
+        return 'not_pending';
+      }
+
+      final attempts = (live['attempts'] as num?)?.toInt() ?? 0;
+      if (attempts >= _maxAttempts) {
+        tx.update(ref, {
+          'status': OfflineInventoryQueue.needsReview,
+          'lastError': 'Exceeded max attempts ($attempts); review required.',
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        return 'needs_review';
+      }
+
+      final nowTs = Timestamp.fromDate(now);
+      final leaseTs = Timestamp.fromDate(now.add(_leaseDuration));
+      tx.update(ref, {
+        'status': OfflineInventoryQueue.processing,
+        'attempts': attempts + 1,
+        'leaseOwner': _workerId,
+        'leaseUntil': leaseTs,
+        'processingAt': nowTs,
+        'processingBy': performedBy,
+        'updatedAt': nowTs,
+        'lastError': null,
+      });
+      return 'claimed';
+    });
+  }
+
   Future<bool> _processOperation(
     DocumentReference<Map<String, dynamic>> ref,
     Map<String, dynamic> data, {
@@ -139,9 +246,12 @@ class OfflineInventorySyncService extends ChangeNotifier {
     final now = Timestamp.fromDate(DateTime.now());
     final type = data['type']?.toString() ?? '';
 
-    try {
-      final skip = await InventoryFeatureGuard.offlineSkipForType(type);
-      if (skip != null) {
+    // 1. Check feature configuration before claiming lease (INV-02).
+    // A confirmed disabled feature marks skipped_feature_disabled;
+    // a transient config-unavailable error keeps the operation pending.
+    final skip = await InventoryFeatureGuard.offlineSkipForType(type);
+    if (skip != null) {
+      if (skip.isTerminal) {
         await ref.update({
           'status': OfflineInventoryQueue.skippedFeatureDisabled,
           'skipReason': skip.reason,
@@ -152,20 +262,33 @@ class OfflineInventorySyncService extends ChangeNotifier {
         });
         return true;
       }
-
       await ref.update({
-        'status': OfflineInventoryQueue.processing,
-        'attempts': nextAttempt,
-        'processingAt': now,
-        'processingBy': performedBy,
+        'status': OfflineInventoryQueue.pending,
+        'lastError': skip.message,
+        'skipReason': skip.reason,
         'updatedAt': now,
-        'lastError': null,
       });
+      return false;
+    }
 
-      await _applyOperation(type, _map(data['payload']));
+    // 2. Atomically claim processing lease inside Firestore transaction (INV-07)
+    final claimState = await _claimOperationLease(
+      ref,
+      performedBy: performedBy,
+    );
+    if (claimState != 'claimed') {
+      return claimState == 'already_done';
+    }
+
+    try {
+      final payload = _map(data['payload']);
+      payload['_operationId'] = ref.id;
+      await _applyOperation(type, payload);
 
       await ref.update({
         'status': OfflineInventoryQueue.completed,
+        'leaseOwner': null,
+        'leaseUntil': null,
         'completedAt': FieldValue.serverTimestamp(),
         'completedBy': performedBy,
         'updatedAt': FieldValue.serverTimestamp(),
@@ -174,17 +297,27 @@ class OfflineInventorySyncService extends ChangeNotifier {
       return true;
     } catch (e, stack) {
       debugPrint('⚠️ Offline inventory operation ${ref.id} failed: $e\n$stack');
-      final shouldRetry = nextAttempt < 3 && _isRetryable(e);
+      final shouldRetry = nextAttempt < _maxAttempts && _isRetryable(e);
       await ref.update({
         'status': shouldRetry
             ? OfflineInventoryQueue.pending
             : OfflineInventoryQueue.failed,
+        'leaseOwner': null,
+        'leaseUntil': null,
         'lastError': e.toString(),
         'failedAt': shouldRetry ? null : FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
       return false;
     }
+  }
+
+  static List<List<T>> _chunks<T>(List<T> items, int size) {
+    final chunks = <List<T>>[];
+    for (var i = 0; i < items.length; i += size) {
+      chunks.add(items.sublist(i, i + size > items.length ? items.length : i + size));
+    }
+    return chunks;
   }
 
   Future<bool> retryFailedOperation({

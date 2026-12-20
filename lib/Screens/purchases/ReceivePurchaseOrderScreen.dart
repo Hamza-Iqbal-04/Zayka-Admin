@@ -44,6 +44,18 @@ class _ReceivePurchaseOrderScreenState
   int _etaRating = 0;
   int _qualityRating = 0;
   DateTime _receivedDate = DateTime.now();
+  late final String _receiptOperationId;
+
+  String _friendlyError(Object error, String fallback) {
+    final raw = error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+    if (raw.isEmpty ||
+        raw.contains('cloud_firestore') ||
+        raw.contains('package:') ||
+        raw.contains('permission-denied')) {
+      return fallback;
+    }
+    return raw;
+  }
 
   Uint8List? _deliveryNoteBytes;
   String? _deliveryNoteFileName;
@@ -78,6 +90,7 @@ class _ReceivePurchaseOrderScreenState
         }
       }
       _initializeExpiryDates();
+      if (mounted) setState(() {});
     } catch (e) {
       debugPrint('Error loading ingredients for PO receipt: $e');
     }
@@ -107,6 +120,8 @@ class _ReceivePurchaseOrderScreenState
   @override
   void initState() {
     super.initState();
+    _receiptOperationId =
+        'po_receive_${widget.purchaseOrder['id']}_${DateTime.now().millisecondsSinceEpoch}';
     bool allFulfilled = true;
     for (int i = 0; i < _lineItems.length; i++) {
       final ordered = _safeDouble(_lineItems[i]['orderedQty']);
@@ -302,23 +317,25 @@ class _ReceivePurchaseOrderScreenState
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    return BarcodeScannerListener(
-      onBarcodeScanned: _handleBarcodeScanned,
-      child: Scaffold(
-        backgroundColor: colors.pageBackground,
-        appBar: AppBar(
-          title: Text('Receive Purchase Order',
-              style: GoogleFonts.outfit(
-                  fontWeight: FontWeight.w600, color: colors.textPrimary)),
-          backgroundColor: colors.surface,
-          foregroundColor: colors.textPrimary,
-          elevation: 0.5,
-          leading: IconButton(
-            icon: Icon(Icons.arrow_back_ios_new,
-                color: colors.textPrimary, size: 20),
-            onPressed: () => Navigator.pop(context),
+    return PopScope(
+      canPop: !_isSaving,
+      child: BarcodeScannerListener(
+        onBarcodeScanned: _handleBarcodeScanned,
+        child: Scaffold(
+          backgroundColor: colors.pageBackground,
+          appBar: AppBar(
+            title: Text('Receive Purchase Order',
+                style: GoogleFonts.outfit(
+                    fontWeight: FontWeight.w600, color: colors.textPrimary)),
+            backgroundColor: colors.surface,
+            foregroundColor: colors.textPrimary,
+            elevation: 0.5,
+            leading: IconButton(
+              icon: Icon(Icons.arrow_back_ios_new,
+                  color: colors.textPrimary, size: 20),
+              onPressed: _isSaving ? null : () => Navigator.pop(context),
+            ),
           ),
-        ),
         body: LayoutBuilder(
           builder: (context, constraints) {
             final isWide = constraints.maxWidth > 950;
@@ -400,6 +417,7 @@ class _ReceivePurchaseOrderScreenState
           },
         ),
       ),
+      ),
     );
   }
 
@@ -426,21 +444,23 @@ class _ReceivePurchaseOrderScreenState
           Text('$k: ',
               style: GoogleFonts.inter(
                   fontWeight: FontWeight.w500,
-                  color: Colors.grey.shade600,
+                  color: colors.textMuted,
                   fontSize: 13)),
           const SizedBox(width: 4),
           if (isStatus)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
-                color: Colors.orange.shade50,
+                color: colors.warning.withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(6),
+                border:
+                    Border.all(color: colors.warning.withValues(alpha: 0.3)),
               ),
               child: Text(
                 v.toUpperCase(),
                 style: GoogleFonts.inter(
                     fontWeight: FontWeight.bold,
-                    color: Colors.orange.shade800,
+                    color: colors.warning,
                     fontSize: 11,
                     letterSpacing: 0.5),
               ),
@@ -478,36 +498,35 @@ class _ReceivePurchaseOrderScreenState
                     Icon(Icons.description_outlined, color: primary, size: 24),
               ),
               const SizedBox(width: 16),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Order Details',
-                      style: GoogleFonts.outfit(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w600,
-                          color: colors.textPrimary)),
-                  Text('Purchase Order Information',
-                      style: GoogleFonts.inter(
-                          fontSize: 12, color: colors.textMuted)),
-                ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Order Details',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.outfit(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w600,
+                            color: colors.textPrimary)),
+                    Text('Purchase Order Information',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                            fontSize: 12, color: colors.textMuted)),
+                  ],
+                ),
               ),
             ],
           ),
           const SizedBox(height: 24),
           const Divider(),
           const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                  child: _kv('PO Number',
-                      (widget.purchaseOrder['poNumber'] ?? '').toString())),
-              Expanded(
-                  child: _kv('Status',
-                      (widget.purchaseOrder['status'] ?? '').toString(),
-                      isStatus: true)),
-            ],
-          ),
-          const SizedBox(height: 8),
+          _kv('PO Number', (widget.purchaseOrder['poNumber'] ?? '').toString()),
+          const SizedBox(height: 6),
+          _kv('Status', (widget.purchaseOrder['status'] ?? '').toString(),
+              isStatus: true),
+          const SizedBox(height: 6),
           _kv('Supplier',
               (widget.purchaseOrder['supplierName'] ?? '').toString()),
         ],
@@ -553,13 +572,6 @@ class _ReceivePurchaseOrderScreenState
           final hasDiscrepancy = receivingNowText.isNotEmpty &&
               (newTotalReceived > orderedQty + 0.0001 ||
                   (_fullReceipt && newTotalReceived < orderedQty - 0.0001));
-
-          // Auto-select/deselect over_delivery flag
-          if (newTotalReceived <= orderedQty + 0.0001) {
-            _flagsFor(index).remove('over_delivery');
-          } else if (newTotalReceived > orderedQty + 0.0001) {
-            _flagsFor(index).add('over_delivery');
-          }
 
           return Container(
             margin: const EdgeInsets.only(bottom: 16),
@@ -613,31 +625,52 @@ class _ReceivePurchaseOrderScreenState
                               ),
                               if (alreadyReceivedQty > 0) ...[
                                 const SizedBox(height: 4),
-                                Row(
+                                Wrap(
+                                  spacing: 10,
+                                  runSpacing: 4,
                                   children: [
-                                    Text('Prev. Received: ',
-                                        style: GoogleFonts.inter(
-                                            fontSize: 12,
-                                            color: colors.textMuted)),
-                                    Text(
-                                        '${alreadyReceivedQty.toStringAsFixed(2)} ${row['unit'] ?? ''}',
-                                        style: GoogleFonts.inter(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.bold,
-                                            color: colors.info)),
-                                    const SizedBox(width: 8),
-                                    Text('Remaining: ',
-                                        style: GoogleFonts.inter(
-                                            fontSize: 12,
-                                            color: colors.textMuted)),
-                                    Text(
-                                        '${remainingQty.toStringAsFixed(2)} ${row['unit'] ?? ''}',
-                                        style: GoogleFonts.inter(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.bold,
-                                            color: remainingQty > 0
-                                                ? colors.warning
-                                                : colors.success)),
+                                    Text.rich(
+                                      TextSpan(
+                                        children: [
+                                          TextSpan(
+                                            text: 'Prev. Received: ',
+                                            style: GoogleFonts.inter(
+                                                fontSize: 12,
+                                                color: colors.textMuted),
+                                          ),
+                                          TextSpan(
+                                            text:
+                                                '${alreadyReceivedQty.toStringAsFixed(2)} ${row['unit'] ?? ''}',
+                                            style: GoogleFonts.inter(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.bold,
+                                                color: colors.info),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Text.rich(
+                                      TextSpan(
+                                        children: [
+                                          TextSpan(
+                                            text: 'Remaining: ',
+                                            style: GoogleFonts.inter(
+                                                fontSize: 12,
+                                                color: colors.textMuted),
+                                          ),
+                                          TextSpan(
+                                            text:
+                                                '${remainingQty.toStringAsFixed(2)} ${row['unit'] ?? ''}',
+                                            style: GoogleFonts.inter(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.bold,
+                                                color: remainingQty > 0
+                                                    ? colors.warning
+                                                    : colors.success),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
                                   ],
                                 ),
                               ],
@@ -824,7 +857,7 @@ class _ReceivePurchaseOrderScreenState
     final shelfLifeDays = ing?.shelfLifeDays;
     final currentExpiry = _expiryDates[index];
     final isCustom = _isCustomExpiry[index] == true;
-    final lotCtrl = _lotNumberCtrls[index] ?? TextEditingController();
+    final lotCtrl = _lotControllerFor(index);
 
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
@@ -1054,7 +1087,7 @@ class _ReceivePurchaseOrderScreenState
                       style: GoogleFonts.inter(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
-                        color: Colors.red.shade900,
+                        color: colors.danger,
                       ),
                     ),
                   ),
@@ -1072,7 +1105,7 @@ class _ReceivePurchaseOrderScreenState
                       padding: const EdgeInsets.symmetric(
                           horizontal: 8, vertical: 4),
                       visualDensity: VisualDensity.compact,
-                      foregroundColor: Colors.red.shade900,
+                      foregroundColor: colors.danger,
                     ),
                     child: const Text('Reject Line (0 Qty)'),
                   ),
@@ -1100,7 +1133,7 @@ class _ReceivePurchaseOrderScreenState
                       style: GoogleFonts.inter(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
-                        color: Colors.orange.shade900,
+                        color: colors.warning,
                       ),
                     ),
                   ),
@@ -1123,7 +1156,7 @@ class _ReceivePurchaseOrderScreenState
                       padding: const EdgeInsets.symmetric(
                           horizontal: 8, vertical: 4),
                       visualDensity: VisualDensity.compact,
-                      foregroundColor: Colors.orange.shade900,
+                      foregroundColor: colors.warning,
                     ),
                     child: const Text('Flag Discrepancy'),
                   ),
@@ -1385,6 +1418,14 @@ class _ReceivePurchaseOrderScreenState
                     width: 140,
                     height: 140,
                     fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => Container(
+                      width: 140,
+                      height: 140,
+                      color: colors.surfaceSubtle,
+                      alignment: Alignment.center,
+                      child: Icon(Icons.broken_image_outlined,
+                          color: colors.textMuted, size: 32),
+                    ),
                   ),
                 ),
                 Positioned(
@@ -1406,7 +1447,7 @@ class _ReceivePurchaseOrderScreenState
               onTap: () async {
                 final source = await showModalBottomSheet<ImageSource>(
                   context: context,
-                  builder: (_) => SafeArea(
+                  builder: (sheetContext) => SafeArea(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -1414,27 +1455,45 @@ class _ReceivePurchaseOrderScreenState
                           leading: const Icon(Icons.camera_alt_outlined),
                           title: const Text('Camera'),
                           onTap: () =>
-                              Navigator.pop(context, ImageSource.camera),
+                              Navigator.pop(sheetContext, ImageSource.camera),
                         ),
                         ListTile(
                           leading: const Icon(Icons.photo_library_outlined),
                           title: const Text('Gallery'),
                           onTap: () =>
-                              Navigator.pop(context, ImageSource.gallery),
+                              Navigator.pop(sheetContext, ImageSource.gallery),
                         ),
                       ],
                     ),
                   ),
                 );
-                if (source == null) return;
-                final picked =
-                    await _picker.pickImage(source: source, imageQuality: 70);
-                if (picked != null && mounted) {
-                  final bytes = await picked.readAsBytes();
-                  setState(() {
-                    _deliveryNoteBytes = bytes;
-                    _deliveryNoteFileName = picked.name;
-                  });
+                if (source == null || !mounted) return;
+                try {
+                  final picked =
+                      await _picker.pickImage(source: source, imageQuality: 70);
+                  if (picked != null && mounted) {
+                    final bytes = await picked.readAsBytes();
+                    if (bytes.length > 10 * 1024 * 1024) {
+                      if (mounted) {
+                        showAppErrorDialog(
+                          context,
+                          Exception('Photo must be 10 MB or smaller.'),
+                        );
+                      }
+                      return;
+                    }
+                    setState(() {
+                      _deliveryNoteBytes = bytes;
+                      _deliveryNoteFileName = picked.name;
+                    });
+                  }
+                } catch (_) {
+                  if (mounted) {
+                    showAppErrorDialog(
+                      context,
+                      Exception('Could not access camera or photo library.'),
+                    );
+                  }
                 }
               },
               borderRadius: BorderRadius.circular(12),
@@ -1598,6 +1657,25 @@ class _ReceivePurchaseOrderScreenState
 
   Future<void> _confirmReceive() async {
     if (_isSaving) return;
+    final currentStatus =
+        (widget.purchaseOrder['status'] ?? '').toString().toLowerCase();
+    const receivableStatuses = {
+      'submitted',
+      'partial',
+      'partially_received',
+      'approved',
+      'request_approved',
+      'ordered',
+    };
+    if (!receivableStatuses.contains(currentStatus)) {
+      showAppErrorDialog(
+        context,
+        Exception(
+          'This purchase order is already "$currentStatus" and cannot be received again.',
+        ),
+      );
+      return;
+    }
     if (_lineItems.isEmpty) {
       showAppErrorDialog(
         context,
@@ -1740,7 +1818,12 @@ class _ReceivePurchaseOrderScreenState
         try {
           final ext =
               _deliveryNoteFileName?.split('.').last.toLowerCase() ?? 'jpg';
-          final contentType = ext == 'png' ? 'image/png' : 'image/jpeg';
+          final contentType = switch (ext) {
+            'png' => 'image/png',
+            'webp' => 'image/webp',
+            'heic' || 'heif' => 'image/heic',
+            _ => 'image/jpeg',
+          };
           final ref = FirebaseStorage.instance.ref().child(
               'purchase_orders/${widget.purchaseOrder['id']}/receipt_${DateTime.now().millisecondsSinceEpoch}.$ext');
           await ref.putData(
@@ -1755,8 +1838,8 @@ class _ReceivePurchaseOrderScreenState
               context: context,
               builder: (ctx) => AlertDialog(
                 title: const Text('Photo Upload Failed'),
-                content: Text(
-                  'Could not upload delivery note photo: $e\n\nDo you want to confirm receipt without attaching the photo?',
+                content: const Text(
+                  'Could not upload the delivery note photo. Do you want to confirm receipt without attaching the photo?',
                 ),
                 actions: [
                   TextButton(
@@ -1787,8 +1870,7 @@ class _ReceivePurchaseOrderScreenState
         fullReceipt: _fullReceipt,
         notes: _notesCtrl.text.trim(),
         supplierRating: supplierRating,
-        receiptOperationId:
-            'po_receive_${widget.purchaseOrder['id']}_${DateTime.now().millisecondsSinceEpoch}',
+        receiptOperationId: _receiptOperationId,
         photoUrl: photoUrl,
       );
 
@@ -1805,7 +1887,10 @@ class _ReceivePurchaseOrderScreenState
       }
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Receive failed: $e'));
+        showAppErrorDialog(
+          context,
+          Exception(_friendlyError(e, 'Could not receive purchase order.')),
+        );
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);
@@ -1856,11 +1941,11 @@ class _ReceivePurchaseOrderScreenState
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => Navigator.pop(dialogContext, false),
             child: const Text('Review'),
           ),
           ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: () => Navigator.pop(dialogContext, true),
             style: AppFormStyles.warningButton(dialogContext),
             child: const Text('Confirm Receipt'),
           ),
@@ -1887,6 +1972,13 @@ class _ReceivePurchaseOrderScreenState
 
   TextEditingController _discrepancyControllerFor(int index) {
     return _discrepancyNoteCtrls.putIfAbsent(
+      index,
+      () => TextEditingController(),
+    );
+  }
+
+  TextEditingController _lotControllerFor(int index) {
+    return _lotNumberCtrls.putIfAbsent(
       index,
       () => TextEditingController(),
     );

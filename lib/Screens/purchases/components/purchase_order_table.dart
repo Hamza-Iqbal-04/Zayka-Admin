@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../Models/inventory/purchase_order.dart';
+import '../../../theme/app_theme_tokens.dart';
 import '../../../utils/currency_formatter.dart';
 
 class PurchaseOrderTable extends StatelessWidget {
@@ -12,6 +13,10 @@ class PurchaseOrderTable extends StatelessWidget {
   final Function(PurchaseOrder) onDownload;
   final Function(PurchaseOrder) onEmail;
   final Set<String> emailedOrderIds;
+  final bool canEdit;
+  final bool canReceive;
+  final bool canDelete;
+  final bool canDuplicate;
 
   const PurchaseOrderTable({
     super.key,
@@ -23,16 +28,18 @@ class PurchaseOrderTable extends StatelessWidget {
     required this.onDownload,
     required this.onEmail,
     this.emailedOrderIds = const {},
+    this.canEdit = true,
+    this.canReceive = true,
+    this.canDelete = true,
+    this.canDuplicate = true,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark
-        ? const Color(0xFF3C4043).withOpacity(0.15)
-        : Colors.black.withOpacity(0.06);
+    final colors = context.appColors;
+    final cardBg = colors.surface;
+    final glassBorder = colors.border;
     if (orders.isEmpty) {
       return Container(
         width: double.infinity,
@@ -41,16 +48,7 @@ class PurchaseOrderTable extends StatelessWidget {
           color: cardBg,
           borderRadius: BorderRadius.circular(24),
           border: Border.all(color: glassBorder),
-          boxShadow: [
-            BoxShadow(
-              color: isDark
-                  ? Colors.black.withOpacity(0.25)
-                  : Colors.black.withOpacity(0.05),
-              blurRadius: 24,
-              spreadRadius: -4,
-              offset: const Offset(0, 8),
-            ),
-          ],
+          boxShadow: colors.panelShadow(blur: 24, y: 8),
         ),
         child: Column(
           children: [
@@ -84,32 +82,21 @@ class PurchaseOrderTable extends StatelessWidget {
             color: cardBg,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: glassBorder),
-            boxShadow: [
-              BoxShadow(
-                color: isDark
-                    ? Colors.black.withOpacity(0.25)
-                    : Colors.black.withOpacity(0.05),
-                blurRadius: 24,
-                spreadRadius: -4,
-                offset: const Offset(0, 8),
-              ),
-            ],
+          boxShadow: colors.panelShadow(blur: 24, y: 8),
           ),
           clipBehavior: Clip.antiAlias,
           child: Theme(
             data: theme.copyWith(
-              dividerColor: theme.dividerColor,
+              dividerColor: colors.border,
             ),
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: ConstrainedBox(
                 constraints: BoxConstraints(minWidth: constraints.maxWidth),
                 child: DataTable(
-                  headingRowColor: WidgetStateProperty.all(
-                      theme.brightness == Brightness.dark
-                          ? theme.colorScheme.primary.withOpacity(0.05)
-                          : Colors.grey.shade50),
-                  dataRowHeight: 70,
+                  headingRowColor: WidgetStateProperty.all(colors.surfaceSubtle),
+                  dataRowMinHeight: 68,
+                  dataRowMaxHeight: 82,
                   horizontalMargin: 24,
                   columnSpacing: 24,
                   columns: [
@@ -206,10 +193,18 @@ class PurchaseOrderTable extends StatelessWidget {
               style: TextStyle(color: theme.textTheme.bodyLarge?.color)),
         ),
         DataCell(
-          Text(order.supplierName,
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 220),
+            child: Text(
+              order.supplierName,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                  fontWeight: FontWeight.w500,
-                  color: theme.textTheme.bodyLarge?.color)),
+                fontWeight: FontWeight.w500,
+                color: theme.textTheme.bodyLarge?.color,
+              ),
+            ),
+          ),
         ),
         DataCell(
           _StatusBadge(status: order.status, color: order.statusColor),
@@ -226,14 +221,14 @@ class PurchaseOrderTable extends StatelessWidget {
           Row(
             spacing: 8,
             children: [
-              if (order.isEditable)
+              if (order.isEditable && canEdit)
                 _ActionButton(
                   icon: Icons.edit_outlined,
                   tooltip: 'Edit',
                   onTap: () => onEdit(order),
                   color: Colors.blue,
                 ),
-              if (order.isReceivable)
+              if (order.isReceivable && canReceive)
                 _ActionButton(
                   icon: Icons.call_received_outlined,
                   tooltip: 'Receive',
@@ -250,24 +245,26 @@ class PurchaseOrderTable extends StatelessWidget {
                 onTap: () => onEmail(order),
                 color: hasEmail ? theme.colorScheme.primary : Colors.blueGrey,
               ),
-              _ActionButton(
-                icon: Icons.copy_outlined,
-                tooltip: 'Duplicate',
-                onTap: () => onDuplicate(order),
-                color: Colors.deepPurple,
-              ),
+              if (canDuplicate)
+                _ActionButton(
+                  icon: Icons.copy_outlined,
+                  tooltip: 'Duplicate',
+                  onTap: () => onDuplicate(order),
+                  color: Colors.deepPurple,
+                ),
               _ActionButton(
                 icon: Icons.download_outlined,
                 tooltip: 'Download PDF',
                 onTap: () => onDownload(order),
                 color: Colors.orange,
               ),
-              _ActionButton(
-                icon: Icons.delete_outline,
-                tooltip: 'Delete',
-                onTap: () => onDelete(order),
-                color: Colors.red,
-              ),
+              if (canDelete && order.status != 'received' && order.status != 'partial')
+                _ActionButton(
+                  icon: Icons.delete_outline,
+                  tooltip: 'Delete',
+                  onTap: () => onDelete(order),
+                  color: Colors.red,
+                ),
             ],
           ),
         ),

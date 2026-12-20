@@ -1,72 +1,453 @@
 rules_version = '2';
+// =========================================================================
+// Assumed Data Model (Auth, POS, KDS, Inventory, HR/Payroll, QR & Storefront)
+// =========================================================================
+// Collection: staff/{staffId} (and Staff/{staffId})
+//   - role / roleNormalized / staffType: string (canonicalized like UserScopeService)
+//   - branchIds / assignedBranchIds: list<string>, branchId: string
+//   - permissions: map<string, bool|number|string>
+//   - isActive: bool | number(!=0) | string('true'|'yes'|'1')
+// Collection: admin_config/dev_admins
+//   - uids: list<string> (bootstrap developer admin UIDs; dev-admin read/write)
+// Collections: config/app_features, config/app_config, config/wallet_settings,
+//   config/rider_assignment_settings, config/rider_assignment, config/secrets,
+//   app_config/{docId}, settings/{docId}
+// Collections: Users/{userId}, users/{userId} (+ addresses/{addressId}), Drivers/{driverId}, Riders/{riderId}
+//   - Customer & driver profiles; privilege/balance fields protected against client escalation
+// Collection: Branch/{branchId} (+ tables, terminals, reservations, reservationLocks,
+//   bulkOrders, reservation_audit_logs, changeLogs, statusHistory, private)
+//   - Public storefront read; staff update (PIN secrets strictly blocked & isolated in /private/)
+// Collections: menu_items (+ edit_history), menu_categories, menu_snapshots, combos, promoSales, coupons,
+//   offers, Offers, promotions, branch_carousels, carousels, banners, dishes, MenuItems, MenuCategories
+//   - Public storefront read; authorized staff write; edit_history is append-only; menu_snapshots is server-only
+// Collection: Orders/{orderId} (+ inventoryOperations, RafeeqEvents) and legacy orders/{orderId}
+//   - Staff operational read/write with field & payment-provider sanity validation
+//   - Authenticated customer/QR/driver read/create/non-status-non-payment update (no Users/{uid} doc required)
+// Collections: pos_registers, pos_cash_movements, cash_drawer_events, pos_client_operations,
+//   pos_inventory_outbox, offline_inventory_operations, pos_pending_inventory_deductions,
+//   pos_background_errors, Counters, daily_order_counters, orderCounters
+// Collections: wallet_accounts, company_wallets, wallet_topups, wallet_transactions, wallet_holds
+//   - Strictly server-mutated via Cloud Functions (allow write: if false)
+// Collections: payroll_runs (+ summaries), payroll_audit_events, payroll_corrections,
+//   stock_transfers, pos_pin_credentials, pos_pin_rate_limits, pos_force_clear_pin_attempts,
+//   pos_force_clear_authorizations, qr_order_operations, DashboardStats, rafeeq_diagnostics_logs
+//   - Strictly server-mutated (or completely locked down)
+// =========================================================================
 service cloud.firestore {
   match /databases/{database}/documents {
 
     // =========================================================================
-    // CORE AUTHENTICATION & IDENTITY HELPERS
+    // 1. CORE AUTHENTICATION, IDENTITY & QUOTA-SAFE STAFF RESOLUTION
     // =========================================================================
 
     function isAuthenticated() {
       return request.auth != null;
     }
 
-    function isDevAdminConfigUid() {
-      let uids = exists(/databases/$(database)/documents/admin_config/dev_admins)
-        ? get(/databases/$(database)/documents/admin_config/dev_admins).data.get('uids', [])
-        : [];
-      return uids is list && request.auth.uid in uids;
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
     }
 
-    function isDevAdminUid() {
-      return isAuthenticated() && request.auth.token != null && (
-        isDevAdminRole(request.auth.token.get('role', '')) ||
-        request.auth.token.get('dev_admin', false) == true ||
-        isDevAdminConfigUid()
-      );
+    function firstNonEmptyStr(a, b) {
+      return a is string && a != '' ? a : (b is string ? b : '');
+    }
+
+    function tokenEmailValue(t) {
+      return firstNonEmptyStr(t.get('email', ''), t.get('staffEmail', ''));
+    }
+
+    function tokenStaffDocIdValue(t) {
+      return t.get('staffDocId', '');
+    }
+
+    function tokenPhoneValue(t) {
+      return t.get('phone_number', '');
+    }
+
+    function authRawEmail() {
+      let e = request.auth != null && request.auth.token != null
+        ? tokenEmailValue(request.auth.token)
+        : '';
+      return e != '' ? e : null;
     }
 
     function authEmail() {
-      let t = request.auth != null && request.auth.token != null ? request.auth.token : {};
-      let e = t.get('email', '');
-      let se = t.get('staffEmail', '');
-      return e is string && e != '' ? e : (se is string && se != '' ? se : null);
+      let e = request.auth != null && request.auth.token != null
+        ? tokenEmailValue(request.auth.token)
+        : '';
+      return e != '' ? e.lower() : null;
     }
 
     function authStaffDocId() {
       let v = request.auth != null && request.auth.token != null
-        ? request.auth.token.get('staffDocId', '')
+        ? tokenStaffDocIdValue(request.auth.token)
         : '';
-      return v is string && v != '' ? v : null;
+      return v != '' ? v : null;
     }
 
     function authPhone() {
       let v = request.auth != null && request.auth.token != null
-        ? request.auth.token.get('phone_number', '')
+        ? tokenPhoneValue(request.auth.token)
         : '';
-      return v is string && v != '' ? v : null;
+      return v != '' ? v : null;
+    }
+
+    function tokenRole() {
+      return request.auth != null && request.auth.token != null
+        ? request.auth.token.get('roleNormalized', request.auth.token.get('role', ''))
+        : '';
+    }
+
+    function isTruthyFlag(val) {
+      return val == true ||
+        (val is number && val != 0) ||
+        (val is string && val.trim().lower() in ['true', 'yes', '1']);
+    }
+
+    function isActiveStaffDoc(staffData) {
+      return staffData is map && isTruthyFlag(staffData.get('isActive', false));
     }
 
     function isDevAdminRole(role) {
-      return role in ['dev_admin', 'devadmin', 'Dev Admin', 'Developer Admin', 'master', 'developer'];
+      return role is string && role.lower() in [
+        'dev_admin', 'devadmin', 'dev admin',
+        'developer admin', 'developer', 'master'
+      ];
     }
 
-    // Check if user is in Users collection
-    function isUser() {
-      let email = authEmail();
-      return isAuthenticated() && (
-        exists(/databases/$(database)/documents/Users/$(request.auth.uid)) ||
-        (email != null &&
-          exists(/databases/$(database)/documents/Users/$(email)))
+    function isSuperAdminRole(role) {
+      return role is string && role.lower() in [
+        'super_admin', 'super admin', 'superadmin',
+        'dev_admin', 'dev admin', 'devadmin',
+        'developer admin', 'developer', 'master', 'admin'
+      ];
+    }
+
+    function isBranchAdminOnlyRole(role) {
+      return role is string && role.lower() in [
+        'branch_admin', 'branch admin', 'branchadmin',
+        'branch_manager', 'branch manager', 'branchmanager', 'manager'
+      ];
+    }
+
+    function isLowerCashierRole(lowerRole) {
+      return lowerRole in [
+        'cashier', 'pos_user', 'pos_operator', 'pos_cashier',
+        'pos user', 'pos operator', 'pos cashier',
+        'pos-user', 'pos-operator', 'pos-cashier',
+        'pos_staff', 'pos staff', 'pos-staff',
+        'cashier_staff', 'cashier staff', 'cashier-staff',
+        'counter', 'counter_staff', 'counter staff', 'counter-staff',
+        'pos'
+      ];
+    }
+
+    function isCashierRole(role) {
+      return role is string && isLowerCashierRole(role.lower());
+    }
+
+    function isKitchenRole(role) {
+      return role is string && role.lower() in [
+        'chef', 'kitchen', 'kitchen_staff', 'kitchenstaff'
+      ];
+    }
+
+    function isDevAdminConfigUid() {
+      let doc = get(/databases/$(database)/documents/admin_config/dev_admins);
+      return isAuthenticated() && doc != null &&
+        doc.data.get('uids', []) is list &&
+        request.auth.uid in doc.data.get('uids', []);
+    }
+
+    // Flat, short-circuiting staff resolution (<= 4-5 lookups across /staff and /Staff).
+    // Zero nested `let` branching so CEL AST stays tiny (< 100 nodes).
+    function getLowerStaffOr(k, fallback) {
+      let doc = get(/databases/$(database)/documents/staff/$(k));
+      return doc != null ? doc.data : fallback;
+    }
+
+    function getLegacyStaffOr(k, fallback) {
+      let doc = get(/databases/$(database)/documents/Staff/$(k));
+      return doc != null ? doc.data : fallback;
+    }
+
+    function getStaffDataByClaim(staffDocKey, staffCollection) {
+      return staffCollection == 'Staff'
+        ? getLegacyStaffOr(staffDocKey, {})
+        : (staffCollection == 'staff'
+            ? getLowerStaffOr(staffDocKey, {})
+            : getLowerStaffOr(staffDocKey, getLegacyStaffOr(staffDocKey, {})));
+    }
+
+    function getStaffFallbackWithEmail(emailKey, phoneKey) {
+      return getLowerStaffOr(emailKey,
+        getLowerStaffOr(request.auth.uid,
+          getLegacyStaffOr(emailKey,
+            getLegacyStaffOr(request.auth.uid,
+              phoneKey != '' && phoneKey != request.auth.uid
+                ? getLowerStaffOr(phoneKey, {})
+                : {}
+            )
+          )
+        )
       );
     }
 
-    // Check if user is in Drivers collection
+    function getStaffFallbackNoEmail(phoneKey) {
+      return getLowerStaffOr(request.auth.uid,
+        phoneKey != '' && phoneKey != request.auth.uid
+          ? getLowerStaffOr(phoneKey,
+              getLegacyStaffOr(request.auth.uid,
+                getLegacyStaffOr(phoneKey, {})))
+          : getLegacyStaffOr(request.auth.uid, {})
+      );
+    }
+
+    function getStaffDataFallback(emailKey, phoneKey) {
+      return emailKey != ''
+        ? getStaffFallbackWithEmail(emailKey, phoneKey)
+        : getStaffFallbackNoEmail(phoneKey);
+    }
+
+    function getStaffDataFromToken(t) {
+      return t.get('staffDocId', '') != ''
+        ? getStaffDataByClaim(t.get('staffDocId', ''), t.get('staffCollection', ''))
+        : getStaffDataFallback(
+            firstNonEmptyStr(t.get('email', ''), t.get('staffEmail', '')).lower(),
+            t.get('phone_number', '')
+          );
+    }
+
+    function getStaffData() {
+      return request.auth != null && request.auth.token != null
+        ? getStaffDataFromToken(request.auth.token)
+        : {};
+    }
+
+    function staffRole(tRole, staffData) {
+      let r = staffData.get('role', null);
+      let rn = staffData.get('roleNormalized', null);
+      let st = staffData.get('staffType', null);
+      return (r is string && r != '') ? r : (
+        (rn is string && rn != '') ? rn : (
+          (st is string && st != '') ? st : (tRole is string ? tRole : '')
+        )
+      );
+    }
+
+    function staffPerms(staffData) {
+      let p = staffData.get('permissions', {});
+      return p is map ? p : {};
+    }
+
+    // =========================================================================
+    // 1B. BRANCH SCOPING HELPERS (ALIGNED WITH staffClaims.js & posRoleAccess.js)
+    // =========================================================================
+
+    function asStringList(val) {
+      return val is list ? val : (val is string && val != '' ? [val] : []);
+    }
+
+    function tokenBranchIds() {
+      return request.auth != null && request.auth.token != null &&
+        request.auth.token.get('branchIds', []) is list
+        ? request.auth.token.get('branchIds', [])
+        : [];
+    }
+
+    function docHasBranchFields(data) {
+      let bids = data.get('branchIds', []);
+      let abids = data.get('assignedBranchIds', []);
+      let bid = data.get('branchId', '');
+      return (bids is list && bids.size() > 0) ||
+        (abids is list && abids.size() > 0) ||
+        (bid is string && bid != '');
+    }
+
+    // Prefer authoritative Firestore staff branch assignments over JWT claims
+    // so revoking a branch takes effect immediately without waiting for token refresh.
+    function staffAssignedBranches(staffData) {
+      return docHasBranchFields(staffData)
+        ? asStringList(staffData.get('branchIds', []))
+            .concat(asStringList(staffData.get('assignedBranchIds', [])))
+            .concat(asStringList(staffData.get('branchId', '')))
+        : tokenBranchIds();
+    }
+
+    function hasWildcardBranch(assigned) {
+      return assigned.hasAny(['*', 'all', 'ALL']);
+    }
+
+    function isGlobalBranchStaff(staffData) {
+      return isDevAdminConfigUid() || (
+        isActiveStaffDoc(staffData) && (
+          isSuperAdminRole(staffRole('', staffData)) ||
+          hasWildcardBranch(staffAssignedBranches(staffData))
+        )
+      );
+    }
+
+    function branchDocNameMatchesRaw(branchId, assigned) {
+      let b = get(/databases/$(database)/documents/Branch/$(branchId));
+      return b != null && (
+        (b.data.get('name', '') is string && b.data.get('name', '') != '' && b.data.get('name', '') in assigned) ||
+        (b.data.get('branchName', '') is string && b.data.get('branchName', '') != '' && b.data.get('branchName', '') in assigned)
+      );
+    }
+
+    function branchDocNameMatches(branchId, assigned) {
+      return branchId is string && branchId != '' && branchDocNameMatchesRaw(branchId, assigned);
+    }
+
+    function firstDocBranchId(data) {
+      let bid = data.get('branchId', '');
+      let bids = data.get('branchIds', []);
+      return (bid is string && bid != '') ? bid : (
+        (bids is list && bids.size() > 0 && bids[0] is string) ? bids[0] : ''
+      );
+    }
+
+    function docBranchList(data) {
+      return asStringList(data.get('branchIds', []))
+        .concat(asStringList(data.get('assignedBranchIds', [])))
+        .concat(asStringList(data.get('branchId', '')));
+    }
+
+    function staffCanAccessBranchId(staffData, branchId) {
+      let assigned = staffAssignedBranches(staffData);
+      return isDevAdminConfigUid() || (
+        isActiveStaffDoc(staffData) && (
+          isSuperAdminRole(staffRole('', staffData)) ||
+          hasWildcardBranch(assigned) ||
+          (branchId is string && branchId != '' && (
+            branchId in assigned ||
+            branchDocNameMatches(branchId, assigned)
+          ))
+        )
+      );
+    }
+
+    function hasBranchIdAccess(branchId) {
+      return isAuthenticated() && staffCanAccessBranchId(getStaffData(), branchId);
+    }
+
+    function staffCanAccessDocBranchesOnly(staffData, data) {
+      let assigned = staffAssignedBranches(staffData);
+      let docBranches = docBranchList(data);
+      return isSuperAdminRole(staffRole('', staffData)) ||
+        hasWildcardBranch(assigned) ||
+        docBranches.size() == 0 ||
+        docBranches.hasAny(assigned) ||
+        branchDocNameMatches(firstDocBranchId(data), assigned);
+    }
+
+    function staffCanAccessDocBranches(staffData, data) {
+      return isDevAdminConfigUid() || (
+        isActiveStaffDoc(staffData) &&
+        staffCanAccessDocBranchesOnly(staffData, data)
+      );
+    }
+
+    function hasDocBranchAccess(data) {
+      return isAuthenticated() && data != null &&
+        staffCanAccessDocBranches(getStaffData(), data);
+    }
+
+    function hasDocBranchUpdateAccess(oldData, newData) {
+      let staffData = getStaffData();
+      return isAuthenticated() && oldData != null && newData != null && (
+        isDevAdminConfigUid() || (
+          isActiveStaffDoc(staffData) && (
+            isSuperAdminRole(staffRole('', staffData)) || (
+              staffCanAccessDocBranchesOnly(staffData, oldData) &&
+              staffCanAccessDocBranchesOnly(staffData, newData)
+            )
+          )
+        )
+      );
+    }
+
+    function isBranchAdminWithDocAccess(data) {
+      let staffData = getStaffData();
+      let docRole = staffRole('', staffData);
+      return isAuthenticated() && (
+        isDevAdminConfigUid() || (
+          isActiveStaffDoc(staffData) && (
+            isSuperAdminRole(docRole) || (
+              isBranchAdminOnlyRole(docRole != '' ? docRole : tokenRole()) &&
+              data != null &&
+              staffCanAccessDocBranchesOnly(staffData, data)
+            )
+          )
+        )
+      );
+    }
+
+    function hasBranchDocUpdateAccess(branchId, oldData) {
+      let staffData = getStaffData();
+      let assigned = staffAssignedBranches(staffData);
+      return isAuthenticated() && (
+        isDevAdminConfigUid() || (
+          isActiveStaffDoc(staffData) && (
+            isSuperAdminRole(staffRole('', staffData)) ||
+            hasWildcardBranch(assigned) ||
+            branchId in assigned ||
+            (oldData != null && (
+              (oldData.get('name', '') is string && oldData.get('name', '') != '' && oldData.get('name', '') in assigned) ||
+              (oldData.get('branchName', '') is string && oldData.get('branchName', '') != '' && oldData.get('branchName', '') in assigned)
+            ))
+          )
+        )
+      );
+    }
+
+    function isStaff() {
+      return isAuthenticated() && (isDevAdminConfigUid() || isActiveStaffDoc(getStaffData()));
+    }
+
+    function isDevAdminUid() {
+      let staffData = getStaffData();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) && isDevAdminRole(staffRole('', staffData)))
+      );
+    }
+
+    function isSuperAdmin() {
+      let staffData = getStaffData();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) && isSuperAdminRole(staffRole('', staffData)))
+      );
+    }
+
+    function isBranchAdmin() {
+      let staffData = getStaffData();
+      let role = staffRole('', staffData);
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) && (
+          isSuperAdminRole(role) ||
+          isBranchAdminOnlyRole(role != '' ? role : tokenRole())
+        ))
+      );
+    }
+
     function isDriver() {
       let email = authEmail();
       return isAuthenticated() && (
         exists(/databases/$(database)/documents/Drivers/$(request.auth.uid)) ||
-        (email != null &&
+        (email != null && email != request.auth.uid &&
           exists(/databases/$(database)/documents/Drivers/$(email)))
+      );
+    }
+
+    function isUser() {
+      let email = authEmail();
+      return isAuthenticated() && (
+        exists(/databases/$(database)/documents/Users/$(request.auth.uid)) ||
+        (email != null && email != request.auth.uid &&
+          exists(/databases/$(database)/documents/Users/$(email)))
       );
     }
 
@@ -74,66 +455,29 @@ service cloud.firestore {
       return isUser() || isDriver();
     }
 
-    function isPhoneProvider() {
-      let fb = request.auth != null && request.auth.token != null
-        ? request.auth.token.get('firebase', {})
-        : {};
-      return fb is map && fb.get('sign_in_provider', '') == 'phone';
-    }
-
-    // High-performance staff existence check.
-    // Prioritizes auth.uid (1 op), then server-minted staffDocId, then verified email/staffEmail, then phone with provider verification.
-    function staffExists() {
-      let staffDocId = authStaffDocId();
-      let email = authEmail();
-      let phone = authPhone();
-      return isAuthenticated() && (
-        isDevAdminUid() ||
-        exists(/databases/$(database)/documents/staff/$(request.auth.uid)) ||
-        (staffDocId != null && exists(/databases/$(database)/documents/staff/$(staffDocId))) ||
-        (email != null && exists(/databases/$(database)/documents/staff/$(email))) ||
-        (phone != null && isPhoneProvider() && exists(/databases/$(database)/documents/staff/$(phone)))
-      );
-    }
-
-    // Lean staff data resolver (capped to 1-2 runtime lookups, eliminating 10-call quota exhaustion)
-    function getStaffData() {
-      let staffDocId = authStaffDocId();
-      let email = authEmail();
-      let phone = authPhone();
-      return !isAuthenticated() ? {}
-        : exists(/databases/$(database)/documents/staff/$(request.auth.uid))
-          ? get(/databases/$(database)/documents/staff/$(request.auth.uid)).data
-          : (staffDocId != null && exists(/databases/$(database)/documents/staff/$(staffDocId)))
-            ? get(/databases/$(database)/documents/staff/$(staffDocId)).data
-            : (email != null && exists(/databases/$(database)/documents/staff/$(email)))
-              ? get(/databases/$(database)/documents/staff/$(email)).data
-              : (phone != null && isPhoneProvider() && exists(/databases/$(database)/documents/staff/$(phone)))
-                ? get(/databases/$(database)/documents/staff/$(phone)).data
-                : {};
-    }
-
-    function isStaff() {
-      return staffExists();
-    }
-
     function isRider() {
       let staffData = getStaffData();
+      let role = staffRole(tokenRole(), staffData);
       return isAuthenticated() && (
         isDriver() ||
-        staffData.get('staffType', '') == 'driver'
+        (isActiveStaffDoc(staffData) && (
+          (staffData.get('staffType', '') is string &&
+            staffData.get('staffType', '').lower() in ['driver', 'rider']) ||
+          (role is string && role.lower() in ['driver', 'rider'])
+        ))
       );
     }
 
-    // Allows a staff member to read their own profile during login bootstrapping
     function isOwnStaffDoc(staffId) {
       let staffDocId = authStaffDocId();
       let email = authEmail();
+      let rawEmail = authRawEmail();
       let phone = authPhone();
       return isAuthenticated() && (
         request.auth.uid == staffId ||
         (staffDocId != null && staffId == staffDocId) ||
         (email != null && staffId == email) ||
+        (rawEmail != null && staffId == rawEmail) ||
         (phone != null && staffId == phone) ||
         (resource != null && (
           resource.data.get('uid', null) == request.auth.uid ||
@@ -145,229 +489,345 @@ service cloud.firestore {
             resource.data.get('emailLowercase', null) == email ||
             resource.data.get('staffEmail', null) == email
           )) ||
+          (rawEmail != null && resource.data.get('email', null) == rawEmail) ||
           (phone != null && resource.data.get('phone', null) == phone)
         ))
       );
     }
 
-    function tokenRole() {
-      let t = request.auth != null && request.auth.token != null ? request.auth.token : {};
-      let rn = t.get('roleNormalized', null);
-      return rn != null ? rn : t.get('role', null);
+    // =========================================================================
+    // 2. ROLE & PERMISSION HELPERS (ALIGNED WITH UserScopeService)
+    // =========================================================================
+
+    function hasPerm(permissions, key) {
+      return permissions is map && isTruthyFlag(permissions.get(key, false));
     }
 
-    function isSuperAdminRole(role) {
-      return role in ['super_admin', 'Super Admin', 'superadmin', 'Superadmin', 'dev_admin', 'devadmin', 'developer', 'admin', 'Admin'];
+    function isAdminOrBranchFromStaffData(staffData) {
+      let role = staffRole('', staffData);
+      return isSuperAdminRole(role) ||
+        isBranchAdminOnlyRole(role != '' ? role : tokenRole());
     }
 
-    function isBranchAdminOnlyRole(role) {
-      return role in ['branch_admin', 'Branch Admin', 'branchadmin', 'Branchadmin', 'branch_manager', 'Branch Manager', 'Branch_manager', 'branchmanager', 'Branchmanager', 'manager', 'Manager'];
+    function hasDashboardPerm(p) {
+      return hasPerm(p, 'canViewDashboard') || hasPerm(p, 'dashboard') ||
+        hasPerm(p, 'analytics') || hasPerm(p, 'canViewAnalytics') ||
+        hasPerm(p, 'canManageAnalytics');
     }
 
-    function staffRole(tRole, staffData) {
-      let rn = staffData.get('roleNormalized', null);
-      return tRole != null ? tRole : (rn != null ? rn : staffData.get('role', ''));
+    function hasAnalyticsPerm(p) {
+      return hasPerm(p, 'canViewAnalytics') || hasPerm(p, 'canManageAnalytics') ||
+        hasPerm(p, 'analytics') || hasPerm(p, 'reports') ||
+        hasPerm(p, 'canViewDashboard');
     }
 
-    // Fast path for super admin check via token claims / dev_admins without reading /staff
-    function isFastSuperAdmin() {
+    function hasPosPerm(p) {
+      return hasPerm(p, 'canManagePOS') || hasPerm(p, 'pos') ||
+        hasPerm(p, 'cashier') || hasPerm(p, 'sales');
+    }
+
+    function hasKdsPerm(p) {
+      return hasPerm(p, 'canViewKitchenDisplay') || hasPerm(p, 'kds') ||
+        hasPerm(p, 'kitchen') || hasPerm(p, 'kitchenDisplay');
+    }
+
+    function hasOrdersPerm(p) {
+      return hasPerm(p, 'canManageOrders') || hasPerm(p, 'orders') ||
+        hasPerm(p, 'order');
+    }
+
+    function hasInventoryManagePerm(p) {
+      return hasPerm(p, 'canManageInventory') || hasPerm(p, 'inventory') ||
+        hasPerm(p, 'stock') || hasPerm(p, 'canManageIngredients') ||
+        hasPerm(p, 'ingredients') || hasPerm(p, 'recipes') ||
+        hasPerm(p, 'canManageCentralKitchen') || hasPerm(p, 'centralKitchen') ||
+        hasPerm(p, 'central_kitchen') || hasPerm(p, 'ck');
+    }
+
+    function hasPurchasesPerm(p) {
+      return hasPerm(p, 'canManagePurchases') || hasPerm(p, 'canMakePurchaseOrder') ||
+        hasPerm(p, 'purchases') || hasPerm(p, 'purchase') ||
+        hasPerm(p, 'procurement') || hasPerm(p, 'suppliers') ||
+        hasPerm(p, 'canMakePurchase') || hasPerm(p, 'canCreatePurchaseOrder') ||
+        hasPerm(p, 'purchaseOrder');
+    }
+
+    function hasWastePerm(p) {
+      return hasInventoryManagePerm(p) || hasPerm(p, 'canManageWaste') ||
+        hasPerm(p, 'waste') || hasPerm(p, 'spoilage');
+    }
+
+    function hasExpensesPerm(p) {
+      return hasPerm(p, 'canManageExpenses') || hasPerm(p, 'expenses') ||
+        hasPerm(p, 'expense') || hasPerm(p, 'finance');
+    }
+
+    function hasStaffManagePerm(p) {
+      return hasPerm(p, 'canManageStaff') || hasPerm(p, 'staff') ||
+        hasPerm(p, 'hr') || hasPerm(p, 'employees');
+    }
+
+    function hasAttendancePerm(p) {
+      return hasStaffManagePerm(p) || hasPerm(p, 'canManageAttendance') ||
+        hasPerm(p, 'attendance') || hasPerm(p, 'timeClock') || hasPerm(p, 'clock');
+    }
+
+    function hasPayrollPerm(p) {
+      return hasPerm(p, 'canManagePayroll') || hasPerm(p, 'payroll') ||
+        hasPerm(p, 'salary');
+    }
+
+    function hasSettingsPerm(p) {
+      return hasPerm(p, 'canManageSettings') || hasPerm(p, 'settings') ||
+        hasPerm(p, 'setup');
+    }
+
+    function hasPromotionsPerm(p) {
+      return hasPerm(p, 'canManagePromotions') || hasPerm(p, 'canManageCoupons') ||
+        hasPerm(p, 'canManageCustomerOutreach') || hasPerm(p, 'promotions') ||
+        hasPerm(p, 'coupons') || hasPerm(p, 'offers');
+    }
+
+    function hasWalletPerm(p) {
+      return hasPerm(p, 'canManageWallet') || hasPerm(p, 'wallet');
+    }
+
+    function hasRidersPerm(p) {
+      return hasPerm(p, 'canManageRiders') || hasPerm(p, 'riders') ||
+        hasPerm(p, 'drivers') || hasPerm(p, 'delivery');
+    }
+
+    function hasManualAssignmentPerm(p) {
+      return hasPerm(p, 'canManageManualAssignment') || hasPerm(p, 'manualAssignment') ||
+        hasPerm(p, 'assignment') || hasPerm(p, 'riderAssignment');
+    }
+
+    function canViewDashboard() {
+      let staffData = getStaffData();
       return isAuthenticated() && (
-        isDevAdminUid() ||
-        isSuperAdminRole(tokenRole())
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) &&
+          (isAdminOrBranchFromStaffData(staffData) || hasDashboardPerm(staffPerms(staffData))))
       );
     }
 
-    // Check if user has super admin privileges
-    function isSuperAdmin() {
-      return isFastSuperAdmin() || isSuperAdminFromDoc();
-    }
-
-    function isSuperAdminFromDoc() {
-      let tRole = tokenRole();
-      return isAuthenticated() && tRole == null && isSuperAdminRole(staffRole(null, getStaffData()));
-    }
-
-    // Shared admin/branch-admin evaluator using already-fetched tRole and staffData
-    // (assumes isFastSuperAdmin() was already checked and returned false)
-    function isAdminOrBranchAdminFromDoc(tRole, staffData) {
-      let role = staffRole(tRole, staffData);
+    function canViewAnalytics() {
+      let staffData = getStaffData();
       return isAuthenticated() && (
-        (tRole == null && isSuperAdminRole(role)) ||
-        (isBranchAdminOnlyRole(role) &&
-          (tRole == null && authPhone() == null ? staffData.size() > 0 : isStaff()))
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) &&
+          (isAdminOrBranchFromStaffData(staffData) || hasAnalyticsPerm(staffPerms(staffData))))
       );
     }
 
-    // Check if user is branch admin or branch manager
-    function isBranchAdmin() {
-      return isFastSuperAdmin() || isBranchAdminFromDoc();
+    function canUsePos() {
+      let staffData = getStaffData();
+      let role = staffRole('', staffData);
+      let effRole = role != '' ? role : tokenRole();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) && (
+          isSuperAdminRole(role) ||
+          isBranchAdminOnlyRole(effRole) ||
+          isCashierRole(effRole) ||
+          hasPosPerm(staffPerms(staffData))
+        ))
+      );
     }
 
-    function isBranchAdminFromDoc() {
-      let tRole = tokenRole();
-      let staffData = tRole == null ? getStaffData() : {};
-      return isAdminOrBranchAdminFromDoc(tRole, staffData);
+    function canViewKds() {
+      let staffData = getStaffData();
+      let role = staffRole('', staffData);
+      let effRole = role != '' ? role : tokenRole();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) && (
+          isSuperAdminRole(role) ||
+          isBranchAdminOnlyRole(effRole) ||
+          isKitchenRole(effRole) ||
+          hasKdsPerm(staffPerms(staffData))
+        ))
+      );
     }
 
-    function isManager() {
-      return isBranchAdmin();
+    function canManageOrders() {
+      let staffData = getStaffData();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) &&
+          (isAdminOrBranchFromStaffData(staffData) || hasOrdersPerm(staffPerms(staffData))))
+      );
+    }
+
+    function canManageMenu() {
+      let staffData = getStaffData();
+      let p = staffPerms(staffData);
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) && (
+          isAdminOrBranchFromStaffData(staffData) ||
+          hasInventoryManagePerm(p) ||
+          hasPerm(p, 'canManageMenu') ||
+          hasPerm(p, 'menu')
+        ))
+      );
+    }
+
+    function canManageInventory() {
+      let staffData = getStaffData();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) &&
+          (isAdminOrBranchFromStaffData(staffData) || hasInventoryManagePerm(staffPerms(staffData))))
+      );
+    }
+
+    function canManageWaste() {
+      let staffData = getStaffData();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) &&
+          (isAdminOrBranchFromStaffData(staffData) || hasWastePerm(staffPerms(staffData))))
+      );
+    }
+
+    function canManagePurchases() {
+      let staffData = getStaffData();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) &&
+          (isAdminOrBranchFromStaffData(staffData) || hasPurchasesPerm(staffPerms(staffData))))
+      );
+    }
+
+    function canManageExpenses() {
+      let staffData = getStaffData();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) &&
+          (isAdminOrBranchFromStaffData(staffData) || hasExpensesPerm(staffPerms(staffData))))
+      );
+    }
+
+    function canManageStaff() {
+      let staffData = getStaffData();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) &&
+          (isAdminOrBranchFromStaffData(staffData) || hasStaffManagePerm(staffPerms(staffData))))
+      );
+    }
+
+    function canManageAttendance() {
+      let staffData = getStaffData();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) &&
+          (isAdminOrBranchFromStaffData(staffData) || hasAttendancePerm(staffPerms(staffData))))
+      );
+    }
+
+    function canManagePayroll() {
+      let staffData = getStaffData();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) &&
+          (isAdminOrBranchFromStaffData(staffData) || hasPayrollPerm(staffPerms(staffData))))
+      );
+    }
+
+    function canManageSettings() {
+      let staffData = getStaffData();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) &&
+          (isAdminOrBranchFromStaffData(staffData) || hasSettingsPerm(staffPerms(staffData))))
+      );
+    }
+
+    function canManagePromotions() {
+      let staffData = getStaffData();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) &&
+          (isAdminOrBranchFromStaffData(staffData) || hasPromotionsPerm(staffPerms(staffData))))
+      );
+    }
+
+    function canManageWallet() {
+      let staffData = getStaffData();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) &&
+          (isAdminOrBranchFromStaffData(staffData) || hasWalletPerm(staffPerms(staffData))))
+      );
+    }
+
+    function canManageRiders() {
+      let staffData = getStaffData();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) &&
+          (isAdminOrBranchFromStaffData(staffData) || hasRidersPerm(staffPerms(staffData))))
+      );
+    }
+
+    function canManageManualAssignment() {
+      let staffData = getStaffData();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) &&
+          (isAdminOrBranchFromStaffData(staffData) || hasManualAssignmentPerm(staffPerms(staffData))))
+      );
+    }
+
+    // Single-lookup composite helpers (each invokes getStaffData() at most ONCE)
+    // Operational screen-level access is managed by the app UI role/parental control;
+    // keep strict server-side guards for global financial/tax settings and global defaults.
+    function canWriteSettingsDoc(docId) {
+      let staffData = getStaffData();
+      let role = staffRole('', staffData);
+      let isRestrictedDoc = docId in [
+        'tax_settings', 'tax', 'taxes', 'company_settings',
+        'payment_gateways', 'financial_settings', 'accounting'
+      ];
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) && (
+          isSuperAdminRole(role) ||
+          !isRestrictedDoc
+        ))
+      );
+    }
+
+    function canWriteAttendanceConfig(docId) {
+      let staffData = getStaffData();
+      let role = staffRole('', staffData);
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) && (
+          isSuperAdminRole(role) ||
+          docId != 'default'
+        ))
+      );
     }
 
     // =========================================================================
-    // MULTI-BRANCH ISOLATION HELPERS (ZERO CROSS-CONTAMINATION)
+    // 3. DATA VALIDATION & ANTI-FORGERY HELPERS
     // =========================================================================
 
-    // Combines cryptographically verified Custom Claims with server-side staff doc fallback
-    function branchIdsFromStaffData(data) {
-      let t = request.auth != null && request.auth.token != null ? request.auth.token : {};
-      let rawTokenB = t.get('branchIds', []);
-      let tokenBranches = rawTokenB is list ? rawTokenB : [];
-      let tokenSingle = t.get('branchId', '');
-      let combinedToken = tokenSingle is string && tokenSingle != '' ? tokenBranches.concat([tokenSingle]) : tokenBranches;
-      let raw = data.get('branchIds', []);
-      let rb = raw is list ? raw : [];
-      let single = data.get('branchId', '');
-      let docBranches = single is string && single != '' ? rb.concat([single]) : rb;
-      return combinedToken.size() > 0 ? combinedToken : docBranches;
+    function isValidStringField(field, maxLength) {
+      return field is string && field.size() <= maxLength;
     }
 
-    function staffBranchIds() {
-      let t = request.auth != null && request.auth.token != null ? request.auth.token : {};
-      let rawTokenB = t.get('branchIds', []);
-      let tokenBranches = rawTokenB is list ? rawTokenB : [];
-      let tokenSingle = t.get('branchId', '');
-      let combinedToken = tokenSingle is string && tokenSingle != '' ? tokenBranches.concat([tokenSingle]) : tokenBranches;
-      let data = combinedToken.size() > 0 ? {} : getStaffData();
-      let raw = data.get('branchIds', []);
-      let rb = raw is list ? raw : [];
-      let single = data.get('branchId', '');
-      let docBranches = single is string && single != '' ? rb.concat([single]) : rb;
-      return combinedToken.size() > 0 ? combinedToken : docBranches;
+    function isValidNumber(field, minVal, maxVal) {
+      return field is number && field >= minVal && field <= maxVal;
     }
 
-    function staffBranchesMatchId(branchId) {
-      let branches = staffBranchIds();
-      return branches.size() > 0 && (
-        'all' in branches ||
-        '*' in branches ||
-        branchId in branches
-      );
-    }
-
-    function canReadBranchScopedNonFast(data) {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let role = staffRole(tRole, staffData);
-      return (tRole == null && isSuperAdminRole(role)) ||
-        (data != null && staffData.size() > 0 && branchesMatchDoc(branchIdsFromStaffData(staffData), data));
-    }
-
-    function canListBranchScopedNonFast(data) {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let role = staffRole(tRole, staffData);
-      return (tRole == null && isSuperAdminRole(role)) ||
-        (staffData.size() > 0 && branchesMatchQuery(branchIdsFromStaffData(staffData), data));
-    }
-
-    function branchesMatchList(branches, branchList) {
-      return branchList is list && branches.size() > 0 && (
-        'all' in branches ||
-        '*' in branches ||
-        branchList.hasAny(branches)
-      );
-    }
-
-    function hasAccessToBranch(branchId) {
-      return isAuthenticated() && (
-        isFastSuperAdmin() ||
-        canAccessBranchIdNonFast(branchId)
-      );
-    }
-
-    function canAccessBranchIdNonFast(branchId) {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let role = staffRole(tRole, staffData);
-      let branches = branchIdsFromStaffData(staffData);
-      return (tRole == null && isSuperAdminRole(role)) ||
-        (staffData.size() > 0 && branches.size() > 0 && (
-          'all' in branches ||
-          '*' in branches ||
-          branchId in branches
-        ));
-    }
-
-    function canAccessBranchList(branchList) {
-      return isAuthenticated() && (
-        isFastSuperAdmin() ||
-        canAccessBranchListNonFast(branchList)
-      );
-    }
-
-    function canAccessBranchListNonFast(branchList) {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let role = staffRole(tRole, staffData);
-      return (tRole == null && isSuperAdminRole(role)) ||
-        (staffData.size() > 0 && branchesMatchList(branchIdsFromStaffData(staffData), branchList));
-    }
-
-    function orderDocMatchesBranches(branches, data) {
-      return data != null && branches.size() > 0 && (
-        'all' in branches ||
-        '*' in branches ||
-        (data.get('branchIds', []) is list && data.get('branchIds', []).hasAny(branches)) ||
-        (data.get('branchId', null) is string && data.get('branchId', null) in branches)
-      );
-    }
-
-    function staffBranchesMatchOrderDoc(data) {
-      return orderDocMatchesBranches(staffBranchIds(), data);
-    }
-
-    function canWriteOrderBranchScope(data) {
-      return isAuthenticated() && (
-        isFastSuperAdmin() ||
-        canWriteOrderBranchScopeNonFast(data)
-      );
-    }
-
-    function canWriteOrderBranchScopeNonFast(data) {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let role = staffRole(tRole, staffData);
-      return (tRole == null && isSuperAdminRole(role)) ||
-        (staffData.size() > 0 && orderDocMatchesBranches(branchIdsFromStaffData(staffData), data));
-    }
-
-    function branchesMatchDoc(branches, data) {
-      return data != null && branches.size() > 0 && (
-        branches.hasAny(['all', '*']) ||
-        ('branchIds' in data && data.branchIds is list && data.branchIds.hasAny(branches)) ||
-        ('branchId' in data && data.branchId is string && data.branchId in branches) ||
-        ('restaurantId' in data && data.restaurantId is string && data.restaurantId in branches)
-      );
-    }
-
-    function branchesMatchQuery(branches, data) {
-      return branches.size() > 0 && (
-        branches.hasAny(['all', '*']) ||
-        data.branchIds.hasAny(branches) ||
-        (data.branchId in branches) ||
-        (data.restaurantId in branches)
-      );
-    }
-
-    function staffBranchesMatchDoc(data) {
-      return branchesMatchDoc(staffBranchIds(), data);
-    }
-
-    function canAccessDocBranchScope(data) {
-      return isAuthenticated() && (
-        isFastSuperAdmin() ||
-        canReadBranchScopedNonFast(data)
-      );
+    function isReasonableDocSize(data) {
+      return (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 2000)) &&
+        (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 5000)) &&
+        (!('address' in data) || data.address == null || (data.address is string && data.address.size() <= 1000));
     }
 
     function isCustomerOrderOwner(data) {
@@ -388,307 +848,50 @@ service cloud.firestore {
       );
     }
 
-    function isAssignedDriver(data) {
-      return isDriver() && data != null && (
-        data.get('driverId', null) == request.auth.uid ||
-        data.get('riderId', null) == request.auth.uid ||
-        data.get('assignedDriverId', null) == request.auth.uid ||
-        data.get('assignedRiderId', null) == request.auth.uid
-      );
-    }
-
-    function canDriverReadOrder(data) {
-      return isDriver() && data != null && (
-        isAssignedDriver(data) ||
-        data.get('status', '') in ['needs_rider_assignment', 'ready_for_pickup']
-      );
-    }
-
-    // Safe permission map accessor (avoids CEL undefined-property runtime errors)
-    function hasPerm(permissions, key) {
-      return permissions is map && permissions.get(key, false) == true;
-    }
-
-    // Module permission helpers (single-lookup, zero redundant super/branch admin calls)
-    function staffPerms(staffData) {
-      let p = staffData.get('permissions', {});
-      return p is map ? p : {};
-    }
-
-    function hasInventoryManagePerm(permissions) {
-      return hasPerm(permissions, 'canManageInventory') ||
-        hasPerm(permissions, 'canManageIngredients') ||
-        hasPerm(permissions, 'canManageCentralKitchen') ||
-        hasPerm(permissions, 'inventory') ||
-        hasPerm(permissions, 'stock') ||
-        hasPerm(permissions, 'ingredients') ||
-        hasPerm(permissions, 'centralKitchen');
-    }
-
-    function hasStaffManagePerm(permissions) {
-      return hasPerm(permissions, 'canManageStaff') ||
-        hasPerm(permissions, 'staff') ||
-        hasPerm(permissions, 'hr') ||
-        hasPerm(permissions, 'employees');
-    }
-
-    function canManageMenuFromDoc() {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let permissions = staffPerms(staffData);
-      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
-        hasPerm(permissions, 'canManageInventory') ||
-        hasPerm(permissions, 'canManageMenu') ||
-        hasPerm(permissions, 'canManageIngredients') ||
-        hasPerm(permissions, 'inventory') ||
-        hasPerm(permissions, 'menu') ||
-        hasPerm(permissions, 'recipes');
-    }
-
-    function canManageMenu() {
-      return isFastSuperAdmin() || canManageMenuFromDoc();
-    }
-
-    function canManageInventoryFromDoc() {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let permissions = staffPerms(staffData);
-      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
-        hasInventoryManagePerm(permissions);
-    }
-
-    function canManageInventory() {
-      return isFastSuperAdmin() || canManageInventoryFromDoc();
-    }
-
-    function canManageWasteFromDoc() {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let permissions = staffPerms(staffData);
-      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
-        hasInventoryManagePerm(permissions) ||
-        hasPerm(permissions, 'canManageWaste') ||
-        hasPerm(permissions, 'waste') ||
-        hasPerm(permissions, 'spoilage');
-    }
-
-    function canManageWaste() {
-      return isFastSuperAdmin() || canManageWasteFromDoc();
-    }
-
-    function canManagePurchasesFromDoc() {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let permissions = staffPerms(staffData);
-      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
-        hasPerm(permissions, 'canManagePurchases') ||
-        hasPerm(permissions, 'canMakePurchaseOrder') ||
-        hasPerm(permissions, 'purchases') ||
-        hasPerm(permissions, 'purchase') ||
-        hasPerm(permissions, 'procurement') ||
-        hasPerm(permissions, 'suppliers') ||
-        hasPerm(permissions, 'purchaseOrder');
-    }
-
-    function canManagePurchases() {
-      return isFastSuperAdmin() || canManagePurchasesFromDoc();
-    }
-
-    function canManageExpensesFromDoc() {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let permissions = staffPerms(staffData);
-      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
-        hasPerm(permissions, 'canManageExpenses') ||
-        hasPerm(permissions, 'expenses') ||
-        hasPerm(permissions, 'expense') ||
-        hasPerm(permissions, 'finance');
-    }
-
-    function canManageExpenses() {
-      return isFastSuperAdmin() || canManageExpensesFromDoc();
-    }
-
-    function canManageStaffFromDoc() {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let permissions = staffPerms(staffData);
-      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
-        hasStaffManagePerm(permissions);
-    }
-
-    function canManageStaff() {
-      return isFastSuperAdmin() || canManageStaffFromDoc();
-    }
-
-    function canManageAttendanceFromDoc() {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let permissions = staffPerms(staffData);
-      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
-        hasStaffManagePerm(permissions) ||
-        hasPerm(permissions, 'canManageAttendance') ||
-        hasPerm(permissions, 'attendance') ||
-        hasPerm(permissions, 'timeClock') ||
-        hasPerm(permissions, 'clock');
-    }
-
-    function canManageAttendance() {
-      return isFastSuperAdmin() || canManageAttendanceFromDoc();
-    }
-
-    function canManagePayrollFromDoc() {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let permissions = staffPerms(staffData);
-      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
-        hasPerm(permissions, 'canManagePayroll') ||
-        hasPerm(permissions, 'payroll') ||
-        hasPerm(permissions, 'salary');
-    }
-
-    function canManagePayroll() {
-      return isFastSuperAdmin() || canManagePayrollFromDoc();
-    }
-
-    function canManageSettingsFromDoc() {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let permissions = staffPerms(staffData);
-      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
-        hasPerm(permissions, 'canManageSettings') ||
-        hasPerm(permissions, 'settings') ||
-        hasPerm(permissions, 'setup');
-    }
-
-    function canManageSettings() {
-      return isFastSuperAdmin() || canManageSettingsFromDoc();
-    }
-
-    function canManagePromotionsFromDoc() {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let permissions = staffPerms(staffData);
-      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
-        hasPerm(permissions, 'canManagePromotions') ||
-        hasPerm(permissions, 'canManageCoupons') ||
-        hasPerm(permissions, 'canManageCustomerOutreach') ||
-        hasPerm(permissions, 'promotions') ||
-        hasPerm(permissions, 'coupons') ||
-        hasPerm(permissions, 'offers');
-    }
-
-    function canManagePromotions() {
-      return isFastSuperAdmin() || canManagePromotionsFromDoc();
-    }
-
-    function canViewAnalyticsFromDoc() {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let permissions = staffPerms(staffData);
-      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
-        hasPerm(permissions, 'canViewAnalytics') ||
-        hasPerm(permissions, 'canManageAnalytics') ||
-        hasPerm(permissions, 'analytics') ||
-        hasPerm(permissions, 'reports');
-    }
-
-    function canViewAnalytics() {
-      return isFastSuperAdmin() || canViewAnalyticsFromDoc();
-    }
-
-    function canManageWalletFromDoc() {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let rn = staffData.get('role', null);
-      let role = rn != null ? rn : staffData.get('roleNormalized', '');
-      let permissions = staffPerms(staffData);
-      return isAdminOrBranchAdminFromDoc(tRole, staffData) ||
-        role in ['manager', 'Manager'] ||
-        hasPerm(permissions, 'canManageWallet') ||
-        hasPerm(permissions, 'wallet');
-    }
-
-    function canManageWallet() {
-      return isFastSuperAdmin() || canManageWalletFromDoc();
-    }
-
-    function isOwnWalletAccount() {
+    function isListCustomerOrderOwner() {
       let email = authEmail();
       let phone = authPhone();
-      return isAuthenticated() && resource != null && (
-        resource.data.get('linkedUid', null) == request.auth.uid ||
-        resource.data.get('uid', null) == request.auth.uid ||
-        (email != null && resource.data.get('email', null) == email) ||
-        (phone != null && resource.data.get('normalizedPhone', null) == phone)
-      );
-    }
-
-    // =========================================================================
-    // DATA VALIDATION & CASHIER ANTI-THEFT GUARDS
-    // =========================================================================
-
-    function isValidStringField(field, maxLength) {
-      return field is string && field.size() <= maxLength;
-    }
-
-    function isValidNumber(field, minVal, maxVal) {
-      return field is number && field >= minVal && field <= maxVal;
-    }
-
-    function isStatusBeingChanged() {
-      return ('status' in request.resource.data ? request.resource.data.status : null) !=
-        ('status' in resource.data ? resource.data.status : null);
-    }
-
-    function isReasonableDocSize(data) {
-      return (
-        (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000)) &&
-        (!('description' in data) || (data.description is string && data.description.size() <= 5000)) &&
-        (!('address' in data) || (data.address is string && data.address.size() <= 1000))
-      );
+      return resource.data.userId == request.auth.uid ||
+        resource.data.customerUid == request.auth.uid ||
+        resource.data.uid == request.auth.uid ||
+        (email != null && (
+          resource.data.customerEmail == email ||
+          resource.data.email == email
+        )) ||
+        (phone != null && (
+          resource.data.customerPhone == phone ||
+          resource.data.phone == phone
+        ));
     }
 
     function isValidOrderData() {
       let data = request.resource.data;
-      let validStatus = !('status' in data) || isValidStringField(data.status, 50);
-      let validAmount = !('totalAmount' in data) || isValidNumber(data.totalAmount, 0, 999999.99);
-      let validNotes = !('notes' in data) || isValidStringField(data.notes, 1000);
-      let validCancelReason = !('cancellationReason' in data) || isValidStringField(data.cancellationReason, 500);
-      let validCustomerName = !('customerName' in data) || isValidStringField(data.customerName, 100);
-      let validAddress = !('deliveryAddress' in data) || data.deliveryAddress is map || isValidStringField(data.deliveryAddress, 500);
-      return validStatus && validAmount && validNotes && validCancelReason && validCustomerName && validAddress && isReasonableDocSize(data);
+      return (!('status' in data) || isValidStringField(data.status, 50)) &&
+        (!('totalAmount' in data) || isValidNumber(data.totalAmount, 0, 999999.99)) &&
+        (!('items' in data) || (data.items is list && data.items.size() <= 500)) &&
+        (!('notes' in data) || data.notes == null || isValidStringField(data.notes, 2000)) &&
+        (!('cancellationReason' in data) || data.cancellationReason == null || isValidStringField(data.cancellationReason, 500)) &&
+        (!('customerName' in data) || data.customerName == null || isValidStringField(data.customerName, 100)) &&
+        (!('deliveryAddress' in data) || data.deliveryAddress == null || data.deliveryAddress is map || isValidStringField(data.deliveryAddress, 500)) &&
+        isReasonableDocSize(data);
     }
 
-    // Keys that indicate direct payment settlement
     function paymentSettlementKeys() {
       return [
-        'paidAt',
-        'paidAmount',
-        'amountPaid',
-        'collectedAmount',
-        'receivedAmount',
-        'paymentAmount',
-        'paymentAppliedAmount',
-        'paymentChange',
-        'paymentMethod',
-        'paymentMethods',
-        'payments',
-        'paymentProvider',
-        'paymentProviderStatus',
-        'paymentProviderInvoiceId',
-        'paymentFinalizedAt',
-        'paymentFinalizedBy',
-        'paymentFinalizedByUid'
+        'paidAt', 'paidAmount', 'amountPaid', 'collectedAmount', 'receivedAmount',
+        'paymentAmount', 'paymentAppliedAmount', 'paymentChange',
+        'paymentMethod', 'paymentMethods', 'payments',
+        'paymentProvider', 'paymentProviderStatus', 'paymentProviderInvoiceId',
+        'paymentFinalizedAt', 'paymentFinalizedBy', 'paymentFinalizedByUid'
       ];
     }
 
     function isCapturedPaymentStatus(value) {
-      return value in ['paid', 'Paid', 'PAID', 'captured', 'Captured', 'CAPTURED'];
+      return value is string && value.lower() in ['paid', 'captured'];
     }
 
     function isCapturedOrderStatus(value) {
-      return value in ['paid', 'Paid', 'PAID', 'collected', 'Collected', 'COLLECTED'];
+      return value is string && value.lower() in ['paid', 'collected'];
     }
 
     function hasDirectPaymentCaptureOnCreate() {
@@ -701,42 +904,16 @@ service cloud.firestore {
 
     function hasDirectPaymentCaptureOnUpdate() {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
-      return changed.hasAny(paymentSettlementKeys()) ||
-        (changed.hasAny(['isPaid']) && 'isPaid' in request.resource.data && request.resource.data.isPaid == true) ||
-        (changed.hasAny(['paymentStatus']) && 'paymentStatus' in request.resource.data &&
-          isCapturedPaymentStatus(request.resource.data.paymentStatus)) ||
-        (changed.hasAny(['status']) && 'status' in request.resource.data &&
-          isCapturedOrderStatus(request.resource.data.status));
+      return ('isPaid' in changed && request.resource.data.get('isPaid', false) == true) ||
+        ('paymentStatus' in changed &&
+          isCapturedPaymentStatus(request.resource.data.get('paymentStatus', ''))) ||
+        ('status' in changed &&
+          isCapturedOrderStatus(request.resource.data.get('status', ''))) ||
+        changed.hasAny(paymentSettlementKeys());
     }
 
-    // CASHIER ANTI-THEFT GUARD: Ordinary staff cannot void orders, reduce totals, delete items, or add unapproved discounts
-    function isAntiTheftProtectedOrderUpdate() {
-      let changed = request.resource.data.diff(resource.data).affectedKeys();
-      let isCancelling = changed.hasAny(['status']) &&
-        'status' in request.resource.data &&
-        request.resource.data.status in ['cancelled', 'Cancelled', 'CANCELLED', 'voided', 'Voided', 'VOIDED', 'deleted', 'Deleted'];
-      let isReducingTotal = changed.hasAny(['totalAmount']) &&
-        'totalAmount' in request.resource.data &&
-        'totalAmount' in resource.data &&
-        request.resource.data.totalAmount is number &&
-        resource.data.totalAmount is number &&
-        request.resource.data.totalAmount < resource.data.totalAmount;
-      let isDeletingItems = changed.hasAny(['items']) &&
-        'items' in request.resource.data && request.resource.data.items is list &&
-        'items' in resource.data && resource.data.items is list &&
-        request.resource.data.items.size() < resource.data.items.size();
-      let isAlteringDiscounts = changed.hasAny(['discount', 'discountAmount', 'discountPercent']) &&
-        (
-          ('discount' in request.resource.data && request.resource.data.discount is number && (!('discount' in resource.data) || !(resource.data.discount is number) || request.resource.data.discount > resource.data.discount)) ||
-          ('discountAmount' in request.resource.data && request.resource.data.discountAmount is number && (!('discountAmount' in resource.data) || !(resource.data.discountAmount is number) || request.resource.data.discountAmount > resource.data.discountAmount))
-        );
-
-      return isBranchAdmin() || (
-        !isCancelling &&
-        !isReducingTotal &&
-        !isDeletingItems &&
-        (!isAlteringDiscounts || canManagePromotions())
-      );
+    function isStatusBeingChanged() {
+      return request.resource.data.get('status', null) != resource.data.get('status', null);
     }
 
     function isPosOrderData(data) {
@@ -747,210 +924,962 @@ service cloud.firestore {
 
     function posProviderKeys() {
       return [
-        'paymentProvider',
-        'paymentProviderStatus',
-        'paymentProviderInvoiceId',
-        'paymentGateway',
-        'gatewayTransactionId',
-        'provider',
-        'providerPayload',
-        'providerResponse',
-        'myFatoorahInvoiceId',
-        'myFatoorahPaymentId',
-        'paymentUrl',
-        'invoiceUrl',
-        'invoiceURL'
+        'paymentProvider', 'paymentProviderStatus', 'paymentProviderInvoiceId',
+        'paymentGateway', 'gatewayTransactionId', 'provider', 'providerPayload',
+        'providerResponse', 'myFatoorahInvoiceId', 'myFatoorahPaymentId',
+        'paymentUrl', 'invoiceUrl', 'invoiceURL'
       ];
     }
 
-    function hasPosPaymentProviderFields(data) {
-      return data.keys().hasAny(posProviderKeys());
+    function hasValidPosInitialStatus(data) {
+      return !('status' in data) ||
+        !(data.status is string) ||
+        !(data.status.lower() in ['cancelled', 'canceled', 'voided', 'deleted', 'refunded']);
     }
 
     function validPosTenderMethod(value) {
-      return value == null ||
-        value in ['cash', 'card', 'online', 'split', 'wallet_points', 'kiosk_card', 'counter'];
+      return value == null || value in [
+        'cash', 'card', 'online', 'split', 'wallet_points',
+        'kiosk_card', 'counter', 'cod', 'cash_on_delivery',
+        'prepaid', 'apple_pay', 'google_pay', 'wallet'
+      ];
+    }
+
+    function validPosPaymentMode(value) {
+      return value == null || value in [
+        'cash', 'card', 'online', 'split', 'wallet_points',
+        'kiosk_card', 'counter', 'full_bill', 'split_bill', 'split_partial'
+      ];
     }
 
     function validPosTenderMethodList(value) {
-      return value is list &&
-        value.size() <= 8 &&
-        (value.size() < 1 || validPosTenderMethod(value[0])) &&
-        (value.size() < 2 || validPosTenderMethod(value[1])) &&
-        (value.size() < 3 || validPosTenderMethod(value[2])) &&
-        (value.size() < 4 || validPosTenderMethod(value[3])) &&
-        (value.size() < 5 || validPosTenderMethod(value[4])) &&
-        (value.size() < 6 || validPosTenderMethod(value[5])) &&
-        (value.size() < 7 || validPosTenderMethod(value[6])) &&
-        (value.size() < 8 || validPosTenderMethod(value[7]));
+      return value is list && value.size() <= 8 && value.hasOnly([
+        'cash', 'card', 'online', 'split', 'wallet_points',
+        'kiosk_card', 'counter', 'cod', 'cash_on_delivery',
+        'prepaid', 'apple_pay', 'google_pay', 'wallet'
+      ]);
     }
 
     function validPosTenderMethods(data) {
       return (!('paymentMethod' in data) || validPosTenderMethod(data.paymentMethod)) &&
-        (!('paymentMode' in data) || validPosTenderMethod(data.paymentMode)) &&
+        (!('paymentMode' in data) || validPosPaymentMode(data.paymentMode)) &&
         (!('paymentMethods' in data) || validPosTenderMethodList(data.paymentMethods));
     }
 
     function validPosPaymentAmounts(data) {
-      return (!('paidAmount' in data) || isValidNumber(data.paidAmount, 0, 999999.99)) &&
-        (!('amountPaid' in data) || isValidNumber(data.amountPaid, 0, 999999.99)) &&
-        (!('paymentAppliedAmount' in data) || isValidNumber(data.paymentAppliedAmount, 0, 999999.99)) &&
-        (!('paymentAmount' in data) || isValidNumber(data.paymentAmount, 0, 999999.99)) &&
-        (!('paymentChange' in data) || isValidNumber(data.paymentChange, 0, 999999.99));
+      return (!('paidAmount' in data) || data.paidAmount == null || isValidNumber(data.paidAmount, 0, 999999.99)) &&
+        (!('amountPaid' in data) || data.amountPaid == null || isValidNumber(data.amountPaid, 0, 999999.99)) &&
+        (!('paymentAppliedAmount' in data) || data.paymentAppliedAmount == null || isValidNumber(data.paymentAppliedAmount, 0, 999999.99)) &&
+        (!('paymentAmount' in data) || data.paymentAmount == null || isValidNumber(data.paymentAmount, 0, 999999.99)) &&
+        (!('paymentChange' in data) || data.paymentChange == null || isValidNumber(data.paymentChange, 0, 999999.99));
     }
 
-    function posOperationId(data) {
-      return ('lastPaymentOperationId' in data && data.lastPaymentOperationId is string)
-        ? data.lastPaymentOperationId
-        : ('lastKdsOperationId' in data && data.lastKdsOperationId is string)
-          ? data.lastKdsOperationId
-          : ('lastKdsItemOperationId' in data && data.lastKdsItemOperationId is string)
-            ? data.lastKdsItemOperationId
-            : ('lastItemRemovalOperationId' in data && data.lastItemRemovalOperationId is string)
-              ? data.lastItemRemovalOperationId
-              : ('lastTableTransferOperationId' in data && data.lastTableTransferOperationId is string)
-                ? data.lastTableTransferOperationId
-                : ('lastForceClearOperationId' in data && data.lastForceClearOperationId is string)
-                  ? data.lastForceClearOperationId
-                  : ('lastOrderOperationId' in data && data.lastOrderOperationId is string)
-                    ? data.lastOrderOperationId
-                    : ('orderOperationId' in data && data.orderOperationId is string)
-                      ? data.orderOperationId
-                      : '';
+    function hasValidOrderUpdateFields() {
+      let data = request.resource.data;
+      let changed = data.diff(resource.data).affectedKeys();
+      return !changed.hasAny(posProviderKeys()) &&
+        (!('status' in changed) || !('status' in data) || isValidStringField(data.status, 50)) &&
+        (!('orderStatus' in changed) || !('orderStatus' in data) || data.orderStatus == null || isValidStringField(data.orderStatus, 50)) &&
+        (!('totalAmount' in changed) || !('totalAmount' in data) || isValidNumber(data.totalAmount, 0, 999999.99)) &&
+        (!('items' in changed) || !('items' in data) || (data.items is list && data.items.size() <= 500)) &&
+        (!('notes' in changed) || !('notes' in data) || data.notes == null || isValidStringField(data.notes, 2000)) &&
+        (!('cancellationReason' in changed) || !('cancellationReason' in data) || data.cancellationReason == null || isValidStringField(data.cancellationReason, 500)) &&
+        (!('customerName' in changed) || !('customerName' in data) || data.customerName == null || isValidStringField(data.customerName, 100)) &&
+        (!('deliveryAddress' in changed) || !('deliveryAddress' in data) || data.deliveryAddress == null || data.deliveryAddress is map || isValidStringField(data.deliveryAddress, 500)) &&
+        (!changed.hasAny(['paymentMethod', 'paymentMode', 'paymentMethods']) || validPosTenderMethods(data)) &&
+        (!changed.hasAny(['paidAmount', 'amountPaid', 'paymentAppliedAmount', 'paymentAmount', 'paymentChange']) || validPosPaymentAmounts(data));
     }
 
-    function posOperationBranchAllowedForScope(opData, isSuper, branches) {
-      return ('branchIds' in opData && opData.branchIds is list) && (
-        isSuper ||
-        branches.size() == 0 ||
-        'all' in branches ||
-        '*' in branches ||
-        opData.branchIds.hasAny(branches)
+    function hasNoBranchPinSecretsOnCreate(data) {
+      return !data.keys().hasAny([
+        'posForceClearPinHash', 'posForceClearPinSalt',
+        'managerPin', 'posForceClearPinClientManaged'
+      ]);
+    }
+
+    function hasNoBranchPinSecretsWritten(oldData, newData) {
+      let changed = newData.diff(oldData).affectedKeys();
+      return (!('posForceClearPinHash' in changed) || !('posForceClearPinHash' in newData)) &&
+        (!('posForceClearPinSalt' in changed) || !('posForceClearPinSalt' in newData)) &&
+        (!('managerPin' in changed) || !('managerPin' in newData)) &&
+        (!('posForceClearPinClientManaged' in changed) || !('posForceClearPinClientManaged' in newData));
+    }
+
+    function isValidPosRegisterData(data) {
+      let hasBranch = ('branchIds' in data && data.branchIds is list && data.branchIds.size() > 0 && data.branchIds.size() <= 10) ||
+        ('branchId' in data && data.branchId is string && data.branchId.size() > 0 && data.branchId.size() <= 120);
+      return hasBranch &&
+        (!('openedBy' in data) || data.openedBy == null || isValidStringField(data.openedBy, 254)) &&
+        (!('notes' in data) || data.notes == null || isValidStringField(data.notes, 1000)) &&
+        (!('openingBalance' in data) || data.openingBalance == null || isValidNumber(data.openingBalance, 0, 999999.99)) &&
+        (!('closingBalance' in data) || data.closingBalance == null || isValidNumber(data.closingBalance, 0, 999999.99)) &&
+        (!('expectedBalance' in data) || data.expectedBalance == null || isValidNumber(data.expectedBalance, -999999.99, 999999.99));
+    }
+
+    function isValidPosCashMovementData(data) {
+      return 'type' in data &&
+        data.type in ['paid_in', 'paid_out', 'cash_drop'] &&
+        'amount' in data &&
+        isValidNumber(data.amount, 0.01, 999999.99) &&
+        (('branchId' in data && data.branchId is string && data.branchId.size() > 0 && data.branchId.size() <= 120) ||
+         ('branchIds' in data && data.branchIds is list && data.branchIds.size() > 0 && data.branchIds.size() <= 10)) &&
+        (('registerSessionId' in data && data.registerSessionId is string && data.registerSessionId.size() > 0 && data.registerSessionId.size() <= 200) ||
+         ('sessionId' in data && data.sessionId is string && data.sessionId.size() > 0 && data.sessionId.size() <= 200)) &&
+        (!('reason' in data) || data.reason == null || isValidStringField(data.reason, 500)) &&
+        (!('category' in data) || data.category == null || isValidStringField(data.category, 80)) &&
+        (!('performedBy' in data) || data.performedBy == null || isValidStringField(data.performedBy, 254));
+    }
+
+    function isValidCashDrawerEventData(data) {
+      return 'branchId' in data &&
+        data.branchId is string &&
+        data.branchId.size() > 0 &&
+        data.branchId.size() <= 120 &&
+        'trigger' in data &&
+        data.trigger is string &&
+        data.trigger.size() > 0 &&
+        data.trigger.size() <= 60 &&
+        (!('reason' in data) || data.reason == null || isValidStringField(data.reason, 500)) &&
+        (!('orderId' in data) || data.orderId == null || isValidStringField(data.orderId, 200)) &&
+        (!('amount' in data) || data.amount == null || isValidNumber(data.amount, 0, 999999.99)) &&
+        (!('openedBy' in data) || data.openedBy == null || isValidStringField(data.openedBy, 254));
+    }
+
+    function isValidPosClientOperationData(data, operationId) {
+      return 'operationId' in data &&
+        data.operationId == operationId &&
+        operationId.size() <= 200 &&
+        'type' in data &&
+        data.type is string &&
+        data.type.size() > 0 &&
+        data.type.size() <= 100 &&
+        'branchIds' in data &&
+        data.branchIds is list &&
+        data.branchIds.size() > 0 &&
+        data.branchIds.size() <= 10 &&
+        (!('orderIds' in data) || (data.orderIds is list && data.orderIds.size() <= 100)) &&
+        (!('syncStatus' in data) || data.syncStatus in ['pending', 'synced', 'failed', 'conflict', 'completed', 'blocked']) &&
+        (!('status' in data) || data.status in ['pending', 'synced', 'failed', 'conflict', 'completed', 'blocked']);
+    }
+
+    function isValidPosInventoryOutboxData(data, orderId, allowedStatuses) {
+      return 'orderId' in data &&
+        data.orderId is string &&
+        data.orderId == orderId &&
+        data.orderId.size() > 0 &&
+        data.orderId.size() <= 200 &&
+        'branchIds' in data &&
+        data.branchIds is list &&
+        data.branchIds.size() > 0 &&
+        data.branchIds.size() <= 10 &&
+        data.get('action', '') in ['deduct', 'restore'] &&
+        data.get('status', '') in allowedStatuses &&
+        data.get('attempts', 0) is int &&
+        data.get('attempts', 0) >= 0 &&
+        data.get('attempts', 0) <= 50 &&
+        (!('lastError' in data) || data.lastError == null || isValidStringField(data.lastError, 2000)) &&
+        (!('errorMessage' in data) || data.errorMessage == null || isValidStringField(data.errorMessage, 2000)) &&
+        (!('recordedBy' in data) || data.recordedBy == null || isValidStringField(data.recordedBy, 254)) &&
+        (!('source' in data) || data.source == null || isValidStringField(data.source, 100)) &&
+        (!('reason' in data) || data.reason == null || isValidStringField(data.reason, 500));
+    }
+
+    function isValidOfflineInventoryBase(data, operationId) {
+      return 'idempotencyKey' in data &&
+        data.idempotencyKey is string &&
+        data.idempotencyKey.size() > 0 &&
+        data.idempotencyKey.size() <= 200 &&
+        (!('operationId' in data) || (data.operationId is string && data.operationId == operationId)) &&
+        'type' in data &&
+        data.type is string &&
+        data.type.size() > 0 &&
+        data.type.size() <= 100 &&
+        'branchIds' in data &&
+        data.branchIds is list &&
+        data.branchIds.size() > 0 &&
+        data.branchIds.size() <= 10 &&
+        (!('payload' in data) || data.payload is map) &&
+        (!('description' in data) || data.description == null || isValidStringField(data.description, 500)) &&
+        (!('lastError' in data) || data.lastError == null || isValidStringField(data.lastError, 2000));
+    }
+
+    function isValidCounterWrite(data) {
+      let hasBranchField = ('branchIds' in data && data.branchIds is list && data.branchIds.size() > 0 && data.branchIds.size() <= 10) ||
+        ('branchId' in data && data.branchId is string && data.branchId.size() > 0 && data.branchId.size() <= 120);
+      return hasBranchField &&
+        (!('count' in data) || (data.count is int && data.count >= 0)) &&
+        (!('counter' in data) || (data.counter is int && data.counter >= 0));
+    }
+
+    function isValidPosAuditEventData(data) {
+      return 'operationId' in data &&
+        data.operationId is string &&
+        data.operationId.size() > 0 &&
+        data.operationId.size() <= 200 &&
+        'branchIds' in data &&
+        data.branchIds is list &&
+        data.branchIds.size() > 0 &&
+        data.branchIds.size() <= 10 &&
+        (!('action' in data) || isValidStringField(data.action, 100)) &&
+        (!('source' in data) || isValidStringField(data.source, 100)) &&
+        (!('actorUid' in data) || data.actorUid == '' || data.actorUid == request.auth.uid);
+    }
+
+    function isValidOrderAuditLogData(data) {
+      return (('action' in data && data.action is string && data.action.size() > 0 && data.action.size() <= 100) ||
+         ('type' in data && data.type is string && data.type.size() > 0 && data.type.size() <= 100)) &&
+        (!('orderId' in data) || data.orderId == null || isValidStringField(data.orderId, 200)) &&
+        (!('branchId' in data) || data.branchId == null || isValidStringField(data.branchId, 120)) &&
+        (!('branchIds' in data) || (data.branchIds is list && data.branchIds.size() <= 10)) &&
+        (!('reason' in data) || data.reason == null || isValidStringField(data.reason, 1000)) &&
+        (!('authorizedBy' in data) || data.authorizedBy == null || isValidStringField(data.authorizedBy, 254)) &&
+        (!('operationId' in data) || data.operationId == null || isValidStringField(data.operationId, 200)) &&
+        (!('actorUid' in data) || data.actorUid == '' || data.actorUid == request.auth.uid) &&
+        isReasonableDocSize(data);
+    }
+
+    function isValidBranchReservationData(data, branchId) {
+      return (!('branchIds' in data) || (data.branchIds is list && branchId in data.branchIds && data.branchIds.size() <= 10)) &&
+        (!('tableId' in data) || data.tableId == null || isValidStringField(data.tableId, 120)) &&
+        (!('tableName' in data) || data.tableName == null || isValidStringField(data.tableName, 120)) &&
+        (!('customerName' in data) || data.customerName == null || isValidStringField(data.customerName, 120)) &&
+        (!('customerPhone' in data) || data.customerPhone == null || isValidStringField(data.customerPhone, 30)) &&
+        (!('bookingId' in data) || data.bookingId == null || isValidStringField(data.bookingId, 200)) &&
+        (!('eventName' in data) || data.eventName == null || isValidStringField(data.eventName, 200)) &&
+        (!('bookingType' in data) || data.bookingType == null || data.bookingType == 'bulk_order') &&
+        (!('partySize' in data) || (data.partySize is int && data.partySize >= 1 && data.partySize <= 500)) &&
+        (!('durationMinutes' in data) || (data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 1440)) &&
+        (!('status' in data) || data.status in ['upcoming', 'seated', 'completed', 'cancelled', 'no_show', 'draft', 'expired']) &&
+        (!('notes' in data) || data.notes == null || isValidStringField(data.notes, 2000)) &&
+        (!('completionReason' in data) || data.completionReason == null || isValidStringField(data.completionReason, 500)) &&
+        isReasonableDocSize(data);
+    }
+
+    function isValidReservationLockData(data) {
+      return (!('branchIds' in data) || (data.branchIds is list && data.branchIds.size() <= 10)) &&
+        (!('tableId' in data) || data.tableId == null || isValidStringField(data.tableId, 120)) &&
+        (!('reservationId' in data) || isValidStringField(data.reservationId, 200)) &&
+        (!('customerName' in data) || data.customerName == null || isValidStringField(data.customerName, 120)) &&
+        (!('status' in data) || data.status in ['active', 'released']) &&
+        (!('startAtMs' in data) || data.startAtMs is int) &&
+        (!('endAtMs' in data) || data.endAtMs is int);
+    }
+
+    function isValidBranchBulkOrderData(data, branchId) {
+      return (!('branchId' in data) || data.branchId == branchId) &&
+        (!('branchIds' in data) || (data.branchIds is list && branchId in data.branchIds && data.branchIds.size() <= 10)) &&
+        (!('eventName' in data) || isValidStringField(data.eventName, 200)) &&
+        (!('customerName' in data) || isValidStringField(data.customerName, 120)) &&
+        (!('customerPhone' in data) || data.customerPhone == null || isValidStringField(data.customerPhone, 30)) &&
+        (!('tableId' in data) || data.tableId == null || isValidStringField(data.tableId, 120)) &&
+        (!('tableName' in data) || data.tableName == null || isValidStringField(data.tableName, 120)) &&
+        (!('deliveryAddress' in data) || data.deliveryAddress == null || isValidStringField(data.deliveryAddress, 1000)) &&
+        (!('deliveryPhone' in data) || data.deliveryPhone == null || isValidStringField(data.deliveryPhone, 30)) &&
+        (!('driverNotes' in data) || data.driverNotes == null || isValidStringField(data.driverNotes, 1000)) &&
+        (!('cancellationReason' in data) || data.cancellationReason == null || isValidStringField(data.cancellationReason, 500)) &&
+        (!('status' in data) || data.status in ['draft', 'confirmed', 'fulfilled', 'cancelled']) &&
+        (!('totalAmount' in data) || isValidNumber(data.totalAmount, 0, 9999999.99)) &&
+        (!('lineItems' in data) || (data.lineItems is list && data.lineItems.size() <= 500)) &&
+        isReasonableDocSize(data);
+    }
+
+    function isValidReservationAuditLog(data) {
+      return 'action' in data &&
+        data.action is string &&
+        data.action.size() > 0 &&
+        data.action.size() <= 100 &&
+        'actor' in data &&
+        data.actor is string &&
+        data.actor.size() > 0 &&
+        data.actor.size() <= 254 &&
+        (!('details' in data) || data.details is map);
+    }
+
+    // =========================================================================
+    // 4. CONFIG, SETTINGS & ADMIN BOOTSTRAP
+    // =========================================================================
+
+    match /admin_config/{docId} {
+      allow read, write: if isDevAdminUid();
+    }
+
+    match /config/{docId} {
+      allow read: if isStaff();
+      allow write: if !(docId in ['app_features', 'wallet_settings']) && isSuperAdmin();
+    }
+
+    match /config/app_features {
+      allow read: if true;
+      allow write: if isDevAdminUid();
+
+      match /audit_logs/{logId} {
+        allow read, write: if isDevAdminUid();
+      }
+    }
+
+    match /config/app_config {
+      allow read: if true;
+      allow write: if isStaff();
+    }
+
+    match /config/wallet_settings {
+      allow read: if isStaff() || isUserOrDriver();
+      allow write: if false;
+    }
+
+    match /config/rider_assignment_settings {
+      allow read: if isStaff();
+      allow write: if isStaff();
+    }
+
+    match /config/rider_assignment {
+      allow read: if isStaff();
+      allow write: if isStaff();
+    }
+
+    match /config/secrets {
+      allow read: if isStaff();
+      allow write: if isSuperAdmin();
+    }
+
+    match /app_feature_audit/{docId} {
+      allow read, create: if isDevAdminUid();
+      allow update, delete: if false;
+    }
+
+    match /app_config/{docId} {
+      allow read: if true;
+      allow write: if isSuperAdmin();
+    }
+
+    match /settings/{docId} {
+      allow read: if isStaff();
+      allow write: if canWriteSettingsDoc(docId);
+    }
+
+    // =========================================================================
+    // 5. WALLET & FINANCE (STRICTLY SERVER-MUTATED LEDGER)
+    // =========================================================================
+
+    function isOwnWalletAccount() {
+      let email = authEmail();
+      let phone = authPhone();
+      return isAuthenticated() && resource != null && (
+        resource.data.get('linkedUid', null) == request.auth.uid ||
+        resource.data.get('uid', null) == request.auth.uid ||
+        (email != null && resource.data.get('email', null) == email) ||
+        (phone != null && resource.data.get('normalizedPhone', null) == phone)
       );
     }
 
-    function hasMatchingPosOperationForScope(data, isSuper, branches) {
-      let opId = posOperationId(data);
-      return opId is string &&
-        opId.size() > 0 &&
-        (
-          (existsAfter(/databases/$(database)/documents/pos_client_operations/$(opId)) &&
-           getAfter(/databases/$(database)/documents/pos_client_operations/$(opId)).data.get('operationId', '') == opId &&
-           posOperationBranchAllowedForScope(getAfter(/databases/$(database)/documents/pos_client_operations/$(opId)).data, isSuper, branches)) ||
-          (exists(/databases/$(database)/documents/pos_client_operations/$(opId)) &&
-           get(/databases/$(database)/documents/pos_client_operations/$(opId)).data.get('operationId', '') == opId &&
-           posOperationBranchAllowedForScope(get(/databases/$(database)/documents/pos_client_operations/$(opId)).data, isSuper, branches))
-        );
+    match /wallet_accounts/{walletId} {
+      allow read: if canManageWallet() || isOwnWalletAccount();
+      allow write: if false;
     }
 
-    function hasMatchingRegisterOperationForScope(data, isSuper, branches) {
-      let opId = ('lastRegisterOperationId' in data && data.lastRegisterOperationId is string)
-        ? data.lastRegisterOperationId
-        : '';
-      return opId is string &&
-        opId.size() > 0 &&
-        existsAfter(/databases/$(database)/documents/pos_client_operations/$(opId)) &&
-        getAfter(/databases/$(database)/documents/pos_client_operations/$(opId)).data.get('operationId', '') == opId &&
-        posOperationBranchAllowedForScope(
-          getAfter(/databases/$(database)/documents/pos_client_operations/$(opId)).data,
-          isSuper,
-          branches
-        );
+    match /company_wallets/{walletId} {
+      allow read: if canManageWallet();
+      allow write: if false;
     }
 
-    function canCreatePosOrderNonFast() {
-      let tRole = tokenRole();
+    match /wallet_topups/{invoiceId} {
+      allow read: if canManageWallet();
+      allow write: if false;
+    }
+
+    match /wallet_transactions/{transactionId} {
+      allow get: if canManageWallet() ||
+        (isAuthenticated() && resource != null && (
+          resource.data.get('actorUid', null) == request.auth.uid ||
+          resource.data.get('linkedUid', null) == request.auth.uid ||
+          (authEmail() != null && resource.data.get('customerEmail', null) == authEmail()) ||
+          (authPhone() != null && resource.data.get('customerPhone', null) == authPhone())
+        ));
+      allow list: if canManageWallet() ||
+        (isAuthenticated() && (
+          resource.data.actorUid == request.auth.uid ||
+          resource.data.linkedUid == request.auth.uid ||
+          (authEmail() != null && resource.data.customerEmail == authEmail()) ||
+          (authPhone() != null && resource.data.customerPhone == authPhone())
+        ));
+      allow write: if false;
+    }
+
+    match /wallet_holds/{holdId} {
+      allow get: if canManageWallet() || isStaff() ||
+        (isAuthenticated() && resource != null && (
+          resource.data.get('actorUid', null) == request.auth.uid ||
+          (authPhone() != null && resource.data.get('customerKey', null) == ('phone:' + authPhone()))
+        ));
+      allow list: if canManageWallet() || isStaff() ||
+        (isAuthenticated() && (
+          resource.data.actorUid == request.auth.uid ||
+          (authPhone() != null && resource.data.customerKey == ('phone:' + authPhone()))
+        ));
+      allow write: if false;
+    }
+
+    // =========================================================================
+    // 6. USERS, CUSTOMERS, DRIVERS & RIDERS
+    // =========================================================================
+
+    function isValidCustomerDeliveryData(data) {
+      return (!('uid' in data) || (data.uid is string && data.uid.size() <= 128)) &&
+        (!('name' in data) || (data.name is string && data.name.size() <= 120)) &&
+        (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 254)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
+        (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 30)) &&
+        (!('mobile' in data) || (data.mobile is string && data.mobile.size() <= 30)) &&
+        (!('addresses' in data) || (data.addresses is list && data.addresses.size() <= 50)) &&
+        !('isAdmin' in data && data.isAdmin == true) &&
+        !('isStaff' in data && data.isStaff == true);
+    }
+
+    function canPosCreateCustomerProfile(data) {
+      return isStaff() &&
+        data.keys().hasOnly([
+          'uid', 'name', 'email', 'phone', 'phoneNumber', 'mobile',
+          'addresses', 'updatedAt', 'createdAt'
+        ]) &&
+        (!('role' in data) || data.role == null) &&
+        isValidCustomerDeliveryData(data);
+    }
+
+    function isValidCustomerAddressData(data) {
+      return data.keys().hasOnly([
+          'id', 'label', 'address', 'buildingSuite', 'city', 'notes',
+          'isDefault', 'geolocation', 'location', 'street', 'flat', 'floor',
+          'createdAt', 'updatedAt'
+        ]) &&
+        ('address' in data || 'street' in data) &&
+        (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
+        (!('label' in data) || (data.label is string && data.label.size() <= 80)) &&
+        (!('address' in data) || (data.address is string && data.address.size() > 0 && data.address.size() <= 1000)) &&
+        (!('street' in data) || (data.street is string && data.street.size() <= 1000)) &&
+        (!('buildingSuite' in data) || (data.buildingSuite is string && data.buildingSuite.size() <= 200)) &&
+        (!('city' in data) || (data.city is string && data.city.size() <= 100)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        (!('isDefault' in data) || data.isDefault is bool);
+    }
+
+    function isCustomerProfileOwner(userId) {
+      return isOwner(userId) || (authEmail() != null && authEmail() == userId);
+    }
+
+    function canAdminOrPosUpdateCustomerProfile(userId, oldData, newData) {
       let staffData = getStaffData();
-      let isSuper = tRole == null && isSuperAdminRole(staffRole(tRole, staffData));
-      let branches = isSuper ? [] : branchIdsFromStaffData(staffData);
-      return (isSuper || (staffData.size() > 0 && orderDocMatchesBranches(branches, request.resource.data))) &&
-        hasMatchingPosOperationForScope(request.resource.data, isSuper, branches);
+      let role = staffRole('', staffData);
+      let changed = newData.diff(oldData).affectedKeys();
+      let isActive = isDevAdminConfigUid() || isActiveStaffDoc(staffData);
+      let isSuper = isDevAdminConfigUid() || (isActiveStaffDoc(staffData) && isSuperAdminRole(role));
+      return isSuper || (
+        isCustomerProfileOwner(userId) &&
+        !changed.hasAny([
+          'role', 'isAdmin', 'isStaff', 'staffType', 'permissions',
+          'branchId', 'branchIds', 'walletBalance', 'points',
+          'hourlyWage', 'salary', 'discountAuthority'
+        ])
+      ) || (
+        isActive &&
+        changed.hasOnly([
+          'uid', 'name', 'email', 'phone', 'phoneNumber', 'mobile',
+          'addresses', 'updatedAt', 'createdAt'
+        ]) &&
+        !changed.hasAny([
+          'role', 'isAdmin', 'isStaff', 'staffType', 'permissions',
+          'branchId', 'branchIds', 'walletBalance', 'points',
+          'hourlyWage', 'salary', 'discountAuthority'
+        ]) &&
+        isValidCustomerDeliveryData(newData)
+      );
     }
 
-    function canCreatePosOrder() {
-      return isAuthenticated() &&
+    match /Users/{userId} {
+      allow read: if isAuthenticated() && (isCustomerProfileOwner(userId) || isStaff());
+      allow create: if (
+        isCustomerProfileOwner(userId) &&
+        !request.resource.data.keys().hasAny([
+          'role', 'isAdmin', 'isStaff', 'staffType', 'permissions',
+          'walletBalance', 'points', 'hourlyWage', 'discountAuthority'
+        ])
+      ) || canPosCreateCustomerProfile(request.resource.data);
+      allow update: if canAdminOrPosUpdateCustomerProfile(userId, resource.data, request.resource.data);
+      allow delete: if isSuperAdmin();
+
+      match /addresses/{addressId} {
+        allow read: if isAuthenticated() && (isCustomerProfileOwner(userId) || isStaff());
+        allow create, update: if isValidCustomerAddressData(request.resource.data) && (
+          isCustomerProfileOwner(userId) || isStaff()
+        );
+        allow delete: if isCustomerProfileOwner(userId) || isSuperAdmin();
+      }
+    }
+
+    match /users/{userId} {
+      allow read: if isAuthenticated() && (isCustomerProfileOwner(userId) || isStaff());
+      allow create: if (
+        isCustomerProfileOwner(userId) &&
+        !request.resource.data.keys().hasAny([
+          'role', 'isAdmin', 'isStaff', 'staffType', 'permissions',
+          'walletBalance', 'points', 'hourlyWage', 'discountAuthority'
+        ])
+      ) || canPosCreateCustomerProfile(request.resource.data);
+      allow update: if canAdminOrPosUpdateCustomerProfile(userId, resource.data, request.resource.data);
+      allow delete: if isSuperAdmin();
+
+      match /addresses/{addressId} {
+        allow read: if isAuthenticated() && (isCustomerProfileOwner(userId) || isStaff());
+        allow create, update: if isValidCustomerAddressData(request.resource.data) && (
+          isCustomerProfileOwner(userId) || isStaff()
+        );
+        allow delete: if isCustomerProfileOwner(userId) || isSuperAdmin();
+      }
+    }
+
+    match /Drivers/{driverId} {
+      allow read: if isAuthenticated() && (
+        request.auth.uid == driverId ||
+        (authEmail() != null && authEmail() == driverId) ||
+        isStaff()
+      );
+      allow create: if isStaff() || (
+        isAuthenticated() &&
+        (request.auth.uid == driverId || (authEmail() != null && authEmail() == driverId)) &&
+        !request.resource.data.keys().hasAny(['status', 'isVerified', 'rating', 'walletBalance'])
+      );
+      allow update: if isStaff() || (
+        isAuthenticated() &&
+        (request.auth.uid == driverId || (authEmail() != null && authEmail() == driverId)) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'isVerified', 'rating', 'walletBalance'])
+      );
+      allow delete: if isSuperAdmin();
+    }
+
+    match /Riders/{riderId} {
+      allow read: if isStaff() || isOwner(riderId);
+      allow create, update: if isStaff();
+      allow delete: if isSuperAdmin();
+    }
+
+    match /customers/{customerId} {
+      allow read, write: if isStaff();
+    }
+
+    match /customer_profiles/{profileId} {
+      allow read, write: if isStaff();
+    }
+
+    match /clients/{clientId} {
+      allow read, write: if isStaff();
+
+      match /addresses/{addressId} {
+        allow read, write: if isStaff();
+      }
+    }
+
+    // =========================================================================
+    // 7. ORDERS & POS / KDS / DELIVERY OPERATIONS
+    // =========================================================================
+
+    function isAssignedDriver(data) {
+      return isDriver() && data != null && (
+        data.get('driverId', null) == request.auth.uid ||
+        data.get('riderId', null) == request.auth.uid ||
+        data.get('assignedDriverId', null) == request.auth.uid ||
+        data.get('assignedRiderId', null) == request.auth.uid
+      );
+    }
+
+    function canRiderOrDriverUpdateOrder() {
+      return isAssignedDriver(resource.data) ||
+        (!isStatusBeingChanged() && isDriver());
+    }
+
+    match /Orders/{orderId} {
+      allow get: if isAuthenticated() && (
+        (resource == null ? isStaff() : hasDocBranchAccess(resource.data)) ||
+        isDriver() ||
+        (resource != null && (
+          isCustomerOrderOwner(resource.data) ||
+          resource.data.get('qrSessionId', null) != null
+        ))
+      );
+
+      allow list: if isAuthenticated() && (
+        isStaff() ||
+        isDriver() ||
+        isListCustomerOrderOwner() ||
+        resource.data.qrSessionId != null
+      );
+
+      allow create: if (
+        hasDocBranchAccess(request.resource.data) &&
         isValidOrderData() &&
-        validPosTenderMethods(request.resource.data) &&
         validPosPaymentAmounts(request.resource.data) &&
-        !hasPosPaymentProviderFields(request.resource.data) &&
-        (isFastSuperAdmin()
-          ? hasMatchingPosOperationForScope(request.resource.data, true, [])
-          : canCreatePosOrderNonFast());
+        !request.resource.data.keys().hasAny(posProviderKeys()) &&
+        (!isPosOrderData(request.resource.data) || (
+          hasValidPosInitialStatus(request.resource.data) &&
+          validPosTenderMethods(request.resource.data)
+        ))
+      ) || (
+        isAuthenticated() &&
+        !isPosOrderData(request.resource.data) &&
+        !hasDirectPaymentCaptureOnCreate() &&
+        isValidOrderData() && (
+          isCustomerOrderOwner(request.resource.data) ||
+          (request.resource.data.get('placedByCustomer', false) == true &&
+            request.resource.data.get('qrSessionId', null) != null) ||
+          isDriver()
+        )
+      );
+
+      allow update: if (
+        hasDocBranchUpdateAccess(resource.data, request.resource.data) &&
+        hasValidOrderUpdateFields()
+      ) || (
+        isAuthenticated() &&
+        !hasDirectPaymentCaptureOnUpdate() &&
+        isValidOrderData() && (
+          (!isStatusBeingChanged() && (
+            isCustomerOrderOwner(resource.data) ||
+            (resource.data.get('qrSessionId', null) != null &&
+              request.resource.data.get('lastUpdatedByCustomer', false) == true)
+          )) ||
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'location', 'deliveredAt', 'deliveryPhoto', 'riderNotes',
+              'riderLocation', 'lastRiderUpdate', 'deliveryAttempt'
+            ]) &&
+            canRiderOrDriverUpdateOrder())
+        )
+      );
+
+      allow delete: if isSuperAdmin();
+
+      match /inventoryOperations/{operationId} {
+        allow read, create: if isStaff();
+        allow update, delete: if false;
+      }
+
+      match /RafeeqEvents/{eventId} {
+        allow read: if isStaff();
+        allow write: if false;
+      }
     }
 
-    function canStaffUpdateOrder() {
-      let fastSuper = isFastSuperAdmin();
-      let tRole = fastSuper ? null : tokenRole();
-      let staffData = fastSuper ? {} : getStaffData();
-      let isSuper = fastSuper || (tRole == null && isSuperAdminRole(staffRole(tRole, staffData)));
-      let branches = isSuper ? [] : branchIdsFromStaffData(staffData);
-      return isAuthenticated() &&
-        (isSuper || (
-          staffData.size() > 0 &&
-          orderDocMatchesBranches(branches, resource.data) &&
-          orderDocMatchesBranches(branches, request.resource.data)
-        )) && (
-          hasMatchingPosOperationForScope(request.resource.data, isSuper, branches) ||
-          (isValidOrderData() &&
-           !hasDirectPaymentCaptureOnUpdate() &&
-           isAntiTheftProtectedOrderUpdate())
+    match /orders/{orderId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow write: if isSuperAdmin();
+    }
+
+    match /pos_client_operations/{operationId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data) &&
+        isValidPosClientOperationData(request.resource.data, operationId);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data) &&
+        isValidPosClientOperationData(request.resource.data, operationId);
+      allow delete: if false;
+    }
+
+    match /pos_inventory_outbox/{orderId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data) &&
+        isValidPosInventoryOutboxData(request.resource.data, orderId, ['pending', 'retry_scheduled']);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data) &&
+        isValidPosInventoryOutboxData(
+          request.resource.data,
+          orderId,
+          ['pending', 'retry_scheduled', 'processing', 'completed', 'failed', 'pending_review']
         );
+      allow delete: if isSuperAdmin();
     }
 
-    function canWritePosOperationData(data, operationId) {
-      return isAuthenticated() &&
-        data.get('operationId', '') == operationId &&
-        data.get('type', '') is string &&
-        data.get('type', '').size() > 0 &&
-        data.get('branchIds', []) is list &&
-        data.get('branchIds', []).size() > 0 &&
-        data.get('branchIds', []).size() <= 10 &&
-        (!('orderIds' in data) || data.orderIds is list) &&
-        (!('syncStatus' in data) ||
-          data.syncStatus in ['pending', 'synced', 'failed', 'conflict', 'completed', 'blocked']) &&
-        (!('status' in data) ||
-          data.status in ['pending', 'synced', 'failed', 'conflict', 'completed', 'blocked']) &&
-        (isFastSuperAdmin() || canAccessBranchListNonFast(data.branchIds));
+    match /offline_inventory_operations/{operationId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data) &&
+        isValidOfflineInventoryBase(request.resource.data, operationId);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data) &&
+        isValidOfflineInventoryBase(request.resource.data, operationId) &&
+        request.resource.data.get('attempts', 0) is int &&
+        request.resource.data.get('attempts', 0) >= 0 &&
+        request.resource.data.get('attempts', 0) <= 50;
+      allow delete: if isSuperAdmin();
     }
 
-    function canWritePosRegisterNonFast(data) {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let isSuper = tRole == null && isSuperAdminRole(staffRole(tRole, staffData));
-      let branches = isSuper ? [] : branchIdsFromStaffData(staffData);
-      return (isSuper || (staffData.size() > 0 && branchesMatchList(branches, data.branchIds))) &&
-        hasMatchingRegisterOperationForScope(data, isSuper, branches);
+    match /pos_audit_events/{eventId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data) && isValidPosAuditEventData(request.resource.data);
+      allow update, delete: if false;
     }
 
-    function canWritePosRegisterData(data) {
-      return isAuthenticated() &&
-        data.get('branchIds', []) is list &&
-        data.get('branchIds', []).size() > 0 &&
-        (!('openingBalance' in data) || isValidNumber(data.openingBalance, 0, 999999.99)) &&
-        (!('closingBalance' in data) || isValidNumber(data.closingBalance, 0, 999999.99)) &&
-        (!('expectedBalance' in data) || isValidNumber(data.expectedBalance, 0, 999999.99)) &&
-        (isFastSuperAdmin()
-          ? hasMatchingRegisterOperationForScope(data, true, [])
-          : canWritePosRegisterNonFast(data));
+    match /order_audit_logs/{logId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data) && isValidOrderAuditLogData(request.resource.data);
+      allow update, delete: if false;
     }
 
-    // Prevents staff privilege escalation: only safe profile fields allowed
+    match /pos_force_clear_pin_attempts/{attemptId} {
+      allow read: if isStaff();
+      allow create, update, delete: if false;
+    }
+
+    match /pos_force_clear_authorizations/{operationId} {
+      allow read, write: if false;
+    }
+
+    match /pos_pin_credentials/{docId} {
+      allow read, write: if false;
+    }
+
+    match /pos_pin_rate_limits/{docId} {
+      allow read, write: if false;
+    }
+
+    match /pos_registers/{registerId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data) && isValidPosRegisterData(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data) &&
+        isValidPosRegisterData(request.resource.data);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /pos_cash_movements/{movementId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data) && isValidPosCashMovementData(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /cash_drawer_events/{eventId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data) && isValidCashDrawerEventData(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /pos_pending_inventory_deductions/{docId} {
+      allow read, create, update: if isStaff();
+      allow delete: if isBranchAdminWithDocAccess(resource.data);
+    }
+
+    match /pos_background_errors/{docId} {
+      allow read: if isStaff();
+      allow create: if isStaff() &&
+        (!('errorMessage' in request.resource.data) || request.resource.data.errorMessage == null || isValidStringField(request.resource.data.errorMessage, 2000)) &&
+        (!('errorDetails' in request.resource.data) || request.resource.data.errorDetails == null || isValidStringField(request.resource.data.errorDetails, 10000));
+      allow update, delete: if isBranchAdminWithDocAccess(resource.data);
+    }
+
+    match /rider_assignments/{orderId} {
+      allow read: if isStaff() || isUserOrDriver();
+      allow update: if isAuthenticated() &&
+        resource != null &&
+        resource.data.get('riderId', null) == request.auth.uid &&
+        request.resource.data.get('status', '') in ['accepted', 'rejected'] &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['orderId', 'riderId', 'branchIds']);
+      allow create, delete: if false;
+
+      match /events/{eventId} {
+        allow read: if isStaff() || isUserOrDriver();
+        allow write: if false;
+      }
+    }
+
+    // =========================================================================
+    // 8. BRANCHES, TABLES, RESERVATIONS & ORDER COUNTERS
+    // =========================================================================
+
+    match /Branch/{branchId} {
+      allow read: if true;
+      allow create: if isSuperAdmin() && hasNoBranchPinSecretsOnCreate(request.resource.data);
+      allow update: if hasBranchDocUpdateAccess(branchId, resource.data) &&
+        hasNoBranchPinSecretsWritten(resource.data, request.resource.data);
+      allow delete: if isSuperAdmin();
+
+      match /tables/{tableId} {
+        allow read: if true;
+        allow create, update, delete: if hasBranchIdAccess(branchId);
+      }
+
+      match /terminals/{terminalId} {
+        allow read, write: if hasBranchIdAccess(branchId);
+      }
+
+      match /reservations/{resId} {
+        allow read: if hasBranchIdAccess(branchId);
+        allow create, update: if hasBranchIdAccess(branchId) && isValidBranchReservationData(request.resource.data, branchId);
+        allow delete: if hasBranchIdAccess(branchId);
+      }
+
+      match /reservationLocks/{lockId} {
+        allow read: if hasBranchIdAccess(branchId);
+        allow create, update: if hasBranchIdAccess(branchId) && isValidReservationLockData(request.resource.data);
+        allow delete: if hasBranchIdAccess(branchId);
+      }
+
+      match /bulkOrders/{bulkOrderId} {
+        allow read: if hasBranchIdAccess(branchId);
+        allow create, update: if hasBranchIdAccess(branchId) && isValidBranchBulkOrderData(request.resource.data, branchId);
+        allow delete: if false;
+      }
+
+      match /reservation_audit_logs/{logId} {
+        allow read: if hasBranchIdAccess(branchId);
+        allow create: if hasBranchIdAccess(branchId) && isValidReservationAuditLog(request.resource.data);
+        allow update, delete: if false;
+      }
+
+      match /changeLogs/{logId} {
+        allow read, create, update: if hasBranchIdAccess(branchId);
+        allow delete: if isSuperAdmin();
+      }
+
+      match /statusHistory/{logId} {
+        allow read, create, update: if hasBranchIdAccess(branchId);
+        allow delete: if isSuperAdmin();
+      }
+
+      match /private/{document=**} {
+        allow read, write: if false;
+      }
+    }
+
+    match /branches/{docId} {
+      allow read: if true;
+      allow write: if hasBranchIdAccess(docId);
+    }
+
+    match /Counters/{counterId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data) && isValidCounterWrite(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data) &&
+        isValidCounterWrite(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /daily_order_counters/{counterId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data) && isValidCounterWrite(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data) &&
+        isValidCounterWrite(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /orderCounters/{branchId} {
+      allow read: if hasBranchIdAccess(branchId);
+      allow create, update: if hasBranchIdAccess(branchId) &&
+        (!('counter' in request.resource.data) || (request.resource.data.counter is int && request.resource.data.counter >= 0)) &&
+        (!('count' in request.resource.data) || (request.resource.data.count is int && request.resource.data.count >= 0));
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 9. PUBLIC STOREFRONT: MENU, CATEGORIES, COMBOS, OFFERS & PROMOTIONS
+    // =========================================================================
+
+    match /menu_items/{itemId} {
+      allow read: if true;
+      allow create, update: if isStaff();
+      allow delete: if isSuperAdmin() || isBranchAdmin();
+
+      match /edit_history/{historyId} {
+        allow read: if isStaff();
+        allow create: if isStaff() &&
+          (!('editedByUid' in request.resource.data) || request.resource.data.editedByUid == request.auth.uid) &&
+          (!('editedAt' in request.resource.data) || request.resource.data.editedAt == request.time || request.resource.data.editedAt is timestamp);
+        allow update, delete: if false;
+      }
+    }
+
+    match /menu_categories/{categoryId} {
+      allow read: if true;
+      allow create, update, delete: if isStaff();
+    }
+
+    match /menu_snapshots/{branchId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /combos/{comboId} {
+      allow read: if true;
+      allow create, update, delete: if isStaff();
+    }
+
+    match /promoSales/{saleId} {
+      allow read: if true;
+      allow create, update, delete: if isStaff();
+    }
+
+    match /coupons/{couponId} {
+      allow read: if true;
+      allow create, update, delete: if isStaff();
+    }
+
+    match /offers/{docId} {
+      allow read: if true;
+      allow write: if isStaff();
+    }
+
+    match /Offers/{docId} {
+      allow read: if true;
+      allow write: if isStaff();
+    }
+
+    match /promotions/{docId} {
+      allow read: if true;
+      allow write: if isStaff();
+    }
+
+    match /branch_carousels/{docId} {
+      allow read: if true;
+      allow write: if isStaff();
+    }
+
+    match /carousels/{docId} {
+      allow read: if true;
+      allow write: if isStaff();
+    }
+
+    match /banners/{docId} {
+      allow read: if true;
+      allow write: if isStaff();
+    }
+
+    match /dishes/{docId} {
+      allow read: if true;
+      allow write: if isStaff();
+    }
+
+    match /MenuItems/{docId} {
+      allow read: if true;
+      allow write: if isStaff();
+    }
+
+    match /MenuCategories/{docId} {
+      allow read: if true;
+      allow write: if isStaff();
+    }
+
+    // =========================================================================
+    // 10. STAFF, ATTENDANCE & PAYROLL
+    // =========================================================================
+
     function isOwnSafeProfileUpdate(staffId) {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
       return isOwnStaffDoc(staffId) &&
         changed.hasOnly([
-          'name',
-          'phone',
-          'profileImageUrl',
-          'profileImageMeta',
-          'qid',
-          'passportNumber',
-          'profileUpdatedAt',
-          'profileUpdatedBy',
-          'lastUpdated',
-          'lastUpdatedBy',
-          'hasAcceptedTerms',
-          'acceptedTermsAt'
+          'name', 'phone', 'profileImageUrl', 'profileImageMeta',
+          'qid', 'passportNumber', 'profileUpdatedAt', 'profileUpdatedBy',
+          'lastUpdated', 'lastUpdatedBy', 'hasAcceptedTerms', 'acceptedTermsAt'
         ]) &&
         (!('name' in request.resource.data) || isValidStringField(request.resource.data.name, 80)) &&
         (!('phone' in request.resource.data) || isValidStringField(request.resource.data.phone, 25)) &&
@@ -968,6 +1897,456 @@ service cloud.firestore {
           ('acceptedTermsAt' in request.resource.data &&
            (request.resource.data.acceptedTermsAt == request.time ||
             request.resource.data.acceptedTermsAt is timestamp)));
+    }
+
+    function isTargetDriverDoc(data) {
+      return data != null && (
+        (data.get('staffType', '') is string && data.get('staffType', '').lower() in ['driver', 'rider']) ||
+        (data.get('roleNormalized', data.get('role', '')) is string &&
+         data.get('roleNormalized', data.get('role', '')).lower() in ['driver', 'rider'])
+      );
+    }
+
+    function isPrivilegedStaffRole(role) {
+      return isDevAdminRole(role) || isSuperAdminRole(role);
+    }
+
+    function hasDevAdminInStaffData(data) {
+      return isDevAdminRole(data.get('role', '')) ||
+        isDevAdminRole(data.get('roleNormalized', '')) ||
+        isDevAdminRole(data.get('staffType', ''));
+    }
+
+    function hasSuperOrDevRoleInStaffData(data) {
+      return isPrivilegedStaffRole(data.get('role', '')) ||
+        isPrivilegedStaffRole(data.get('roleNormalized', '')) ||
+        isPrivilegedStaffRole(data.get('staffType', ''));
+    }
+
+    function hasAnyAdminRoleInStaffData(data) {
+      return hasSuperOrDevRoleInStaffData(data) ||
+        isBranchAdminOnlyRole(data.get('role', '')) ||
+        isBranchAdminOnlyRole(data.get('roleNormalized', '')) ||
+        isBranchAdminOnlyRole(data.get('staffType', ''));
+    }
+
+    function staffCanManageTargetStaffBranchesOnly(staffData, targetData) {
+      let assigned = staffAssignedBranches(staffData);
+      let targetBranches = docBranchList(targetData);
+      return isSuperAdminRole(staffRole('', staffData)) ||
+        hasWildcardBranch(assigned) || (
+          targetBranches.size() > 0 &&
+          !hasWildcardBranch(targetBranches) && (
+            targetBranches.hasOnly(assigned) ||
+            (targetBranches.size() == 1 && branchDocNameMatches(firstDocBranchId(targetData), assigned))
+          )
+        );
+    }
+
+    function staffCanManageTargetStaffBranches(staffData, targetData) {
+      return isDevAdminConfigUid() || (
+        isActiveStaffDoc(staffData) &&
+        staffCanManageTargetStaffBranchesOnly(staffData, targetData)
+      );
+    }
+
+    function staffDocMatchesBranchAdmin(staffData, staffId) {
+      let targetDoc = get(/databases/$(database)/documents/staff/$(staffId));
+      return targetDoc != null &&
+        !hasSuperOrDevRoleInStaffData(targetDoc.data) &&
+        staffCanManageTargetStaffBranchesOnly(staffData, targetDoc.data);
+    }
+
+    function canAccessStaffTokens(staffId) {
+      let staffData = getStaffData();
+      let docRole = staffRole('', staffData);
+      return isOwnStaffDoc(staffId) ||
+        isDevAdminConfigUid() || (
+          isActiveStaffDoc(staffData) && (
+            isSuperAdminRole(docRole) || (
+              isBranchAdminOnlyRole(docRole != '' ? docRole : tokenRole()) &&
+              staffDocMatchesBranchAdmin(staffData, staffId)
+            )
+          )
+        );
+    }
+
+    function canCreateStaffDoc(reqData) {
+      let staffData = getStaffData();
+      let docRole = staffRole('', staffData);
+      let effRole = docRole != '' ? docRole : tokenRole();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) && (
+          isDevAdminRole(docRole) ||
+          (isSuperAdminRole(docRole) && !hasDevAdminInStaffData(reqData)) ||
+          (isBranchAdminOnlyRole(effRole) &&
+            !hasSuperOrDevRoleInStaffData(reqData) &&
+            staffCanManageTargetStaffBranchesOnly(staffData, reqData))
+        ))
+      );
+    }
+
+    function canPosReleaseDriverBody(oldData, newData) {
+      let changed = newData.diff(oldData).affectedKeys();
+      return isTargetDriverDoc(oldData) &&
+        changed.hasOnly([
+          'status', 'driverStatus', 'isAvailable', 'assignedOrderId',
+          'currentOrderId', 'currentOfferOrderId', 'updatedAt'
+        ]) &&
+        newData.get('status', '') == 'online' &&
+        newData.get('driverStatus', '') == 'online' &&
+        newData.get('isAvailable', false) == true &&
+        newData.get('assignedOrderId', null) == '' &&
+        !('currentOrderId' in newData) &&
+        !('currentOfferOrderId' in newData) &&
+        (!('updatedAt' in changed) || newData.updatedAt == request.time || newData.updatedAt is timestamp);
+    }
+
+    function canUpdateStaffDoc(staffId, oldData, newData) {
+      let staffData = getStaffData();
+      let docRole = staffRole('', staffData);
+      let effRole = docRole != '' ? docRole : tokenRole();
+      return isOwnSafeProfileUpdate(staffId) || (
+        isAuthenticated() && (
+          isDevAdminConfigUid() ||
+          (isActiveStaffDoc(staffData) && (
+            isDevAdminRole(docRole) ||
+            (isSuperAdminRole(docRole) &&
+              !hasDevAdminInStaffData(oldData) &&
+              !hasDevAdminInStaffData(newData)) ||
+            (isBranchAdminOnlyRole(effRole) &&
+              !hasSuperOrDevRoleInStaffData(oldData) &&
+              !hasSuperOrDevRoleInStaffData(newData) &&
+              staffCanManageTargetStaffBranchesOnly(staffData, oldData) &&
+              staffCanManageTargetStaffBranchesOnly(staffData, newData)) ||
+            (staffCanAccessDocBranchesOnly(staffData, oldData) &&
+              canPosReleaseDriverBody(oldData, newData))
+          ))
+        )
+      );
+    }
+
+    function canDeleteStaffDoc(oldData) {
+      let staffData = getStaffData();
+      let docRole = staffRole('', staffData);
+      let effRole = docRole != '' ? docRole : tokenRole();
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) && (
+          isDevAdminRole(docRole) ||
+          (isSuperAdminRole(docRole) && !hasDevAdminInStaffData(oldData)) ||
+          (isBranchAdminOnlyRole(effRole) &&
+            !hasAnyAdminRoleInStaffData(oldData) &&
+            staffCanManageTargetStaffBranchesOnly(staffData, oldData))
+        ))
+      );
+    }
+
+    function isStaffSelfListMatch() {
+      let email = authEmail();
+      let rawEmail = authRawEmail();
+      let phone = authPhone();
+      return (email != null && (
+          resource.data.email == email ||
+          resource.data.emailLowercase == email
+        )) ||
+        (rawEmail != null && resource.data.email == rawEmail) ||
+        (phone != null && resource.data.phone == phone) ||
+        resource.data.uid == request.auth.uid;
+    }
+
+    match /staff/{staffId} {
+      allow get: if isOwnStaffDoc(staffId) || isStaff();
+      allow list: if isStaff() || (isAuthenticated() && isStaffSelfListMatch());
+      allow create: if canCreateStaffDoc(request.resource.data);
+      allow update: if canUpdateStaffDoc(staffId, resource.data, request.resource.data);
+      allow delete: if canDeleteStaffDoc(resource.data);
+
+      match /tokens/{tokenId} {
+        allow read, create, update, delete: if canAccessStaffTokens(staffId);
+      }
+    }
+
+    match /Staff/{staffId} {
+      allow get: if isOwnStaffDoc(staffId) || isStaff();
+      allow list: if isStaff() || (isAuthenticated() && isStaffSelfListMatch());
+      allow create: if canCreateStaffDoc(request.resource.data);
+      allow update: if canUpdateStaffDoc(staffId, resource.data, request.resource.data);
+      allow delete: if canDeleteStaffDoc(resource.data);
+    }
+
+    match /staff_compensation_history/{docId} {
+      allow read: if canManagePayroll();
+      allow write: if isSuperAdmin();
+    }
+
+    match /payroll_config/{docId} {
+      allow read: if canManagePayroll();
+      allow write: if isSuperAdmin();
+    }
+
+    match /payroll_config_history/{docId} {
+      allow read: if canManagePayroll();
+      allow write: if isSuperAdmin();
+    }
+
+    match /payroll_runs/{docId} {
+      allow read: if canManagePayroll();
+      allow write: if false;
+
+      match /summaries/{staffId} {
+        allow read: if canManagePayroll();
+        allow write: if false;
+      }
+    }
+
+    match /payroll_audit_events/{docId} {
+      allow read: if canManagePayroll();
+      allow write: if false;
+    }
+
+    match /payroll_corrections/{docId} {
+      allow read: if canManagePayroll();
+      allow write: if false;
+    }
+
+    function canCreateAttendanceDoc() {
+      let staffData = getStaffData();
+      let role = staffRole('', staffData);
+      let isSuper = isSuperAdminRole(role);
+      let isBa = isBranchAdminOnlyRole(role != '' ? role : tokenRole());
+      let hasNoLocked = (!('payrollLocked' in request.resource.data) || request.resource.data.payrollLocked == false) &&
+        !request.resource.data.keys().hasAny([
+          'hourlyRate', 'hourlyWage', 'salary', 'calculatedPay', 'overtimePay', 'totalPay', 'bonus'
+        ]);
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) && (
+          isSuper ||
+          (staffCanAccessDocBranchesOnly(staffData, request.resource.data) && (isBa || hasNoLocked))
+        ))
+      );
+    }
+
+    function canUpdateAttendanceDoc() {
+      let staffData = getStaffData();
+      let role = staffRole('', staffData);
+      let isSuper = isSuperAdminRole(role);
+      let isBa = isBranchAdminOnlyRole(role != '' ? role : tokenRole());
+      let isLocked = 'payrollLocked' in resource.data && resource.data.payrollLocked == true;
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let safePayAndLock = !changed.hasAny(['payrollLocked', 'payrollRunId']) &&
+        (isBa || !changed.hasAny([
+          'hourlyRate', 'hourlyWage', 'salary', 'calculatedPay', 'overtimePay', 'totalPay', 'bonus'
+        ]));
+      return isAuthenticated() && (
+        isDevAdminConfigUid() ||
+        (isActiveStaffDoc(staffData) && (
+          isSuper ||
+          (!isLocked &&
+            staffCanAccessDocBranchesOnly(staffData, resource.data) &&
+            staffCanAccessDocBranchesOnly(staffData, request.resource.data) &&
+            safePayAndLock)
+        ))
+      );
+    }
+
+    match /attendance/{docId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if canCreateAttendanceDoc();
+      allow update: if canUpdateAttendanceDoc();
+      allow delete: if isSuperAdmin();
+
+      match /audit_trail/{entryId} {
+        allow read: if isStaff();
+        allow write: if false;
+      }
+    }
+
+    match /offline_attendance_operations/{opId} {
+      allow read: if isStaff();
+      allow create: if isStaff() &&
+        'type' in request.resource.data &&
+        request.resource.data.type in ['attendance.clock_in', 'attendance.clock_out'] &&
+        'createdBy' in request.resource.data &&
+        (
+          request.resource.data.createdBy == request.auth.uid ||
+          (authStaffDocId() != null && request.resource.data.createdBy == authStaffDocId()) ||
+          (authEmail() != null && request.resource.data.createdBy == authEmail())
+        ) &&
+        (
+          !('staffId' in request.resource.data) ||
+          request.resource.data.staffId == request.auth.uid ||
+          (authStaffDocId() != null && request.resource.data.staffId == authStaffDocId()) ||
+          (authEmail() != null && request.resource.data.staffId == authEmail())
+        );
+      allow update: if false;
+      allow delete: if isSuperAdmin();
+    }
+
+    match /offline_queue_archive/{docId} {
+      allow read, create: if isStaff();
+      allow update, delete: if isSuperAdmin();
+    }
+
+    match /attendance_config/{docId} {
+      allow read: if isStaff();
+      allow write: if canWriteAttendanceConfig(docId);
+    }
+
+    match /leave_requests/{docId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /shifts/{docId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data);
+      allow delete: if hasDocBranchAccess(resource.data);
+    }
+
+    // =========================================================================
+    // 11. INVENTORY, CENTRAL KITCHEN & PURCHASING
+    // =========================================================================
+
+    match /ingredients/{docId} {
+      allow read, create, update, delete: if isStaff();
+    }
+
+    match /recipes/{docId} {
+      allow read, create, update, delete: if isStaff();
+    }
+
+    match /stock_movements/{docId} {
+      allow read: if isStaff();
+      allow create: if isStaff() &&
+        request.resource.data.get('movementType', '') is string &&
+        request.resource.data.get('movementType', '').size() > 0 &&
+        request.resource.data.get('movementType', '').size() <= 100 &&
+        (!('reason' in request.resource.data) || request.resource.data.reason == null || isValidStringField(request.resource.data.reason, 1000));
+      allow update, delete: if false;
+    }
+
+    match /waste_entries/{docId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /wasteEntries/{docId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /stocktakes/{docId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data);
+      allow delete: if hasDocBranchAccess(resource.data);
+
+      match /items/{itemId} {
+        allow read, create, update, delete: if isStaff();
+      }
+    }
+
+    match /ingredient_usage_history/{docId} {
+      allow read, create: if isStaff();
+      allow update, delete: if false;
+    }
+
+    match /production_batches/{docId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data);
+      allow delete: if hasDocBranchAccess(resource.data);
+    }
+
+    match /branch_orders/{docId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /stock_transfers/{docId} {
+      allow read: if isStaff();
+      allow write: if false;
+    }
+
+    match /finished_dish_lots/{docId} {
+      allow get: if resource == null
+        ? isGlobalBranchStaff(getStaffData())
+        : hasBranchIdAccess(resource.data.get('branchId', ''));
+      allow list: if isGlobalBranchStaff(getStaffData()) ||
+        (isStaff() && resource.data.branchId in staffAssignedBranches(getStaffData()));
+      allow write: if false;
+    }
+
+    match /bulk_order_allocations/{docId} {
+      allow get: if resource == null
+        ? isGlobalBranchStaff(getStaffData())
+        : hasBranchIdAccess(resource.data.get('branchId', ''));
+      allow list: if isGlobalBranchStaff(getStaffData()) ||
+        (isStaff() && resource.data.branchId in staffAssignedBranches(getStaffData()));
+      allow write: if false;
+    }
+
+    match /inventory_operations/{docId} {
+      allow get: if resource == null
+        ? isGlobalBranchStaff(getStaffData())
+        : (isGlobalBranchStaff(getStaffData()) ||
+            (isStaff() && resource.data.get('branchIds', []) is list &&
+              resource.data.get('branchIds', []).hasAny(staffAssignedBranches(getStaffData()))));
+      allow list: if isGlobalBranchStaff(getStaffData()) ||
+        (isStaff() && resource.data.branchIds.hasAny(staffAssignedBranches(getStaffData())));
+      allow write: if false;
+    }
+
+    match /ck_alerts/{docId} {
+      allow read, create, update, delete: if isStaff();
+    }
+
+    match /inventory_alerts/{docId} {
+      allow read, write: if isStaff();
+    }
+
+    match /ai_trending_stocks/{docId} {
+      allow read, write: if isStaff();
+    }
+
+    match /suppliers/{docId} {
+      allow read, create, update, delete: if isStaff();
+    }
+
+    match /supplier_item_prices/{docId} {
+      allow read, write: if isStaff();
+    }
+
+    match /supplier_ratings/{docId} {
+      allow read, write: if isStaff();
+    }
+
+    match /purchase_orders/{docId} {
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data);
+      allow delete: if hasDocBranchAccess(resource.data);
     }
 
     function isValidTriggerEmailPayload() {
@@ -990,40 +2369,17 @@ service cloud.firestore {
         (!('attachments' in request.resource.data.message) || request.resource.data.message.attachments is list);
     }
 
-    function isRequesterCancellingOwnPoEmail() {
+    function isRequesterCancellingEmail() {
       let staffDocId = authStaffDocId();
       let email = authEmail();
       return resource != null &&
-        'status' in resource.data &&
-        resource.data.status == 'pending_approval' &&
-        'status' in request.resource.data &&
-        request.resource.data.status == 'cancelled' &&
-        (
-          ('requestedByUid' in resource.data && resource.data.requestedByUid == request.auth.uid) ||
-          ('requestedById' in resource.data && resource.data.requestedById == request.auth.uid) ||
-          (staffDocId != null && 'requestedById' in resource.data && resource.data.requestedById == staffDocId) ||
-          (email != null && 'requestedByEmail' in resource.data && resource.data.requestedByEmail == email)
+        resource.data.get('status', '') == 'pending_approval' &&
+        request.resource.data.get('status', '') == 'cancelled' && (
+          resource.data.get('requestedByUid', null) == request.auth.uid ||
+          resource.data.get('requestedById', null) == request.auth.uid ||
+          (staffDocId != null && resource.data.get('requestedById', null) == staffDocId) ||
+          (email != null && resource.data.get('requestedByEmail', null) == email)
         );
-    }
-
-    function isRequesterCancellingOwnSupplierEmail() {
-      let staffDocId = authStaffDocId();
-      let email = authEmail();
-      return resource != null &&
-        'status' in resource.data &&
-        resource.data.status == 'pending_approval' &&
-        'status' in request.resource.data &&
-        request.resource.data.status == 'cancelled' &&
-        (
-          ('requestedByUid' in resource.data && resource.data.requestedByUid == request.auth.uid) ||
-          ('requestedById' in resource.data && resource.data.requestedById == request.auth.uid) ||
-          (staffDocId != null && 'requestedById' in resource.data && resource.data.requestedById == staffDocId) ||
-          (email != null && 'requestedByEmail' in resource.data && resource.data.requestedByEmail == email)
-        );
-    }
-
-    function canDirectPoEmail() {
-      return canManagePurchases();
     }
 
     function isValidSupplierEmailRequestPayload() {
@@ -1058,815 +2414,94 @@ service cloud.firestore {
         request.resource.data.status in ['sent', 'pending_approval', 'rejected', 'cancelled'];
     }
 
-    function staffBranchesMatchTransfer(data) {
-      let branches = staffBranchIds();
-      return data != null && branches.size() > 0 && (
-        'all' in branches ||
-        '*' in branches ||
-        ('branchIds' in data && data.branchIds is list && data.branchIds.hasAny(branches)) ||
-        ('sourceBranchId' in data && data.sourceBranchId is string && data.sourceBranchId in branches) ||
-        ('destinationBranchId' in data && data.destinationBranchId is string && data.destinationBranchId in branches)
-      );
-    }
-
-    function canReadStockTransfer() {
-      return isStaff() && (
-        isSuperAdmin() ||
-        (resource != null && staffBranchesMatchTransfer(resource.data))
-      );
-    }
-
-    // =========================================================================
-    // APPLICATION COLLECTIONS
-    // =========================================================================
-
-    // --- CONFIG & SYSTEM ---
-    match /config/app_features {
-      allow read: if true; // Public feature flags configuration for app bootstrapping
-      allow create, update, delete: if isDevAdminUid();
-
-      match /audit_logs/{logId} {
-        allow read, write: if isDevAdminUid();
-      }
-    }
-
-    match /config/wallet_settings {
-      allow read: if isStaff() || isUserOrDriver();
-      allow write: if false; // Server-only
-    }
-
-    match /app_feature_audit/{docId} {
-      allow read, create: if isDevAdminUid();
-      allow update, delete: if false;
-    }
-
-    match /app_config/{docId} {
-      allow read: if true; // Public branding/configuration
-      allow write: if isSuperAdmin();
-    }
-
-    match /settings/{docId} {
-      allow read: if isStaff();
-      // Global and financial tax settings restricted to SuperAdmin. Branch settings scoped to branch manager.
-      allow write: if isSuperAdmin() || (
-        (isBranchAdmin() || canManageSettings()) &&
-        !(docId in ['tax_settings', 'tax', 'taxes', 'company_settings', 'payment_gateways', 'financial_settings', 'accounting']) &&
-        hasAccessToBranch(docId)
-      );
-    }
-
-    // --- WALLET & FINANCE (STRICT SERVER-MUTATED LEDGER) ---
-    match /wallet_accounts/{walletId} {
-      allow read: if canManageWallet() || isOwnWalletAccount();
-      allow write: if false;
-    }
-
-    match /company_wallets/{walletId} {
-      allow read: if canManageWallet();
-      allow write: if false;
-    }
-
-    match /wallet_topups/{invoiceId} {
-      allow read: if canManageWallet();
-      allow write: if false;
-    }
-
-    match /wallet_transactions/{transactionId} {
-      allow read: if canManageWallet() ||
-        (isAuthenticated() && resource != null && (
-          ('actorUid' in resource.data && resource.data.actorUid == request.auth.uid) ||
-          ('linkedUid' in resource.data && resource.data.linkedUid == request.auth.uid) ||
-          (authEmail() != null && 'customerEmail' in resource.data && resource.data.customerEmail == authEmail()) ||
-          (authPhone() != null && 'customerPhone' in resource.data && resource.data.customerPhone == authPhone())
-        ));
-      allow write: if false;
-    }
-
-    match /wallet_holds/{holdId} {
-      allow read: if canManageWallet() ||
-        (isAuthenticated() && resource != null && (
-          ('actorUid' in resource.data && resource.data.actorUid == request.auth.uid) ||
-          (authPhone() != null && 'customerKey' in resource.data &&
-            resource.data.customerKey == ('phone:' + authPhone()))
-        ));
-      allow write: if false;
-    }
-
-    // --- USERS & DRIVERS (PREVENT ROLE ESCALATION) ---
-    match /Users/{userId} {
-      allow read: if isAuthenticated() && (
-        request.auth.uid == userId ||
-        (authEmail() != null && authEmail() == userId) ||
-        isStaff()
-      );
-      allow create: if isAuthenticated() && (
-        request.auth.uid == userId ||
-        (authEmail() != null && authEmail() == userId)
-      ) && !request.resource.data.keys().hasAny(['role', 'isStaff', 'staffType', 'permissions', 'walletBalance', 'points', 'hourlyWage', 'discountAuthority']);
-      allow update: if isSuperAdmin() || (
-        isAuthenticated() && (
-          request.auth.uid == userId ||
-          (authEmail() != null && authEmail() == userId)
-        ) && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'role', 'isStaff', 'staffType', 'permissions', 'branchId', 'branchIds', 'walletBalance', 'points', 'hourlyWage', 'salary', 'discountAuthority'
-        ])
-      );
-      allow delete: if isSuperAdmin();
-    }
-
-    match /Drivers/{driverId} {
-      allow read: if isAuthenticated() && (
-        request.auth.uid == driverId ||
-        (authEmail() != null && authEmail() == driverId) ||
-        isStaff()
-      );
-      allow create, update: if isSuperAdmin() || isBranchAdmin() || (
-        isAuthenticated() && (
-          request.auth.uid == driverId ||
-          (authEmail() != null && authEmail() == driverId)
-        ) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'isVerified', 'rating', 'walletBalance'])
-      );
-      allow delete: if isSuperAdmin();
-    }
-
-    // =========================================================================
-    // ORDERS COLLECTION (STRICT MULTI-BRANCH ISOLATION & CASHIER ANTI-THEFT)
-    // =========================================================================
-    function canReadOrderNonFastSuperAdmin() {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let role = staffRole(tRole, staffData);
-      return (tRole == null && isSuperAdminRole(role)) ||
-        (resource != null && (
-          (staffData.size() > 0 && (
-            branchesMatchDoc(branchIdsFromStaffData(staffData), resource.data) ||
-            staffData.get('staffType', '') == 'driver'
-          )) ||
-          resource.data.get('qrSessionId', null) != null ||
-          isCustomerOrderOwner(resource.data) ||
-          isDriver()
-        ));
-    }
-
-    function canListOrderNonFastSuperAdmin() {
-      let tRole = tokenRole();
-      let staffData = getStaffData();
-      let role = staffRole(tRole, staffData);
-      let email = authEmail();
-      let phone = authPhone();
-      return (tRole == null && isSuperAdminRole(role)) ||
-        (staffData.size() > 0 && (
-          branchesMatchQuery(branchIdsFromStaffData(staffData), resource.data) ||
-          staffData.get('staffType', '') == 'driver'
-        )) ||
-        resource.data.qrSessionId != null ||
-        isDriver() ||
-        (
-          resource.data.userId == request.auth.uid ||
-          resource.data.customerUid == request.auth.uid ||
-          resource.data.uid == request.auth.uid ||
-          (email != null && (
-            resource.data.customerEmail == email ||
-            resource.data.email == email
-          )) ||
-          (phone != null && (
-            resource.data.customerPhone == phone ||
-            resource.data.phone == phone
-          ))
-        );
-    }
-
-    function canGetOrder() {
-      return isAuthenticated() && (
-        isFastSuperAdmin() ||
-        (resource == null ? isStaff() : canReadOrderNonFastSuperAdmin())
-      );
-    }
-
-    function canListOrder() {
-      return isAuthenticated() && (
-        isFastSuperAdmin() ||
-        canListOrderNonFastSuperAdmin()
-      );
-    }
-
-    match /Orders/{orderId} {
-      // Read access strictly branch-isolated: Branch A staff CANNOT see Branch B orders!
-      allow get: if canGetOrder();
-      allow list: if canListOrder();
-
-      // Order creation:
-      // 1. POS order creation with verified operation token
-      // 2. Staff direct order creation (online / phone orders)
-      // 3. Customer QR dining order creation (with active session, no forged payment)
-      // 4. Authenticated consumer mobile app ordering for own account
-      allow create: if (
-        isPosOrderData(request.resource.data)
-        ? canCreatePosOrder()
-        : (!hasDirectPaymentCaptureOnCreate() && (
-            (isStaff() && isValidOrderData() && canWriteOrderBranchScope(request.resource.data)) ||
-            ('placedByCustomer' in request.resource.data && request.resource.data.placedByCustomer == true && 'qrSessionId' in request.resource.data && request.resource.data.qrSessionId != null) ||
-            (isUser() && isCustomerOrderOwner(request.resource.data)) ||
-            isDriver()
-          ))
-      );
-
-      // Order updates:
-      // 1. Full POS tender mutation with verified operation token
-      // 2. Staff operational updates with anti-theft guards (cannot void, reduce totals, delete items, or fake discounts)
-      // 3. Customer QR additions (without status tampering or payment tampering)
-      // 4. Rider dispatch / delivery status & telemetry updates
-      // 5. Customer updates on their OWN order (no status tampering, no direct payment tampering)
-      // 6. Assigned driver telemetry updates
-      allow update: if (
-        canStaffUpdateOrder() ||
-
-        ('lastUpdatedByCustomer' in request.resource.data &&
-          request.resource.data.lastUpdatedByCustomer == true &&
-          !hasDirectPaymentCaptureOnUpdate() &&
-          !isStatusBeingChanged()) ||
-
-        (isRider() &&
-          !isStatusBeingChanged() &&
-          !hasDirectPaymentCaptureOnUpdate() &&
-          request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['location', 'deliveredAt', 'deliveryPhoto', 'riderNotes',
-                      'riderLocation', 'lastRiderUpdate', 'deliveryAttempt'])) ||
-
-        (isUser() &&
-          isCustomerOrderOwner(resource.data) &&
-          !hasDirectPaymentCaptureOnUpdate() &&
-          !isStatusBeingChanged()) ||
-
-        (isDriver() &&
-          isAssignedDriver(resource.data) &&
-          !hasDirectPaymentCaptureOnUpdate() &&
-          request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['location', 'deliveredAt', 'deliveryPhoto', 'riderNotes',
-                      'riderLocation', 'lastRiderUpdate', 'deliveryAttempt']))
-      );
-
-      allow delete: if false; // Orders are immutable audit records
-
-      match /inventoryOperations/{operationId} {
-        allow read: if isAuthenticated() && (isStaff() || isRider() || isUserOrDriver());
-        allow create: if isStaff();
-        allow update, delete: if false;
-      }
-    }
-
-    match /pos_client_operations/{operationId} {
-      allow get: if isAuthenticated() && (resource == null || canAccessBranchList(resource.data.get('branchIds', [])));
-      allow list: if isAuthenticated() && (isFastSuperAdmin() || canListBranchScopedNonFast(resource.data));
-      allow create: if canWritePosOperationData(request.resource.data, operationId);
-      allow update: if canWritePosOperationData(request.resource.data, operationId) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['operationId', 'createdAt', 'clientCreatedAt']);
-      allow delete: if false;
-    }
-
-    match /pos_audit_events/{eventId} {
-      allow get: if isAuthenticated() && (resource == null || canAccessBranchList(resource.data.get('branchIds', [])));
-      allow list: if isAuthenticated() && (isFastSuperAdmin() || canListBranchScopedNonFast(resource.data));
-      allow create, update: if isAuthenticated() &&
-        request.resource.data.get('operationId', '') is string &&
-        request.resource.data.get('operationId', '').size() > 0 &&
-        request.resource.data.get('branchIds', []) is list &&
-        canAccessBranchList(request.resource.data.branchIds);
-      allow delete: if false;
-    }
-
-    match /pos_force_clear_pin_attempts/{attemptId} {
-      allow read, create, update: if isStaff();
-      allow delete: if false;
-    }
-
-    match /pos_registers/{registerId} {
-      allow get: if isAuthenticated() && (isFastSuperAdmin() || (resource == null ? isStaff() : canReadBranchScopedNonFast(resource.data)));
-      allow list: if isAuthenticated() && (isFastSuperAdmin() || canListBranchScopedNonFast(resource.data));
-      allow create, update: if canWritePosRegisterData(request.resource.data);
-      allow delete: if false;
-    }
-
-    match /pos_cash_movements/{movementId} {
-      allow read: if isStaff();
-      allow create: if isStaff() && canAccessDocBranchScope(request.resource.data);
-      allow update, delete: if false;
-    }
-
-    match /cash_drawer_events/{eventId} {
-      allow read: if isStaff() && (resource == null || canAccessDocBranchScope(resource.data));
-      allow create: if isStaff() && canAccessDocBranchScope(request.resource.data);
-      allow update, delete: if false;
-    }
-
-    match /pos_pin_credentials/{docId} {
-      allow read, write: if false; // Server-only: managed exclusively by POS PIN Cloud Functions
-    }
-
-    match /pos_pin_rate_limits/{docId} {
-      allow read, write: if false; // Server-only: managed exclusively by POS PIN Cloud Functions
-    }
-
-    match /rider_assignments/{orderId} {
-      allow read: if isAuthenticated() && (
-        isStaff() || isUserOrDriver() ||
-        (isRider() && resource != null && 'riderId' in resource.data && resource.data.riderId == request.auth.uid)
-      );
-
-      allow update: if isAuthenticated() &&
-        'riderId' in resource.data &&
-        resource.data.riderId == request.auth.uid &&
-        'status' in request.resource.data &&
-        request.resource.data.status in ['accepted', 'rejected'] &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['orderId', 'riderId', 'branchIds']);
-
-      allow create, delete: if false; // Server-orchestrated
-
-      match /events/{eventId} {
-        allow read: if isAuthenticated() && (isStaff() || isUserOrDriver() || isRider());
-        allow write: if false; // Server-logged
-      }
-    }
-
-    // =========================================================================
-    // BRANCH & TABLES (HARDENED ISOLATION & REMOVED INSECURE WILDCARDS)
-    // =========================================================================
-    match /Branch/{branchId} {
-      allow read: if true; // Public read for QR menus and restaurant hours
-      allow create: if isSuperAdmin();
-      allow update: if isSuperAdmin() || ((isBranchAdmin() || canManageSettings()) && hasAccessToBranch(branchId));
-      allow delete: if isSuperAdmin();
-
-      // Explicitly scoped subcollections - NO PUBLIC WILDCARD ACCESS
-      match /tables/{tableId} {
-        allow read: if true;
-        allow write: if isStaff() && hasAccessToBranch(branchId);
-      }
-
-      match /terminals/{terminalId} {
-        allow read, write: if isStaff() && hasAccessToBranch(branchId);
-      }
-
-      // Security isolation for credentials and PIN hashes (NEVER readable on client)
-      match /private/{document=**} {
-        allow read, write: if false;
-      }
-
-      // Safe default for custom branch subcollections
-      match /{subcollection}/{docId} {
-        allow read, write: if isStaff() && hasAccessToBranch(branchId);
-      }
-    }
-
-    // =========================================================================
-    // MENUS, DISHES, COMBOS & PROMOTIONS (TAMPER-PROOF AUDIT LOGGING)
-    // =========================================================================
-    match /menu_items/{itemId} {
-      allow read: if true;
-      allow create, update: if canManageMenu();
-      allow delete: if isSuperAdmin(); // Enterprise Toast standard: only Super Admins can hard-delete menu items
-
-      // TAMPER-PROOF EDIT HISTORY SUBCOLLECTION
-      match /edit_history/{historyId} {
-        allow read: if isStaff();
-        // Server-verified actor UID and server timestamp
-        allow create: if canManageMenu() &&
-          (!('editedByUid' in request.resource.data) || request.resource.data.editedByUid == request.auth.uid) &&
-          'editedAt' in request.resource.data &&
-          request.resource.data.editedAt == request.time;
-        allow update, delete: if false; // Anti-theft: edit history is 100% immutable and cannot be wiped
-      }
-    }
-
-    match /menu_categories/{categoryId} {
-      allow read: if true;
-      allow create, update: if canManageMenu();
-      allow delete: if isSuperAdmin() || isBranchAdmin() || canManageMenu();
-    }
-
-    match /menu_snapshots/{branchId} {
-      allow read: if true; // Public read for customer menu snapshot and version tracking
-      allow write: if false; // Server-only trigger/callable updates
-    }
-
-    match /combos/{comboId} {
-      allow read: if true;
-      allow create, update: if canManageMenu();
-      allow delete: if isSuperAdmin() || isBranchAdmin() || canManageMenu();
-    }
-
-    match /promoSales/{saleId} {
-      allow read: if true;
-      allow create, update: if canManagePromotions();
-      allow delete: if isSuperAdmin() || isBranchAdmin() || canManagePromotions();
-    }
-
-    match /coupons/{couponId} {
-      allow read: if true;
-      allow create, update: if canManagePromotions();
-      allow delete: if isSuperAdmin() || isBranchAdmin() || canManagePromotions();
-    }
-
-    match /Counters/{counterId} {
-      allow read, write: if isStaff() || isUserOrDriver();
-    }
-
-    match /daily_order_counters/{counterId} {
-      allow read: if isStaff() || isAuthenticated();
-      allow write: if isStaff();
-    }
-
-    // =========================================================================
-    // STAFF & HR MANAGEMENT
-    // =========================================================================
-    function canReadStaffDoc(staffId) {
-      return isOwnStaffDoc(staffId) ||
-        isSuperAdmin() ||
-        (resource != null && (
-          (canManageStaff() && canAccessDocBranchScope(resource.data)) ||
-          (isStaff() && resource.data.get('staffType', '') == 'driver')
-        ));
-    }
-
-    function canCreateStaffDoc(reqData) {
-      let reqRole = reqData.get('role', '');
-      return isDevAdminUid() ||
-        (isSuperAdmin() && !isDevAdminRole(reqRole)) ||
-        (canManageStaff() &&
-          canAccessDocBranchScope(reqData) &&
-          !isDevAdminRole(reqRole) &&
-          !(reqRole in ['super_admin', 'Super Admin']));
-    }
-
-    function canUpdateStaffDoc(staffId, oldData, newData) {
-      let oldRole = oldData.get('role', '');
-      let newRole = newData.get('role', '');
-      return isOwnSafeProfileUpdate(staffId) ||
-        isDevAdminUid() ||
-        (isSuperAdmin() &&
-          !isDevAdminRole(oldRole) &&
-          !isDevAdminRole(newRole)) ||
-        (canManageStaff() &&
-          canAccessDocBranchScope(oldData) &&
-          canAccessDocBranchScope(newData) &&
-          !isDevAdminRole(oldRole) &&
-          !isDevAdminRole(newRole) &&
-          !(oldRole in ['super_admin', 'Super Admin']) &&
-          !(newRole in ['super_admin', 'Super Admin']));
-    }
-
-    function canDeleteStaffDoc(oldData) {
-      return isDevAdminUid() ||
-        (isSuperAdmin() && !isDevAdminRole(oldData.get('role', '')));
-    }
-
-    match /staff/{staffId} {
-      allow read: if canReadStaffDoc(staffId);
-      allow create: if canCreateStaffDoc(request.resource.data);
-      allow update: if canUpdateStaffDoc(staffId, resource.data, request.resource.data);
-      allow delete: if canDeleteStaffDoc(resource.data);
-    }
-
-    // Capitalized Staff fallback for legacy accounts
-    match /Staff/{staffId} {
-      allow read: if canReadStaffDoc(staffId);
-      allow create: if canCreateStaffDoc(request.resource.data);
-      allow update: if canUpdateStaffDoc(staffId, resource.data, request.resource.data);
-      allow delete: if canDeleteStaffDoc(resource.data);
-    }
-
-    match /staff/{staffId}/tokens/{tokenId} {
-      allow read: if isAuthenticated() && (
-        request.auth.uid == staffId ||
-        (authStaffDocId() != null && authStaffDocId() == staffId) ||
-        (authEmail() != null && authEmail() == staffId) ||
-        (authPhone() != null && authPhone() == staffId) ||
-        isSuperAdmin() ||
-        (isBranchAdmin() && resource != null && canAccessDocBranchScope(resource.data))
-      );
-      allow create, update: if isAuthenticated() && (
-        request.auth.uid == staffId ||
-        (authStaffDocId() != null && authStaffDocId() == staffId) ||
-        (authEmail() != null && authEmail() == staffId) ||
-        (authPhone() != null && authPhone() == staffId) ||
-        isSuperAdmin() ||
-        (isBranchAdmin() && canAccessDocBranchScope(request.resource.data))
-      );
-      allow delete: if isAuthenticated() && (
-        request.auth.uid == staffId ||
-        (authStaffDocId() != null && authStaffDocId() == staffId) ||
-        (authEmail() != null && authEmail() == staffId) ||
-        (authPhone() != null && authPhone() == staffId) ||
-        isSuperAdmin() ||
-        (isBranchAdmin() && resource != null && canAccessDocBranchScope(resource.data))
-      );
-    }
-
-    match /staff_compensation_history/{docId} {
-      allow read: if isSuperAdmin() || isBranchAdmin() || canManagePayroll();
-      allow write: if isSuperAdmin();
-    }
-
-    match /payroll_config/{docId} {
-      allow read: if isSuperAdmin() || isBranchAdmin() || canManagePayroll();
-      allow write: if isSuperAdmin();
-    }
-
-    match /payroll_config_history/{docId} {
-      allow read: if isSuperAdmin() || isBranchAdmin() || canManagePayroll();
-      allow write: if isSuperAdmin();
-    }
-
-    match /payroll_runs/{docId} {
-      allow read: if isSuperAdmin() || ((isBranchAdmin() || canManagePayroll()) && resource != null && canAccessDocBranchScope(resource.data));
-      allow write: if false; // All payroll runs, approvals, and mutations must be performed via server Cloud Functions
-
-      match /summaries/{staffId} {
-        allow read: if isSuperAdmin() || ((isBranchAdmin() || canManagePayroll()) && exists(/databases/$(database)/documents/payroll_runs/$(docId)) && canAccessDocBranchScope(get(/databases/$(database)/documents/payroll_runs/$(docId)).data));
-        allow write: if false;
-      }
-    }
-
-    match /attendance/{docId} {
-      allow read: if isSuperAdmin() || (
-        isStaff() && resource != null && (
-          ('staffId' in resource.data && isOwnStaffDoc(resource.data.staffId)) ||
-          ((isBranchAdmin() || canManageAttendance()) && canAccessDocBranchScope(resource.data))
-        )
-      );
-      allow create: if (isSuperAdmin() || ((isBranchAdmin() || canManageAttendance()) && canAccessDocBranchScope(request.resource.data))) || (
-        isStaff() &&
-        'staffId' in request.resource.data &&
-        isOwnStaffDoc(request.resource.data.staffId) &&
-        (!('payrollLocked' in request.resource.data) || request.resource.data.payrollLocked == false) &&
-        (!('regularizedBy' in request.resource.data) || request.resource.data.regularizedBy == null)
-      );
-      allow update: if (
-        (isSuperAdmin() || ((isBranchAdmin() || canManageAttendance()) && canAccessDocBranchScope(resource.data) && canAccessDocBranchScope(request.resource.data))) &&
-        (!('payrollLocked' in resource.data && resource.data.payrollLocked == true) || isSuperAdmin())
-      ) || (
-        isStaff() &&
-        'staffId' in resource.data &&
-        isOwnStaffDoc(resource.data.staffId) &&
-        !('payrollLocked' in resource.data && resource.data.payrollLocked == true) &&
-        (!('payrollLocked' in request.resource.data) || request.resource.data.payrollLocked == false || ('payrollLocked' in resource.data && request.resource.data.payrollLocked == resource.data.payrollLocked)) &&
-        (!('payrollRunId' in request.resource.data) || (!('payrollRunId' in resource.data) && request.resource.data.payrollRunId == null) || ('payrollRunId' in resource.data && request.resource.data.payrollRunId == resource.data.payrollRunId)) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'hourlyRate', 'hourlyWage', 'salary', 'calculatedPay', 'overtimePay', 'totalPay', 'bonus', 'isApproved', 'approvedBy', 'regularizedBy'
-        ]) &&
-        (
-          ('status' in resource.data && resource.data.status == 'absent' && 'isAutoAbsent' in resource.data && resource.data.isAutoAbsent == true) ||
-          (!('isApproved' in request.resource.data) || (!('isApproved' in resource.data) && request.resource.data.isApproved == false) || ('isApproved' in resource.data && request.resource.data.isApproved == resource.data.isApproved))
-        ) &&
-        (!('regularizedBy' in request.resource.data) || (!('regularizedBy' in resource.data) && request.resource.data.regularizedBy == null) || ('regularizedBy' in resource.data && request.resource.data.regularizedBy == resource.data.regularizedBy))
-      );
-      allow delete: if isSuperAdmin();
-
-      match /audit_trail/{entryId} {
-        allow read: if isSuperAdmin() || (isStaff() && resource != null && (('staffId' in resource.data && isOwnStaffDoc(resource.data.staffId)) || isBranchAdmin() || canManageAttendance()));
-        allow write: if false; // Audit trail is server-authored only
-      }
-    }
-
-    match /offline_attendance_operations/{opId} {
-      allow read: if isSuperAdmin() || isBranchAdmin() || canManageAttendance() || (
-        isStaff() && resource != null && 'createdBy' in resource.data && (
-          (authEmail() != null && resource.data.createdBy == authEmail()) ||
-          (authStaffDocId() != null && resource.data.createdBy == authStaffDocId()) ||
-          (request.auth.uid == resource.data.createdBy)
-        )
-      );
-      // Strictly restrict offline queue to employee-owned punch operations only (ANTI-BUDDY PUNCHING)
-      allow create: if (isSuperAdmin() || isStaff()) &&
-        'type' in request.resource.data &&
-        (request.resource.data.type == 'attendance.clock_in' || request.resource.data.type == 'attendance.clock_out') &&
-        'createdBy' in request.resource.data &&
-        (
-          request.resource.data.createdBy == request.auth.uid ||
-          (authStaffDocId() != null && request.resource.data.createdBy == authStaffDocId()) ||
-          (authEmail() != null && request.resource.data.createdBy == authEmail())
-        ) &&
-        (
-          !('staffId' in request.resource.data) ||
-          request.resource.data.staffId == request.auth.uid ||
-          (authStaffDocId() != null && request.resource.data.staffId == authStaffDocId()) ||
-          (authEmail() != null && request.resource.data.staffId == authEmail())
-        );
-      allow update: if false;
-      allow delete: if isSuperAdmin();
-    }
-
-    match /attendance_config/{docId} {
-      allow read: if isStaff();
-      allow write: if isSuperAdmin() || ((isBranchAdmin() || canManageAttendance() || canManageSettings()) && docId != 'default' && hasAccessToBranch(docId));
-    }
-
-    match /leave_requests/{docId} {
-      allow read: if isStaff();
-      allow create: if (isSuperAdmin() || isBranchAdmin() || canManageAttendance() || canManageStaff()) || (
-        isStaff() &&
-        'staffId' in request.resource.data &&
-        isOwnStaffDoc(request.resource.data.staffId) &&
-        'status' in request.resource.data &&
-        request.resource.data.status == 'pending'
-      );
-      allow update: if (isSuperAdmin() || isBranchAdmin() || canManageAttendance() || canManageStaff()) || (
-        isStaff() &&
-        'staffId' in resource.data &&
-        isOwnStaffDoc(resource.data.staffId) &&
-        'status' in request.resource.data &&
-        request.resource.data.status == 'cancelled' &&
-        'status' in resource.data &&
-        resource.data.status == 'pending'
-      );
-      allow delete: if isSuperAdmin();
-    }
-
-    match /shifts/{docId} {
-      allow read: if isStaff();
-      allow write: if isSuperAdmin() || isBranchAdmin() || canManageAttendance() || canManageStaff();
-    }
-
-    // =========================================================================
-    // INVENTORY & CENTRAL KITCHEN
-    // =========================================================================
-    match /ingredients/{docId} {
-      allow read: if isStaff();
-      allow create, update: if canManageInventory() && canAccessDocBranchScope(request.resource.data);
-      allow delete: if isSuperAdmin() || ((isBranchAdmin() || canManageInventory()) && canAccessDocBranchScope(resource.data));
-    }
-
-    match /recipes/{docId} {
-      allow read: if isStaff();
-      allow create, update: if canManageInventory();
-      allow delete: if isSuperAdmin() || isBranchAdmin() || canManageInventory();
-    }
-
-    match /stock_movements/{docId} {
-      allow read: if isStaff() && resource != null && canAccessDocBranchScope(resource.data);
-      allow create: if isStaff() && canAccessDocBranchScope(request.resource.data);
-      allow update, delete: if false; // Append-only ledger
-    }
-
-    match /waste_entries/{docId} {
-      allow read: if isStaff() && resource != null && canAccessDocBranchScope(resource.data);
-      allow create: if isStaff() && (isSuperAdmin() || isBranchAdmin() || canManageWaste()) && canAccessDocBranchScope(request.resource.data);
-      allow update: if isSuperAdmin() || ((isBranchAdmin() || canManageWaste()) && canAccessDocBranchScope(resource.data) && canAccessDocBranchScope(request.resource.data));
-      allow delete: if isSuperAdmin();
-    }
-
-    match /wasteEntries/{docId} {
-      allow read: if isStaff() && resource != null && canAccessDocBranchScope(resource.data);
-      allow create: if isStaff() && (isSuperAdmin() || isBranchAdmin() || canManageWaste()) && canAccessDocBranchScope(request.resource.data);
-      allow update: if isSuperAdmin() || ((isBranchAdmin() || canManageWaste()) && canAccessDocBranchScope(resource.data) && canAccessDocBranchScope(request.resource.data));
-      allow delete: if isSuperAdmin();
-    }
-
-    match /stocktakes/{docId} {
-      allow read: if isStaff() && resource != null && canAccessDocBranchScope(resource.data);
-      allow create, update: if isStaff() && canManageInventory() && canAccessDocBranchScope(request.resource.data);
-      allow delete: if isSuperAdmin() || ((isBranchAdmin() || canManageInventory()) && canAccessDocBranchScope(resource.data));
-
-      match /items/{itemId} {
-        allow read: if isStaff();
-        allow create, update: if isStaff() && canManageInventory();
-        allow delete: if isSuperAdmin() || isBranchAdmin() || canManageInventory();
-      }
-    }
-
-    match /ingredient_usage_history/{docId} {
-      allow read, create: if isStaff();
-      allow update, delete: if false;
-    }
-
-    match /production_batches/{docId} {
-      allow read: if isStaff() && resource != null && canAccessDocBranchScope(resource.data);
-      allow create, update: if isStaff() && canManageInventory() && canAccessDocBranchScope(request.resource.data);
-      allow delete: if isStaff() && canManageInventory() && canAccessDocBranchScope(resource.data);
-    }
-
-    match /branch_orders/{docId} {
-      allow read, write: if isStaff();
-    }
-
-    match /stock_transfers/{docId} {
-      allow read: if canReadStockTransfer();
-      allow create, update, delete: if false; // Server-orchestrated
-    }
-
-    match /ck_alerts/{docId} {
-      allow read, write: if isStaff();
-    }
-
-    // =========================================================================
-    // PURCHASING & SUPPLIERS
-    // =========================================================================
-    match /suppliers/{docId} {
-      allow read: if isStaff();
-      allow create, update: if canManagePurchases();
-      allow delete: if isSuperAdmin() || isBranchAdmin() || canManagePurchases();
-    }
-
-    match /supplier_item_prices/{docId} {
-      allow read: if isStaff();
-      allow write: if canManagePurchases();
-    }
-
-    match /supplier_ratings/{docId} {
-      allow read: if isStaff();
-      allow write: if isStaff();
-    }
-
-    match /purchase_orders/{docId} {
-      allow read: if isStaff() && resource != null && canAccessDocBranchScope(resource.data);
-      allow create, update: if canManagePurchases() && canAccessDocBranchScope(request.resource.data);
-      allow delete: if isSuperAdmin() || ((isBranchAdmin() || canManagePurchases()) && canAccessDocBranchScope(resource.data));
+    function canCreateEmailRequest() {
+      let st = request.resource.data.get('status', '');
+      return isStaff() && 'status' in request.resource.data && st in ['sent', 'pending_approval'];
+    }
+
+    function canUpdateEmailRequest() {
+      let isApprovingOrRejecting = 'status' in request.resource.data &&
+        request.resource.data.status in ['sent', 'rejected'];
+      return isStaff() && (isApprovingOrRejecting || isRequesterCancellingEmail());
     }
 
     match /mail/{docId} {
       allow read: if isStaff();
-      allow create: if isStaff() && canDirectPoEmail() && isValidTriggerEmailPayload();
+      allow create: if isStaff() && isValidTriggerEmailPayload();
       allow update, delete: if false;
     }
 
     match /po_email_requests/{docId} {
       allow read: if isStaff();
-      allow create: if isStaff() && 'status' in request.resource.data && (
-        (canDirectPoEmail() && request.resource.data.status in ['sent', 'pending_approval']) ||
-        (!canDirectPoEmail() && request.resource.data.status == 'pending_approval')
-      );
-      allow update: if isStaff() && (
-        (canDirectPoEmail() && 'status' in request.resource.data && request.resource.data.status in ['sent', 'rejected']) ||
-        isRequesterCancellingOwnPoEmail()
-      );
+      allow create: if canCreateEmailRequest();
+      allow update: if canUpdateEmailRequest();
       allow delete: if isSuperAdmin();
     }
 
     match /supplier_email_requests/{docId} {
       allow read: if isStaff();
-      allow create: if isStaff() &&
-        isValidSupplierEmailRequestPayload() &&
-        (
-          (canDirectPoEmail() && request.resource.data.status in ['sent', 'pending_approval']) ||
-          (!canDirectPoEmail() && request.resource.data.status == 'pending_approval')
-        );
-      allow update: if isStaff() && (
-        (canDirectPoEmail() && 'status' in request.resource.data && request.resource.data.status in ['sent', 'rejected']) ||
-        isRequesterCancellingOwnSupplierEmail()
-      );
+      allow create: if isValidSupplierEmailRequestPayload() && canCreateEmailRequest();
+      allow update: if canUpdateEmailRequest();
       allow delete: if isSuperAdmin();
     }
 
     // =========================================================================
-    // EXPENSES & BILLING (STRICT BRANCH ISOLATION)
+    // 12. EXPENSES, MARKETING, RESERVATIONS & INTEGRATIONS
     // =========================================================================
+
     function isPayrollExpenseDoc(data) {
       return data != null && (
-        ('category' in data && data.category == 'payroll') ||
-        ('runId' in data && data.runId != null) ||
-        ('payrollBreakdown' in data && data.payrollBreakdown != null)
+        data.get('category', '') == 'payroll' ||
+        data.get('runId', null) != null ||
+        data.get('payrollBreakdown', null) != null
       );
     }
 
     match /expenses/{expenseId} {
-      allow read: if isSuperAdmin() || (isStaff() && resource != null && canAccessDocBranchScope(resource.data));
-      allow create: if isStaff() && canAccessDocBranchScope(request.resource.data) && !isPayrollExpenseDoc(request.resource.data);
-      allow update: if isSuperAdmin() || (
-        (isBranchAdmin() || canManageExpenses()) &&
-        canAccessDocBranchScope(resource.data) &&
-        canAccessDocBranchScope(request.resource.data) &&
-        !isPayrollExpenseDoc(resource.data)
-      );
-      allow delete: if isSuperAdmin() || ((isBranchAdmin() || canManageExpenses()) && canAccessDocBranchScope(resource.data));
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data) && !isPayrollExpenseDoc(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data) &&
+        !isPayrollExpenseDoc(resource.data);
+      allow delete: if isSuperAdmin() ||
+        (hasDocBranchAccess(resource.data) && !isPayrollExpenseDoc(resource.data));
     }
 
     match /expense_summaries/{summaryId} {
-      allow read: if isSuperAdmin() || (isStaff() && resource != null && canAccessDocBranchScope(resource.data));
-      allow create, update: if isSuperAdmin() || ((isBranchAdmin() || canManageExpenses()) && canAccessDocBranchScope(request.resource.data));
-      allow delete: if isSuperAdmin() || ((isBranchAdmin() || canManageExpenses()) && canAccessDocBranchScope(resource.data));
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data);
+      allow delete: if hasDocBranchAccess(resource.data);
     }
 
-    // =========================================================================
-    // MARKETING, RESERVATIONS & BULK ORDERS
-    // =========================================================================
-    match /marketing_campaigns/{docId} {
-      allow read, write: if isSuperAdmin() || isBranchAdmin() || canManagePromotions();
+    match /marketing_campaigns/{campaignId} {
+      allow read, create, update: if isStaff();
+      allow delete: if isSuperAdmin();
+
+      match /recipients/{recipientId} {
+        allow read, write: if isStaff();
+      }
     }
 
     match /recipients/{docId} {
-      allow read, write: if isSuperAdmin() || isBranchAdmin() || canManagePromotions();
+      allow read, write: if isStaff();
     }
 
     match /bulkOrders/{docId} {
-      allow read, write: if isStaff();
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data);
+      allow delete: if false;
     }
 
     match /reservations/{docId} {
-      allow read, write: if isStaff();
-    }
-
-    match /orderCounters/{branchId} {
-      allow read, write: if isStaff();
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data);
+      allow delete: if hasDocBranchAccess(resource.data);
     }
 
     match /app_notifications/{docId} {
@@ -1874,54 +2509,63 @@ service cloud.firestore {
     }
 
     match /bug_reports/{reportId} {
-      allow read: if isSuperAdmin();
+      allow read, update, delete: if isSuperAdmin();
       allow create: if isAuthenticated();
-      allow update: if isSuperAdmin();
     }
 
-    // =========================================================================
-    // AGGREGATORS & INTEGRATIONS
-    // =========================================================================
     match /aggregators/{docId} {
-      allow read: if isSuperAdmin() || isBranchAdmin();
+      allow read: if isStaff();
       allow write: if isSuperAdmin();
 
-      // Strict security: API credentials must NEVER be readable or writable from client
       match /private/credentials {
         allow read, write: if false;
       }
 
       match /syncLogs/{logId} {
         allow read: if isStaff();
-        allow write: if false; // Written by server tasks
+        allow write: if false;
       }
     }
 
     match /timingTemplates/{docId} {
-      allow read: if isStaff();
-      allow write: if isSuperAdmin() || isBranchAdmin() || canManageSettings();
+      allow read, write: if isStaff();
     }
 
     // =========================================================================
-    // QR ORDERING SYSTEM
+    // 13. QR ORDERING & KIOSK
     // =========================================================================
+
+    function isQrSessionGuest(data) {
+      return data != null && (
+        ('deviceIds' in data && data.deviceIds is list && request.auth.uid in data.deviceIds) ||
+        ('customerId' in data && data.customerId == request.auth.uid)
+      );
+    }
+
     match /qr_tokens/{tokenId} {
-      allow read: if isStaff();
-      allow write: if false; // Generated and rotated exclusively by Cloud Functions
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data);
+      allow delete: if hasDocBranchAccess(resource.data);
     }
 
     match /qr_sessions/{sessionId} {
-      allow read: if
-        isStaff() ||
-        (
-          isAuthenticated() &&
-          resource != null &&
-          (
-            ('deviceIds' in resource.data && resource.data.deviceIds is list && request.auth.uid in resource.data.deviceIds) ||
-            ('customerId' in resource.data && resource.data.customerId == request.auth.uid)
-          )
-        );
-      allow write: if false;
+      allow get: if (resource == null ? isStaff() : hasDocBranchAccess(resource.data)) ||
+        (isAuthenticated() && resource != null && isQrSessionGuest(resource.data));
+      allow list: if isStaff() || (isAuthenticated() && (
+        request.auth.uid in resource.data.deviceIds ||
+        resource.data.customerId == request.auth.uid
+      ));
+      allow create, delete: if false;
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'closedAt', 'closeReason', 'closedReason',
+          'lastActivityAt', 'lastOrderUpdateAt', 'qrSessionRevision',
+          'billRequestedAt', 'tableId', 'tableName', 'tableNumber', 'lastUpdated',
+          'lastTableTransferAt', 'lastTableTransferOperationId'
+        ]) &&
+        (!('status' in request.resource.data) || request.resource.data.status in ['open', 'ordering', 'waiting_payment', 'closed']);
     }
 
     match /qr_order_operations/{opId} {
@@ -1929,65 +2573,18 @@ service cloud.firestore {
     }
 
     match /qr_service_requests/{reqId} {
-      allow read: if isStaff();
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
       allow create: if false;
-      allow update, delete: if isStaff();
-    }
-
-    // =========================================================================
-    // SYSTEM CACHE, AUDIT & DIAGNOSTICS
-    // =========================================================================
-    match /financial_statement_cache/{cacheId} {
-      allow read: if isSuperAdmin() || ((isBranchAdmin() || canViewAnalytics()) && resource != null && canAccessDocBranchScope(resource.data));
-      allow write: if isSuperAdmin(); // Prevent branch managers from forging cached financial statements
-    }
-
-    match /DashboardStats/{docId} {
-      allow read: if isSuperAdmin() || (isStaff() && resource != null && canAccessDocBranchScope(resource.data));
-      allow write: if false; // Server-only: computed strictly by Cloud Function trigger
-    }
-
-    match /ai_cache/{key} {
-      allow read, write: if isStaff();
-    }
-
-    match /audit_logs/{logId} {
-      allow read: if isSuperAdmin() || (isBranchAdmin() && resource != null && canAccessDocBranchScope(resource.data));
-      allow create: if isAuthenticated() &&
-        'actorUid' in request.resource.data &&
-        request.resource.data.actorUid == request.auth.uid &&
-        'createdAt' in request.resource.data &&
-        request.resource.data.createdAt == request.time;
-      allow update, delete: if false; // Write-only, immutable audit trail
-    }
-
-    match /inventory_audit_events/{docId} {
-      allow read, create: if isStaff();
-      allow update, delete: if false; // Append-only audit trail
-    }
-
-    match /payroll_audit_events/{docId} {
-      allow read: if isSuperAdmin() || isBranchAdmin() || canManagePayroll();
-      allow write: if false; // Append-only audit trail managed strictly by Cloud Functions
-    }
-
-    match /payroll_corrections/{docId} {
-      allow read: if isSuperAdmin() || isBranchAdmin() || canManagePayroll();
-      allow write: if false; // Managed via server functions
-    }
-
-    match /pos_pending_inventory_deductions/{docId} {
-      allow read, write: if isStaff();
-    }
-
-    match /pos_background_errors/{docId} {
-      allow read, create: if isStaff();
-      allow update, delete: if isSuperAdmin();
-    }
-
-    match /rafeeq_diagnostics_logs/{docId} {
-      allow read: if isSuperAdmin();
-      allow write: if false;
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'acknowledgedAt', 'acknowledgedBy', 'resolvedAt', 'resolvedBy',
+          'resolvedByName', 'resolution', 'handledBy', 'handledByName',
+          'tableId', 'tableName', 'lastUpdated', 'lastUpdatedAt',
+          'lastTableTransferAt', 'lastTableTransferOperationId'
+        ]) &&
+        (!('status' in request.resource.data) || request.resource.data.status in ['pending', 'acknowledged', 'in_progress', 'resolved', 'cancelled']);
+      allow delete: if isBranchAdminWithDocAccess(resource.data);
     }
 
     match /kiosk_devices/{deviceId} {
@@ -1998,33 +2595,108 @@ service cloud.firestore {
       allow read, write: if isStaff();
     }
 
-    // --- MARKETING & CUSTOMER OUTREACH ---
-    match /marketing_campaigns/{campaignId} {
-      allow read: if isStaff() && (isSuperAdmin() || canManagePromotions() || (resource != null && canAccessDocBranchScope(resource.data)));
-      allow create: if canManagePromotions();
-      allow update: if canManagePromotions() || isSuperAdmin();
-      allow delete: if isSuperAdmin();
-
-      match /recipients/{recipientId} {
-        allow read, write: if canManagePromotions();
-      }
-    }
-
-    match /customers/{customerId} {
-      allow read: if isStaff();
-      allow write: if isStaff();
-    }
-
-    match /customer_profiles/{profileId} {
-      allow read: if isStaff();
-      allow write: if isStaff();
-    }
     // =========================================================================
-    // WILDCARD DEFAULT: ZERO-TRUST DEFAULT DENY
-    // All reads and writes must be explicitly authorized above.
+    // 14. SYSTEM CACHE, AUDIT & DIAGNOSTICS
     // =========================================================================
-    match /{document=**} {
-      allow read, write: if false;
+
+    match /financial_statement_cache/{cacheId} {
+      allow read: if isStaff();
+      allow write: if isSuperAdmin();
+    }
+
+    match /DashboardStats/{docId} {
+      allow read: if isStaff();
+      allow write: if false;
+    }
+
+    match /ai_cache/{key} {
+      allow read, write: if isStaff();
+    }
+
+    function canCreateAuditLog() {
+      let staffData = getStaffData();
+      let isSuper = isSuperAdminRole(staffRole('', staffData));
+      return isAuthenticated() && (
+        (isDevAdminConfigUid() && ('timestamp' in request.resource.data || (
+          request.resource.data.get('actorUid', '') == request.auth.uid &&
+          request.resource.data.get('createdAt', null) == request.time
+        ))) ||
+        (isActiveStaffDoc(staffData) && (
+          (isSuper && 'timestamp' in request.resource.data) ||
+          (request.resource.data.get('actorUid', '') == request.auth.uid &&
+           request.resource.data.get('createdAt', null) == request.time)
+        ))
+      );
+    }
+
+    match /audit_logs/{logId} {
+      allow read: if isStaff();
+      allow create: if canCreateAuditLog();
+      allow update, delete: if false;
+    }
+
+    match /audit_trail/{docId} {
+      allow read: if isStaff();
+      allow write: if isSuperAdmin();
+    }
+
+    match /changeLogs/{docId} {
+      allow read: if isStaff();
+      allow write: if isSuperAdmin();
+    }
+
+    match /inventory_audit_events/{docId} {
+      allow read, create: if isStaff();
+      allow update, delete: if false;
+    }
+
+    match /rafeeq_diagnostics_logs/{docId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    // =========================================================================
+    // 15. WILDCARD DEFAULT: SUPER ADMIN ACCESS FOR UNLISTED COLLECTIONS ONLY
+    // Explicitly governed collections above enforce their own strict boundaries
+    // (server-only wallets/payroll/PINs, private subcollections, append-only logs).
+    // =========================================================================
+    function isExplicitlyGovernedCollection(col) {
+      return col in [
+        'admin_config', 'config', 'app_feature_audit', 'app_config', 'settings',
+        'wallet_accounts', 'company_wallets', 'wallet_topups', 'wallet_transactions', 'wallet_holds',
+        'Users', 'users', 'Drivers', 'Riders', 'customers', 'customer_profiles', 'clients',
+        'Orders', 'orders', 'pos_client_operations', 'pos_inventory_outbox',
+        'offline_inventory_operations', 'pos_audit_events', 'order_audit_logs',
+        'pos_force_clear_pin_attempts', 'pos_force_clear_authorizations',
+        'pos_pin_credentials', 'pos_pin_rate_limits', 'pos_registers',
+        'pos_cash_movements', 'cash_drawer_events', 'pos_pending_inventory_deductions',
+        'pos_background_errors', 'rider_assignments',
+        'Branch', 'branches', 'Counters', 'daily_order_counters', 'orderCounters',
+        'menu_items', 'menu_categories', 'menu_snapshots', 'combos', 'promoSales', 'coupons',
+        'offers', 'Offers', 'promotions', 'branch_carousels', 'carousels', 'banners',
+        'dishes', 'MenuItems', 'MenuCategories',
+        'staff', 'Staff', 'staff_compensation_history', 'payroll_config', 'payroll_config_history',
+        'payroll_runs', 'payroll_audit_events', 'payroll_corrections', 'attendance',
+        'offline_attendance_operations', 'offline_queue_archive', 'attendance_config',
+        'leave_requests', 'shifts',
+        'ingredients', 'recipes', 'stock_movements', 'waste_entries', 'wasteEntries',
+        'stocktakes', 'ingredient_usage_history', 'production_batches', 'branch_orders',
+        'stock_transfers', 'finished_dish_lots', 'bulk_order_allocations', 'inventory_operations',
+        'ck_alerts', 'inventory_alerts', 'ai_trending_stocks',
+        'suppliers', 'supplier_item_prices', 'supplier_ratings', 'purchase_orders',
+        'mail', 'po_email_requests', 'supplier_email_requests',
+        'expenses', 'expense_summaries', 'marketing_campaigns', 'recipients',
+        'bulkOrders', 'reservations', 'app_notifications', 'bug_reports',
+        'aggregators', 'timingTemplates',
+        'qr_tokens', 'qr_sessions', 'qr_order_operations', 'qr_service_requests',
+        'kiosk_devices', 'kiosk_pending_transactions',
+        'financial_statement_cache', 'DashboardStats', 'ai_cache', 'audit_logs',
+        'audit_trail', 'changeLogs', 'inventory_audit_events', 'rafeeq_diagnostics_logs'
+      ];
+    }
+
+    match /{col}/{docPath=**} {
+      allow read, write: if !isExplicitlyGovernedCollection(col) && isSuperAdmin();
     }
   }
 }

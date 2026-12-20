@@ -3,6 +3,7 @@
 // Provides complete transparency on all sales, waste entries, expenses, POs, and payroll.
 
 import 'package:flutter/material.dart';
+import 'qore_shimmer.dart';
 import 'package:intl/intl.dart';
 import '../services/analytics/ledger_service.dart';
 import '../utils/currency_formatter.dart';
@@ -174,8 +175,8 @@ class _BusinessActivityLedgerState extends State<BusinessActivityLedger> {
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
                 return const Padding(
-                  padding: EdgeInsets.all(40),
-                  child: Center(child: CircularProgressIndicator()),
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: QoreTableSkeleton(rows: 5, columns: 4),
                 );
               }
 

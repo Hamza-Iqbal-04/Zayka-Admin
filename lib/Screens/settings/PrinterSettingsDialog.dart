@@ -1144,6 +1144,28 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
 
           const Divider(height: 16),
 
+          // Trigger 1b: Also print KOT at POS printer (default: OFF)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: printerService.alsoPrintKotAtPos,
+            activeColor: colors.primary,
+            title: Text(
+              'Also print KOT at POS',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: colors.textPrimary,
+              ),
+            ),
+            subtitle: Text(
+              'Default OFF. Kitchen printers print only KOTs and the POS printer prints only customer bills. Turn on for small cafés/QSRs that want a KOT copy at the POS printer.',
+              style: TextStyle(fontSize: 11, color: colors.textSecondary),
+            ),
+            onChanged: (val) => printerService.setAlsoPrintKotAtPos(val),
+          ),
+
+          const Divider(height: 16),
+
           // Trigger 2: Auto-print KOT on order accept
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
@@ -1296,19 +1318,26 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                     : () async {
                         setState(() => _testingCashDrawer = true);
                         try {
-                          final success = await printerService.kickCashDrawer();
+                          var result =
+                              await printerService.kickCashDrawerDetailed();
+                          if (!result.success) {
+                            result =
+                                await printerService.kickCashDrawerDetailed(
+                              pulseBothPins: true,
+                            );
+                          }
                           if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
                                 content: Text(
-                                  success
+                                  result.success
                                       ? '⚡ Kick pulse sent! Cash drawer should be open.'
-                                      : '⚠️ Unable to send kick pulse. Make sure Receipt Printer is selected and QoreHardware is running.',
+                                      : '⚠️ ${result.message}',
                                 ),
-                                backgroundColor: success
+                                backgroundColor: result.success
                                     ? Colors.green[700]
                                     : Colors.red[700],
-                                duration: const Duration(seconds: 3),
+                                duration: const Duration(seconds: 4),
                               ),
                             );
                           }
@@ -1571,7 +1600,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.vfdEnabled,
-            activeThumbColor: colors.primary,
+            activeColor: colors.primary,
             title: Text(
               'Enable 2-Line VFD Customer Display',
               style: TextStyle(

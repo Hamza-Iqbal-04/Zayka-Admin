@@ -4,11 +4,12 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import 'package:timezone/data/latest.dart' as tz_data;
+import 'package:timezone/timezone.dart' as tz;
 import '../../main.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/RestaurantStatusService.dart';
-import '../../Widgets/TimeUtils.dart';
 import '../../Widgets/timings/TimingKpiRow.dart';
 import '../../Widgets/timings/KitchenLoadCard.dart';
 import '../../Widgets/timings/HolidayClosuresCard.dart';
@@ -42,6 +43,7 @@ class _RestaurantTimingScreenLargeState
   bool _isLoading = true;
   bool _isSaving = false;
   bool _isTogglingRushMode = false;
+  bool _isTogglingBranchStatus = false;
   late String _currentBranchId;
   Map<String, dynamic> _branchData = {};
   StreamSubscription<DocumentSnapshot>? _subscription;
@@ -139,23 +141,41 @@ class _RestaurantTimingScreenLargeState
     });
   }
 
-  Future<void> _updateFirestore(
-      Map<String, dynamic> data, String description) async {
-    String? actorName;
+  tz.Location _branchLocation() {
+    tz_data.initializeTimeZones();
+    final rawTz = (_branchData['timezone'] ?? 'Asia/Qatar').toString().trim();
+    try {
+      return tz.getLocation(rawTz.isEmpty ? 'Asia/Qatar' : rawTz);
+    } catch (_) {
+      return tz.getLocation('UTC');
+    }
+  }
+
+  tz.TZDateTime _branchNow() => tz.TZDateTime.now(_branchLocation());
+
+  String _currentBranchDayTitle() =>
+      DateFormat('EEEE').format(_branchNow());
+
+  String _actorName() {
     try {
       final userScope = context.read<UserScopeService>();
-      actorName = userScope.displayName.trim().isNotEmpty
-          ? userScope.displayName.trim()
-          : (userScope.userEmail.trim().isNotEmpty
-              ? userScope.userEmail.trim()
-              : null);
+      if (userScope.displayName.trim().isNotEmpty) {
+        return userScope.displayName.trim();
+      }
+      if (userScope.userEmail.trim().isNotEmpty) {
+        return userScope.userEmail.trim();
+      }
     } catch (_) {}
+    return 'Admin';
+  }
 
+  Future<void> _updateFirestore(
+      Map<String, dynamic> data, String description) async {
     await RestaurantStatusService.updateTimingConfig(
       branchId: _currentBranchId,
       updates: data,
       description: description,
-      actorName: actorName,
+      actorName: _actorName(),
     );
   }
 
@@ -228,7 +248,7 @@ class _RestaurantTimingScreenLargeState
         (_branchData['hourlyRate'] as num?)?.toDouble() ??
         _avgHourlyRate;
 
-    final todayKey = _getDayName(DateTime.now().weekday);
+    final todayKey = _getDayName(_branchNow().weekday);
     final todayData = workingHours[todayKey] as Map? ?? {};
     final bool isTodayOpen = todayData['isOpen'] == true;
 
@@ -469,6 +489,7 @@ class _RestaurantTimingScreenLargeState
       'endTime': raw['endTime'] ?? raw['close'] ?? '22:00',
       'staffCount': raw['staffCount'] ?? 4,
       'requiredStaff': raw['requiredStaff'] ?? 4,
+      if (raw['is24Hours'] == true) 'is24Hours': true,
     };
 
     final result = await showDialog<Map<String, dynamic>>(
@@ -481,6 +502,7 @@ class _RestaurantTimingScreenLargeState
             'close': candidateDraft['close'] ?? candidateDraft['endTime'] ?? '22:00',
             'staffCount': candidateDraft['staffCount'] ?? 4,
             'requiredStaff': candidateDraft['requiredStaff'] ?? 4,
+            if (candidateDraft['is24Hours'] == true) 'is24Hours': true,
           };
           final dayKey = day.toLowerCase();
           final workingHours = WorkingHoursUtils.cloneWorkingHours(
@@ -529,6 +551,7 @@ class _RestaurantTimingScreenLargeState
       'close': result['close'] ?? result['endTime'] ?? '22:00',
       'staffCount': result['staffCount'] ?? 4,
       'requiredStaff': result['requiredStaff'] ?? 4,
+      if (result['is24Hours'] == true) 'is24Hours': true,
     };
 
     final dayKey = day.toLowerCase();
@@ -595,22 +618,28 @@ class _RestaurantTimingScreenLargeState
 
   Future<void> _showHolidayEditor({int? index}) async {
     final holidays = _getHolidayClosures();
+    final branchNow = _branchNow();
+    final branchTimezone =
+        (_branchData['timezone'] ?? 'Asia/Qatar').toString().trim();
     Map<String, dynamic> initialData;
     if (index != null && index >= 0 && index < holidays.length) {
       initialData = Map<String, dynamic>.from(holidays[index]);
-      final date = _safeDate(initialData['date']) ?? TimeUtils.nowQatar();
+      final date = _safeDate(initialData['date']) ?? branchNow;
       initialData['date'] = date.toIso8601String();
     } else {
       initialData = <String, dynamic>{
         'name': '',
-        'date': TimeUtils.nowQatar().add(const Duration(days: 7)).toIso8601String(),
+        'date': branchNow.add(const Duration(days: 7)).toIso8601String(),
         'type': 'Fully Closed',
       };
     }
 
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
-      builder: (context) => _HolidayEditDialog(initialData: initialData),
+      builder: (context) => _HolidayEditDialog(
+        initialData: initialData,
+        timezoneName: branchTimezone.isEmpty ? 'Asia/Qatar' : branchTimezone,
+      ),
     );
 
     if (result == null) {
@@ -639,7 +668,7 @@ class _RestaurantTimingScreenLargeState
       return;
     }
 
-    final hasDuplicate = holidays.asMap().entries.any((entry) {
+    final hasSameDayConflict = holidays.asMap().entries.any((entry) {
       if (index != null && entry.key == index) {
         return false;
       }
@@ -650,15 +679,12 @@ class _RestaurantTimingScreenLargeState
 
       return existingDate.year == normalizedDate.year &&
           existingDate.month == normalizedDate.month &&
-          existingDate.day == normalizedDate.day &&
-          (existing['type'] ?? '') == normalizedHoliday['type'] &&
-          (existing['name'] ?? '').toString().trim().toLowerCase() ==
-              normalizedName.toLowerCase();
+          existingDate.day == normalizedDate.day;
     });
 
-    if (hasDuplicate) {
+    if (hasSameDayConflict) {
       _showSnackBar(
-        'A matching holiday exception already exists for that date.',
+        'A holiday or special-hours exception already exists on that date. Edit or remove it first to avoid conflicts.',
         backgroundColor: Colors.red,
       );
       return;
@@ -751,137 +777,34 @@ class _RestaurantTimingScreenLargeState
 
   Future<void> _showThrottleRuleDialog([int? index]) async {
     final rules = _getThrottleRules();
-        
+
     if (index != null && (index < 0 || index >= rules.length)) {
       _showSnackBar('Invalid rule selected.', backgroundColor: Colors.red);
       return;
     }
 
     final rawRule = index != null ? rules[index] : <String, dynamic>{};
-    int orderCount = ((rawRule['orderCount'] ?? rawRule['threshold']) as num?)?.toInt() ?? 10;
-    int extraTime = ((rawRule['extraTime'] ?? rawRule['extraMinutes'] ?? rawRule['prepTimeMinutes']) as num?)?.toInt() ?? 5;
-
-    final countController = TextEditingController(text: orderCount.toString());
-    final timeController = TextEditingController(text: extraTime.toString());
-    final formKey = GlobalKey<FormState>();
-
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final primary = theme.colorScheme.primary;
-    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final Color innerBoxBg =
-        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
-    final Color glassBorder =
-        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+    final existingThresholds = <int>{};
+    for (var i = 0; i < rules.length; i++) {
+      if (index != null && i == index) continue;
+      final t = ((rules[i]['orderCount'] ?? rules[i]['threshold']) as num?)
+          ?.toInt();
+      if (t != null) existingThresholds.add(t);
+    }
 
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: cardBg,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        title: Text(index == null ? 'Add Throttle Rule' : 'Edit Throttle Rule'),
-        content: Form(
-          key: formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(
-                controller: countController,
-                decoration: InputDecoration(
-                  labelText: 'If orders >',
-                  filled: true,
-                  fillColor: innerBoxBg,
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: glassBorder)),
-                  enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: glassBorder)),
-                  focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: primary, width: 2)),
-                ),
-                keyboardType: TextInputType.number,
-                validator: (v) {
-                  final parsed = int.tryParse(v ?? '');
-                  if (parsed == null) return 'Enter a whole number';
-                  if (parsed < 1 || parsed > 999) return 'Use 1 to 999';
-                  return null;
-                },
-              ),
-              const SizedBox(height: 16),
-              TextFormField(
-                controller: timeController,
-                decoration: InputDecoration(
-                  labelText: 'Add extra time (mins)',
-                  filled: true,
-                  fillColor: innerBoxBg,
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: glassBorder)),
-                  enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: glassBorder)),
-                  focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: primary, width: 2)),
-                ),
-                keyboardType: TextInputType.number,
-                validator: (v) {
-                  final parsed = int.tryParse(v ?? '');
-                  if (parsed == null) return 'Enter a whole number';
-                  if (parsed < 0 || parsed > 240) return 'Use 0 to 240';
-                  return null;
-                },
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text('Cancel', style: TextStyle(color: theme.hintColor))),
-          ElevatedButton(
-            onPressed: () {
-              if (formKey.currentState!.validate()) {
-                final parsedOrderCount = int.tryParse(countController.text);
-                final parsedExtraTime = int.tryParse(timeController.text);
-                if (parsedOrderCount == null ||
-                    parsedOrderCount < 1 ||
-                    parsedOrderCount > 999 ||
-                    parsedExtraTime == null ||
-                    parsedExtraTime < 0 ||
-                    parsedExtraTime > 240) {
-                  return;
-                }
-                final duplicate = rules.any((r) {
-                  final existingThreshold = ((r['orderCount'] ?? r['threshold']) as num?)?.toInt();
-                  return existingThreshold == parsedOrderCount &&
-                      (index == null || rules.indexOf(r) != index);
-                });
-                if (duplicate) {
-                  _showSnackBar('A rule for $parsedOrderCount orders already exists.',
-                      backgroundColor: Colors.red);
-                  return;
-                }
-                Navigator.pop(context, {
-                  'orderCount': parsedOrderCount,
-                  'threshold': parsedOrderCount,
-                  'extraTime': parsedExtraTime,
-                  'extraMinutes': parsedExtraTime,
-                  'prepTimeMinutes': parsedExtraTime,
-                });
-              }
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: primary,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
-            ),
-            child: const Text('Save'),
-          ),
-        ],
+      builder: (_) => _ThrottleRuleDialog(
+        isEditing: index != null,
+        initialOrderCount:
+            ((rawRule['orderCount'] ?? rawRule['threshold']) as num?)?.toInt() ??
+                10,
+        initialExtraTime: ((rawRule['extraTime'] ??
+                    rawRule['extraMinutes'] ??
+                    rawRule['prepTimeMinutes']) as num?)
+                ?.toInt() ??
+            5,
+        existingThresholds: existingThresholds,
       ),
     );
 
@@ -1022,11 +945,13 @@ class _RestaurantTimingScreenLargeState
           final scheduleGrid = WeeklyScheduleGrid(
             schedule: _prepareScheduleData(),
             dayStatus: _prepareDayStatus(),
+            currentDayName: _currentBranchDayTitle(),
             onAddShift: (day) => _addShift(day),
             onDeleteShift: (day, index) => _deleteShift(day, index),
             onUpdateShift: (day, index, data) =>
                 _updateShift(day, index, data, existing: data),
             onToggleDay: (day, isOpen) => _toggleDay(day, isOpen),
+            onResetDay: (day) => _resetDayToDefault(day),
           );
 
           final rightCards = <Widget>[
@@ -1223,46 +1148,56 @@ class _RestaurantTimingScreenLargeState
           SizedBox(height: rowGap),
           Divider(color: glassBorder, height: 1),
           SizedBox(height: rowGap),
-          Row(
+          Wrap(
+            spacing: compactLarge ? 8 : 12,
+            runSpacing: compactLarge ? 8 : 12,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Container(
-                padding: EdgeInsets.all(iconPadding),
-                decoration: BoxDecoration(
-                  color: primary.withOpacity(isDark ? 0.2 : 0.1),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Icon(Icons.dashboard_customize,
-                    color: primary, size: iconSize),
-              ),
-              SizedBox(width: compactLarge ? 10 : 18),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'ACTIVE TIMING TEMPLATE',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
-                        color: theme.hintColor,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: compactLarge ? 0.8 : 1.2,
-                      ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: EdgeInsets.all(iconPadding),
+                    decoration: BoxDecoration(
+                      color: primary.withValues(alpha: isDark ? 0.2 : 0.1),
+                      borderRadius: BorderRadius.circular(16),
                     ),
-                    SizedBox(height: compactLarge ? 2 : 4),
-                    Text(
-                      activeTemplate,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w900,
-                        color: primary,
-                      ),
+                    child: Icon(Icons.dashboard_customize,
+                        color: primary, size: iconSize),
+                  ),
+                  SizedBox(width: compactLarge ? 10 : 14),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 220),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'ACTIVE TIMING TEMPLATE',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelSmall?.copyWith(
+                            color: theme.hintColor,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: compactLarge ? 0.8 : 1.2,
+                          ),
+                        ),
+                        SizedBox(height: compactLarge ? 2 : 4),
+                        Text(
+                          activeTemplate,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w900,
+                            color: primary,
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              SizedBox(width: compactLarge ? 8 : 14),
+              _buildLiveBranchStatusButton(compactLarge, isDark, primary),
               FutureBuilder<List<TimingTemplate>>(
                 future: _templatesFuture,
                 builder: (context, snapshot) {
@@ -1279,11 +1214,13 @@ class _RestaurantTimingScreenLargeState
                         vertical: compactLarge ? 7 : 10,
                       ),
                       decoration: BoxDecoration(
-                        color: primary.withOpacity(0.1),
+                        color: primary.withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: primary.withOpacity(0.5)),
+                        border: Border.all(
+                            color: primary.withValues(alpha: 0.5)),
                       ),
                       child: Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
                             'Change Template',
@@ -1314,7 +1251,7 @@ class _RestaurantTimingScreenLargeState
                     MaterialPageRoute(
                         builder: (context) => const TimingTemplatesManagement()),
                   );
-                  _refreshTemplates();
+                  if (mounted) _refreshTemplates();
                 },
                 icon: Container(
                   padding: EdgeInsets.all(compactLarge ? 5 : 8),
@@ -1327,14 +1264,10 @@ class _RestaurantTimingScreenLargeState
                 ),
                 tooltip: 'Manage Templates',
               ),
-              SizedBox(width: compactLarge ? 8 : 12),
               _buildTimezoneSelector(innerBoxBg, glassBorder, isDark, primary),
-              SizedBox(width: compactLarge ? 8 : 12),
-              if (availableBranchIds.length > 1) ...[
+              if (availableBranchIds.length > 1)
                 _buildBranchSelector(userScope, branchFilter, availableBranchIds,
                     innerBoxBg, glassBorder, isDark, primary),
-                SizedBox(width: compactLarge ? 8 : 12),
-              ],
               OutlinedButton.icon(
                 onPressed: () {
                   showDialog(
@@ -1438,6 +1371,7 @@ class _RestaurantTimingScreenLargeState
           'hasConflict': conflictKeys.contains(
             WorkingHoursUtils.slotKey(dayKey, index),
           ),
+          if (slot['is24Hours'] == true) 'is24Hours': true,
         };
       }).toList();
     }
@@ -1469,23 +1403,169 @@ class _RestaurantTimingScreenLargeState
   }
 
   DateTime? _safeDate(dynamic value) {
-    if (value is Timestamp) return TimeUtils.getRestaurantTime(value.toDate());
-    if (value is DateTime) return TimeUtils.getRestaurantTime(value);
+    final loc = _branchLocation();
+    if (value is Timestamp) return tz.TZDateTime.from(value.toDate(), loc);
+    if (value is DateTime) return tz.TZDateTime.from(value, loc);
     if (value is String) {
       final parsed = DateTime.tryParse(value);
-      return parsed == null ? null : TimeUtils.getRestaurantTime(parsed);
+      return parsed == null ? null : tz.TZDateTime.from(parsed, loc);
     }
     return null;
   }
 
   List<Map<String, dynamic>> _prepareHolidayData() {
     final raw = _getHolidayClosures();
+    final now = _branchNow();
     return raw.map((h) {
       final map = Map<String, dynamic>.from(h);
-      final date = _safeDate(map['date']) ?? TimeUtils.nowQatar();
+      final date = _safeDate(map['date']) ?? now;
       map['date'] = date.toIso8601String();
       return map;
     }).toList();
+  }
+
+  Future<void> _toggleBranchOpenFromHeader() async {
+    if (_isTogglingBranchStatus || _currentBranchId.isEmpty) return;
+    final currentlyOpen = _branchData['isOpen'] == true;
+    final targetOpen = !currentlyOpen;
+    final scheduledOpen = RestaurantStatusService.checkDayScheduleStatic(
+      workingHours: _getWorkingHours(),
+      timeZoneName: (_branchData['timezone'] ?? 'Asia/Qatar').toString(),
+      holidayClosures: _getHolidayClosures(),
+    );
+    final isOverride =
+        (targetOpen && !scheduledOpen) || (!targetOpen && scheduledOpen);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(
+              isOverride ? Icons.warning_amber_rounded : Icons.storefront,
+              color: targetOpen ? Colors.green : Colors.red,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                isOverride
+                    ? (targetOpen ? 'Open Outside Schedule?' : 'Close During Schedule?')
+                    : (targetOpen ? 'Open Restaurant?' : 'Close Restaurant?'),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          isOverride
+              ? 'This will create a manual override until the next scheduled transition.'
+              : 'This updates live order acceptance immediately for this branch.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: targetOpen ? Colors.green : Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            child: Text(targetOpen ? 'Open Now' : 'Close Now'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isTogglingBranchStatus = true);
+    try {
+      await RestaurantStatusService.setBranchOpenStatus(
+        branchId: _currentBranchId,
+        isOpen: targetOpen,
+        actorName: _actorName(),
+      );
+      _showSnackBar(
+        targetOpen ? 'Branch is now OPEN' : 'Branch is now CLOSED',
+        backgroundColor: Colors.green,
+      );
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception(RestaurantStatusService.displayError(e)),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isTogglingBranchStatus = false);
+    }
+  }
+
+  Widget _buildLiveBranchStatusButton(
+      bool compactLarge, bool isDark, Color primary) {
+    final isOpen = _branchData['isOpen'] == true;
+    final color = isOpen ? Colors.green : Colors.red;
+    return InkWell(
+      onTap: _isTogglingBranchStatus ? null : _toggleBranchOpenFromHeader,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: compactLarge ? 10 : 14,
+          vertical: compactLarge ? 7 : 10,
+        ),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: isDark ? 0.18 : 0.1),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: color.withValues(alpha: 0.45)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_isTogglingBranchStatus)
+              SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2, color: color),
+              )
+            else
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              ),
+            const SizedBox(width: 8),
+            Text(
+              isOpen ? 'OPEN NOW' : 'CLOSED',
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.w900,
+                fontSize: compactLarge ? 11 : 12,
+                letterSpacing: 0.6,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _resetDayToDefault(String day) async {
+    final dayKey = day.toLowerCase();
+    final workingHours = WorkingHoursUtils.cloneWorkingHours(
+      _getWorkingHours(),
+      includeStaffingDefaults: true,
+    );
+    workingHours[dayKey] = {
+      'isOpen': true,
+      'slots': [
+        WorkingHoursUtils.createDefaultSlot(includeStaffingDefaults: true),
+      ],
+    };
+    await _saveWorkingHours(
+      workingHours,
+      description: 'Reset $day to default hours (09:00 - 22:00)',
+      successMessage: 'Reset $day to default hours',
+    );
   }
 
   // --- CRUD Methods ---
@@ -1612,7 +1692,7 @@ class _RestaurantTimingScreenLargeState
         });
         showAppErrorDialog(
           context,
-          Exception('Failed to toggle rush mode: $e'),
+          Exception(RestaurantStatusService.displayError(e)),
         );
       }
     } finally {
@@ -1730,13 +1810,17 @@ class _RestaurantTimingScreenLargeState
                           : Colors.grey.shade400,
                     ),
                   ),
-                  Text(
-                    branchFilter.getBranchName(id),
-                    style: TextStyle(
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
-                      fontSize: 13,
-                      fontWeight:
-                          isSelected ? FontWeight.bold : FontWeight.normal,
+                  Flexible(
+                    child: Text(
+                      branchFilter.getBranchName(id),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Theme.of(context).textTheme.bodyLarge?.color,
+                        fontSize: 13,
+                        fontWeight:
+                            isSelected ? FontWeight.bold : FontWeight.normal,
+                      ),
                     ),
                   ),
                 ],
@@ -1777,14 +1861,31 @@ class _RestaurantTimingScreenLargeState
           icon: Icon(Icons.public, color: primary, size: 16),
           style: TextStyle(
               color: primary, fontWeight: FontWeight.bold, fontSize: 12),
-          onChanged: (String? newValue) async {
-            if (newValue != null && newValue != _branchData['timezone']) {
-              await _updateFirestore(
-                {'timezone': newValue},
-                'Updated branch timezone to $newValue',
-              );
-            }
-          },
+          onChanged: _isSaving
+              ? null
+              : (String? newValue) async {
+                  if (newValue == null || newValue == _branchData['timezone']) {
+                    return;
+                  }
+                  setState(() => _isSaving = true);
+                  try {
+                    await _updateFirestore(
+                      {'timezone': newValue},
+                      'Updated branch timezone to $newValue',
+                    );
+                    _showSnackBar('Updated timezone to $newValue',
+                        backgroundColor: Colors.green);
+                  } catch (e) {
+                    if (mounted) {
+                      showAppErrorDialog(
+                        context,
+                        Exception(RestaurantStatusService.displayError(e)),
+                      );
+                    }
+                  } finally {
+                    if (mounted) setState(() => _isSaving = false);
+                  }
+                },
           items: timezones.map<DropdownMenuItem<String>>((String tz) {
             return DropdownMenuItem<String>(
               value: tz,
@@ -1806,8 +1907,12 @@ class _RestaurantTimingScreenLargeState
 
 class _HolidayEditDialog extends StatefulWidget {
   final Map<String, dynamic> initialData;
+  final String timezoneName;
 
-  const _HolidayEditDialog({required this.initialData});
+  const _HolidayEditDialog({
+    required this.initialData,
+    this.timezoneName = 'Asia/Qatar',
+  });
 
   @override
   State<_HolidayEditDialog> createState() => _HolidayEditDialogState();
@@ -1821,17 +1926,32 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
   late String _open;
   late String _close;
   late bool _openAllDay;
+  String? _slotError;
+
+  tz.Location get _location {
+    tz_data.initializeTimeZones();
+    try {
+      return tz.getLocation(widget.timezoneName);
+    } catch (_) {
+      return tz.getLocation('UTC');
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    final loc = _location;
     _name = widget.initialData['name'] ?? '';
     final rawDate = widget.initialData['date'];
     _date = rawDate is DateTime
-        ? TimeUtils.getRestaurantTime(rawDate)
+        ? tz.TZDateTime.from(rawDate, loc)
         : rawDate is Timestamp
-            ? TimeUtils.getRestaurantTime(rawDate.toDate())
-            : TimeUtils.nowQatar();
+            ? tz.TZDateTime.from(rawDate.toDate(), loc)
+            : (rawDate is String
+                ? (DateTime.tryParse(rawDate) != null
+                    ? tz.TZDateTime.from(DateTime.parse(rawDate), loc)
+                    : tz.TZDateTime.now(loc))
+                : tz.TZDateTime.now(loc));
     _type = widget.initialData['type'] ?? 'Fully Closed';
     final initialSlots = List<Map<String, dynamic>>.from(
         widget.initialData['slots'] ?? const []);
@@ -1867,9 +1987,10 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
       child: Container(
         width: (media.width - 48).clamp(280.0, 400.0).toDouble(),
         padding: EdgeInsets.all(isCompact ? 20 : 32),
-        child: Form(
-          key: _formKey,
-          child: Column(
+        child: SingleChildScrollView(
+          child: Form(
+            key: _formKey,
+            child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1919,7 +2040,10 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
                   _buildTimePicker(
                       'START TIME',
                       _open,
-                      (value) => setState(() => _open = value),
+                      (value) => setState(() {
+                            _open = value;
+                            _slotError = null;
+                          }),
                       innerBoxBg,
                       glassBorder,
                       primary,
@@ -1928,11 +2052,21 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
                   _buildTimePicker(
                       'END TIME',
                       _close,
-                      (value) => setState(() => _close = value),
+                      (value) => setState(() {
+                            _close = value;
+                            _slotError = null;
+                          }),
                       innerBoxBg,
                       glassBorder,
                       primary,
                       isDark),
+                  if (_slotError != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      _slotError!,
+                      style: const TextStyle(color: Colors.red, fontSize: 12),
+                    ),
+                  ],
                 ],
               ],
               const SizedBox(height: 32),
@@ -1952,6 +2086,15 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
                     child: ElevatedButton(
                       onPressed: () {
                         if (_formKey.currentState?.validate() != true) {
+                          return;
+                        }
+                        final needsSlots = _type == 'Short Hours' ||
+                            (_type == 'Special Event' && !_openAllDay);
+                        if (needsSlots && _open == _close) {
+                          setState(() {
+                            _slotError =
+                                'Start time and end time cannot be identical.';
+                          });
                           return;
                         }
                         final payload = <String, dynamic>{
@@ -1994,6 +2137,7 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
               ),
             ],
           ),
+        ),
         ),
       ),
     );
@@ -2067,11 +2211,16 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
         const SizedBox(height: 8),
         InkWell(
           onTap: () async {
+            final nowInZone = tz.TZDateTime.now(_location);
+            final firstDate =
+                DateTime(nowInZone.year, nowInZone.month, nowInZone.day);
+            final safeInitial =
+                _date.isBefore(firstDate) ? firstDate : _date;
             final picked = await showDatePicker(
               context: context,
-              initialDate: value,
-              firstDate: TimeUtils.nowQatar(),
-              lastDate: TimeUtils.nowQatar().add(const Duration(days: 365)),
+              initialDate: safeInitial,
+              firstDate: firstDate,
+              lastDate: firstDate.add(const Duration(days: 365)),
               builder: (context, child) {
                 return Theme(
                   data: Theme.of(context).copyWith(
@@ -2391,6 +2540,149 @@ class _ChangeLogDialogState extends State<ChangeLogDialog> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _ThrottleRuleDialog extends StatefulWidget {
+  final bool isEditing;
+  final int initialOrderCount;
+  final int initialExtraTime;
+  final Set<int> existingThresholds;
+
+  const _ThrottleRuleDialog({
+    required this.isEditing,
+    required this.initialOrderCount,
+    required this.initialExtraTime,
+    required this.existingThresholds,
+  });
+
+  @override
+  State<_ThrottleRuleDialog> createState() => _ThrottleRuleDialogState();
+}
+
+class _ThrottleRuleDialogState extends State<_ThrottleRuleDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _countController;
+  late final TextEditingController _timeController;
+
+  @override
+  void initState() {
+    super.initState();
+    _countController =
+        TextEditingController(text: widget.initialOrderCount.toString());
+    _timeController =
+        TextEditingController(text: widget.initialExtraTime.toString());
+  }
+
+  @override
+  void dispose() {
+    _countController.dispose();
+    _timeController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final primary = theme.colorScheme.primary;
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color innerBoxBg =
+        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withValues(alpha: 0.06);
+
+    return AlertDialog(
+      backgroundColor: cardBg,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      title: Text(widget.isEditing ? 'Edit Throttle Rule' : 'Add Throttle Rule'),
+      content: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              controller: _countController,
+              decoration: InputDecoration(
+                labelText: 'If orders >',
+                filled: true,
+                fillColor: innerBoxBg,
+                border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: glassBorder)),
+                enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: glassBorder)),
+                focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: primary, width: 2)),
+              ),
+              keyboardType: TextInputType.number,
+              validator: (v) {
+                final parsed = int.tryParse((v ?? '').trim());
+                if (parsed == null) return 'Enter a whole number';
+                if (parsed < 1 || parsed > 999) return 'Use 1 to 999';
+                if (widget.existingThresholds.contains(parsed)) {
+                  return 'A rule for $parsed orders already exists';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: _timeController,
+              decoration: InputDecoration(
+                labelText: 'Add extra time (mins)',
+                filled: true,
+                fillColor: innerBoxBg,
+                border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: glassBorder)),
+                enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: glassBorder)),
+                focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: primary, width: 2)),
+              ),
+              keyboardType: TextInputType.number,
+              validator: (v) {
+                final parsed = int.tryParse((v ?? '').trim());
+                if (parsed == null) return 'Enter a whole number';
+                if (parsed < 0 || parsed > 240) return 'Use 0 to 240';
+                return null;
+              },
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text('Cancel', style: TextStyle(color: theme.hintColor))),
+        ElevatedButton(
+          onPressed: () {
+            if (_formKey.currentState?.validate() != true) return;
+            final parsedOrderCount = int.parse(_countController.text.trim());
+            final parsedExtraTime = int.parse(_timeController.text.trim());
+            Navigator.pop(context, {
+              'orderCount': parsedOrderCount,
+              'threshold': parsedOrderCount,
+              'extraTime': parsedExtraTime,
+              'extraMinutes': parsedExtraTime,
+              'prepTimeMinutes': parsedExtraTime,
+            });
+          },
+          style: ElevatedButton.styleFrom(
+            backgroundColor: primary,
+            foregroundColor: Colors.white,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+          child: const Text('Save'),
+        ),
+      ],
     );
   }
 }

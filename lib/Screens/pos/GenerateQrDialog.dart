@@ -80,7 +80,7 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
                 ? Firebase.app().options.projectId
                 : 'mddprod-2954f';
             _qrUrl =
-                'https://qr-$projectId.web.app/scan/${Uri.encodeComponent(widget.branchId)}/${Uri.encodeComponent(widget.tableId)}?token=$sig&r=$rotKey';
+                'https://qr-$projectId.web.app/scan/${Uri.encodeComponent(widget.branchId)}/${Uri.encodeComponent(widget.tableId)}?token=${Uri.encodeComponent(sig)}&r=${Uri.encodeComponent(rotKey.toString())}';
           } else {
             // Token exists but is corrupted — flag it so staff knows to rotate
             _error =
@@ -96,7 +96,7 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
         tableId: widget.tableId,
       );
     } catch (e) {
-      _error = e.toString();
+      if (mounted) _error = e.toString();
     }
     if (mounted) setState(() => _loading = false);
   }
@@ -152,7 +152,7 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
         ],
       ),
     );
-    if (confirm != true) return;
+    if (confirm != true || !mounted) return;
 
     setState(() {
       _generating = true;
@@ -163,10 +163,11 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
         branchId: widget.branchId,
         tableId: widget.tableId,
       );
+      if (!mounted) return;
       _qrUrl = result['qrUrl'] as String?;
       _activeSession = null; // Session was closed by rotation
     } catch (e) {
-      _error = 'Failed to rotate QR: $e';
+      if (mounted) _error = 'Failed to rotate QR: $e';
     }
     if (mounted) setState(() => _generating = false);
   }

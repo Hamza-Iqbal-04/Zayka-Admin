@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 import '../../Widgets/OrderService.dart';
 import '../../services/orders/order_mutation_service.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/OrderUIComponents.dart';
@@ -17,6 +18,7 @@ import '../../Widgets/AutoAssignmentTracker.dart';
 import '../../Widgets/CancellationDialog.dart';
 import '../../Widgets/RafeeqDeliveryStatusCard.dart';
 import '../../Widgets/TimeUtils.dart';
+import '../../Widgets/qore_shimmer.dart';
 import '../../main.dart';
 import '../../constants.dart';
 import '../pos/pos_payment_dialog.dart';
@@ -57,7 +59,7 @@ AggregatorOrderCharge _safeOrderAggregatorCharge(
     return AggregatorService.calculateOrderCharge(data, configs: configs);
   } catch (error, stack) {
     LargeScreenErrorState.logTechnical(source, error, stack);
-    final total = SafeFirestoreValue.number(data['totalAmount']);
+    final total = OrderService.orderRevenueAmount(data);
     return AggregatorOrderCharge(
       isAggregator: false,
       sourceKey: AppConstants.orderSourcePos,
@@ -117,7 +119,7 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
     super.initState();
     _tabController = TabController(length: _orderTypeMap.length, vsync: this);
     _tabController.addListener(() {
-      if (!_tabController.indexIsChanging) return;
+      if (_tabController.indexIsChanging) return;
       if (_selectedOrderId != null || _selectedOrderDoc != null) {
         setState(() {
           _selectedOrderId = null;
@@ -161,7 +163,9 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
     required UserScopeService userScope,
     required List<String> filterBranchIds,
   }) {
-    final key = '$orderType|$status|${filterBranchIds.join(',')}';
+    final sortedBranches = List<String>.from(filterBranchIds)..sort();
+    final key =
+        '$orderType|$status|${sortedBranches.join(',')}|${userScope.isSuperAdmin}|${userScope.userIdentifier}';
     return _orderTableStreams.putIfAbsent(
       key,
       () => OrderService().getOrdersStreamMerged(
@@ -256,6 +260,7 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                       initialOrder: _selectedOrderDoc,
                       userScope: userScope,
                       aggregatorConfigs: aggregatorConfigs,
+                      isStandalone: true,
                       onClose: () => setState(() {
                         _selectedOrderDoc = null;
                         _selectedOrderId = null;
@@ -448,7 +453,10 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting &&
             !snapshot.hasData) {
-          return Center(child: CircularProgressIndicator(color: primary));
+          return const SingleChildScrollView(
+            padding: EdgeInsets.all(20),
+            child: QoreTableSkeleton(rows: 8, columns: 6),
+          );
         }
         if (snapshot.hasError) {
           return LargeScreenErrorState(
@@ -485,7 +493,8 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
             final carPlate =
                 SafeFirestoreValue.text(d['carPlateNumber']).toLowerCase();
             final address =
-                SafeFirestoreValue.text(d['address']).toLowerCase();
+                OrderAddressFormatter.fromOrder(d, emptyFallback: '')
+                    .toLowerCase();
             final rawItems = d['items'];
             final itemsMatch = rawItems is Iterable &&
                 rawItems.any((it) {
@@ -619,7 +628,10 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                       scrollDirection: Axis.horizontal,
                       child: SizedBox(
                         width: minTableRowWidth,
-                        height: constraints.maxHeight,
+                        height: math.max(
+                          240.0,
+                          constraints.maxHeight - 14.0 - outerHorizontal,
+                        ),
                         child: buildTableContent(),
                       ),
                     )
@@ -936,6 +948,7 @@ class _OrderDetailPanel extends StatefulWidget {
   final Color glassBorder;
   final List<BoxShadow> premiumShadow;
   final bool isDark;
+  final bool isStandalone;
 
   const _OrderDetailPanel({
     super.key,
@@ -948,6 +961,7 @@ class _OrderDetailPanel extends StatefulWidget {
     required this.glassBorder,
     required this.premiumShadow,
     required this.isDark,
+    this.isStandalone = false,
   });
   @override
   State<_OrderDetailPanel> createState() => _OrderDetailPanelState();
@@ -955,8 +969,9 @@ class _OrderDetailPanel extends StatefulWidget {
 
 class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   String? _loadingActionKey;
-  bool _isProcessingRefund = false;
   bool _isStartingAutoAssignment = false;
+  bool _isPrintingKot = false;
+  bool _isPrintingReceipt = false;
   late Stream<DocumentSnapshot> _orderStream;
   DocumentSnapshot? _currentDoc;
 
@@ -967,6 +982,27 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   bool get _hasPendingAction => _loadingActionKey != null;
 
   bool _isActionLoading(String key) => _loadingActionKey == key;
+
+  EdgeInsets get _panelMargin => EdgeInsets.fromLTRB(
+        widget.isStandalone ? 14 : 0,
+        16,
+        widget.isStandalone ? 14 : 24,
+        24,
+      );
+
+  static bool _isOrderAlreadyPaid(Map<String, dynamic> data) {
+    final paymentStatus =
+        (data['paymentStatus'] ?? '').toString().trim().toLowerCase();
+    final status = (data['status'] ?? '').toString().trim().toLowerCase();
+    final paymentMethod =
+        (data['payment_method'] ?? data['paymentMethod'] ?? '').toString();
+    return data['isPaid'] == true ||
+        paymentStatus == 'paid' ||
+        status == AppConstants.statusPaid ||
+        AppConstants.isPrepaidPayment(paymentMethod) ||
+        paymentMethod.toLowerCase().contains('wallet') ||
+        paymentMethod.toLowerCase().contains('point');
+  }
 
   @override
   void initState() {
@@ -989,25 +1025,29 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     }
   }
 
-  Future<void> _processPayment(
-      DocumentSnapshot? orderDoc, Map<String, dynamic> data) async {
+  Future<bool> _processPayment(
+    DocumentSnapshot? orderDoc,
+    Map<String, dynamic> data, {
+    bool completeAsCollected = false,
+  }) async {
     const actionKey = 'payment';
-    if (_hasPendingAction) return;
+    if (_hasPendingAction) return false;
     final userScope = Provider.of<UserScopeService>(context, listen: false);
+    late DocumentSnapshot freshDoc;
     late LiveOrderReadModel latestOrder;
     late Map<String, dynamic> latestRawData;
     final ref = orderDoc?.reference ?? _orderRef;
     try {
-      final fresh = await ref.get();
-      if (!fresh.exists) {
+      freshDoc = await ref.get();
+      if (!freshDoc.exists) {
         throw const LiveOrderSafetyException(
           'This order is no longer available. Refresh the order list.',
         );
       }
-      latestRawData = fresh.data() is Map
-          ? Map<String, dynamic>.from(fresh.data() as Map)
+      latestRawData = freshDoc.data() is Map
+          ? Map<String, dynamic>.from(freshDoc.data() as Map)
           : <String, dynamic>{};
-      latestOrder = LiveOrderReadModel.fromSnapshot(fresh);
+      latestOrder = LiveOrderReadModel.fromSnapshot(freshDoc);
       LiveOrderReadModel.ensureCanCollectPayment(
         latestOrder,
         userScope.branchIds,
@@ -1021,7 +1061,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           Exception(LiveOrderReadModel.friendlyError(error)),
         );
       }
-      return;
+      return false;
     }
 
     final branchIds = <String>{
@@ -1034,16 +1074,16 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     final totalToCollect =
         outstanding > 0 ? outstanding : latestOrder.totalAmount;
 
-    if (!mounted) return;
-    final fallbackOrder = orderDoc ?? _currentDoc;
+    if (!mounted) return false;
     final PosPayment? payment = await showDialog<PosPayment>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => PosPaymentDialog(
         totalAmount: 0,
         existingTableTotal: totalToCollect,
-        existingOrders: fallbackOrder != null ? [fallbackOrder] : const [],
+        existingOrders: [freshDoc],
         branchIds: branchIds,
+        useExplicitOrdersOnly: true,
         returnPaymentOnly: true,
         onPaymentComplete: (orderId) {},
       ),
@@ -1075,7 +1115,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           userScope.branchIds,
           hasAllBranchAccess: userScope.isSuperAdmin || userScope.isDevAdmin,
         );
-        if (!mounted) return;
+        if (!mounted) return false;
 
         // Atomic transaction payment finalization & ledger logging
         await OrderService().markOrderAsPaidWithPayment(
@@ -1129,7 +1169,8 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         if ((postOrderType == AppConstants.orderTypeTakeaway ||
                 postOrderType == AppConstants.orderTypePickup ||
                 postOrderType == AppConstants.orderTypeWalkIn) &&
-            postStatus == AppConstants.statusPrepared) {
+            (postStatus == AppConstants.statusPrepared ||
+                completeAsCollected)) {
           updates['status'] = AppConstants.statusCollected;
           updates['orderStatus'] = PosOrderLifecycle.stageCompleted;
           updates['collectedAt'] = FieldValue.serverTimestamp();
@@ -1153,7 +1194,22 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         }
 
         if (updates.isNotEmpty) {
-          await ref.update(updates);
+          try {
+            await ref.update(updates);
+          } catch (e) {
+            debugPrint('Orders post-payment status finalize failed: $e');
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Payment recorded, but order status could not finish updating. Please refresh.',
+                  ),
+                  backgroundColor: Colors.orange,
+                  duration: Duration(seconds: 5),
+                ),
+              );
+            }
+          }
         }
 
         // If a Dine-In table visit finished, ensure table occupancy is released
@@ -1177,6 +1233,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             ),
           );
         }
+        return true;
       } catch (e, stack) {
         debugPrint('Orders payment failed: $e\n$stack');
         if (payment.walletHoldIds.isNotEmpty && branchId.isNotEmpty) {
@@ -1192,30 +1249,29 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             Exception(LiveOrderReadModel.friendlyError(e)),
           );
         }
+        return false;
       } finally {
         if (mounted) setState(() => _loadingActionKey = null);
       }
     }
+    return false;
   }
 
-  Future<void> _updateStatus(String newStatus,
+  Future<bool> _updateStatus(String newStatus,
       {String? reason, String? actionKey}) async {
-    if (_hasPendingAction) return;
+    if (_hasPendingAction) return false;
     final loadingKey = actionKey ?? 'status:$newStatus';
     final doc = _currentDoc;
     final data = _orderDataMap(doc?.data());
     final orderType =
         (data['Order_type'] ?? data['orderType'] ?? '').toString();
-    final isAlreadyPaid = data['isPaid'] == true ||
-        (data['paymentStatus']?.toString().toLowerCase() == 'paid') ||
-        AppConstants.isPrepaidPayment(data['paymentMethod']?.toString());
+    final isAlreadyPaid = _isOrderAlreadyPaid(data);
     final normalizedType = AppConstants.normalizeOrderType(orderType);
     if (newStatus == AppConstants.statusCollected &&
         !isAlreadyPaid &&
         (normalizedType == AppConstants.orderTypeTakeaway ||
             normalizedType == AppConstants.orderTypePickup)) {
-      await _processPayment(doc, data);
-      return;
+      return _processPayment(doc, data, completeAsCollected: true);
     }
     final riderId = (data['riderId'] ?? '').toString();
     final aggregatorCharge = _safeOrderAggregatorCharge(
@@ -1261,9 +1317,9 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             ),
           );
         }
-        return;
+        return true;
       }
-      if (!mounted) return;
+      if (!mounted) return false;
       await OrderService().updateOrderStatus(
         context,
         widget.orderId,
@@ -1280,6 +1336,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           duration: const Duration(seconds: 1),
         ));
       }
+      return true;
     } catch (e) {
       debugPrint('Orders status update failed: $e');
       if (mounted) {
@@ -1288,6 +1345,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           Exception(LiveOrderReadModel.friendlyError(e)),
         );
       }
+      return false;
     } finally {
       if (mounted) {
         setState(() {
@@ -1301,6 +1359,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   }
 
   Future<void> _handleCancelPress() async {
+    if (_hasPendingAction) return;
     if (!await NetworkUtils.hasConnectivity()) {
       if (mounted) NetworkUtils.showNetworkError(context);
       return;
@@ -1311,9 +1370,9 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       builder: (_) => const CancellationReasonDialog(),
     );
     if (reason != null && reason.isNotEmpty) {
-      await _updateStatus(AppConstants.statusCancelled,
+      final ok = await _updateStatus(AppConstants.statusCancelled,
           reason: reason, actionKey: 'cancel');
-      if (mounted) {
+      if (ok && mounted) {
         widget.onClose();
       }
     }
@@ -1409,7 +1468,8 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   }
 
   Future<void> _handleRefundAction(bool approved, String? proofImageUrl) async {
-    setState(() => _isProcessingRefund = true);
+    if (_hasPendingAction) return;
+    setState(() => _loadingActionKey = 'refund');
     try {
       final fresh = await _orderRef.get();
       if (!fresh.exists) {
@@ -1443,7 +1503,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         );
       }
     } finally {
-      if (mounted) setState(() => _isProcessingRefund = false);
+      if (mounted) setState(() => _loadingActionKey = null);
     }
   }
 
@@ -1473,15 +1533,17 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         final doc = snapshot.data ?? _currentDoc;
         if (doc == null || !doc.exists) {
           return Container(
-            margin: const EdgeInsets.only(right: 24, bottom: 24, top: 16),
+            margin: _panelMargin,
+            padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
               color: widget.cardBg,
               borderRadius: BorderRadius.circular(24),
               border: Border.all(color: widget.glassBorder),
               boxShadow: widget.premiumShadow,
             ),
-            child: const Center(
-              child: CircularProgressIndicator(),
+            child: const QoreListCardSkeleton(
+              count: 4,
+              padding: EdgeInsets.zero,
             ),
           );
         }
@@ -1502,7 +1564,8 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
               data['delivery'] ??
               _orderDataMap(data['deliveryAddress'])['fee'],
         );
-        final orderType = (data['Order_type'] ?? 'delivery').toString();
+        final orderType =
+            (data['Order_type'] ?? data['orderType'] ?? '').toString();
         final specialInstructions =
             (data['specialInstructions'] ?? '').toString();
         final statusColor = StatusUtils.getColor(status);
@@ -1523,8 +1586,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             status != AppConstants.statusRiderAssigned;
 
         return Container(
-          margin: const EdgeInsets.only(
-              right: 24, bottom: 24, top: 16), // ✅ Floating margin
+          margin: _panelMargin,
           decoration: BoxDecoration(
             color: widget.cardBg,
             borderRadius: BorderRadius.circular(24),
@@ -1543,14 +1605,18 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text('Order #$orderNum',
-                        style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: Theme.of(context)
-                                .textTheme
-                                .bodyLarge
-                                ?.color)),
+                    Expanded(
+                      child: Text('Order #$orderNum',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: Theme.of(context)
+                                  .textTheme
+                                  .bodyLarge
+                                  ?.color)),
+                    ),
                     IconButton(
                         onPressed: widget.onClose,
                         icon: Icon(Icons.close,
@@ -1566,47 +1632,47 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       // Status & Timestamp Row
-                      Row(children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: statusColor.withOpacity(0.1),
-                            borderRadius: BorderRadius.circular(20),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: statusColor.withOpacity(0.1),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Row(mainAxisSize: MainAxisSize.min, children: [
+                              Container(
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                      shape: BoxShape.circle, color: statusColor)),
+                              const SizedBox(width: 6),
+                              Text(
+                                  StatusUtils.getDisplayText(status,
+                                      orderType: orderType),
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color: statusColor)),
+                            ]),
                           ),
-                          child: Row(mainAxisSize: MainAxisSize.min, children: [
-                            Container(
-                                width: 6,
-                                height: 6,
-                                decoration: BoxDecoration(
-                                    shape: BoxShape.circle, color: statusColor)),
-                            const SizedBox(width: 6),
-                            Text(
-                                StatusUtils.getDisplayText(status,
-                                    orderType: orderType),
+                          if (aggregatorCharge.isAggregator)
+                            _buildAggregatorHeaderBadge(
+                                aggregatorCharge.displayName),
+                          if (ts != null)
+                            Text(DateFormat('MMM d, hh:mm a').format(ts),
                                 style: TextStyle(
                                     fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    color: statusColor)),
-                          ]),
-                        ),
-                        if (aggregatorCharge.isAggregator) ...[
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: _buildAggregatorHeaderBadge(
-                                aggregatorCharge.displayName),
-                          ),
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.color)),
                         ],
-                        const Spacer(),
-                        if (ts != null)
-                          Text(DateFormat('MMM d, hh:mm a').format(ts),
-                              style: TextStyle(
-                                  fontSize: 12,
-                                  color: Theme.of(context)
-                                      .textTheme
-                                      .bodySmall
-                                      ?.color)),
-                      ]),
+                      ),
                       const SizedBox(height: 14),
                       // ── Action Buttons & Rider Assignment Banner (TOP) ──
                       _buildActionHeader(context, doc, data, status, orderType, isDelivery,
@@ -1704,6 +1770,26 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                         child: Column(
                           children: [
                             _summaryRow('Subtotal', subtotal),
+                            () {
+                              final discount = SafeFirestoreValue.number(
+                                data['discountAmount'] ??
+                                    data['discount'] ??
+                                    data['totalDiscount'],
+                              );
+                              return discount > 0
+                                  ? _summaryRow('Discount', -discount)
+                                  : const SizedBox.shrink();
+                            }(),
+                            () {
+                              final tax = SafeFirestoreValue.number(
+                                data['taxAmount'] ??
+                                    data['vatAmount'] ??
+                                    data['tax'],
+                              );
+                              return tax > 0
+                                  ? _summaryRow('Tax / VAT', tax)
+                                  : const SizedBox.shrink();
+                            }(),
                             if (deliveryFee > 0)
                               _summaryRow('Delivery Fee', deliveryFee),
                             if (aggregatorCharge.isAggregator &&
@@ -1720,6 +1806,52 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                               ),
                             Divider(height: 24, color: widget.glassBorder),
                             _summaryRow('Total', total, isTotal: true),
+                            () {
+                              final method = (data['payment_method'] ??
+                                      data['paymentMethod'] ??
+                                      '')
+                                  .toString()
+                                  .trim();
+                              final paid = _isOrderAlreadyPaid(data);
+                              final outstanding =
+                                  PosOrderLifecycle.outstandingAmount(data);
+                              return Column(
+                                children: [
+                                  if (method.isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 6),
+                                      child: Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          Text('Payment',
+                                              style: TextStyle(
+                                                  fontSize: 12.5,
+                                                  color: Theme.of(context)
+                                                      .textTheme
+                                                      .bodySmall
+                                                      ?.color)),
+                                          Flexible(
+                                            child: Text(
+                                              '${method.toUpperCase()} · ${paid ? 'PAID' : 'UNPAID'}',
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w700,
+                                                color: paid
+                                                    ? Colors.green.shade700
+                                                    : Colors.orange.shade800,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  if (outstanding > 0 && outstanding < total)
+                                    _summaryRow('Outstanding', outstanding),
+                                ],
+                              );
+                            }(),
                           ],
                         ),
                       ),
@@ -1729,10 +1861,38 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                         children: [
                           Expanded(
                             child: OutlinedButton.icon(
-                              onPressed: () =>
-                                  PrintingService.printKOT(context, doc, forceReprint: true),
-                              icon: const Icon(Icons.print, size: 16),
+                              onPressed: _isPrintingKot
+                                  ? null
+                                  : () async {
+                                      setState(() => _isPrintingKot = true);
+                                      try {
+                                        await PrintingService.printKOT(
+                                          context,
+                                          doc,
+                                          forceReprint: true,
+                                        );
+                                      } catch (e) {
+                                        if (mounted) {
+                                          showAppErrorDialog(context, e);
+                                        }
+                                      } finally {
+                                        if (mounted) {
+                                          setState(
+                                              () => _isPrintingKot = false);
+                                        }
+                                      }
+                                    },
+                              icon: _isPrintingKot
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.print, size: 16),
                               label: const Text('Print KOT',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                       fontSize: 12, fontWeight: FontWeight.bold)),
                               style: OutlinedButton.styleFrom(
@@ -1752,10 +1912,37 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                           const SizedBox(width: 12),
                           Expanded(
                             child: OutlinedButton.icon(
-                              onPressed: () =>
-                                  PrintingService.printReceipt(context, doc),
-                              icon: const Icon(Icons.receipt_long, size: 16),
+                              onPressed: _isPrintingReceipt
+                                  ? null
+                                  : () async {
+                                      setState(() => _isPrintingReceipt = true);
+                                      try {
+                                        await PrintingService.printReceipt(
+                                          context,
+                                          doc,
+                                        );
+                                      } catch (e) {
+                                        if (mounted) {
+                                          showAppErrorDialog(context, e);
+                                        }
+                                      } finally {
+                                        if (mounted) {
+                                          setState(
+                                              () => _isPrintingReceipt = false);
+                                        }
+                                      }
+                                    },
+                              icon: _isPrintingReceipt
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.receipt_long, size: 16),
                               label: const Text('Receipt',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                       fontSize: 12, fontWeight: FontWeight.bold)),
                               style: OutlinedButton.styleFrom(
@@ -1794,7 +1981,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     Object? error,
   }) {
     return Container(
-      margin: const EdgeInsets.only(right: 24, bottom: 24, top: 16),
+      margin: _panelMargin,
       decoration: BoxDecoration(
         color: widget.cardBg,
         borderRadius: BorderRadius.circular(24),
@@ -1866,22 +2053,30 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   Widget _summaryRow(String label, double amount, {bool isTotal = false}) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-        Text(label,
-            style: TextStyle(
-                fontSize: isTotal ? 16 : 14,
-                fontWeight: isTotal ? FontWeight.w800 : FontWeight.w500,
-                color: isTotal
-                    ? Theme.of(context).textTheme.bodyLarge?.color
-                    : Theme.of(context).textTheme.bodySmall?.color)),
-        Text(CurrencyFormatter.format(amount),
-            style: TextStyle(
-                fontSize: isTotal ? 16 : 14,
-                fontWeight: isTotal ? FontWeight.w900 : FontWeight.w600,
-                color: isTotal
-                    ? Theme.of(context).colorScheme.primary
-                    : Theme.of(context).textTheme.bodyLarge?.color)),
-      ]),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Expanded(
+            child: Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: isTotal ? 16 : 14,
+                    fontWeight: isTotal ? FontWeight.w800 : FontWeight.w500,
+                    color: isTotal
+                        ? Theme.of(context).textTheme.bodyLarge?.color
+                        : Theme.of(context).textTheme.bodySmall?.color)),
+          ),
+          const SizedBox(width: 12),
+          Text(CurrencyFormatter.format(amount),
+              style: TextStyle(
+                  fontSize: isTotal ? 16 : 14,
+                  fontWeight: isTotal ? FontWeight.w900 : FontWeight.w600,
+                  color: isTotal
+                      ? Theme.of(context).colorScheme.primary
+                      : Theme.of(context).textTheme.bodyLarge?.color)),
+        ],
+      ),
     );
   }
 
@@ -1944,7 +2139,13 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         ],
         if (data['riderId']?.toString().isNotEmpty == true)
           _detailRow(
-              Icons.delivery_dining, 'Rider', data['riderId'].toString()),
+            Icons.delivery_dining,
+            'Rider',
+            SafeFirestoreValue.text(
+              data['riderName'],
+              fallback: data['riderId'].toString(),
+            ),
+          ),
       ]),
     );
   }
@@ -2006,13 +2207,16 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                 color: context.appColors.surfaceSubtle,
                 border: Border.all(color: widget.glassBorder),
                 borderRadius: BorderRadius.circular(12)),
-            child: item['imageUrl'] != null
-                ? ClipRRect(
+            child: item['imageUrl'] != null &&
+                    item['imageUrl'].toString().isNotEmpty
+                ? AppCachedImage(
+                    imageUrl: item['imageUrl'].toString(),
+                    width: 44,
+                    height: 44,
                     borderRadius: BorderRadius.circular(12),
-                    child: Image.network(item['imageUrl'],
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => const Icon(Icons.fastfood,
-                            color: Colors.grey, size: 20)))
+                    fallbackIcon: Icons.fastfood,
+                    fallbackColor: Colors.grey,
+                  )
                 : const Icon(Icons.fastfood, color: Colors.grey, size: 20),
           ),
           const SizedBox(width: 14),
@@ -2064,6 +2268,51 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                   style: TextStyle(
                       fontSize: 12,
                       color: Theme.of(context).textTheme.bodySmall?.color)),
+              if ((item['variantName'] ?? item['selectedVariant']) != null &&
+                  (item['variantName'] ?? item['selectedVariant'])
+                      .toString()
+                      .trim()
+                      .isNotEmpty)
+                Text(
+                  'Variant: ${(item['variantName'] ?? item['selectedVariant']).toString()}',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: Theme.of(context).textTheme.bodySmall?.color,
+                  ),
+                ),
+              () {
+                final rawAddons = item['addons'] ?? item['selectedAddons'];
+                if (rawAddons is! Iterable || rawAddons.isEmpty) {
+                  return const SizedBox.shrink();
+                }
+                final addonLabels = rawAddons
+                    .map((a) => a is Map
+                        ? (a['name'] ?? a['title'] ?? '').toString().trim()
+                        : a.toString().trim())
+                    .where((s) => s.isNotEmpty)
+                    .toList();
+                if (addonLabels.isEmpty) return const SizedBox.shrink();
+                return Text(
+                  'Add-ons: ${addonLabels.join(', ')}',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                );
+              }(),
+              if ((item['notes'] ?? item['note'] ?? item['specialInstructions'])
+                      ?.toString()
+                      .trim()
+                      .isNotEmpty ==
+                  true)
+                Text(
+                  'Note: ${(item['notes'] ?? item['note'] ?? item['specialInstructions']).toString().trim()}',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontStyle: FontStyle.italic,
+                    color: Colors.orange.shade800,
+                  ),
+                ),
             ]),
           ),
           Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
@@ -2101,10 +2350,14 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                           .primary
                           .withOpacity(0.5)),
                   const SizedBox(width: 8),
-                  Text(sQty > 1 ? '$sName (x$sQty)' : sName,
-                      style: TextStyle(
-                          fontSize: 12,
-                          color: Theme.of(context).textTheme.bodySmall?.color)),
+                  Expanded(
+                    child: Text(sQty > 1 ? '$sName (x$sQty)' : sName,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: Theme.of(context).textTheme.bodySmall?.color)),
+                  ),
                 ]),
               );
             }).toList()),
@@ -2144,26 +2397,25 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         if (refund['imageUrl'] != null &&
             refund['imageUrl'].toString().isNotEmpty) ...[
           const SizedBox(height: 12),
-          ClipRRect(
+          AppCachedImage(
+            imageUrl: refund['imageUrl'].toString(),
+            height: 140,
+            width: double.infinity,
             borderRadius: BorderRadius.circular(12),
-            child: Image.network(refund['imageUrl'],
-                height: 140,
-                width: double.infinity,
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => Container(
-                    height: 80,
-                    color: Theme.of(context).dividerColor,
-                    child: const Icon(Icons.broken_image, color: Colors.grey))),
+            fallbackIcon: Icons.broken_image,
+            fallbackColor: Colors.grey,
           ),
         ],
         const SizedBox(height: 16),
-        if (_isProcessingRefund)
+        if (_isActionLoading('refund'))
           const Center(child: CircularProgressIndicator(strokeWidth: 2))
         else
           Row(children: [
             Expanded(
               child: OutlinedButton(
-                onPressed: () => _handleRefundAction(false, refund['imageUrl']),
+                onPressed: _hasPendingAction
+                    ? null
+                    : () => _handleRefundAction(false, refund['imageUrl']),
                 style: OutlinedButton.styleFrom(
                     foregroundColor: Colors.grey.shade700,
                     side: BorderSide(color: Colors.grey.withOpacity(0.5)),
@@ -2177,7 +2429,9 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             const SizedBox(width: 12),
             Expanded(
               child: ElevatedButton(
-                onPressed: () => _handleRefundAction(true, refund['imageUrl']),
+                onPressed: _hasPendingAction
+                    ? null
+                    : () => _handleRefundAction(true, refund['imageUrl']),
                 style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.red,
                     foregroundColor: Colors.white,
@@ -2252,11 +2506,26 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           SizedBox(
             width: double.infinity,
             child: ElevatedButton.icon(
-              onPressed: () => _approvePricingReview(_orderRef),
-              icon: const Icon(Icons.check_circle_outline, size: 18),
-              label: const Text(
-                'Approve Pricing & Unblock KDS',
-                style: TextStyle(fontWeight: FontWeight.bold),
+              onPressed: _hasPendingAction
+                  ? null
+                  : () => _approvePricingReview(_orderRef),
+              icon: _isActionLoading('pricing_review')
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.check_circle_outline, size: 18),
+              label: Text(
+                _isActionLoading('pricing_review')
+                    ? 'Approving...'
+                    : 'Approve Pricing & Unblock KDS',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.bold),
               ),
               style: ElevatedButton.styleFrom(
                 backgroundColor: Colors.orange.shade800,
@@ -2273,12 +2542,28 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   }
 
   Future<void> _approvePricingReview(DocumentReference ref) async {
+    if (_hasPendingAction) return;
     if (!await NetworkUtils.hasConnectivity()) {
       if (mounted) NetworkUtils.showNetworkError(context);
       return;
     }
     if (!mounted) return;
     final userScope = context.read<UserScopeService>();
+    final role = userScope.role.trim().toLowerCase();
+    final canApprove = userScope.isSuperAdmin ||
+        userScope.isDevAdmin ||
+        role == 'admin' ||
+        role == 'branch_admin' ||
+        role == 'branch_manager' ||
+        role == 'manager';
+    if (!canApprove) {
+      showAppErrorDialog(
+        context,
+        Exception('Only managers or admins can approve pricing reviews.'),
+      );
+      return;
+    }
+    setState(() => _loadingActionKey = 'pricing_review');
     try {
       final fresh = await ref.get();
       if (!fresh.exists) {
@@ -2287,6 +2572,12 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         );
       }
       final freshOrder = LiveOrderReadModel.fromSnapshot(fresh);
+      LiveOrderReadModel.ensureCanUpdateStatus(
+        freshOrder,
+        freshOrder.status,
+        userScope.branchIds,
+        hasAllBranchAccess: userScope.isSuperAdmin || userScope.isDevAdmin,
+      );
       if (freshOrder.isCancelledLike ||
           LiveOrderReadModel.isTerminalStatus(freshOrder.status)) {
         throw const LiveOrderSafetyException(
@@ -2313,8 +2604,13 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       }
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, e);
+        showAppErrorDialog(
+          context,
+          Exception(LiveOrderReadModel.friendlyError(e)),
+        );
       }
+    } finally {
+      if (mounted) setState(() => _loadingActionKey = null);
     }
   }
 
@@ -2397,18 +2693,28 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           if (actionBtns.isNotEmpty) const SizedBox(height: 10),
         ],
         if (actionBtns.isNotEmpty)
-          Row(
-            children: actionBtns.asMap().entries.map((entry) {
-              final index = entry.key;
-              final b = entry.value;
-              return Expanded(
-                child: Padding(
-                  padding: EdgeInsets.only(
-                      right: index == actionBtns.length - 1 ? 0 : 8),
-                  child: b,
-                ),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              if (actionBtns.length == 1) {
+                return actionBtns.first;
+              }
+              const spacing = 8.0;
+              final colWidth = constraints.maxWidth >= 300
+                  ? (constraints.maxWidth - spacing) / 2.0
+                  : constraints.maxWidth;
+              return Wrap(
+                spacing: spacing,
+                runSpacing: spacing,
+                children: actionBtns.asMap().entries.map((entry) {
+                  final isOddLast = actionBtns.length.isOdd &&
+                      entry.key == actionBtns.length - 1;
+                  return SizedBox(
+                    width: isOddLast ? constraints.maxWidth : colWidth,
+                    child: entry.value,
+                  );
+                }).toList(),
               );
-            }).toList(),
+            },
           ),
       ],
     );
@@ -2431,19 +2737,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       configs: widget.aggregatorConfigs,
       source: 'OrdersScreenLarge.actions.${widget.orderId}',
     );
-    final String paymentMethod =
-        (data['payment_method'] ?? data['paymentMethod'] ?? '')
-            .toString()
-            .toLowerCase();
-    final bool isPrepaid = paymentMethod == 'online' ||
-        paymentMethod == 'card' ||
-        paymentMethod == 'prepaid' ||
-        paymentMethod == 'apple_pay' ||
-        paymentMethod == 'google_pay';
-    final bool isPaymentStatusPaid =
-        (data['paymentStatus']?.toString().toLowerCase() == 'paid') ||
-        (data['status'] == AppConstants.statusPaid);
-    final bool isAlreadyPaid = isPrepaid || isPaymentStatusPaid;
+    final bool isAlreadyPaid = _isOrderAlreadyPaid(data);
     final rafeeqExternalStatus = RafeeqDeliveryService.externalStatus(data);
     final bool isRafeeqApiActive = RafeeqDeliveryService.isRafeeqOrder(data,
             configs: widget.aggregatorConfigs) &&
@@ -2455,8 +2749,10 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     if (status == AppConstants.statusPending) {
       buttons.add(_actionBtn('Accept Order', Icons.check_circle,
           Theme.of(context).colorScheme.primary, () async {
-        await _updateStatus(AppConstants.statusPreparing);
-        if (PrinterConfigService.instance.autoPrintKotOnAccept && mounted) {
+        final ok = await _updateStatus(AppConstants.statusPreparing);
+        if (ok &&
+            PrinterConfigService.instance.autoPrintKotOnAccept &&
+            mounted) {
           unawaited(PrintingService.printKOT(context, doc));
         }
       }, actionKey: 'status:${AppConstants.statusPreparing}'));
@@ -2680,11 +2976,16 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                 ),
               )
             : Icon(icon, size: 18),
-        label: Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
+        label: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+        ),
         style: ElevatedButton.styleFrom(
           backgroundColor: color,
           foregroundColor: Colors.white,
-          padding: const EdgeInsets.symmetric(vertical: 16),
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           elevation: 0,
@@ -2712,6 +3013,27 @@ class _RiderSelectionDialog extends StatefulWidget {
 class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
   String _searchQuery = '';
   String _statusFilter = 'all'; // all | available | busy | offline
+  final TextEditingController _searchCtrl = TextEditingController();
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> _ridersStream;
+
+  @override
+  void initState() {
+    super.initState();
+    Query<Map<String, dynamic>> query = FirebaseFirestore.instance
+        .collection(AppConstants.collectionStaff)
+        .where('staffType', isEqualTo: 'driver');
+    final branchId = widget.currentBranchId?.trim() ?? '';
+    if (branchId.isNotEmpty) {
+      query = query.where('branchIds', arrayContains: branchId);
+    }
+    _ridersStream = query.limit(200).snapshots();
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
 
   Map<String, dynamic> _safeMap(dynamic value) {
     if (value is Map<String, dynamic>) return value;
@@ -2723,11 +3045,6 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final primary = theme.colorScheme.primary;
-
-    // ── SIMPLE QUERY: Only filter by staffType to avoid composite index issues ──
-    final query = FirebaseFirestore.instance
-        .collection(AppConstants.collectionStaff)
-        .where('staffType', isEqualTo: 'driver');
 
     return AlertDialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -2761,8 +3078,9 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
                           fontWeight: FontWeight.w800,
                           color: theme.textTheme.bodyLarge?.color)),
                   Text(
-                      widget.currentBranchId != null
-                          ? 'Showing riders for this branch first'
+                      widget.currentBranchId != null &&
+                              widget.currentBranchId!.trim().isNotEmpty
+                          ? 'Showing riders assigned to this branch'
                           : 'Showing all company riders',
                       style: TextStyle(
                           fontSize: 11,
@@ -2778,11 +3096,21 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
           const SizedBox(height: 12),
           // ── Search ──
           TextField(
+            controller: _searchCtrl,
             onChanged: (v) =>
                 setState(() => _searchQuery = v.trim().toLowerCase()),
             decoration: InputDecoration(
               hintText: 'Search by name or phone...',
               prefixIcon: Icon(Icons.search, size: 18, color: theme.hintColor),
+              suffixIcon: _searchQuery.isNotEmpty
+                  ? IconButton(
+                      icon: Icon(Icons.close, size: 16, color: theme.hintColor),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() => _searchQuery = '');
+                      },
+                    )
+                  : null,
               filled: true,
               fillColor: context.appColors.surfaceSubtle,
               border: OutlineInputBorder(
@@ -2826,7 +3154,7 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
           width: bounds.maxWidth,
           height: bounds.maxHeight.clamp(320.0, 540.0),
           child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: query.snapshots(),
+            stream: _ridersStream,
             builder: (context, snapshot) {
             if (snapshot.hasError) {
               debugPrint('Orders rider dialog failed: ${snapshot.error}');
@@ -2835,7 +3163,10 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
               );
             }
             if (snapshot.connectionState == ConnectionState.waiting) {
-              return Center(child: CircularProgressIndicator(color: primary));
+              return const SingleChildScrollView(
+                padding: EdgeInsets.all(16),
+                child: QoreListCardSkeleton(count: 4, padding: EdgeInsets.zero),
+              );
             }
             if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
               return _buildEmptyState('No riders found in the system.\n'
@@ -2920,12 +3251,15 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 child: Row(children: [
-                  Text('${riders.length} rider${riders.length == 1 ? '' : 's'}',
-                      style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: theme.textTheme.bodySmall?.color)),
-                  const Spacer(),
+                  Expanded(
+                    child: Text('${riders.length} rider${riders.length == 1 ? '' : 's'}',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: theme.textTheme.bodySmall?.color)),
+                  ),
+                  const SizedBox(width: 8),
                   Container(
                     padding:
                         const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
@@ -3079,33 +3413,46 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
                                       ],
                                     ]),
                                       const SizedBox(height: 4),
-                                      Row(children: [
-                                        if (phone.isNotEmpty) ...[
-                                          Icon(Icons.phone,
-                                              size: 13,
-                                              color: theme
-                                                  .textTheme.bodySmall?.color),
-                                          const SizedBox(width: 4),
-                                          Text(phone,
-                                              style: TextStyle(
-                                                  fontSize: 13,
-                                                  color: theme.textTheme.bodySmall
-                                                      ?.color)),
+                                      Wrap(
+                                        spacing: 12,
+                                        runSpacing: 2,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
+                                          if (phone.isNotEmpty)
+                                            Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(Icons.phone,
+                                                    size: 13,
+                                                    color: theme.textTheme
+                                                        .bodySmall?.color),
+                                                const SizedBox(width: 4),
+                                                Text(phone,
+                                                    style: TextStyle(
+                                                        fontSize: 12.5,
+                                                        color: theme.textTheme
+                                                            .bodySmall?.color)),
+                                              ],
+                                            ),
+                                          if (vehicleType.isNotEmpty)
+                                            Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(Icons.two_wheeler,
+                                                    size: 13,
+                                                    color: theme.textTheme
+                                                        .bodySmall?.color),
+                                                const SizedBox(width: 4),
+                                                Text(vehicleType,
+                                                    style: TextStyle(
+                                                        fontSize: 12.5,
+                                                        color: theme.textTheme
+                                                            .bodySmall?.color)),
+                                              ],
+                                            ),
                                         ],
-                                        if (vehicleType.isNotEmpty) ...[
-                                          const SizedBox(width: 12),
-                                          Icon(Icons.two_wheeler,
-                                              size: 13,
-                                              color: theme
-                                                  .textTheme.bodySmall?.color),
-                                          const SizedBox(width: 4),
-                                          Text(vehicleType,
-                                              style: TextStyle(
-                                                  fontSize: 13,
-                                                  color: theme.textTheme.bodySmall
-                                                      ?.color)),
-                                        ],
-                                      ]),
+                                      ),
                                     if (riderStatus == 'busy' &&
                                         assignedOrder.isNotEmpty)
                                       Padding(

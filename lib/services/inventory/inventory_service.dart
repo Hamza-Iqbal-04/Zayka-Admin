@@ -18,12 +18,27 @@ import 'inventory_feature_guard.dart';
 import '../pos/bulk_order_service.dart';
 import 'package:rxdart/rxdart.dart';
 
+class RecipeResolutionResult {
+  final Map<String, String> recipeIds;
+  final List<String> failedItemIds;
+
+  const RecipeResolutionResult({
+    this.recipeIds = const {},
+    this.failedItemIds = const [],
+  });
+
+  bool get hasFailures => failedItemIds.isNotEmpty;
+}
+
 class InventoryService {
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final FirebaseFirestore _db;
   final IngredientService _ingredientService = IngredientService();
   final IngredientUsageHistoryService _usageHistoryService =
       IngredientUsageHistoryService();
   final BulkOrderService _bulkOrderService = BulkOrderService();
+
+  InventoryService({FirebaseFirestore? firestore})
+      : _db = firestore ?? FirebaseFirestore.instance;
 
   /// Per-order mutex: prevents concurrent deduction calls for the same order
   /// (e.g. rapid status events, tab switches, listener restarts).
@@ -536,9 +551,10 @@ class InventoryService {
     final stRef =
         _db.collection(AppConstants.collectionStocktakes).doc(stocktakeId);
 
-    // 3. Perform WRITES in batched chunks to avoid 500-write limit
+    // 3. Perform chunked transactional writes with conflict detection &
+    // deterministic movement IDs so partial failures or concurrent sales are
+    // never silently clobbered or double-applied (INV-05 / INV-06).
     if (!needsApproval) {
-      // First, write stocktake record in 'applying' state so operation is tracked
       await stRef.set({
         'branchIds': scopedBranchIds,
         'recordedBy': recordedBy,
@@ -550,6 +566,9 @@ class InventoryService {
           'recordedByUid': recordedByUid!.trim(),
         'status': 'applying',
         'items': itemsList,
+        'appliedIngredientIds': <String>[],
+        'conflictedItems': <Map<String, dynamic>>[],
+        'conflictDetected': false,
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
         'totalVarianceValue': totalVarianceValue,
@@ -558,40 +577,118 @@ class InventoryService {
         'offlineSyncStatus': 'synced',
       });
 
-      final int maxWritesPerBatch = 400; // Safe threshold below 500
-      WriteBatch batch = _db.batch();
-      int currentWrites = 0;
+      final countedByIngId = <String, double>{
+        for (final item in itemsList)
+          item['ingredientId'].toString(): _safeDouble(item['systemStock']),
+      };
+      final conflictList = <Map<String, dynamic>>[];
 
-      for (int i = 0; i < updates.length; i++) {
-        // Each item update usually means 1 ingredient update + 1 movement = 2 writes
-        if (currentWrites + 2 >= maxWritesPerBatch) {
-          await batch.commit();
-          batch = _db.batch();
-          currentWrites = 0;
-        }
+      // Chunks of 35 items keep reads+writes safely under Firestore's 500-write tx limit.
+      const int chunkSize = 35;
+      for (int offset = 0; offset < updates.length; offset += chunkSize) {
+        final end = min(offset + chunkSize, updates.length);
+        final chunkUpdates = updates.sublist(offset, end);
+        final chunkMovements = iChunkSlice(movements, offset, end);
 
-        final update = updates[i];
-        batch.update(update['ref'] as DocumentReference,
-            update['data'] as Map<String, dynamic>);
-        currentWrites++;
+        await _db.runTransaction<void>((tx) async {
+          final stSnap = await tx.get(stRef);
+          final stData = stSnap.data() ?? const <String, dynamic>{};
+          final alreadyApplied = (stData['appliedIngredientIds'] as List? ?? [])
+              .map((e) => e.toString())
+              .toSet();
 
-        if (i < movements.length) {
-          final mov = movements[i];
-          final movRef = _movementsCol.doc();
-          batch.set(movRef, {
-            ...mov,
-            'createdAt': FieldValue.serverTimestamp(),
-          });
-          currentWrites++;
-        }
+          final ingRefs = <DocumentReference>[];
+          final ingSnaps = <DocumentSnapshot>[];
+          final activeIndices = <int>[];
+
+          for (int k = 0; k < chunkUpdates.length; k++) {
+            final ref = chunkUpdates[k]['ref'] as DocumentReference;
+            if (alreadyApplied.contains(ref.id)) continue;
+            activeIndices.add(k);
+            ingRefs.add(ref);
+          }
+          for (final ref in ingRefs) {
+            ingSnaps.add(await tx.get(ref));
+          }
+
+          final pendingTxWrites = <Function()>[];
+          final newlyAppliedIds = <String>[];
+          final chunkConflicts = <Map<String, dynamic>>[];
+
+          for (int idx = 0; idx < activeIndices.length; idx++) {
+            final k = activeIndices[idx];
+            final ingSnap = ingSnaps[idx];
+            if (!ingSnap.exists || ingSnap.data() == null) continue;
+            final ingData = Map<String, dynamic>.from(ingSnap.data() as Map);
+            final ingId = ingSnap.id;
+            final expectedCurrent = countedByIngId[ingId] ?? 0.0;
+            final liveStock =
+                _safeDouble((ingData['branchStocks'] as Map?)?[targetBranch]);
+
+            if ((liveStock - expectedCurrent).abs() > 0.0001) {
+              // Concurrent sale, receipt, or adjustment detected; do not blindly
+              // overwrite intervening changes (INV-06).
+              chunkConflicts.add({
+                'ingredientId': ingId,
+                'ingredientName': ingData['name'] ?? ingId,
+                'expectedSystemStock': expectedCurrent,
+                'liveStock': liveStock,
+                'actualCount': actualCounts[ingId],
+              });
+              continue;
+            }
+
+            final updateData =
+                Map<String, dynamic>.from(chunkUpdates[k]['data'] as Map);
+            pendingTxWrites.add(() => tx.update(ingSnap.reference, updateData));
+            if (k < chunkMovements.length) {
+              final mov = chunkMovements[k];
+              final movId = 'stocktake_${stocktakeId}_${_safeDocId(ingId)}';
+              pendingTxWrites.add(() => tx.set(
+                    _movementsCol.doc(movId),
+                    {
+                      ...mov,
+                      'createdAt': FieldValue.serverTimestamp(),
+                    },
+                  ));
+            }
+            newlyAppliedIds.add(ingId);
+          }
+
+          for (final w in pendingTxWrites) {
+            w();
+          }
+
+          if (newlyAppliedIds.isNotEmpty || chunkConflicts.isNotEmpty) {
+            tx.update(stRef, {
+              if (newlyAppliedIds.isNotEmpty)
+                'appliedIngredientIds': FieldValue.arrayUnion(newlyAppliedIds),
+              if (chunkConflicts.isNotEmpty)
+                'conflictedItems': FieldValue.arrayUnion(chunkConflicts),
+              if (chunkConflicts.isNotEmpty) 'conflictDetected': true,
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+          }
+          conflictList.addAll(chunkConflicts);
+        });
       }
-      
-      batch.update(stRef, {
-        'status': 'completed',
-        'appliedAt': FieldValue.serverTimestamp(),
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
-      await batch.commit();
+
+      if (conflictList.isNotEmpty) {
+        await stRef.update({
+          'status': 'pending_approval',
+          'needsApproval': true,
+          'conflictDetected': true,
+          'lastError':
+              'Concurrent stock movement detected on ${conflictList.length} item(s). Review variance before finalizing.',
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      } else {
+        await stRef.update({
+          'status': 'completed',
+          'appliedAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
     } else {
       await stRef.set({
         'branchIds': scopedBranchIds,
@@ -604,6 +701,9 @@ class InventoryService {
           'recordedByUid': recordedByUid!.trim(),
         'status': 'pending_approval',
         'items': itemsList,
+        'appliedIngredientIds': <String>[],
+        'conflictedItems': <Map<String, dynamic>>[],
+        'conflictDetected': false,
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
         'totalVarianceValue': totalVarianceValue,
@@ -646,27 +746,39 @@ class InventoryService {
     final stRef =
         _db.collection(AppConstants.collectionStocktakes).doc(stocktakeId);
 
-    // Atomically claim approval state to prevent concurrent approval races
+    // Atomically claim approval state to prevent concurrent approval races.
+    // Supports idempotent resumption from partial_failed or stale approving claims (>5m).
     final DocumentSnapshot<Map<String, dynamic>> stSnap =
         await _db.runTransaction((tx) async {
       final snap = await tx.get(stRef);
       if (!snap.exists) {
         throw Exception('Stocktake not found.');
       }
-      final currentStatus = snap.data()?['status'];
+      final currentData = snap.data() ?? const <String, dynamic>{};
+      final currentStatus = currentData['status'];
       if (currentStatus == 'completed') {
         return snap;
       }
       if (currentStatus == 'approving') {
-        throw Exception('Stocktake is currently being approved by another process. Please wait.');
-      }
-      if (currentStatus != 'pending_approval') {
-        throw Exception('Stocktake is not pending approval (status: $currentStatus).');
+        final claimedAt =
+            SafeFirestoreValue.timestamp(currentData['approvalClaimedAt']);
+        final staleClaim = claimedAt != null &&
+            DateTime.now().difference(claimedAt) > const Duration(minutes: 5);
+        if (!staleClaim) {
+          throw Exception(
+              'Stocktake is currently being approved by another process. Please wait.');
+        }
+      } else if (currentStatus != 'pending_approval' &&
+          currentStatus != 'partial_failed' &&
+          currentStatus != 'applying') {
+        throw Exception(
+            'Stocktake is not pending approval (status: $currentStatus).');
       }
       tx.update(stRef, {
         'status': 'approving',
         'approvalClaimedAt': FieldValue.serverTimestamp(),
         'approvedBy': approvedBy,
+        'updatedAt': FieldValue.serverTimestamp(),
       });
       return snap;
     });
@@ -678,6 +790,10 @@ class InventoryService {
 
     final data = stSnap.data()!;
     final List<dynamic> items = data['items'] as List? ?? [];
+    final Set<String> initiallyApplied =
+        (data['appliedIngredientIds'] as List? ?? [])
+            .map((e) => e.toString())
+            .toSet();
     final List<String> branchIds = List<String>.from(data['branchIds'] ?? []);
     final String targetBranch =
         InventoryBranchQueryHelper.requireSingleBranchId(
@@ -685,135 +801,145 @@ class InventoryService {
       action: 'approving this stocktake',
     );
     final scopedBranchIds = [targetBranch];
-    final ingredientSnaps =
-        <String, DocumentSnapshot<Map<String, dynamic>>>{};
+
+    final pendingItems = <Map<String, dynamic>>[];
     for (final item in items) {
       if (item is! Map) continue;
-      final ingredientId = item['ingredientId']?.toString() ?? '';
-      if (ingredientId.isEmpty || ingredientSnaps.containsKey(ingredientId)) {
-        continue;
-      }
-      ingredientSnaps[ingredientId] =
-          await _ingredientsCol.doc(ingredientId).get();
+      final ingId = item['ingredientId']?.toString() ?? '';
+      if (ingId.isEmpty || initiallyApplied.contains(ingId)) continue;
+      pendingItems.add(Map<String, dynamic>.from(item));
     }
 
-    final List<Map<String, dynamic>> updates = [];
-    final List<Map<String, dynamic>> movements = [];
-
-    for (final item in items) {
-      final ingredientId = item['ingredientId']?.toString() ?? '';
-      if (ingredientId.isEmpty) continue;
-      final actual = _safeDouble(item['actualCount']);
-      final ingSnap = ingredientSnaps[ingredientId];
-      final liveIngData = ingSnap?.data();
-      final liveStock = liveIngData != null
-          ? _safeDouble((liveIngData['branchStocks'] as Map?)?[targetBranch])
-          : _safeDouble(item['systemStock']);
-      final storedSystemStock = _safeDouble(item['systemStock']);
-      final physicalDelta = actual - storedSystemStock;
-      final rawNewStock = liveStock + physicalDelta;
-      final newStock = max(0.0, rawNewStock);
-      final wasClamped = rawNewStock < 0;
-      final current = liveStock;
-
-      if (physicalDelta != 0) {
-        final ingRef = _ingredientsCol.doc(ingredientId);
-        final updateData = <String, dynamic>{
-          'branchStocks.$targetBranch': newStock,
-          'updatedAt': FieldValue.serverTimestamp(),
-        };
-        var batchAllocations = <Map<String, dynamic>>[];
-        if (liveIngData != null && liveIngData['isPerishable'] == true) {
-          final costPerUnit = _safeDouble(liveIngData['costPerUnit']);
-          final existingBatches = PerishableBatchUtils.batchesForBranch(
-              liveIngData, targetBranch);
-          final mutation = physicalDelta > 0
-              ? PerishableBatchUtils.addBatch(
-                  existingBatches,
-                  quantity: physicalDelta,
-                  branchId: targetBranch,
-                  unit: (liveIngData['unit'] ?? '').toString(),
-                  costPerUnit: costPerUnit,
-                  receivedAt: TimeUtils.nowQatar(),
-                  sourceType: 'stocktake_variance',
-                  sourceId: stocktakeId,
-                  status: PerishableBatchUtils.statusUnknownExpiry,
-                  warning:
-                      'Positive stocktake variance needs expiry review before use.',
-                )
-              : PerishableBatchUtils.consumeFifo(
-                  existingBatches,
-                  quantity: physicalDelta.abs(),
-                  includeExpired: true,
-                  includeUnknown: true,
-                );
-          updateData['branchExpiryBatches.$targetBranch'] = mutation.batches;
-          batchAllocations = mutation.allocations;
-        }
-        updates.add({
-          'ref': ingRef,
-          'data': updateData,
-        });
-
-        movements.add({
-          'branchIds': scopedBranchIds,
-          'ingredientId': ingredientId,
-          'ingredientName': item['ingredientName'],
-          'movementType': 'stocktake',
-          'operationId': '${stocktakeId}_$ingredientId',
-          'sourceType': 'stocktake',
-          'sourceScreen': 'inventory_stocktake',
-          'quantity': physicalDelta,
-          'balanceBefore': current,
-          'balanceAfter': newStock,
-          'referenceId': stocktakeId,
-          'reason': 'Stocktake Approval | ${item['reason'] ?? ''}',
-          if (wasClamped)
-            'warning':
-                'Stock clamped to 0 upon approval (stock dropped during approval delay)',
-          'recordedBy': approvedBy,
-          if (approvedByName?.trim().isNotEmpty ?? false)
-            'recordedByName': approvedByName!.trim(),
-          if (approvedByEmail?.trim().isNotEmpty ?? false)
-            'recordedByEmail': approvedByEmail!.trim(),
-          if (approvedByUid?.trim().isNotEmpty ?? false)
-            'recordedByUid': approvedByUid!.trim(),
-          if (batchAllocations.isNotEmpty)
-            'batchAllocations': batchAllocations,
-        });
-      }
-    }
-
-    // Write everything in chunks
+    var anyApplied = initiallyApplied.isNotEmpty;
     try {
-      final int maxWritesPerBatch = 400; // Safe threshold below 500
-      WriteBatch batch = _db.batch();
-      int currentWrites = 0;
+      // Execute in transactional chunks of 35 items with deterministic movement IDs
+      // and per-item appliedIngredientIds checkpoints (INV-05).
+      const int chunkSize = 35;
+      for (int offset = 0; offset < pendingItems.length; offset += chunkSize) {
+        final chunk = pendingItems.sublist(
+            offset, min(offset + chunkSize, pendingItems.length));
+        await _db.runTransaction<void>((tx) async {
+          final liveStSnap = await tx.get(stRef);
+          final liveApplied =
+              (liveStSnap.data()?['appliedIngredientIds'] as List? ?? [])
+                  .map((e) => e.toString())
+                  .toSet();
 
-      for (int i = 0; i < updates.length; i++) {
-        if (currentWrites + 2 >= maxWritesPerBatch) {
-          await batch.commit();
-          batch = _db.batch();
-          currentWrites = 0;
-        }
+          final snaps = <String, DocumentSnapshot<Map<String, dynamic>>>{};
+          for (final item in chunk) {
+            final ingId = item['ingredientId']?.toString() ?? '';
+            if (ingId.isEmpty || liveApplied.contains(ingId)) continue;
+            if (!snaps.containsKey(ingId)) {
+              snaps[ingId] = await tx.get(_ingredientsCol.doc(ingId));
+            }
+          }
 
-        final update = updates[i];
-        batch.update(update['ref'] as DocumentReference,
-            update['data'] as Map<String, dynamic>);
-        currentWrites++;
+          final txWrites = <Function()>[];
+          final chunkAppliedIds = <String>[];
 
-        if (i < movements.length) {
-          final mov = movements[i];
-          final movRef = _movementsCol.doc();
-          batch.set(movRef, {
-            ...mov,
-            'createdAt': FieldValue.serverTimestamp(),
-          });
-          currentWrites++;
-        }
+          for (final item in chunk) {
+            final ingredientId = item['ingredientId']?.toString() ?? '';
+            if (ingredientId.isEmpty || liveApplied.contains(ingredientId)) {
+              continue;
+            }
+            final ingSnap = snaps[ingredientId];
+            final liveIngData = ingSnap?.data();
+            if (ingSnap == null || !ingSnap.exists || liveIngData == null) {
+              continue;
+            }
+
+            final actual = _safeDouble(item['actualCount']);
+            final liveStock =
+                _safeDouble((liveIngData['branchStocks'] as Map?)?[targetBranch]);
+            final storedSystemStock = _safeDouble(item['systemStock']);
+            final physicalDelta = actual - storedSystemStock;
+            final rawNewStock = liveStock + physicalDelta;
+            final newStock = max(0.0, rawNewStock);
+            final wasClamped = rawNewStock < 0;
+
+            if (physicalDelta != 0) {
+              final updateData = <String, dynamic>{
+                'branchStocks.$targetBranch': newStock,
+                'updatedAt': FieldValue.serverTimestamp(),
+              };
+              var batchAllocations = <Map<String, dynamic>>[];
+              if (liveIngData['isPerishable'] == true) {
+                final costPerUnit = _safeDouble(liveIngData['costPerUnit']);
+                final existingBatches = PerishableBatchUtils.batchesForBranch(
+                    liveIngData, targetBranch);
+                final mutation = physicalDelta > 0
+                    ? PerishableBatchUtils.addBatch(
+                        existingBatches,
+                        quantity: physicalDelta,
+                        branchId: targetBranch,
+                        unit: (liveIngData['unit'] ?? '').toString(),
+                        costPerUnit: costPerUnit,
+                        receivedAt: TimeUtils.nowQatar(),
+                        sourceType: 'stocktake_variance',
+                        sourceId: stocktakeId,
+                        status: PerishableBatchUtils.statusUnknownExpiry,
+                        warning:
+                            'Positive stocktake variance needs expiry review before use.',
+                      )
+                    : PerishableBatchUtils.consumeFifo(
+                        existingBatches,
+                        quantity: physicalDelta.abs(),
+                        includeExpired: true,
+                        includeUnknown: true,
+                      );
+                updateData['branchExpiryBatches.$targetBranch'] =
+                    mutation.batches;
+                batchAllocations = mutation.allocations;
+              }
+              txWrites.add(() => tx.update(ingSnap.reference, updateData));
+
+              final movId =
+                  'stocktake_${stocktakeId}_${_safeDocId(ingredientId)}';
+              txWrites.add(() => tx.set(_movementsCol.doc(movId), {
+                    'branchIds': scopedBranchIds,
+                    'ingredientId': ingredientId,
+                    'ingredientName': item['ingredientName'],
+                    'movementType': 'stocktake',
+                    'operationId': '${stocktakeId}_$ingredientId',
+                    'sourceType': 'stocktake',
+                    'sourceScreen': 'inventory_stocktake',
+                    'quantity': physicalDelta,
+                    'balanceBefore': liveStock,
+                    'balanceAfter': newStock,
+                    'referenceId': stocktakeId,
+                    'reason': 'Stocktake Approval | ${item['reason'] ?? ''}',
+                    if (wasClamped)
+                      'warning':
+                          'Stock clamped to 0 upon approval (stock dropped during approval delay)',
+                    'recordedBy': approvedBy,
+                    if (approvedByName?.trim().isNotEmpty ?? false)
+                      'recordedByName': approvedByName!.trim(),
+                    if (approvedByEmail?.trim().isNotEmpty ?? false)
+                      'recordedByEmail': approvedByEmail!.trim(),
+                    if (approvedByUid?.trim().isNotEmpty ?? false)
+                      'recordedByUid': approvedByUid!.trim(),
+                    if (batchAllocations.isNotEmpty)
+                      'batchAllocations': batchAllocations,
+                    'createdAt': FieldValue.serverTimestamp(),
+                  }));
+            }
+            chunkAppliedIds.add(ingredientId);
+          }
+
+          for (final w in txWrites) {
+            w();
+          }
+          if (chunkAppliedIds.isNotEmpty) {
+            tx.update(stRef, {
+              'appliedIngredientIds': FieldValue.arrayUnion(chunkAppliedIds),
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+            anyApplied = true;
+          }
+        });
       }
 
-      batch.update(stRef, {
+      await stRef.update({
         'status': 'completed',
         'approvedBy': approvedBy,
         if (approvedByName?.trim().isNotEmpty ?? false)
@@ -823,17 +949,37 @@ class InventoryService {
         if (approvedByUid?.trim().isNotEmpty ?? false)
           'approvedByUid': approvedByUid!.trim(),
         'approvedAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
       });
-
-      await batch.commit();
     } catch (e) {
+      // Never blindly revert partially committed stocktake approvals to
+      // pending_approval (INV-05): mark partial_failed so retries resume ONLY
+      // remaining unapplied items cleanly.
       await stRef.update({
-        'status': 'pending_approval',
+        'status': anyApplied ? 'partial_failed' : 'pending_approval',
         'lastApprovalError': e.toString(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
       rethrow;
     }
+  }
+
+  /// Resumes a stalled or partially failed stocktake application/approval
+  /// without double-applying already committed ingredient adjustments.
+  Future<void> resumeStocktake({
+    required String stocktakeId,
+    required String performedBy,
+    String? performedByName,
+    String? performedByEmail,
+    String? performedByUid,
+  }) async {
+    await approveStocktake(
+      stocktakeId,
+      performedBy,
+      approvedByName: performedByName,
+      approvedByEmail: performedByEmail,
+      approvedByUid: performedByUid,
+    );
   }
 
   /// Rejects a pending stocktake without applying changes.
@@ -960,13 +1106,27 @@ class InventoryService {
     required List<String> branchIds,
     required String recordedBy,
   }) async {
-    final allowsIntegration =
-        await InventoryFeatureGuard.isRecipeStockControlEnabled(
+    final stockControlStatus =
+        await InventoryFeatureGuard.checkRecipeStockControl(
       action: 'deducting order inventory',
     );
-    if (!allowsIntegration) {
+    if (stockControlStatus == RecipeStockControlStatus.disabled) {
       debugPrint(
-        '🔍 [INVENTORY DEDUCTION] Bypassing ingredient deduction because Recipe-Based Stock Control is disabled or unavailable.',
+        '🔍 [INVENTORY DEDUCTION] Bypassing ingredient deduction because Recipe-Based Stock Control is disabled.',
+      );
+      return;
+    }
+    if (stockControlStatus == RecipeStockControlStatus.unavailable) {
+      debugPrint(
+        '⚠️ [INVENTORY DEDUCTION] Feature config unavailable for orderId=$orderId. Scheduling retry.',
+      );
+      await _queueOrderRetryWithReviewState(
+        orderId: orderId,
+        branchIds: branchIds,
+        recordedBy: recordedBy,
+        type: 'inventory.deduct_order',
+        status: 'retry_scheduled',
+        reason: 'Feature configuration is temporarily unavailable.',
       );
       return;
     }
@@ -997,37 +1157,54 @@ class InventoryService {
         // read that happens inside the transaction body.
         Map<String, String> fallbackRecipeIds = const {};
         Set<String> preFetchedItemIds = const {};
-        try {
-          final orderSnap = await _db
-              .collection(AppConstants.collectionOrders)
-              .doc(orderId)
-              .get()
-              .timeout(const Duration(seconds: 10));
-          if (orderSnap.exists) {
-            final data = orderSnap.data()!;
-            final isDeducted = data['inventoryDeducted'] == true;
+        final orderSnap = await _db
+            .collection(AppConstants.collectionOrders)
+            .doc(orderId)
+            .get()
+            .timeout(const Duration(seconds: 10));
+        if (orderSnap.exists) {
+          final data = orderSnap.data()!;
+          final isDeducted = data['inventoryDeducted'] == true;
+          debugPrint(
+              '🔍 [INVENTORY DEDUCTION] orderDoc fetched. exists=true, inventoryDeducted=$isDeducted');
+          if (!isDeducted) {
+            final rawData = data['items'] ?? data['orderItems'] ?? [];
+            final rawItems =
+                List<dynamic>.from(rawData is Iterable ? rawData : []);
+            final mappedItems = _mapList(rawItems);
             debugPrint(
-                '🔍 [INVENTORY DEDUCTION] orderDoc fetched. exists=true, inventoryDeducted=$isDeducted');
-            if (!isDeducted) {
-              final rawData = data['items'] ?? data['orderItems'] ?? [];
-              final rawItems =
-                  List<dynamic>.from(rawData is Iterable ? rawData : []);
-              debugPrint(
-                  '🔍 [INVENTORY DEDUCTION] Pre-fetching fallback recipe IDs for ${rawItems.length} items');
-              fallbackRecipeIds =
-                  await _resolveFallbackRecipeIds(_mapList(rawItems));
-              preFetchedItemIds = _mapList(rawItems)
-                  .map((i) => (i['menuItemId'] ?? i['itemId'] ?? i['productId'] ?? '').toString().trim())
-                  .toSet();
-              debugPrint(
-                  '🔍 [INVENTORY DEDUCTION] Pre-fetch fallback recipe IDs resolved: $fallbackRecipeIds');
+                '🔍 [INVENTORY DEDUCTION] Pre-fetching fallback recipe IDs for ${rawItems.length} items');
+            final resolution = await _resolveFallbackRecipeIds(mappedItems);
+            if (resolution.hasFailures) {
+              // INV-03: Never mark an order inventoryDeducted=true when any
+              // recipe lookup failed; flag pending_review and enqueue retry.
+              await _queueOrderRetryWithReviewState(
+                orderId: orderId,
+                branchIds: branchIds.isNotEmpty
+                    ? branchIds
+                    : List<String>.from(data['branchIds'] ?? const []),
+                recordedBy: recordedBy,
+                type: 'inventory.deduct_order',
+                status: 'pending_review',
+                unresolvedItemIds: resolution.failedItemIds,
+                reason:
+                    'Fallback recipe lookup failed for: ${resolution.failedItemIds.join(', ')}',
+              );
+              return;
             }
-          } else {
+            fallbackRecipeIds = resolution.recipeIds;
+            preFetchedItemIds = mappedItems
+                .map((i) =>
+                    (i['menuItemId'] ?? i['itemId'] ?? i['productId'] ?? '')
+                        .toString()
+                        .trim())
+                .toSet();
             debugPrint(
-                '⚠️ [INVENTORY DEDUCTION] orderDoc for orderId=$orderId does not exist in Firestore!');
+                '🔍 [INVENTORY DEDUCTION] Pre-fetch fallback recipe IDs resolved: $fallbackRecipeIds');
           }
-        } catch (e) {
-          debugPrint('⚠️ InventoryService.deductForOrder pre-fetch error: $e');
+        } else {
+          debugPrint(
+              '⚠️ [INVENTORY DEDUCTION] orderDoc for orderId=$orderId does not exist in Firestore!');
         }
 
         debugPrint(
@@ -1164,6 +1341,41 @@ class InventoryService {
     );
   }
 
+  Future<void> _queueOrderRetryWithReviewState({
+    required String orderId,
+    required List<String> branchIds,
+    required String recordedBy,
+    required String type,
+    required String status,
+    required String reason,
+    List<String> unresolvedItemIds = const [],
+  }) async {
+    try {
+      await _db.collection(AppConstants.collectionOrders).doc(orderId).set({
+        if (type == 'inventory.deduct_order') 'inventoryDeducted': false,
+        'inventoryDeductionStatus': status,
+        'requiresInventoryReview': true,
+        'inventoryDeductionError': reason,
+        if (unresolvedItemIds.isNotEmpty)
+          'unresolvedInventoryItemIds': unresolvedItemIds,
+      }, SetOptions(merge: true));
+    } catch (_) {}
+    try {
+      await OfflineInventoryQueue.queueOperation(
+        type: type,
+        branchIds: branchIds,
+        createdBy: recordedBy,
+        description: 'Retry inventory sync ($status) for $orderId',
+        idempotencyKey: '${type.replaceAll('.', '_')}_$orderId',
+        payload: {
+          'orderId': orderId,
+          'branchIds': branchIds,
+          'recordedBy': recordedBy,
+        },
+      );
+    } catch (_) {}
+  }
+
   /// Restores ingredient stock for a cancelled order or item.
   /// Reverts the deductions made by [deductItemsInTransaction].
   Future<void> restoreForOrder({
@@ -1171,13 +1383,24 @@ class InventoryService {
     required List<String> branchIds,
     required String recordedBy,
   }) async {
-    final allowsIntegration =
-        await InventoryFeatureGuard.isRecipeStockControlEnabled(
+    final stockControlStatus =
+        await InventoryFeatureGuard.checkRecipeStockControl(
       action: 'restoring order inventory',
     );
-    if (!allowsIntegration) {
+    if (stockControlStatus == RecipeStockControlStatus.disabled) {
       debugPrint(
-        '🔍 [INVENTORY RESTORATION] Bypassing ingredient restoration because Recipe-Based Stock Control is disabled or unavailable.',
+        '🔍 [INVENTORY RESTORATION] Bypassing ingredient restoration because Recipe-Based Stock Control is disabled.',
+      );
+      return;
+    }
+    if (stockControlStatus == RecipeStockControlStatus.unavailable) {
+      await _queueOrderRetryWithReviewState(
+        orderId: orderId,
+        branchIds: branchIds,
+        recordedBy: recordedBy,
+        type: 'inventory.restore_order',
+        status: 'retry_scheduled',
+        reason: 'Feature configuration is temporarily unavailable.',
       );
       return;
     }
@@ -1200,25 +1423,36 @@ class InventoryService {
       // ━━ Pre-fetch order items to resolve fallback recipe IDs BEFORE the
       // transaction starts (same pattern as deductForOrder).
       Map<String, String> fallbackRecipeIds = const {};
-      try {
-        final orderSnap = await _db
-            .collection(AppConstants.collectionOrders)
-            .doc(orderId)
-            .get()
-            .timeout(const Duration(seconds: 10));
-        if (orderSnap.exists) {
-          final data = orderSnap.data()!;
-          if (data['inventoryDeducted'] == true &&
-              data['inventoryRestored'] != true) {
-            final rawData = data['items'] ?? data['orderItems'] ?? [];
-            final rawItems =
-                List<dynamic>.from(rawData is Iterable ? rawData : []);
-            fallbackRecipeIds =
-                await _resolveFallbackRecipeIds(_mapList(rawItems));
+      final orderSnap = await _db
+          .collection(AppConstants.collectionOrders)
+          .doc(orderId)
+          .get()
+          .timeout(const Duration(seconds: 10));
+      if (orderSnap.exists) {
+        final data = orderSnap.data()!;
+        if (data['inventoryDeducted'] == true &&
+            data['inventoryRestored'] != true) {
+          final rawData = data['items'] ?? data['orderItems'] ?? [];
+          final rawItems =
+              List<dynamic>.from(rawData is Iterable ? rawData : []);
+          final resolution = await _resolveFallbackRecipeIds(_mapList(rawItems));
+          if (resolution.hasFailures) {
+            await _queueOrderRetryWithReviewState(
+              orderId: orderId,
+              branchIds: branchIds.isNotEmpty
+                  ? branchIds
+                  : List<String>.from(data['branchIds'] ?? const []),
+              recordedBy: recordedBy,
+              type: 'inventory.restore_order',
+              status: 'pending_review',
+              unresolvedItemIds: resolution.failedItemIds,
+              reason:
+                  'Fallback recipe lookup failed during restoration for: ${resolution.failedItemIds.join(', ')}',
+            );
+            return;
           }
+          fallbackRecipeIds = resolution.recipeIds;
         }
-      } catch (e) {
-        debugPrint('⚠️ InventoryService.restoreForOrder pre-fetch error: $e');
       }
 
       await _db.runTransaction<void>((transaction) async {
@@ -1306,7 +1540,12 @@ class InventoryService {
     if (!allowsIntegration || items.isEmpty) return;
 
     try {
-      final fallbackRecipeIds = await _resolveFallbackRecipeIds(items);
+      final resolution = await _resolveFallbackRecipeIds(items);
+      if (resolution.hasFailures) {
+        throw StateError(
+          'Fallback recipe lookup failed for: ${resolution.failedItemIds.join(', ')}',
+        );
+      }
       await _db.runTransaction<void>((transaction) async {
         await restoreItemsInTransaction(
           transaction: transaction,
@@ -1317,7 +1556,7 @@ class InventoryService {
           reason: reason,
           batchKey:
               'dish_cancellation_${DateTime.now().millisecondsSinceEpoch}',
-          fallbackRecipeIds: fallbackRecipeIds,
+          fallbackRecipeIds: resolution.recipeIds,
         );
       }).timeout(const Duration(seconds: 15));
     } catch (e, stack) {
@@ -1326,13 +1565,13 @@ class InventoryService {
   }
 
   /// Pre-fetches a map of menuItemId → recipeId for items that do not have
-  /// a recipeId field stored directly on the order item.  This query runs
-  /// OUTSIDE the Firestore transaction so we can still use it as a doc-ref
-  /// get inside the transaction, which Firestore transactions require.
-  Future<Map<String, String>> _resolveFallbackRecipeIds(
+  /// a recipeId field stored directly on the order item. Distinguishes
+  /// "no recipe configured" from query lookup failures (INV-03).
+  Future<RecipeResolutionResult> _resolveFallbackRecipeIds(
     List<Map<String, dynamic>> items,
   ) async {
     final result = <String, String>{};
+    final failedIds = <String>{};
     final futures = <Future<void>>[];
     for (final item in items) {
       final menuItemId =
@@ -1357,6 +1596,7 @@ class InventoryService {
               result[menuItemId] = q.docs.first.id;
             }
           } catch (e) {
+            failedIds.add(menuItemId);
             debugPrint(
                 '⚠️ InventoryService._resolveFallbackRecipeIds: $menuItemId → $e');
           }
@@ -1383,6 +1623,7 @@ class InventoryService {
                   result['addon_$addonId'] = q.docs.first.id;
                 }
               } catch (e) {
+                failedIds.add('addon_$addonId');
                 debugPrint(
                     '⚠️ InventoryService._resolveFallbackRecipeIds addon: $addonId → $e');
               }
@@ -1392,7 +1633,10 @@ class InventoryService {
       }
     }
     await Future.wait(futures);
-    return result;
+    return RecipeResolutionResult(
+      recipeIds: result,
+      failedItemIds: failedIds.toList(growable: false),
+    );
   }
 
   Future<void> _applyInventoryDeltaInTransaction({
@@ -1441,12 +1685,35 @@ class InventoryService {
         });
       }
     }
+    List<Map<String, dynamic>> consumeRestoreAllocs(
+      String ingredientId,
+      double targetQty,
+    ) {
+      final pool = restoreAllocationsByIngredient[ingredientId];
+      if (pool == null || pool.isEmpty || targetQty <= 0) {
+        return const <Map<String, dynamic>>[];
+      }
+      final taken = <Map<String, dynamic>>[];
+      var rem = targetQty;
+      for (final entry in pool) {
+        if (rem <= 0.00001) break;
+        final avail = _safeDouble(entry['quantity']);
+        if (avail <= 0.00001) continue;
+        final use = min(avail, rem);
+        entry['quantity'] = max(0.0, avail - use);
+        rem -= use;
+        taken.add({...entry, 'quantity': use});
+      }
+      return taken;
+    }
     final targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
       branchIds,
       action: 'posting inventory for this order',
     );
 
     final Map<String, double> runningBalances = {};
+    final Map<String, double> runningPosPortions = {};
+    final Map<String, Map<String, double>> runningBulkPortions = {};
     final Map<String, List<Map<String, dynamic>>> runningBatches = {};
     final Map<String, List<Map<String, dynamic>>> operationBatchAllocations =
         {};
@@ -1459,8 +1726,11 @@ class InventoryService {
           (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? '')
               .toString()
               .trim();
-      final int initialItemQuantity = _safeInt(item['quantity'], fallback: 1);
-      double remainingItemQuantity = initialItemQuantity.toDouble();
+      final rawQty = item['quantity'];
+      final double initialItemQuantity = (rawQty == null || rawQty.toString().trim().isEmpty)
+          ? 1.0
+          : _safeDouble(rawQty, fallback: 0.0);
+      double remainingItemQuantity = initialItemQuantity;
       debugPrint(
           '🔍 [INVENTORY DEDUCTION] Processing itemIndex=$itemIndex: menuItemId=$menuItemId, quantity=$remainingItemQuantity, direction=$direction');
       if (menuItemId.isEmpty || remainingItemQuantity <= 0) {
@@ -1481,83 +1751,153 @@ class InventoryService {
         throw StateError('STALE_PREFETCH');
       }
 
-      // ── Check if dish has pre-made portion stock from CK transfers ──
+      // ── Defer ALL prepared-portion writes via pendingWrites until every read
+      // across items/recipes/ingredients finishes (INV-04). ──
       if (menuData != null && direction < 0) {
         if (bulkOrderId != null && bulkOrderId.isNotEmpty) {
-          // Bulk Order logic: check purposeBulkOrder pool first
           final resolvedKey = DishStockService.findBulkOrderStockKey(
             menuData,
             targetBranch,
             bulkOrderId,
           );
-          final double bulkStock = DishStockService.getBulkOrderStockFromData(
+          final double initialBulkStock =
+              DishStockService.getBulkOrderStockFromData(
             menuData,
             targetBranch,
             bulkOrderId,
           );
+          final double bulkStock = (resolvedKey != null)
+              ? (runningBulkPortions[menuItemId]?[resolvedKey] ??
+                  initialBulkStock)
+              : initialBulkStock;
           if (bulkStock > 0) {
-            final double portionDeductQty = remainingItemQuantity.clamp(0.0, bulkStock).toDouble();
-            DishStockService.decrementOnSale(
-              transaction,
-              menuItemId: menuItemId,
-              branchId: targetBranch,
-              quantity: portionDeductQty,
-              purpose: DishStockService.purposeBulkOrder,
-              linkedBulkOrderId: bulkOrderId,
-              resolvedKey: resolvedKey,
+            final double portionDeductQty =
+                remainingItemQuantity.clamp(0.0, bulkStock).toDouble();
+            if (resolvedKey != null) {
+              runningBulkPortions.putIfAbsent(menuItemId, () => {});
+              runningBulkPortions[menuItemId]![resolvedKey] =
+                  max(0.0, bulkStock - portionDeductQty);
+            }
+            final itemTitle =
+                (menuData['name'] ?? item['name'] ?? menuItemId).toString();
+            final dishMovRef = _movementsCol.doc(
+              'dish_${_safeDocId(orderId)}_${normalizedBatchKey}_${itemIndex}_bulk_${_safeDocId(menuItemId)}',
             );
-
-            operationPortionDeductions[menuItemId] = {
-              'quantity': portionDeductQty,
-              'purpose': DishStockService.purposeBulkOrder,
-              'linkedBulkOrderId': resolvedKey ?? bulkOrderId,
-            };
-            
-            // Log dish portion deduction in stock_movements
-            final dishMovRef = _movementsCol.doc();
-            transaction.set(dishMovRef, {
-              'branchIds': branchIds,
-              'menuItemId': menuItemId,
-              'ingredientName': (menuData['name'] ?? item['name'] ?? menuItemId).toString(),
-              'movementType': 'order_deduction',
-              'itemType': AppConstants.transferItemTypeDish,
-              'quantity': -portionDeductQty,
-              'unit': 'portions',
-              'balanceBefore': bulkStock,
-              'balanceAfter': max(0.0, bulkStock - portionDeductQty),
-              'referenceId': orderId,
-              'reason': 'POS portion deduction (bulk order $bulkOrderId)',
-              'recordedBy': recordedBy,
-              'createdAt': FieldValue.serverTimestamp(),
-            });
-
-            debugPrint('✅ [INVENTORY DEDUCTION] Deducted $portionDeductQty bulk portions for "$menuItemId" at branch $targetBranch');
-            remainingItemQuantity -= portionDeductQty;
-          }
-
-          // Fallback: If bulk_order pool didn't fulfill entire line item, check pos_sale prepared portions before raw ingredients!
-          if (remainingItemQuantity > 0) {
-            final sellableStock = DishStockService.getSellableStockConsideringInTransit(menuData, targetBranch);
-            if (sellableStock > 0) {
-              final double portionDeductQty = remainingItemQuantity.clamp(0.0, sellableStock).toDouble();
+            pendingWrites.add(() {
               DishStockService.decrementOnSale(
                 transaction,
                 menuItemId: menuItemId,
                 branchId: targetBranch,
                 quantity: portionDeductQty,
-                purpose: DishStockService.purposePosOrOnline,
+                purpose: DishStockService.purposeBulkOrder,
+                linkedBulkOrderId: bulkOrderId,
+                resolvedKey: resolvedKey,
               );
-
-              operationPortionDeductions['${menuItemId}_pos'] = {
-                'quantity': portionDeductQty,
-                'purpose': DishStockService.purposePosOrOnline,
-              };
-
-              final dishMovRef = _movementsCol.doc();
               transaction.set(dishMovRef, {
                 'branchIds': branchIds,
                 'menuItemId': menuItemId,
-                'ingredientName': (menuData['name'] ?? item['name'] ?? menuItemId).toString(),
+                'ingredientName': itemTitle,
+                'movementType': 'order_deduction',
+                'itemType': AppConstants.transferItemTypeDish,
+                'quantity': -portionDeductQty,
+                'unit': 'portions',
+                'balanceBefore': bulkStock,
+                'balanceAfter': max(0.0, bulkStock - portionDeductQty),
+                'referenceId': orderId,
+                'reason': 'POS portion deduction (bulk order $bulkOrderId)',
+                'recordedBy': recordedBy,
+                'createdAt': FieldValue.serverTimestamp(),
+              });
+            });
+
+            operationPortionDeductions[menuItemId] = {
+              'quantity':
+                  ((operationPortionDeductions[menuItemId]?['quantity'] as num?)
+                              ?.toDouble() ??
+                          0.0) +
+                      portionDeductQty,
+              'purpose': DishStockService.purposeBulkOrder,
+              'linkedBulkOrderId': resolvedKey ?? bulkOrderId,
+            };
+            remainingItemQuantity -= portionDeductQty;
+          }
+
+          if (remainingItemQuantity > 0) {
+            final sellableStock = runningPosPortions[menuItemId] ??
+                DishStockService.getSellableStockConsideringInTransit(
+                    menuData, targetBranch);
+            if (sellableStock > 0) {
+              final double portionDeductQty =
+                  remainingItemQuantity.clamp(0.0, sellableStock).toDouble();
+              runningPosPortions[menuItemId] =
+                  max(0.0, sellableStock - portionDeductQty);
+              final itemTitle =
+                  (menuData['name'] ?? item['name'] ?? menuItemId).toString();
+              final dishMovRef = _movementsCol.doc(
+                'dish_${_safeDocId(orderId)}_${normalizedBatchKey}_${itemIndex}_pos_${_safeDocId(menuItemId)}',
+              );
+              pendingWrites.add(() {
+                DishStockService.decrementOnSale(
+                  transaction,
+                  menuItemId: menuItemId,
+                  branchId: targetBranch,
+                  quantity: portionDeductQty,
+                  purpose: DishStockService.purposePosOrOnline,
+                );
+                transaction.set(dishMovRef, {
+                  'branchIds': branchIds,
+                  'menuItemId': menuItemId,
+                  'ingredientName': itemTitle,
+                  'movementType': 'order_deduction',
+                  'itemType': AppConstants.transferItemTypeDish,
+                  'quantity': -portionDeductQty,
+                  'unit': 'portions',
+                  'balanceBefore': sellableStock,
+                  'balanceAfter': max(0.0, sellableStock - portionDeductQty),
+                  'referenceId': orderId,
+                  'reason':
+                      'POS prepared portion deduction (bulk order general fallback)',
+                  'recordedBy': recordedBy,
+                  'createdAt': FieldValue.serverTimestamp(),
+                });
+              });
+
+              operationPortionDeductions['${menuItemId}_pos'] = {
+                'quantity': ((operationPortionDeductions['${menuItemId}_pos']
+                                ?['quantity'] as num?)
+                            ?.toDouble() ??
+                        0.0) +
+                    portionDeductQty,
+                'purpose': DishStockService.purposePosOrOnline,
+              };
+              remainingItemQuantity -= portionDeductQty;
+            }
+          }
+        } else {
+          final sellableStock = runningPosPortions[menuItemId] ??
+              DishStockService.getSellableStockConsideringInTransit(
+                  menuData, targetBranch);
+          if (sellableStock > 0) {
+            final double portionDeductQty =
+                remainingItemQuantity.clamp(0.0, sellableStock).toDouble();
+            runningPosPortions[menuItemId] =
+                max(0.0, sellableStock - portionDeductQty);
+            final itemTitle =
+                (menuData['name'] ?? item['name'] ?? menuItemId).toString();
+            final dishMovRef = _movementsCol.doc(
+              'dish_${_safeDocId(orderId)}_${normalizedBatchKey}_${itemIndex}_${_safeDocId(menuItemId)}',
+            );
+            pendingWrites.add(() {
+              DishStockService.decrementOnSale(
+                transaction,
+                menuItemId: menuItemId,
+                branchId: targetBranch,
+                quantity: portionDeductQty,
+              );
+              transaction.set(dishMovRef, {
+                'branchIds': branchIds,
+                'menuItemId': menuItemId,
+                'ingredientName': itemTitle,
                 'movementType': 'order_deduction',
                 'itemType': AppConstants.transferItemTypeDish,
                 'quantity': -portionDeductQty,
@@ -1565,71 +1905,66 @@ class InventoryService {
                 'balanceBefore': sellableStock,
                 'balanceAfter': max(0.0, sellableStock - portionDeductQty),
                 'referenceId': orderId,
-                'reason': 'POS prepared portion deduction (bulk order general fallback)',
+                'reason': 'POS portion deduction',
                 'recordedBy': recordedBy,
                 'createdAt': FieldValue.serverTimestamp(),
               });
-
-              debugPrint('✅ [INVENTORY DEDUCTION] Deducted $portionDeductQty general prepared portions for "$menuItemId" at branch $targetBranch for bulk order');
-              remainingItemQuantity -= portionDeductQty;
-            }
-          }
-        } else {
-          // Normal POS/Online logic: check pos_sale pool considering in-transit
-          final sellableStock = DishStockService.getSellableStockConsideringInTransit(menuData, targetBranch);
-          if (sellableStock > 0) {
-            final double portionDeductQty = remainingItemQuantity.clamp(0.0, sellableStock).toDouble();
-            DishStockService.decrementOnSale(
-              transaction,
-              menuItemId: menuItemId,
-              branchId: targetBranch,
-              quantity: portionDeductQty,
-            );
-
-            operationPortionDeductions[menuItemId] = {
-              'quantity': portionDeductQty,
-              'purpose': DishStockService.purposePosOrOnline,
-            };
-
-            // Log dish portion deduction in stock_movements
-            final dishMovRef = _movementsCol.doc();
-            transaction.set(dishMovRef, {
-              'branchIds': branchIds,
-              'menuItemId': menuItemId,
-              'ingredientName': (menuData['name'] ?? item['name'] ?? menuItemId).toString(),
-              'movementType': 'order_deduction',
-              'itemType': AppConstants.transferItemTypeDish,
-              'quantity': -portionDeductQty,
-              'unit': 'portions',
-              'balanceBefore': sellableStock,
-              'balanceAfter': max(0.0, sellableStock - portionDeductQty),
-              'referenceId': orderId,
-              'reason': 'POS portion deduction',
-              'recordedBy': recordedBy,
-              'createdAt': FieldValue.serverTimestamp(),
             });
 
-            debugPrint('✅ [INVENTORY DEDUCTION] Deducted $portionDeductQty pre-made portions for "$menuItemId" at branch $targetBranch');
+            operationPortionDeductions[menuItemId] = {
+              'quantity':
+                  ((operationPortionDeductions[menuItemId]?['quantity'] as num?)
+                              ?.toDouble() ??
+                          0.0) +
+                      portionDeductQty,
+              'purpose': DishStockService.purposePosOrOnline,
+            };
             remainingItemQuantity -= portionDeductQty;
           }
         }
       } else if (menuData != null && direction > 0) {
-        // Order restoration: restore portions if this item had portion deductions
-        final portionDeduction = restorePortionDeductionsByMenuItem[menuItemId];
-        if (portionDeduction != null) {
+        // Restore both primary key and bulk fallback key (${menuItemId}_pos),
+        // decrementing the remaining pool so duplicate lines never double-restore.
+        final restoreKeys = <String>[menuItemId, '${menuItemId}_pos'];
+        for (final rk in restoreKeys) {
+          if (remainingItemQuantity <= 0.00001) break;
+          final portionDeduction = restorePortionDeductionsByMenuItem[rk];
+          if (portionDeduction == null) continue;
+          final double availRestore = _safeDouble(portionDeduction['quantity']);
+          if (availRestore <= 0.00001) continue;
           final double portionRestoreQty =
-              _safeDouble(portionDeduction['quantity']);
+              min(remainingItemQuantity, availRestore);
+          portionDeduction['quantity'] = max(0.0, availRestore - portionRestoreQty);
           final String restorePurpose =
-              (portionDeduction['purpose'] ?? DishStockService.purposePosOrOnline).toString();
+              (portionDeduction['purpose'] ?? DishStockService.purposePosOrOnline)
+                  .toString();
           final String? restoreBulkOrderId =
               portionDeduction['linkedBulkOrderId']?.toString();
 
-          if (portionRestoreQty > 0) {
-            final double balanceBefore = restorePurpose == DishStockService.purposeBulkOrder &&
-                    restoreBulkOrderId != null
-                ? DishStockService.getBulkOrderStockFromData(menuData, targetBranch, restoreBulkOrderId)
-                : DishStockService.getSellableStockFromData(menuData, targetBranch);
-
+          final double balanceBefore =
+              restorePurpose == DishStockService.purposeBulkOrder &&
+                      restoreBulkOrderId != null
+                  ? (runningBulkPortions[menuItemId]?[restoreBulkOrderId] ??
+                      DishStockService.getBulkOrderStockFromData(
+                          menuData, targetBranch, restoreBulkOrderId))
+                  : (runningPosPortions[menuItemId] ??
+                      DishStockService.getSellableStockFromData(
+                          menuData, targetBranch));
+          if (restorePurpose == DishStockService.purposeBulkOrder &&
+              restoreBulkOrderId != null) {
+            runningBulkPortions.putIfAbsent(menuItemId, () => {});
+            runningBulkPortions[menuItemId]![restoreBulkOrderId] =
+                balanceBefore + portionRestoreQty;
+          } else {
+            runningPosPortions[menuItemId] =
+                balanceBefore + portionRestoreQty;
+          }
+          final itemTitle =
+              (menuData['name'] ?? item['name'] ?? menuItemId).toString();
+          final dishRestoreMovRef = _movementsCol.doc(
+            'dish_restore_${_safeDocId(orderId)}_${normalizedBatchKey}_${itemIndex}_${_safeDocId(rk)}',
+          );
+          pendingWrites.add(() {
             DishStockService.restorePortions(
               transaction,
               menuItemId: menuItemId,
@@ -1638,13 +1973,10 @@ class InventoryService {
               purpose: restorePurpose,
               linkedBulkOrderId: restoreBulkOrderId,
             );
-
-            // Log dish portion restoration in stock_movements
-            final dishRestoreMovRef = _movementsCol.doc();
             transaction.set(dishRestoreMovRef, {
               'branchIds': branchIds,
               'menuItemId': menuItemId,
-              'ingredientName': (menuData['name'] ?? item['name'] ?? menuItemId).toString(),
+              'ingredientName': itemTitle,
               'movementType': 'order_restoration',
               'itemType': AppConstants.transferItemTypeDish,
               'quantity': portionRestoreQty,
@@ -1656,11 +1988,8 @@ class InventoryService {
               'recordedBy': recordedBy,
               'createdAt': FieldValue.serverTimestamp(),
             });
-
-            debugPrint(
-                '✅ [INVENTORY RESTORATION] Restored $portionRestoreQty portions for "$menuItemId" at branch $targetBranch');
-            remainingItemQuantity -= portionRestoreQty;
-          }
+          });
+          remainingItemQuantity -= portionRestoreQty;
         }
       }
 
@@ -1765,8 +2094,7 @@ class InventoryService {
                   )
                 : PerishableBatchUtils.restoreAllocations(
                     existingBatches,
-                    allocations:
-                        restoreAllocationsByIngredient[ingredientId] ?? const [],
+                    allocations: consumeRestoreAllocs(ingredientId, adjustedQty),
                     fallbackQuantity: adjustedQty,
                     branchId: targetBranch,
                     unit: ingUnit,
@@ -1810,7 +2138,9 @@ class InventoryService {
             }
             transaction.update(ingRef, updateData);
 
-            final movRef = _movementsCol.doc();
+            final movRef = _movementsCol.doc(
+              '${_safeDocId(orderId)}_${_safeDocId(movementType)}_${_safeDocId(normalizedBatchKey)}_${itemIndex}_${_safeDocId(addonId ?? "base")}_${_safeDocId(ingredientId)}',
+            );
             transaction.set(movRef, {
               'branchIds': branchIds,
               'ingredientId': ingredientId,
@@ -1843,13 +2173,14 @@ class InventoryService {
             });
 
             // Write ingredient usage history for traceability per menu item
+            // Positive = consumed, negative = restored on cancellation.
             _usageHistoryService.writeInTransaction(
               transaction: transaction,
               ingredientId: ingredientId,
               ingredientName: (ingData['name'] ?? '').toString(),
               menuItemId: menuItemId,
               menuItemName: sourceName,
-              quantity: effectiveQty,
+              quantity: -signedQty,
               unit: ingUnit,
               orderId: orderId,
               branchIds: branchIds,
@@ -2025,6 +2356,17 @@ class InventoryService {
   }
 }
 
+String _safeDocId(String raw) {
+  final clean = raw.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+  if (clean.isEmpty) return 'unknown';
+  return clean.length <= 64 ? clean : clean.substring(0, 64);
+}
+
+List<T> iChunkSlice<T>(List<T> items, int start, int end) {
+  if (start >= items.length) return <T>[];
+  return items.sublist(start, min(end, items.length));
+}
+
 List<Map<String, dynamic>> _mapList(Iterable<dynamic> values) {
   return values
       .whereType<Map>()
@@ -2045,12 +2387,6 @@ double _safeDouble(dynamic value,
   if (!parsed.isFinite) return fallback;
   if (!allowNegative && parsed < 0) return 0.0;
   return parsed;
-}
-
-int _safeInt(dynamic value, {int fallback = 0}) {
-  if (value is num) return value.toInt();
-  if (value is String) return int.tryParse(value.trim()) ?? fallback;
-  return fallback;
 }
 
 Map<String, List<Map<String, dynamic>>> _batchAllocationsByIngredient(

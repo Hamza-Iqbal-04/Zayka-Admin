@@ -1,4 +1,5 @@
 const crypto = require("node:crypto");
+const { isPosRole, hasPosPermission, isActiveStaff } = require("./posRoleAccess");
 
 const WALLET_ACCOUNTS = "wallet_accounts";
 const WALLET_TRANSACTIONS = "wallet_transactions";
@@ -94,13 +95,13 @@ function registerWalletFunctions(exports, deps) {
         const staff = await loadCallableStaffData(request.auth);
         if (staff) {
             const staffData = staff.data || {};
-            if (staffData.isActive === false || String(staffData.status || "active").toLowerCase() === "inactive") {
+            if (!isActiveStaff(staffData)) {
                 throw new HttpsError("permission-denied", "Active staff profile required.", {
                     reason: "staff_inactive",
                     action,
                 });
             }
-            const role = normalizeStaffRole(staffData.role || staffData.staffType);
+            const role = normalizeStaffRole(staffData.role || staffData.roleNormalized || staffData.staffType);
             const branchIds = normalizeIdList([
                 ...normalizeIdList(staffData.branchIds),
                 ...normalizeIdList(staffData.assignedBranchIds),
@@ -1298,11 +1299,17 @@ function canManageWallet(actor) {
 }
 
 function canUsePos(actor) {
-    const role = actor.role || "";
-    if (["dev_admin", "super_admin", "superadmin", "branch_admin", "branchadmin", "branch_manager", "branchmanager", "manager", "cashier"].includes(role)) {
+    const role = String(actor?.role || actor?.roleNormalized || "")
+        .trim()
+        .toLowerCase()
+        .replace(/[\s-]+/g, "_");
+    if ([
+        "dev_admin", "super_admin", "superadmin",
+        "branch_admin", "branchadmin", "branch_manager", "branchmanager", "manager",
+    ].includes(role) || isPosRole(role)) {
         return true;
     }
-    return hasPermission(actor.permissions, ["canManagePOS", "pos", "cashier"]);
+    return hasPosPermission(actor?.permissions);
 }
 
 function hasPermission(permissions, keys) {
@@ -1810,5 +1817,6 @@ module.exports = {
         isPaidOrder,
         canReverseManualCredit,
         assertHoldOwnership,
+        canUsePos,
     },
 };

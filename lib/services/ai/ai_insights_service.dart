@@ -9,6 +9,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../Models/ai_models.dart';
 import '../../constants.dart';
 import '../analytics/financial_statement_service.dart';
+import '../inventory/inventory_branch_query_helper.dart';
 import 'qore_executive_fetcher.dart';
 
 // ---------------------------------------------------------------------------
@@ -2036,11 +2037,13 @@ Return ONLY a single JSON object with no text outside it:
       List<String> branchIds) async {
     final db = FirebaseFirestore.instance;
     try {
-      final snapshot =
-          await db.collection(AppConstants.collectionIngredients).get();
+      final ingredientDocs = await InventoryBranchQueryHelper.getBranchDocs(
+        baseQuery: db.collection(AppConstants.collectionIngredients),
+        branchIds: branchIds,
+      );
       final results = <_NormalizedIngredient>[];
 
-      for (final doc in snapshot.docs) {
+      for (final doc in ingredientDocs) {
         final data = doc.data();
         final isActive = data['isActive'] as bool? ?? true;
         if (!isActive) continue;

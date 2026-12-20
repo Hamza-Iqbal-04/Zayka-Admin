@@ -7,11 +7,13 @@ import '../../../Models/inventory/supplier.dart';
 import '../../../Models/inventory/supplier_item_price.dart';
 import '../../../Widgets/AppErrorDialog.dart';
 import '../../../Widgets/app_form_components.dart';
+import '../../../Widgets/qore_shimmer.dart';
 import '../../../main.dart';
 import '../../../services/ingredients/ingredient_service.dart';
 import '../../../services/inventory/supplier_price_pdf_service.dart';
 import '../../../services/inventory/supplier_price_service.dart';
 import '../../../theme/app_theme_tokens.dart';
+import '../../../utils/currency_formatter.dart';
 import '../../../utils/unit_utils.dart';
 
 class SupplierPriceListPanel extends StatefulWidget {
@@ -36,6 +38,38 @@ class _SupplierPriceListPanelState extends State<SupplierPriceListPanel> {
   bool _loadingIngredients = true;
   bool _importing = false;
   bool _exportingPdf = false;
+  bool _mutating = false;
+  Stream<List<SupplierItemPrice>>? _pricesStream;
+  String _pricesStreamKey = '';
+
+  Stream<List<SupplierItemPrice>> _pricesStreamFor() {
+    final sorted = widget.branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+    final key = '${widget.supplier.id}|${sorted.join('|')}';
+    if (_pricesStream == null || _pricesStreamKey != key) {
+      _pricesStreamKey = key;
+      _pricesStream = _service.streamSupplierPrices(
+        widget.supplier.id,
+        widget.branchIds,
+      );
+    }
+    return _pricesStream!;
+  }
+
+  String _friendlyError(Object error, String fallback) {
+    final raw = error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+    if (raw.isEmpty ||
+        raw.contains('cloud_firestore') ||
+        raw.contains('package:') ||
+        raw.contains('permission-denied')) {
+      return fallback;
+    }
+    return raw;
+  }
 
   @override
   void initState() {
@@ -46,7 +80,8 @@ class _SupplierPriceListPanelState extends State<SupplierPriceListPanel> {
   @override
   void didUpdateWidget(covariant SupplierPriceListPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.ingredients != oldWidget.ingredients) {
+    if (!identical(widget.ingredients, oldWidget.ingredients) &&
+        widget.ingredients?.length != oldWidget.ingredients?.length) {
       _loadIngredients();
     }
   }
@@ -112,9 +147,16 @@ class _SupplierPriceListPanelState extends State<SupplierPriceListPanel> {
                 _smallButton(
                   icon: Icons.download_rounded,
                   label: 'Template',
-                  onPressed: () => _service.downloadTemplate(
-                    supplier: widget.supplier,
-                  ),
+                  onPressed: () {
+                    try {
+                      _service.downloadTemplate(supplier: widget.supplier);
+                    } catch (_) {
+                      showAppErrorDialog(
+                        context,
+                        Exception('Could not download template right now.'),
+                      );
+                    }
+                  },
                 ),
                 _smallButton(
                   icon: Icons.picture_as_pdf_rounded,
@@ -125,18 +167,23 @@ class _SupplierPriceListPanelState extends State<SupplierPriceListPanel> {
             ),
           ),
           StreamBuilder<List<SupplierItemPrice>>(
-            stream: _service.streamSupplierPrices(
-              widget.supplier.id,
-              widget.branchIds,
-            ),
+            stream: _pricesStreamFor(),
             builder: (context, snapshot) {
               if (snapshot.hasError) {
                 return _emptyState('Could not load vendor prices.');
               }
               if (!snapshot.hasData || _loadingIngredients) {
                 return const Padding(
-                  padding: EdgeInsets.all(20),
-                  child: Center(child: CircularProgressIndicator()),
+                  padding: EdgeInsets.all(14),
+                  child: QoreShimmer(
+                    child: Column(
+                      children: [
+                        QoreSkeletonBox(height: 46, radius: 10),
+                        SizedBox(height: 8),
+                        QoreSkeletonBox(height: 46, radius: 10),
+                      ],
+                    ),
+                  ),
                 );
               }
               final prices = snapshot.data!;
@@ -194,10 +241,10 @@ class _SupplierPriceListPanelState extends State<SupplierPriceListPanel> {
                   runSpacing: 4,
                   children: [
                     _chip(
-                      'QAR ${price.pricePerPurchaseUnit.toStringAsFixed(2)} / ${price.purchaseUnit}',
+                      '${CurrencyFormatter.format(price.pricePerPurchaseUnit)} / ${price.purchaseUnit}',
                     ),
                     _chip(
-                      'QAR ${price.normalizedUnitCost.toStringAsFixed(2)} / ${price.stockUnit}',
+                      '${CurrencyFormatter.format(price.normalizedUnitCost)} / ${price.stockUnit}',
                     ),
                     if (price.minOrderQty > 0)
                       _chip('MOQ ${_num(price.minOrderQty)}'),
@@ -273,6 +320,7 @@ class _SupplierPriceListPanelState extends State<SupplierPriceListPanel> {
   }
 
   Future<void> _openForm({SupplierItemPrice? existing}) async {
+    if (_mutating) return;
     final result = await showDialog<SupplierItemPrice>(
       context: context,
       builder: (_) => _SupplierPriceDialog(
@@ -282,8 +330,8 @@ class _SupplierPriceListPanelState extends State<SupplierPriceListPanel> {
         existing: existing,
       ),
     );
-    if (result == null) return;
-    if (!mounted) return;
+    if (result == null || !mounted) return;
+    _mutating = true;
     try {
       final scope = context.read<UserScopeService>();
       await _service.savePrice(
@@ -293,11 +341,17 @@ class _SupplierPriceListPanelState extends State<SupplierPriceListPanel> {
       );
     } catch (e) {
       if (!mounted) return;
-      showAppErrorDialog(context, Exception('Could not save price: $e'));
+      showAppErrorDialog(
+        context,
+        Exception(_friendlyError(e, 'Could not save vendor price.')),
+      );
+    } finally {
+      _mutating = false;
     }
   }
 
   Future<void> _delete(SupplierItemPrice price) async {
+    if (_mutating) return;
     final confirm = await showDialog<bool>(
           context: context,
           builder: (dialogContext) {
@@ -312,13 +366,13 @@ class _SupplierPriceListPanelState extends State<SupplierPriceListPanel> {
               ),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.pop(context, false),
+                  onPressed: () => Navigator.pop(dialogContext, false),
                   child: const Text('Cancel'),
                 ),
                 ElevatedButton(
-                  onPressed: () => Navigator.pop(context, true),
+                  onPressed: () => Navigator.pop(dialogContext, true),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: context.appColors.danger,
+                    backgroundColor: colors.danger,
                     foregroundColor: Colors.white,
                   ),
                   child: const Text('Delete'),
@@ -328,12 +382,18 @@ class _SupplierPriceListPanelState extends State<SupplierPriceListPanel> {
           },
         ) ??
         false;
-    if (!confirm) return;
+    if (!confirm || !mounted) return;
+    _mutating = true;
     try {
       await _service.deletePrice(price.id);
     } catch (e) {
       if (!mounted) return;
-      showAppErrorDialog(context, Exception('Could not delete price: $e'));
+      showAppErrorDialog(
+        context,
+        Exception(_friendlyError(e, 'Could not delete vendor price.')),
+      );
+    } finally {
+      _mutating = false;
     }
   }
 
@@ -360,15 +420,31 @@ class _SupplierPriceListPanelState extends State<SupplierPriceListPanel> {
         ),
       );
       if (result.warnings.isNotEmpty && mounted) {
-        showAppErrorDialog(
-          context,
-          Exception(result.warnings.take(8).join('\n')),
-          title: 'Import Warnings',
+        await showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Import Warnings'),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: SingleChildScrollView(
+                child: Text(result.warnings.take(12).join('\n')),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
         );
       }
     } catch (e) {
       if (!mounted) return;
-      showAppErrorDialog(context, Exception('Price import failed: $e'));
+      showAppErrorDialog(
+        context,
+        Exception(_friendlyError(e, 'Could not import price list.')),
+      );
     } finally {
       if (mounted) setState(() => _importing = false);
     }
@@ -394,7 +470,10 @@ class _SupplierPriceListPanelState extends State<SupplierPriceListPanel> {
       );
     } catch (e) {
       if (!mounted) return;
-      showAppErrorDialog(context, Exception('Could not export price list: $e'));
+      showAppErrorDialog(
+        context,
+        Exception(_friendlyError(e, 'Could not export price list PDF.')),
+      );
     } finally {
       if (mounted) setState(() => _exportingPdf = false);
     }
@@ -521,7 +600,10 @@ class _SupplierPriceDialogState extends State<_SupplierPriceDialog> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 DropdownButtonFormField<String>(
-                  value: _ingredientId.isEmpty ? null : _ingredientId,
+                  value: widget.ingredients.any((i) => i.id == _ingredientId)
+                      ? _ingredientId
+                      : null,
+                  isExpanded: true,
                   items: widget.ingredients
                       .map(
                         (ingredient) => DropdownMenuItem(
@@ -589,13 +671,31 @@ class _SupplierPriceDialogState extends State<_SupplierPriceDialog> {
                 Row(
                   children: [
                     Expanded(
-                        child: _field(_priceCtrl, 'Price QAR', number: true)),
+                      child: _field(
+                        _priceCtrl,
+                        'Price (${CurrencyFormatter.defaultSymbol.trim().isEmpty ? 'QAR' : CurrencyFormatter.defaultSymbol.trim()})',
+                        number: true,
+                        allowNegative: false,
+                      ),
+                    ),
                     const SizedBox(width: 10),
                     Expanded(
-                        child: _field(_minQtyCtrl, 'Min qty', number: true)),
+                      child: _field(
+                        _minQtyCtrl,
+                        'Min qty',
+                        number: true,
+                        allowNegative: false,
+                      ),
+                    ),
                     const SizedBox(width: 10),
                     Expanded(
-                        child: _field(_leadCtrl, 'Lead days', number: true)),
+                      child: _field(
+                        _leadCtrl,
+                        'Lead days',
+                        number: true,
+                        allowNegative: false,
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 12),
@@ -677,6 +777,7 @@ class _SupplierPriceDialogState extends State<_SupplierPriceDialog> {
     TextEditingController controller,
     String label, {
     bool number = false,
+    bool allowNegative = true,
     int maxLines = 1,
   }) {
     return TextFormField(
@@ -691,7 +792,10 @@ class _SupplierPriceDialogState extends State<_SupplierPriceDialog> {
         if (!number) return null;
         final clean = value?.trim() ?? '';
         if (clean.isEmpty) return null;
-        return double.tryParse(clean) == null ? 'Invalid number' : null;
+        final parsed = double.tryParse(clean);
+        if (parsed == null || !parsed.isFinite) return 'Invalid number';
+        if (!allowNegative && parsed < 0) return 'Must be ≥ 0';
+        return null;
       },
     );
   }
@@ -728,6 +832,30 @@ class _SupplierPriceDialogState extends State<_SupplierPriceDialog> {
       );
       return;
     }
+    final validFromRaw = _validFromCtrl.text.trim();
+    final validToRaw = _validToCtrl.text.trim();
+    final validFrom = _parseDate(validFromRaw);
+    final validTo = _parseDate(validToRaw);
+    if ((validFromRaw.isNotEmpty && validFrom == null) ||
+        (validToRaw.isNotEmpty && validTo == null)) {
+      showAppErrorDialog(
+        context,
+        Exception('Use yyyy-mm-dd format for valid from / valid to dates.'),
+      );
+      return;
+    }
+    if (validFrom != null && validTo != null && validTo.isBefore(validFrom)) {
+      showAppErrorDialog(
+        context,
+        Exception('Valid to date cannot be earlier than valid from date.'),
+      );
+      return;
+    }
+    final mergedBranchIds = {
+      ...?widget.existing?.branchIds,
+      ...widget.branchIds,
+    }.map((id) => id.trim()).where((id) => id.isNotEmpty).toList()
+      ..sort();
     Navigator.pop(
       context,
       SupplierItemPrice(
@@ -736,18 +864,19 @@ class _SupplierPriceDialogState extends State<_SupplierPriceDialog> {
         supplierName: widget.supplier.companyName,
         ingredientId: ingredient.id,
         ingredientName: ingredient.name,
-        branchIds: widget.branchIds,
+        branchIds: mergedBranchIds,
         purchaseUnit: purchaseUnit,
         stockUnit: stockUnit,
         conversionFactorToStockUnit: conversion,
         pricePerPurchaseUnit: price,
         normalizedUnitCost: price / conversion,
-        minOrderQty: double.tryParse(_minQtyCtrl.text.trim()) ?? 0,
-        leadTimeDays: int.tryParse(_leadCtrl.text.trim()) ??
-            double.tryParse(_leadCtrl.text.trim())?.round() ??
-            0,
-        validFrom: _parseDate(_validFromCtrl.text),
-        validTo: _parseDate(_validToCtrl.text),
+        minOrderQty: (double.tryParse(_minQtyCtrl.text.trim()) ?? 0).clamp(0, double.infinity).toDouble(),
+        leadTimeDays: (int.tryParse(_leadCtrl.text.trim()) ??
+                double.tryParse(_leadCtrl.text.trim())?.round() ??
+                0)
+            .clamp(0, 3650),
+        validFrom: validFrom,
+        validTo: validTo,
         isActive: _active,
         vendorSku: _skuCtrl.text.trim(),
         notes: _notesCtrl.text.trim(),

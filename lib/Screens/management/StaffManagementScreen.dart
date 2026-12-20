@@ -17,6 +17,7 @@ import '../../services/core/app_feature_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../utils/currency_formatter.dart';
 
 // -----------------------------------------------------------------------------
 // STAFF MANAGEMENT SCREEN
@@ -594,6 +595,8 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
         'roleFields': staffData['roleFields'] ?? {},
         'isActive': staffData['isActive'],
         'branchIds': staffData['branchIds'] ?? [],
+        'assignedBranchIds': FieldValue.delete(),
+        'branchId': FieldValue.delete(),
         'permissions': staffData['permissions'] ?? {},
         'lastUpdated': FieldValue.serverTimestamp(),
         'lastUpdatedBy': userScope.userEmail,
@@ -607,8 +610,10 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
                 pin: posPin,
               );
         } catch (pinErr) {
+          debugPrint('POS PIN update failed: $pinErr');
           if (mounted) {
-            _showSnackBar('Staff updated, but POS PIN failed: $pinErr',
+            _showSnackBar(
+                'Staff updated, but POS PIN could not be saved. Please try updating the PIN again.',
                 isError: true);
           }
           return;
@@ -619,8 +624,11 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
         _showSnackBar('✅ Staff member "$staffId" updated successfully');
       }
     } catch (e) {
+      debugPrint('Error updating staff: $e');
       if (mounted) {
-        _showSnackBar('Error updating staff: $e', isError: true);
+        _showSnackBar(
+            'Could not update staff member. Please check your connection and try again.',
+            isError: true);
       }
     }
   }
@@ -834,7 +842,13 @@ class _StaffCardState extends State<_StaffCard> {
                               style: TextStyle(
                                   fontSize: 12, color: colors.textMuted)),
                           Text(
-                            _showSalary ? '$salary QAR' : '•••• QAR',
+                            _showSalary
+                                ? CurrencyFormatter.format(
+                                    salary.toDouble(),
+                                    null,
+                                    0,
+                                  )
+                                : '••••',
                             style: TextStyle(
                                 fontWeight: FontWeight.w800,
                                 fontSize: 13,
@@ -971,6 +985,23 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
   bool _obscurePassword = true;
   String _vehicleType = 'car';
 
+  List<String> _branchIdsFromStaffData(Map<String, dynamic> data) {
+    final values = <dynamic>[];
+    for (final key in const ['branchIds', 'assignedBranchIds', 'branchId']) {
+      final raw = data[key];
+      if (raw is Iterable && raw is! String) {
+        values.addAll(raw);
+      } else if (raw != null) {
+        values.add(raw);
+      }
+    }
+    return values
+        .map((value) => value.toString().trim())
+        .where((value) => value.isNotEmpty)
+        .toSet()
+        .toList();
+  }
+
   String _selectedRole = 'branch_admin';
   bool _isActive = true;
   List<String> _selectedBranches = [];
@@ -1010,8 +1041,11 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
       final sal = widget.currentData!['salary'];
       _salaryController.text = (sal != null && sal != 0) ? sal.toString() : '';
 
-      String rawRole =
-          (widget.currentData!['role'] ?? 'branch_admin').toString();
+      String rawRole = (widget.currentData!['role'] ??
+              widget.currentData!['roleNormalized'] ??
+              widget.currentData!['staffType'] ??
+              'branch_admin')
+          .toString();
       rawRole =
           rawRole.trim().toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '_');
       if (rawRole == 'superadmin') rawRole = 'super_admin';
@@ -1031,8 +1065,7 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
       _selectedRole = rawRole;
 
       _isActive = widget.currentData!['isActive'] ?? true;
-      _selectedBranches =
-          List<String>.from(widget.currentData!['branchIds'] ?? []);
+      _selectedBranches = _branchIdsFromStaffData(widget.currentData!);
 
       // Load role-specific fields
       final rf =
@@ -1268,8 +1301,10 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                   if (payrollEnabled)
                     TextFormField(
                       controller: _salaryController,
-                      decoration:
-                          _buildInputDecoration('Salary (QAR)', Icons.payments),
+                      decoration: _buildInputDecoration(
+                        'Salary (${CurrencyFormatter.defaultSymbol.trim().isEmpty ? 'QAR' : CurrencyFormatter.defaultSymbol.trim()})',
+                        Icons.payments,
+                      ),
                       keyboardType:
                           const TextInputType.numberWithOptions(decimal: true),
                     ),

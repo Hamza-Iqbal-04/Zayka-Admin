@@ -4,6 +4,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
@@ -11,7 +12,9 @@ import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../Widgets/TimeUtils.dart';
+import '../../Widgets/pos_touch_keyboard.dart';
 import '../../main.dart';
+import '../management/table_data_utils.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/reservation_model.dart';
 import '../../services/pos/reservation_service.dart';
@@ -19,15 +22,28 @@ import '../../theme/app_theme_tokens.dart';
 
 enum _ReservationTab { today, upcoming, all }
 
+enum _ReservationStatusFilter {
+  all('All'),
+  upcoming('Upcoming'),
+  waiting('Waiting'),
+  seated('Seated'),
+  closed('Closed');
+
+  const _ReservationStatusFilter(this.label);
+  final String label;
+}
+
 class TableReservationPanel extends StatefulWidget {
   final void Function(String tableId, String tableName, int partySize)?
       onSeatReservation;
   final VoidCallback? onClose;
+  final ReservationService? service;
 
   const TableReservationPanel({
     super.key,
     this.onSeatReservation,
     this.onClose,
+    this.service,
   });
 
   @override
@@ -36,15 +52,24 @@ class TableReservationPanel extends StatefulWidget {
 
 class _TableReservationPanelState extends State<TableReservationPanel>
     with SingleTickerProviderStateMixin {
-  final ReservationService _service = ReservationService();
+  static final List<TextInputFormatter> _phoneFormatters = [
+    FilteringTextInputFormatter.allow(RegExp(r'[0-9+\-\s()]')),
+  ];
+
+  late final ReservationService _service =
+      widget.service ?? ReservationService();
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
   final TextEditingController _nameCtrl = TextEditingController();
   final TextEditingController _phoneCtrl = TextEditingController();
   final TextEditingController _notesCtrl = TextEditingController();
+  final TextEditingController _searchCtrl = TextEditingController();
 
   late final TabController _tabController;
   _ReservationTab _activeTab = _ReservationTab.today;
+  _ReservationStatusFilter _statusFilter = _ReservationStatusFilter.all;
+  String _searchQuery = '';
   DateTime _selectedDate = TimeUtils.nowQatar();
+  DateTime _lastKnownDay = TimeUtils.nowQatar();
   DateTime? _selectedTimeSlot;
   int _partySize = 2;
   String? _selectedTableId;
@@ -54,23 +79,46 @@ class _TableReservationPanelState extends State<TableReservationPanel>
   StreamSubscription<List<TableReservation>>? _availabilitySub;
   List<TableReservation> _availabilityReservations = const [];
   Object? _availabilityError;
+  bool _hasReceivedAvailabilityForDate = false;
   Map<String, dynamic> _availableTables = <String, dynamic>{};
   bool _isCreating = false;
   bool _isLoadingTables = true;
   bool _isLoadingAvailability = false;
   int _tableLoadGeneration = 0;
+  Timer? _liveClockTimer;
+  Timer? _crmDebounce;
+  int _crmRequestSeq = 0;
+  CustomerReservationProfile? _customerProfile;
+  Timer? _pacingDebounce;
+  int _pacingRequestSeq = 0;
+  KitchenCoverPacingStatus? _pacingStatus;
+  TouchKeyboardController? _touchKeyboard;
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 3, vsync: this)
       ..addListener(_handleTabChange);
+    _phoneCtrl.addListener(_onPhoneChanged);
     _selectedTimeSlot = _firstUsableSlot(_selectedDate);
+    _liveClockTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (!mounted) return;
+      final now = TimeUtils.nowQatar();
+      if (!_sameDay(now, _lastKnownDay)) {
+        _lastKnownDay = now;
+        if (_activeBranchId != null) {
+          _updateStream();
+        }
+      }
+      setState(() {});
+      _repairSelectedAvailability(notify: false);
+    });
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _touchKeyboard = TouchKeyboardScope.maybeOf(context);
     final pos = context.read<PosService>();
     final branchFilter = context.read<BranchFilterService>();
     final userScope = context.read<UserScopeService>();
@@ -81,16 +129,21 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       if (_activeBranchId != null) {
         _availabilitySub?.cancel();
         _availabilitySub = null;
+        _crmDebounce?.cancel();
+        _pacingDebounce?.cancel();
         setState(() {
           _activeBranchId = null;
           _currentStream = null;
           _availabilityReservations = const [];
           _availabilityError = null;
+          _hasReceivedAvailabilityForDate = false;
           _availableTables = <String, dynamic>{};
           _isLoadingTables = false;
           _isLoadingAvailability = false;
           _selectedTableId = null;
           _selectedTableName = null;
+          _customerProfile = null;
+          _pacingStatus = null;
         });
       }
       return;
@@ -98,14 +151,25 @@ class _TableReservationPanelState extends State<TableReservationPanel>
 
     if (branchId != _activeBranchId) {
       _activeBranchId = branchId;
+      _customerProfile = null;
+      _pacingStatus = null;
       _updateStream();
       _loadTables(branchId);
       _watchAvailability();
+      _schedulePacingCheck();
     }
   }
 
   @override
   void dispose() {
+    _liveClockTimer?.cancel();
+    _crmDebounce?.cancel();
+    _pacingDebounce?.cancel();
+    _phoneCtrl.removeListener(_onPhoneChanged);
+    _touchKeyboard?.detachIfMatching(_nameCtrl);
+    _touchKeyboard?.detachIfMatching(_phoneCtrl);
+    _touchKeyboard?.detachIfMatching(_notesCtrl);
+    _touchKeyboard?.detachIfMatching(_searchCtrl);
     _tabController
       ..removeListener(_handleTabChange)
       ..dispose();
@@ -113,7 +177,56 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     _nameCtrl.dispose();
     _phoneCtrl.dispose();
     _notesCtrl.dispose();
+    _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _onPhoneChanged() {
+    final phone = _phoneCtrl.text.trim();
+    final digitsOnly = phone.replaceAll(RegExp(r'[^0-9]'), '');
+    _crmDebounce?.cancel();
+    final branchId = _activeBranchId;
+    if (branchId == null || branchId.isEmpty || digitsOnly.length < 6) {
+      _crmRequestSeq++;
+      if (_customerProfile != null && mounted) {
+        setState(() => _customerProfile = null);
+      }
+      return;
+    }
+    final seq = ++_crmRequestSeq;
+    _crmDebounce = Timer(const Duration(milliseconds: 350), () async {
+      final profile = await _service.getCustomerReservationProfile(
+        branchId: branchId,
+        phone: phone,
+      );
+      if (!mounted || seq != _crmRequestSeq) return;
+      setState(() => _customerProfile = profile);
+    });
+  }
+
+  void _schedulePacingCheck() {
+    _pacingDebounce?.cancel();
+    final branchId = _activeBranchId;
+    final slotDateTime = _selectedReservationDateTime();
+    if (branchId == null || branchId.isEmpty || slotDateTime == null) {
+      _pacingRequestSeq++;
+      if (_pacingStatus != null && mounted) {
+        setState(() => _pacingStatus = null);
+      }
+      return;
+    }
+    final seq = ++_pacingRequestSeq;
+    _pacingDebounce = Timer(const Duration(milliseconds: 250), () async {
+      try {
+        final pacing = await _service.checkKitchenCoverPacing(
+          branchId: branchId,
+          slot: slotDateTime,
+          partySize: _partySize,
+        );
+        if (!mounted || seq != _pacingRequestSeq) return;
+        setState(() => _pacingStatus = pacing);
+      } catch (_) {}
+    });
   }
 
   void _handleTabChange() {
@@ -168,6 +281,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     _availabilitySub = null;
     _availabilityReservations = const [];
     _availabilityError = null;
+    _hasReceivedAvailabilityForDate = false;
 
     if (branchId == null || branchId.isEmpty) {
       if (mounted) setState(() => _isLoadingAvailability = false);
@@ -179,12 +293,17 @@ class _TableReservationPanelState extends State<TableReservationPanel>
         .streamActiveReservationsForDate(branchId, _selectedDate)
         .listen((reservations) {
       if (!mounted) return;
+      final isInitialForDate = !_hasReceivedAvailabilityForDate;
+      _hasReceivedAvailabilityForDate = true;
       setState(() {
         _availabilityReservations = reservations;
         _availabilityError = null;
         _isLoadingAvailability = false;
       });
-      _repairSelectedAvailability(notify: true);
+      _repairSelectedAvailability(
+        notify: !isInitialForDate,
+        allowSlotShift: isInitialForDate,
+      );
     }, onError: (Object error) {
       debugPrint('TableReservationPanel: availability stream failed: $error');
       if (!mounted) return;
@@ -283,8 +402,12 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     _nameCtrl.clear();
     _phoneCtrl.clear();
     _notesCtrl.clear();
+    _touchKeyboard?.hide();
+    _crmDebounce?.cancel();
+    _crmRequestSeq++;
     final now = TimeUtils.nowQatar();
     setState(() {
+      _customerProfile = null;
       _partySize = 2;
       _selectedDate = now;
       _selectedTimeSlot = _firstUsableSlot(now);
@@ -292,6 +415,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       _selectedTableName = null;
     });
     _watchAvailability();
+    _schedulePacingCheck();
   }
 
   void _showNotice(String message) {
@@ -317,7 +441,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
                           return ListView(
                             padding: const EdgeInsets.all(16),
                             children: [
-                              _buildReservationForm(colors),
+                              _buildReservationForm(colors, pinActions: false),
                               const SizedBox(height: 16),
                               SizedBox(
                                 height: 620,
@@ -333,7 +457,10 @@ class _TableReservationPanelState extends State<TableReservationPanel>
                               width: constraints.maxWidth < 1050
                                   ? 320
                                   : (constraints.maxWidth < 1180 ? 350 : 410),
-                              child: _buildReservationForm(colors),
+                              child: _buildReservationForm(
+                                colors,
+                                pinActions: true,
+                              ),
                             ),
                             VerticalDivider(width: 1, color: colors.border),
                             Expanded(child: _buildReservationList(colors)),
@@ -378,16 +505,13 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     );
   }
 
-  Widget _buildReservationForm(AppThemeColors colors) {
-    return Container(
-      color: colors.surface,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(22),
-        child: Form(
-          key: _formKey,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+  Widget _buildReservationForm(
+    AppThemeColors colors, {
+    bool pinActions = false,
+  }) {
+    final fieldsColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
               _SectionTitle(
                 icon: Icons.add_circle_outline_rounded,
                 title: 'New Reservation',
@@ -399,13 +523,29 @@ class _TableReservationPanelState extends State<TableReservationPanel>
               const SizedBox(height: 6),
               TextFormField(
                 controller: _nameCtrl,
+                maxLength: 120,
+                onTap: () => TouchKeyboardScope.openFor(
+                  context,
+                  _nameCtrl,
+                  label: 'Customer Name',
+                  maxLength: 120,
+                ),
                 decoration: _inputDecoration(
                   colors,
                   hint: 'e.g. John Smith',
                   icon: Icons.person_outline_rounded,
+                  suffixIcon: TouchKeyboardSuffixButton(
+                    textController: _nameCtrl,
+                    label: 'Customer Name',
+                    maxLength: 120,
+                  ),
                 ),
-                validator: (value) =>
-                    value == null || value.trim().isEmpty ? 'Required' : null,
+                validator: (value) {
+                  final trimmed = value?.trim() ?? '';
+                  if (trimmed.isEmpty) return 'Required';
+                  if (trimmed.length > 120) return 'Maximum 120 characters';
+                  return null;
+                },
                 textCapitalization: TextCapitalization.words,
               ),
               const SizedBox(height: 16),
@@ -413,26 +553,56 @@ class _TableReservationPanelState extends State<TableReservationPanel>
               const SizedBox(height: 6),
               TextFormField(
                 controller: _phoneCtrl,
+                maxLength: 30,
+                inputFormatters: _phoneFormatters,
+                onTap: () => TouchKeyboardScope.openFor(
+                  context,
+                  _phoneCtrl,
+                  label: 'Phone Number',
+                  initialSymbols: true,
+                  inputFormatters: _phoneFormatters,
+                  maxLength: 30,
+                ),
                 decoration: _inputDecoration(
                   colors,
                   hint: 'Optional',
                   icon: Icons.phone_outlined,
+                  suffixIcon: TouchKeyboardSuffixButton(
+                    textController: _phoneCtrl,
+                    label: 'Phone Number',
+                    initialSymbols: true,
+                    inputFormatters: _phoneFormatters,
+                    maxLength: 30,
+                  ),
                 ),
+                validator: (value) {
+                  final trimmed = value?.trim() ?? '';
+                  if (trimmed.isNotEmpty && trimmed.length < 3) {
+                    return 'Minimum 3 characters';
+                  }
+                  if (trimmed.length > 30) return 'Maximum 30 characters';
+                  return null;
+                },
                 keyboardType: TextInputType.phone,
               ),
+              if (_customerProfile != null &&
+                  _customerProfile!.totalBookings > 0) ...[
+                const SizedBox(height: 8),
+                _buildCustomerCrmBanner(colors, _customerProfile!),
+              ],
               const SizedBox(height: 16),
               _buildFieldLabel('Party Size *', colors),
               const SizedBox(height: 6),
               _buildPartySizePicker(colors),
-              const SizedBox(height: 16),
-              _buildFieldLabel('Date *', colors),
+              const SizedBox(height: 12),
+              _buildFieldLabel('Date & Time *', colors),
               const SizedBox(height: 6),
+              _buildDateTimePickerRow(colors),
+              const SizedBox(height: 8),
               _buildDatePicker(colors),
-              const SizedBox(height: 16),
-              _buildFieldLabel('Time Slot *', colors),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               _buildTimeSlotPicker(colors),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               _buildFieldLabel('Table *', colors),
               const SizedBox(height: 6),
               _buildTableSelector(colors),
@@ -441,52 +611,129 @@ class _TableReservationPanelState extends State<TableReservationPanel>
               const SizedBox(height: 6),
               TextFormField(
                 controller: _notesCtrl,
+                onTap: () => TouchKeyboardScope.openFor(
+                  context,
+                  _notesCtrl,
+                  label: 'Notes',
+                  maxLength: 200,
+                ),
                 decoration: _inputDecoration(
                   colors,
                   hint: 'Special requests, dietary needs...',
                   icon: Icons.notes_rounded,
+                  suffixIcon: TouchKeyboardSuffixButton(
+                    textController: _notesCtrl,
+                    label: 'Notes',
+                    maxLength: 200,
+                  ),
                 ),
                 maxLines: 2,
                 maxLength: 200,
               ),
-              const SizedBox(height: 22),
-              SizedBox(
-                width: double.infinity,
-                height: 52,
-                child: FilledButton.icon(
-                  onPressed: _isCreating ? null : _createReservation,
-                  icon: _isCreating
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Icon(Icons.event_available_rounded, size: 20),
-                  label: Text(
-                    _isCreating ? 'Creating...' : 'Create Reservation',
-                    style: GoogleFonts.outfit(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: colors.primary,
-                    foregroundColor: AppThemeColors.readableOn(colors.primary),
-                    disabledBackgroundColor:
-                        colors.primary.withValues(alpha: 0.45),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                ),
-              ),
+              if (!pinActions) ...[
+                const SizedBox(height: 22),
+                _buildFormActionsRow(colors),
+              ],
             ],
+          );
+
+    if (!pinActions) {
+      return Container(
+        color: colors.surface,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(22),
+          child: Form(
+            key: _formKey,
+            child: fieldsColumn,
           ),
         ),
+      );
+    }
+
+    return Container(
+      color: colors.surface,
+      child: Form(
+        key: _formKey,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(22, 22, 22, 16),
+                child: fieldsColumn,
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.fromLTRB(22, 12, 22, 16),
+              decoration: BoxDecoration(
+                color: colors.surface,
+                border: Border(top: BorderSide(color: colors.border)),
+              ),
+              child: _buildFormActionsRow(colors),
+            ),
+          ],
+        ),
       ),
+    );
+  }
+
+  Widget _buildFormActionsRow(AppThemeColors colors) {
+    return Row(
+      children: [
+        OutlinedButton.icon(
+          onPressed: _isCreating ? null : _resetForm,
+          icon: const Icon(Icons.refresh_rounded, size: 18),
+          label: Text(
+            'Reset',
+            style: GoogleFonts.outfit(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(86, 52),
+            foregroundColor: colors.textSecondary,
+            side: BorderSide(color: colors.border),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: SizedBox(
+            height: 52,
+            child: FilledButton.icon(
+              onPressed: _isCreating ? null : _createReservation,
+              icon: _isCreating
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.event_available_rounded, size: 20),
+              label: Text(
+                _isCreating ? 'Creating...' : 'Create Reservation',
+                style: GoogleFonts.outfit(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              style: FilledButton.styleFrom(
+                backgroundColor: colors.primary,
+                foregroundColor: AppThemeColors.readableOn(colors.primary),
+                disabledBackgroundColor: colors.primary.withValues(alpha: 0.45),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -498,31 +745,156 @@ class _TableReservationPanelState extends State<TableReservationPanel>
         children: [
           Container(
             color: colors.surface,
-            child: Row(
-              children: [
-                Expanded(
-                  child: TabBar(
-                    controller: _tabController,
-                    indicatorColor: colors.primary,
-                    labelColor: colors.primary,
-                    unselectedLabelColor: colors.textMuted,
-                    labelStyle: GoogleFonts.outfit(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final narrow = constraints.maxWidth < 460;
+                return Row(
+                  children: [
+                    Expanded(
+                      child: TabBar(
+                        controller: _tabController,
+                        isScrollable: narrow,
+                        tabAlignment: narrow ? TabAlignment.start : null,
+                        indicatorColor: colors.primary,
+                        labelColor: colors.primary,
+                        unselectedLabelColor: colors.textMuted,
+                        labelStyle: GoogleFonts.outfit(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                        ),
+                        tabs: const [
+                          Tab(text: 'Today'),
+                          Tab(text: 'Upcoming'),
+                          Tab(text: 'All'),
+                        ],
+                      ),
                     ),
-                    tabs: const [
-                      Tab(text: 'Today'),
-                      Tab(text: 'Upcoming'),
-                      Tab(text: 'All'),
-                    ],
+                    IconButton(
+                      tooltip: 'Refresh reservations & tables',
+                      onPressed: () {
+                        final branchId = _activeBranchId;
+                        if (branchId == null) return;
+                        setState(() => _updateStream());
+                        _loadTables(branchId);
+                        _watchAvailability();
+                      },
+                      icon: Icon(
+                        Icons.refresh_rounded,
+                        size: 20,
+                        color: colors.textSecondary,
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 14),
+                      child: _HeaderBadge(
+                        icon: Icons.schedule_rounded,
+                        label: _todayDateString(),
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+            decoration: BoxDecoration(
+              color: colors.surface,
+              border: Border(
+                top: BorderSide(color: colors.border.withValues(alpha: 0.6)),
+                bottom: BorderSide(color: colors.border),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextFormField(
+                  controller: _searchCtrl,
+                  onTap: () => TouchKeyboardScope.openFor(
+                    context,
+                    _searchCtrl,
+                    label: 'Search Reservations',
+                    onChanged: (v) => setState(() => _searchQuery = v),
+                  ),
+                  onChanged: (v) => setState(() => _searchQuery = v),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: 'Search guest, phone, table, or booking ID...',
+                    hintStyle:
+                        TextStyle(color: colors.textMuted, fontSize: 13),
+                    prefixIcon: Icon(Icons.search_rounded,
+                        size: 18, color: colors.textMuted),
+                    suffixIcon: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_searchQuery.isNotEmpty)
+                          IconButton(
+                            tooltip: 'Clear search',
+                            icon: Icon(Icons.close_rounded,
+                                size: 17, color: colors.textMuted),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() => _searchQuery = '');
+                            },
+                          ),
+                        TouchKeyboardSuffixButton(
+                          textController: _searchCtrl,
+                          label: 'Search Reservations',
+                          onChanged: (v) => setState(() => _searchQuery = v),
+                        ),
+                      ],
+                    ),
+                    filled: true,
+                    fillColor: colors.surfaceSubtle,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: colors.border),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: colors.border),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: colors.primary, width: 1.4),
+                    ),
+                    contentPadding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   ),
                 ),
-                Padding(
-                  padding: const EdgeInsets.only(right: 16),
-                  child: _HeaderBadge(
-                    icon: Icons.schedule_rounded,
-                    label: _todayDateString(),
-                    color: colors.textPrimary,
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 34,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _ReservationStatusFilter.values.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (context, index) {
+                      final filter = _ReservationStatusFilter.values[index];
+                      final selected = _statusFilter == filter;
+                      return ChoiceChip(
+                        showCheckmark: false,
+                        selected: selected,
+                        label: Text(filter.label),
+                        selectedColor: colors.primary,
+                        backgroundColor: colors.surfaceSubtle,
+                        visualDensity: VisualDensity.compact,
+                        labelStyle: GoogleFonts.inter(
+                          fontSize: 12,
+                          fontWeight:
+                              selected ? FontWeight.w800 : FontWeight.w600,
+                          color: selected
+                              ? AppThemeColors.readableOn(colors.primary)
+                              : colors.textSecondary,
+                        ),
+                        side: BorderSide(
+                          color: selected ? colors.primary : colors.border,
+                        ),
+                        onSelected: (_) =>
+                            setState(() => _statusFilter = filter),
+                      );
+                    },
                   ),
                 ),
               ],
@@ -546,19 +918,27 @@ class _TableReservationPanelState extends State<TableReservationPanel>
                       if (snapshot.hasError) {
                         return _buildErrorState(colors, snapshot.error);
                       }
-                      final reservations = snapshot.data ?? const [];
-                      if (reservations.isEmpty) {
+                      final allReservations = snapshot.data ?? const [];
+                      if (allReservations.isEmpty) {
                         return _buildEmptyState(
                           colors,
                           'No reservations',
                           'Create a reservation from the form.',
                         );
                       }
+                      final reservations =
+                          _filterReservations(allReservations);
+                      if (reservations.isEmpty) {
+                        return _buildFilteredEmptyState(colors);
+                      }
                       return RefreshIndicator(
                         color: colors.primary,
                         onRefresh: () async {
                           final branchId = _activeBranchId;
-                          if (branchId != null) await _loadTables(branchId);
+                          if (branchId != null) {
+                            await _loadTables(branchId);
+                            _watchAvailability();
+                          }
                         },
                         child: ListView.separated(
                           padding: const EdgeInsets.all(18),
@@ -570,9 +950,25 @@ class _TableReservationPanelState extends State<TableReservationPanel>
                             branchId: _activeBranchId!,
                             service: _service,
                             onSeatReservation: (reservation) {
+                              try {
+                                final pos = context.read<PosService>();
+                                if (pos.selectedTableId != null &&
+                                    pos.selectedTableId != reservation.tableId &&
+                                    pos.cartItems.isNotEmpty) {
+                                  pos.clearCartItemsOnly();
+                                }
+                                pos.setCustomer(
+                                  reservation.customerName,
+                                  phone: reservation.customerPhone,
+                                  clearEmail: true,
+                                );
+                                pos.setSelectedReservationId(reservation.id);
+                              } catch (_) {}
                               widget.onSeatReservation?.call(
                                 reservation.tableId,
-                                reservation.tableName,
+                                reservation.effectiveTableIds.length > 1
+                                    ? reservation.effectiveTableNames.join(' + ')
+                                    : reservation.tableName,
                                 reservation.partySize,
                               );
                               if (widget.onSeatReservation != null &&
@@ -596,6 +992,100 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     );
   }
 
+  List<TableReservation> _filterReservations(List<TableReservation> source) {
+    final query = _searchQuery.trim().toLowerCase();
+    return source.where((r) {
+      final statusMatches = switch (_statusFilter) {
+        _ReservationStatusFilter.all => true,
+        _ReservationStatusFilter.upcoming => r.isUpcoming && !r.isGuestWaiting,
+        _ReservationStatusFilter.waiting => r.isGuestWaiting,
+        _ReservationStatusFilter.seated => r.isSeated,
+        _ReservationStatusFilter.closed => r.isTerminal,
+      };
+      if (!statusMatches) return false;
+      if (query.isEmpty) return true;
+      return r.customerName.toLowerCase().contains(query) ||
+          (r.customerPhone?.toLowerCase().contains(query) ?? false) ||
+          r.tableDisplayLabel.toLowerCase().contains(query) ||
+          r.tableName.toLowerCase().contains(query) ||
+          (r.eventName?.toLowerCase().contains(query) ?? false) ||
+          (r.bookingId?.toLowerCase().contains(query) ?? false) ||
+          r.id.toLowerCase().contains(query) ||
+          (r.notes?.toLowerCase().contains(query) ?? false);
+    }).toList();
+  }
+
+  Widget _buildFilteredEmptyState(AppThemeColors colors) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.filter_list_off_rounded,
+                size: 64, color: colors.textMuted),
+            const SizedBox(height: 14),
+            Text(
+              'No matching reservations',
+              style: GoogleFonts.outfit(
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                color: colors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Try clearing the search query or switching status filter.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.inter(color: colors.textSecondary),
+            ),
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              onPressed: () {
+                _searchCtrl.clear();
+                setState(() {
+                  _searchQuery = '';
+                  _statusFilter = _ReservationStatusFilter.all;
+                });
+              },
+              icon: const Icon(Icons.clear_all_rounded, size: 18),
+              label: const Text('Clear Filters'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCustomerCrmBanner(
+    AppThemeColors colors,
+    CustomerReservationProfile profile,
+  ) {
+    final bool highRisk = profile.isHighRiskNoShow;
+    final bool vip = profile.isVip;
+    final Color accent = highRisk
+        ? colors.danger
+        : vip
+            ? colors.success
+            : colors.info;
+    final IconData icon = highRisk
+        ? Icons.warning_amber_rounded
+        : vip
+            ? Icons.workspace_premium_rounded
+            : Icons.history_rounded;
+    final String text = highRisk
+        ? 'High no-show risk: ${profile.noShowCount}/${profile.totalBookings} no-shows (${(profile.noShowRate * 100).round()}%)'
+        : vip
+            ? 'VIP guest • ${profile.completedCount} completed visits'
+            : 'Returning guest • ${profile.totalBookings} past bookings (${profile.completedCount} completed)';
+    return _InlineNotice(
+      colors: colors,
+      icon: icon,
+      text: text,
+      accentColor: accent,
+    );
+  }
+
   Widget _buildFieldLabel(String text, AppThemeColors colors) {
     return Text(
       text,
@@ -611,11 +1101,13 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     AppThemeColors colors, {
     required String hint,
     required IconData icon,
+    Widget? suffixIcon,
   }) {
     return InputDecoration(
       hintText: hint,
       hintStyle: TextStyle(color: colors.textMuted, fontSize: 14),
       prefixIcon: Icon(icon, size: 18, color: colors.textMuted),
+      suffixIcon: suffixIcon,
       filled: true,
       fillColor: colors.surfaceSubtle,
       counterStyle: TextStyle(color: colors.textMuted),
@@ -659,7 +1151,10 @@ class _TableReservationPanelState extends State<TableReservationPanel>
             icon: Icons.remove_rounded,
             color: colors.danger,
             onTap: _partySize > 1
-                ? () => setState(() => _partySize = _partySize - 1)
+                ? () {
+                    setState(() => _partySize = _partySize - 1);
+                    _schedulePacingCheck();
+                  }
                 : null,
           ),
           const SizedBox(width: 8),
@@ -667,7 +1162,10 @@ class _TableReservationPanelState extends State<TableReservationPanel>
             icon: Icons.add_rounded,
             color: colors.success,
             onTap: _partySize < 500
-                ? () => setState(() => _partySize = _partySize + 1)
+                ? () {
+                    setState(() => _partySize = _partySize + 1);
+                    _schedulePacingCheck();
+                  }
                 : null,
           ),
         ],
@@ -675,19 +1173,201 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     );
   }
 
+  Future<void> _pickReservationDate() async {
+    final now = TimeUtils.nowQatar();
+    final today = TimeUtils.restaurantDateTime(now.year, now.month, now.day);
+    final initial = _selectedDate.isBefore(today) ? today : _selectedDate;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: today,
+      lastDate: today.add(const Duration(days: 365)),
+      helpText: 'Select reservation date',
+    );
+    if (picked == null || !mounted) return;
+    final date = TimeUtils.restaurantDateTime(
+      picked.year,
+      picked.month,
+      picked.day,
+    );
+    final prevSlot = _selectedTimeSlot;
+    DateTime? nextSlot;
+    if (prevSlot != null) {
+      final candidate = TimeUtils.restaurantDateTime(
+        date.year,
+        date.month,
+        date.day,
+        prevSlot.hour,
+        prevSlot.minute,
+      );
+      if (candidate.isAfter(TimeUtils.nowQatar())) {
+        nextSlot = candidate;
+      }
+    }
+    setState(() {
+      _selectedDate = date;
+      _selectedTimeSlot = nextSlot ??
+          _firstUsableSlot(
+            date,
+            tableId: _selectedTableId,
+          );
+    });
+    _watchAvailability();
+    _schedulePacingCheck();
+  }
+
+  Future<void> _pickReservationTime() async {
+    final now = TimeUtils.nowQatar();
+    final fallback = _selectedTimeSlot ??
+        _firstUsableSlot(_selectedDate, tableId: _selectedTableId) ??
+        now.add(const Duration(hours: 1));
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(hour: fallback.hour, minute: fallback.minute),
+      helpText: 'Select reservation time',
+    );
+    if (picked == null || !mounted) return;
+    final candidate = TimeUtils.restaurantDateTime(
+      _selectedDate.year,
+      _selectedDate.month,
+      _selectedDate.day,
+      picked.hour,
+      picked.minute,
+    );
+    if (!candidate.isAfter(now)) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('Please pick a future time for this date.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+    if (_selectedTableId != null && _selectedTableId!.isNotEmpty) {
+      final availability = _tableAvailabilityFor(_selectedTableId!, candidate);
+      if (!availability.available) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text(
+              availability.reason ??
+                  'Selected table is not available at ${ReservationTimeSlots.formatSlot(candidate)}.',
+            ),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    }
+    setState(() => _selectedTimeSlot = candidate);
+    _schedulePacingCheck();
+  }
+
+  Widget _buildDateTimePickerRow(AppThemeColors colors) {
+    final now = TimeUtils.nowQatar();
+    final quickDates = List.generate(
+      8,
+      (index) => TimeUtils.restaurantDateTime(
+        now.year,
+        now.month,
+        now.day + index,
+      ),
+    );
+    final isSelectedInQuickList =
+        quickDates.any((d) => _sameDay(d, _selectedDate));
+    final slots = ReservationTimeSlots.getSlotsForDate(_selectedDate);
+    final isCustomTimeSelected = _selectedTimeSlot != null &&
+        !slots.any((slot) =>
+            slot.hour == _selectedTimeSlot!.hour &&
+            slot.minute == _selectedTimeSlot!.minute);
+    return Row(
+      children: [
+        Expanded(
+          child: OutlinedButton.icon(
+            key: const ValueKey('reservation-date-picker-btn'),
+            onPressed: _pickReservationDate,
+            icon: Icon(Icons.calendar_month_rounded,
+                size: 16, color: colors.primary),
+            label: Text(
+              _sameDay(_selectedDate, now)
+                  ? 'Today · ${_shortDate(_selectedDate)}'
+                  : '${_shortDate(_selectedDate)}, ${_selectedDate.year}',
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.outfit(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: colors.textPrimary,
+              ),
+            ),
+            style: OutlinedButton.styleFrom(
+              alignment: Alignment.centerLeft,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              minimumSize: const Size(0, 38),
+              backgroundColor: !isSelectedInQuickList
+                  ? colors.primary.withValues(alpha: 0.1)
+                  : colors.surfaceSubtle,
+              side: BorderSide(
+                color: !isSelectedInQuickList ? colors.primary : colors.border,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: OutlinedButton.icon(
+            key: const ValueKey('reservation-time-picker-btn'),
+            onPressed: _pickReservationTime,
+            icon: Icon(Icons.access_time_rounded,
+                size: 16, color: colors.primary),
+            label: Text(
+              _selectedTimeSlot != null
+                  ? ReservationTimeSlots.formatSlot(_selectedTimeSlot!)
+                  : 'Pick time',
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.outfit(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: colors.textPrimary,
+              ),
+            ),
+            style: OutlinedButton.styleFrom(
+              alignment: Alignment.centerLeft,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              minimumSize: const Size(0, 38),
+              backgroundColor: isCustomTimeSelected
+                  ? colors.primary.withValues(alpha: 0.1)
+                  : colors.surfaceSubtle,
+              side: BorderSide(
+                color: isCustomTimeSelected ? colors.primary : colors.border,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildDatePicker(AppThemeColors colors) {
     final now = TimeUtils.nowQatar();
+    final quickDates = List.generate(
+      8,
+      (index) => TimeUtils.restaurantDateTime(
+        now.year,
+        now.month,
+        now.day + index,
+      ),
+    );
     return SizedBox(
-      height: 44,
+      height: 36,
       child: ListView.builder(
         scrollDirection: Axis.horizontal,
-        itemCount: 8,
+        itemCount: quickDates.length,
         itemBuilder: (context, index) {
-          final date = TimeUtils.restaurantDateTime(
-            now.year,
-            now.month,
-            now.day + index,
-          );
+          final date = quickDates[index];
           final selected = _sameDay(date, _selectedDate);
           final label = index == 0
               ? 'Today'
@@ -695,14 +1375,16 @@ class _TableReservationPanelState extends State<TableReservationPanel>
                   ? 'Tomorrow'
                   : _shortDate(date);
           return Padding(
-            padding: const EdgeInsets.only(right: 8),
+            padding: const EdgeInsets.only(right: 6),
             child: ChoiceChip(
               showCheckmark: false,
+              visualDensity: VisualDensity.compact,
               selected: selected,
               label: Text(label),
               selectedColor: colors.primary,
               backgroundColor: colors.surfaceSubtle,
               labelStyle: GoogleFonts.outfit(
+                fontSize: 12,
                 fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
                 color: selected
                     ? AppThemeColors.readableOn(colors.primary)
@@ -712,14 +1394,30 @@ class _TableReservationPanelState extends State<TableReservationPanel>
                 color: selected ? colors.primary : colors.border,
               ),
               onSelected: (_) {
+                final prevSlot = _selectedTimeSlot;
+                DateTime? nextSlot;
+                if (prevSlot != null) {
+                  final candidate = TimeUtils.restaurantDateTime(
+                    date.year,
+                    date.month,
+                    date.day,
+                    prevSlot.hour,
+                    prevSlot.minute,
+                  );
+                  if (candidate.isAfter(TimeUtils.nowQatar())) {
+                    nextSlot = candidate;
+                  }
+                }
                 setState(() {
                   _selectedDate = date;
-                  _selectedTimeSlot = _firstUsableSlot(
-                    date,
-                    tableId: _selectedTableId,
-                  );
+                  _selectedTimeSlot = nextSlot ??
+                      _firstUsableSlot(
+                        date,
+                        tableId: _selectedTableId,
+                      );
                 });
                 _watchAvailability();
+                _schedulePacingCheck();
               },
             ),
           );
@@ -735,7 +1433,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(
-          height: 44,
+          height: 36,
           child: ListView.builder(
             scrollDirection: Axis.horizontal,
             itemCount: slots.length,
@@ -747,18 +1445,19 @@ class _TableReservationPanelState extends State<TableReservationPanel>
                   _selectedTimeSlot!.hour == slot.hour &&
                   _selectedTimeSlot!.minute == slot.minute;
               return Padding(
-                padding: const EdgeInsets.only(right: 8),
+                padding: const EdgeInsets.only(right: 6),
                 child: Tooltip(
                   message: availability.reason ?? 'Available',
                   child: ChoiceChip(
                     showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
                     selected: selected && !disabled,
                     label: Text(ReservationTimeSlots.formatSlot(slot)),
                     selectedColor: colors.primary,
                     backgroundColor: colors.surfaceSubtle,
                     disabledColor: colors.surfaceSubtle.withValues(alpha: 0.55),
                     labelStyle: GoogleFonts.inter(
-                      fontSize: 12,
+                      fontSize: 11.5,
                       fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
                       color: disabled
                           ? colors.textMuted.withValues(alpha: 0.55)
@@ -775,7 +1474,10 @@ class _TableReservationPanelState extends State<TableReservationPanel>
                     ),
                     onSelected: disabled
                         ? null
-                        : (_) => setState(() => _selectedTimeSlot = slot),
+                        : (_) {
+                            setState(() => _selectedTimeSlot = slot);
+                            _schedulePacingCheck();
+                          },
                   ),
                 ),
               );
@@ -788,6 +1490,19 @@ class _TableReservationPanelState extends State<TableReservationPanel>
             colors: colors,
             icon: Icons.info_outline_rounded,
             text: notice,
+          ),
+        ],
+        if (_pacingStatus != null &&
+            (_pacingStatus!.isThrottled || _pacingStatus!.bookedCovers > 0)) ...[
+          const SizedBox(height: 8),
+          _InlineNotice(
+            colors: colors,
+            icon: _pacingStatus!.isThrottled
+                ? Icons.local_fire_department_rounded
+                : Icons.kitchen_rounded,
+            text: _pacingStatus!.message,
+            accentColor:
+                _pacingStatus!.isThrottled ? colors.warning : colors.info,
           ),
         ],
       ],
@@ -813,13 +1528,21 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       tableList.map((entry) {
         final table = _tableMap(entry.value);
         final name = _tableName(entry.key, table);
-        final seats = int.tryParse(table['seats']?.toString() ?? '');
+        final seats = TableDataUtils.parseSeats(
+          table['seats'] ?? table['capacity'] ?? table['seatCount'],
+        );
         final status =
             (table['status'] ?? 'available').toString().toLowerCase();
         final capacityBlocked =
             seats != null && seats > 0 && _partySize > seats;
-        final unavailable = status == 'occupied' || status == 'dirty';
         final selectedDateTime = _selectedReservationDateTime();
+        final checkLiveTableStatus = selectedDateTime == null ||
+            ReservationService.shouldHoldTableWindow(
+              selectedDateTime,
+              durationMinutes: ReservationService.defaultDurationMinutes,
+            );
+        final unavailable = checkLiveTableStatus &&
+            (status == 'occupied' || status == 'dirty');
         final conflict = selectedDateTime == null
             ? null
             : _reservationConflictFor(entry.key, selectedDateTime);
@@ -887,8 +1610,11 @@ class _TableReservationPanelState extends State<TableReservationPanel>
         : _tableMap(_availableTables[_selectedTableId]);
     final selectedStatus =
         (selectedTable?['status'] ?? 'available').toString().toLowerCase();
-    final selectedSeats =
-        int.tryParse(selectedTable?['seats']?.toString() ?? '');
+    final selectedSeats = TableDataUtils.parseSeats(
+      selectedTable?['seats'] ??
+          selectedTable?['capacity'] ??
+          selectedTable?['seatCount'],
+    );
     final hasCapacityWarning = selectedSeats != null &&
         selectedSeats > 0 &&
         _partySize > selectedSeats;
@@ -917,18 +1643,17 @@ class _TableReservationPanelState extends State<TableReservationPanel>
               _selectedTableId = id;
               _selectedTableName =
                   id == null ? null : _tableName(id, _availableTables[id]);
+              final selectedDt = _selectedReservationDateTime();
               if (id != null &&
                   _selectedTimeSlot != null &&
-                  _selectedReservationDateTime() != null &&
-                  _reservationConflictFor(
-                        id,
-                        _selectedReservationDateTime()!,
-                      ) !=
-                      null) {
+                  selectedDt != null &&
+                  (_reservationConflictFor(id, selectedDt) != null ||
+                      _isTableLiveBlockedAt(id, selectedDt))) {
                 _selectedTimeSlot =
                     _firstUsableSlot(_selectedDate, tableId: id);
               }
             });
+            _schedulePacingCheck();
           },
         ),
         if (selectedTable != null &&
@@ -940,13 +1665,11 @@ class _TableReservationPanelState extends State<TableReservationPanel>
             colors: colors,
             icon: hasCapacityWarning
                 ? Icons.group_off_rounded
-                : selectedConflict != null
-                    ? Icons.event_busy_rounded
-                    : Icons.event_busy_rounded,
+                : Icons.event_busy_rounded,
             text: hasCapacityWarning
                 ? 'Party size exceeds selected table capacity.'
                 : selectedConflict != null
-                    ? 'This table is already booked at ${selectedConflict.timeDisplay}. Choose another slot.'
+                    ? 'This table is already booked from ${selectedConflict.setupBufferMinutes > 0 ? '${selectedConflict.setupStartDisplay} (${selectedConflict.timeDisplay} event)' : selectedConflict.timeDisplay}. Choose another slot.'
                     : 'This table is currently held for a reservation.',
           ),
         ],
@@ -990,12 +1713,44 @@ class _TableReservationPanelState extends State<TableReservationPanel>
   Widget _buildErrorState(AppThemeColors colors, Object? error) {
     debugPrint('TableReservationPanel: reservation stream failed: $error');
     return Center(
-      child: _InlineNotice(
-        colors: colors,
-        icon: Icons.error_outline_rounded,
-        text:
-            'Could not load reservations. ${PosService.displayTableActionError(error)}',
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            _InlineNotice(
+              colors: colors,
+              icon: Icons.error_outline_rounded,
+              text:
+                  'Could not load reservations. ${PosService.displayTableActionError(error)}',
+              accentColor: colors.danger,
+            ),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: () {
+                final branchId = _activeBranchId;
+                if (branchId == null) return;
+                setState(() => _updateStream());
+                _loadTables(branchId);
+                _watchAvailability();
+              },
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Retry'),
+            ),
+          ],
+        ),
       ),
+    );
+  }
+
+  bool _isTableLiveBlockedAt(String tableId, DateTime slot) {
+    final table = _tableMap(_availableTables[tableId]);
+    if (table.isEmpty) return false;
+    final status = (table['status'] ?? 'available').toString().toLowerCase();
+    if (status != 'occupied' && status != 'dirty') return false;
+    return ReservationService.shouldHoldTableWindow(
+      slot,
+      durationMinutes: ReservationService.defaultDurationMinutes,
     );
   }
 
@@ -1011,7 +1766,8 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       );
       if (!concreteSlot.isAfter(now)) continue;
       if (tableId != null &&
-          _reservationConflictFor(tableId, concreteSlot) != null) {
+          (_reservationConflictFor(tableId, concreteSlot) != null ||
+              _isTableLiveBlockedAt(tableId, concreteSlot))) {
         continue;
       }
       if (!concreteSlot.isBefore(now.add(const Duration(minutes: 20)))) {
@@ -1028,7 +1784,8 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       );
       if (!concreteSlot.isAfter(now)) continue;
       if (tableId != null &&
-          _reservationConflictFor(tableId, concreteSlot) != null) {
+          (_reservationConflictFor(tableId, concreteSlot) != null ||
+              _isTableLiveBlockedAt(tableId, concreteSlot))) {
         continue;
       }
       return slot;
@@ -1067,14 +1824,28 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     if (tableId == null || tableId.isEmpty) {
       return ReservationSlotAvailability(slot: concreteSlot, available: true);
     }
+    if (_isTableLiveBlockedAt(tableId, concreteSlot)) {
+      final table = _tableMap(_availableTables[tableId]);
+      final status = (table['status'] ?? 'available').toString().toLowerCase();
+      return ReservationSlotAvailability(
+        slot: concreteSlot,
+        available: false,
+        reason: status == 'dirty'
+            ? '${_selectedTableName ?? 'Selected table'} needs cleaning before it can be reserved now.'
+            : '${_selectedTableName ?? 'Selected table'} is currently occupied.',
+      );
+    }
     final conflict = _reservationConflictFor(tableId, concreteSlot);
     if (conflict != null) {
+      final startText = conflict.setupBufferMinutes > 0
+          ? '${conflict.setupStartDisplay} (${conflict.timeDisplay} event)'
+          : conflict.timeDisplay;
       return ReservationSlotAvailability(
         slot: concreteSlot,
         available: false,
         conflict: conflict,
         reason:
-            '${conflict.tableName} is already booked from ${conflict.timeDisplay} to ${ReservationTimeSlots.formatSlot(conflict.endTime)}.',
+            '${conflict.tableDisplayLabel} is already booked from $startText to ${ReservationTimeSlots.formatSlot(conflict.endTime)}.',
       );
     }
     return ReservationSlotAvailability(slot: concreteSlot, available: true);
@@ -1095,7 +1866,9 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       );
     }
 
-    final seats = int.tryParse(table['seats']?.toString() ?? '');
+    final seats = TableDataUtils.parseSeats(
+      table['seats'] ?? table['capacity'] ?? table['seatCount'],
+    );
     if (seats != null && seats > 0 && _partySize > seats) {
       return ReservationTableAvailability(
         tableId: tableId,
@@ -1106,7 +1879,11 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     }
 
     final status = (table['status'] ?? 'available').toString().toLowerCase();
-    if (status == 'occupied') {
+    final checkLiveTableStatus = ReservationService.shouldHoldTableWindow(
+      dateTime,
+      durationMinutes: ReservationService.defaultDurationMinutes,
+    );
+    if (checkLiveTableStatus && status == 'occupied') {
       return ReservationTableAvailability(
         tableId: tableId,
         tableName: tableName,
@@ -1114,7 +1891,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
         reason: 'This table is currently occupied.',
       );
     }
-    if (status == 'dirty') {
+    if (checkLiveTableStatus && status == 'dirty') {
       return ReservationTableAvailability(
         tableId: tableId,
         tableName: tableName,
@@ -1158,19 +1935,38 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     if (_availabilityError != null) {
       return 'Could not refresh live availability. Create will still verify before saving.';
     }
+    final selectedDt = _selectedReservationDateTime();
+    final hasFutureCustomTime =
+        selectedDt != null && selectedDt.isAfter(TimeUtils.nowQatar());
+    if (_sameDay(_selectedDate, TimeUtils.nowQatar()) &&
+        _firstUsableSlot(_selectedDate) == null &&
+        !hasFutureCustomTime) {
+      return 'All slots for today have passed. Choose Tomorrow or a later date.';
+    }
     if (_selectedTableId == null) {
       return 'Select a table to see booked time slots.';
     }
     return null;
   }
 
-  void _repairSelectedAvailability({required bool notify}) {
+  void _repairSelectedAvailability({
+    required bool notify,
+    bool allowSlotShift = false,
+  }) {
     if (!mounted) return;
     final tableId = _selectedTableId;
     final dateTime = _selectedReservationDateTime();
     if (tableId == null || dateTime == null) return;
     final availability = _tableAvailabilityFor(tableId, dateTime);
     if (availability.available) return;
+    if (allowSlotShift) {
+      final fallbackSlot = _firstUsableSlot(_selectedDate, tableId: tableId);
+      if (fallbackSlot != null) {
+        setState(() => _selectedTimeSlot = fallbackSlot);
+        _schedulePacingCheck();
+        return;
+      }
+    }
     setState(() {
       _selectedTableId = null;
       _selectedTableName = null;
@@ -1263,6 +2059,7 @@ class _ReservationCard extends StatefulWidget {
 
 class _ReservationCardState extends State<_ReservationCard> {
   String? _busyAction;
+  bool _isActionDialogOpen = false;
 
   @override
   Widget build(BuildContext context) {
@@ -1271,6 +2068,9 @@ class _ReservationCardState extends State<_ReservationCard> {
     final state = _arrivalState(reservation);
     final stateColor = _arrivalColor(colors, state);
     final canNoShow = widget.service.canMarkNoShow(reservation);
+    final bookingId = reservation.bookingId?.trim().isNotEmpty == true
+        ? reservation.bookingId!.trim()
+        : reservation.id;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -1325,11 +2125,31 @@ class _ReservationCardState extends State<_ReservationCard> {
               color: colors.textPrimary,
             ),
           ),
+          if (reservation.eventName?.trim().isNotEmpty == true) ...[
+            const SizedBox(height: 2),
+            Text(
+              'Event: ${reservation.eventName!.trim()}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.inter(
+                color: colors.textSecondary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           Wrap(
             spacing: 12,
             runSpacing: 6,
             children: [
+              Tooltip(
+                message: 'Booking ID: $bookingId',
+                child: _InfoChip(
+                  icon: Icons.confirmation_number_outlined,
+                  label: 'Booking #$bookingId',
+                ),
+              ),
               _InfoChip(
                 icon: Icons.people_outline_rounded,
                 label: '${reservation.partySize} guests',
@@ -1383,7 +2203,7 @@ class _ReservationCardState extends State<_ReservationCard> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Guest arrived & waiting for ${reservation.tableName} to clear'
+                      'Guest arrived & waiting for ${reservation.tableDisplayLabel} to clear'
                       '${reservation.guestArrivedAt != null ? " • ${_waitingDurationString(reservation.guestArrivedAt!)}" : ""}',
                       style: GoogleFonts.inter(
                         fontSize: 12,
@@ -1444,18 +2264,17 @@ class _ReservationCardState extends State<_ReservationCard> {
                   icon: Icons.event_seat_rounded,
                   color: colors.success,
                   busy: _busyAction == 'seat',
-                  disabled: _busyAction != null,
+                  disabled: _busyAction != null || _isActionDialogOpen,
                   onTap: () => _runAction('seat'),
                 ),
-                if (reservation.isGuestWaiting)
-                  _ActionButton(
-                    label: 'Change Seat',
-                    icon: Icons.swap_horiz_rounded,
-                    color: colors.primary,
-                    busy: _busyAction == 'reassign_seat',
-                    disabled: _busyAction != null,
-                    onTap: () => _runAction('reassign_seat'),
-                  ),
+                _ActionButton(
+                  label: 'Change Seat',
+                  icon: Icons.swap_horiz_rounded,
+                  color: colors.primary,
+                  busy: _busyAction == 'reassign_seat',
+                  disabled: _busyAction != null || _isActionDialogOpen,
+                  onTap: () => _runAction('reassign_seat'),
+                ),
                 _ActionButton(
                   label: 'Guest Dined',
                   icon: Icons.done_all_rounded,
@@ -1463,7 +2282,7 @@ class _ReservationCardState extends State<_ReservationCard> {
                   disabledReason:
                       'Complete reservation if guest arrived, dined, and left without Seat Now',
                   busy: _busyAction == 'complete_override',
-                  disabled: _busyAction != null,
+                  disabled: _busyAction != null || _isActionDialogOpen,
                   onTap: () => _runAction('complete_override'),
                 ),
                 if (reservation.isGuestWaiting)
@@ -1472,7 +2291,7 @@ class _ReservationCardState extends State<_ReservationCard> {
                     icon: Icons.timer_off_outlined,
                     color: colors.textSecondary,
                     busy: _busyAction == 'cancel_waiting',
-                    disabled: _busyAction != null,
+                    disabled: _busyAction != null || _isActionDialogOpen,
                     onTap: () => _runAction('cancel_waiting'),
                   ),
                 _ActionButton(
@@ -1480,7 +2299,8 @@ class _ReservationCardState extends State<_ReservationCard> {
                   icon: Icons.person_off_rounded,
                   color: colors.warning,
                   busy: _busyAction == 'no_show',
-                  disabled: _busyAction != null || !canNoShow,
+                  disabled:
+                      _busyAction != null || _isActionDialogOpen || !canNoShow,
                   disabledReason: canNoShow
                       ? null
                       : 'No Show is available 15 minutes after the reservation time.',
@@ -1491,7 +2311,7 @@ class _ReservationCardState extends State<_ReservationCard> {
                   icon: Icons.cancel_outlined,
                   color: colors.danger,
                   busy: _busyAction == 'cancel',
-                  disabled: _busyAction != null,
+                  disabled: _busyAction != null || _isActionDialogOpen,
                   onTap: () => _runAction('cancel'),
                 ),
               ],
@@ -1505,11 +2325,27 @@ class _ReservationCardState extends State<_ReservationCard> {
               runSpacing: 8,
               children: [
                 _ActionButton(
+                  label: 'Open POS',
+                  icon: Icons.point_of_sale_rounded,
+                  color: colors.primary,
+                  busy: false,
+                  disabled: _busyAction != null || _isActionDialogOpen,
+                  onTap: () => widget.onSeatReservation(reservation),
+                ),
+                _ActionButton(
+                  label: 'Move Table',
+                  icon: Icons.drive_file_move_outlined,
+                  color: colors.info,
+                  busy: _busyAction == 'relocate',
+                  disabled: _busyAction != null || _isActionDialogOpen,
+                  onTap: () => _runAction('relocate'),
+                ),
+                _ActionButton(
                   label: 'Complete',
                   icon: Icons.check_circle_outline_rounded,
                   color: colors.success,
                   busy: _busyAction == 'complete',
-                  disabled: _busyAction != null,
+                  disabled: _busyAction != null || _isActionDialogOpen,
                   onTap: () => _runAction('complete'),
                 ),
                 _ActionButton(
@@ -1517,7 +2353,7 @@ class _ReservationCardState extends State<_ReservationCard> {
                   icon: Icons.cancel_outlined,
                   color: colors.danger,
                   busy: _busyAction == 'cancel_seating',
-                  disabled: _busyAction != null,
+                  disabled: _busyAction != null || _isActionDialogOpen,
                   onTap: () => _runAction('cancel_seating'),
                 ),
               ],
@@ -1536,6 +2372,7 @@ class _ReservationCardState extends State<_ReservationCard> {
   }
 
   Future<void> _runAction(String action) async {
+    if (_busyAction != null || _isActionDialogOpen) return;
     final reservation = widget.reservation;
     if (action == 'no_show' && !widget.service.canMarkNoShow(reservation)) {
       showAppErrorDialog(
@@ -1552,7 +2389,12 @@ class _ReservationCardState extends State<_ReservationCard> {
         : userScope.userEmail;
 
     if (action == 'reassign_seat') {
-      await _showReassignAndSeatDialog(context, reservation, actor);
+      await _showReassignAndSeatDialog(reservation, actor);
+      return;
+    }
+
+    if (action == 'relocate') {
+      await _showRelocateSeatedDialog(reservation, actor);
       return;
     }
 
@@ -1563,6 +2405,7 @@ class _ReservationCardState extends State<_ReservationCard> {
             await widget.service.checkTableAvailabilityForSeating(
           branchId: widget.branchId,
           tableId: reservation.tableId,
+          tableIds: reservation.effectiveTableIds,
           reservationId: reservation.id,
         );
 
@@ -1570,7 +2413,6 @@ class _ReservationCardState extends State<_ReservationCard> {
           if (mounted) {
             setState(() => _busyAction = null);
             await _showSeatConflictDialog(
-              context: context,
               reservation: reservation,
               actor: actor,
               availability: availability,
@@ -1580,6 +2422,10 @@ class _ReservationCardState extends State<_ReservationCard> {
         }
 
         if (!mounted) return;
+        setState(() {
+          _busyAction = null;
+          _isActionDialogOpen = true;
+        });
         final result = await _confirmAndExecuteAction(
           action: 'seat',
           reservation: reservation,
@@ -1590,12 +2436,14 @@ class _ReservationCardState extends State<_ReservationCard> {
               tableId: reservation.tableId,
               handledBy: actor,
             );
-            if (mounted) widget.onSeatReservation(reservation);
-            widget.onRefreshTables();
+            if (res.status != ReservationStatus.seated) {
+              throw StateError(res.message);
+            }
             return res;
           },
         );
         if (result != null && mounted) {
+          widget.onRefreshTables();
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(result.message),
@@ -1603,14 +2451,20 @@ class _ReservationCardState extends State<_ReservationCard> {
               backgroundColor: context.appColors.success,
             ),
           );
+          widget.onSeatReservation(reservation);
         }
       } catch (e) {
         final errStr = e.toString().toLowerCase();
-        if (errStr.contains('occupied') || errStr.contains('dirty')) {
+        if (errStr.contains('occupied') ||
+            errStr.contains('dirty') ||
+            errStr.contains('held') ||
+            errStr.contains('reserved')) {
           if (mounted) {
-            setState(() => _busyAction = null);
+            setState(() {
+              _busyAction = null;
+              _isActionDialogOpen = false;
+            });
             await _showSeatConflictDialog(
-              context: context,
               reservation: reservation,
               actor: actor,
             );
@@ -1625,12 +2479,17 @@ class _ReservationCardState extends State<_ReservationCard> {
           );
         }
       } finally {
-        if (mounted) setState(() => _busyAction = null);
+        if (mounted) {
+          setState(() {
+            _busyAction = null;
+            _isActionDialogOpen = false;
+          });
+        }
       }
       return;
     }
 
-    setState(() => _busyAction = action);
+    setState(() => _isActionDialogOpen = true);
     try {
       final result = await _confirmAndExecuteAction(
         action: action,
@@ -1704,12 +2563,16 @@ class _ReservationCardState extends State<_ReservationCard> {
         );
       }
     } finally {
-      if (mounted) setState(() => _busyAction = null);
+      if (mounted) {
+        setState(() {
+          _busyAction = null;
+          _isActionDialogOpen = false;
+        });
+      }
     }
   }
 
   Future<void> _showSeatConflictDialog({
-    required BuildContext context,
     required TableReservation reservation,
     required String actor,
     TableSeatingAvailability? availability,
@@ -1757,7 +2620,7 @@ class _ReservationCardState extends State<_ReservationCard> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      '${reservation.tableName} is ${isDirty ? "Awaiting Cleaning" : "Occupied"}',
+                      '${TableReservation.formatTableHeading(reservation.tableDisplayLabel)} is ${isDirty ? "Awaiting Cleaning" : "Occupied"}',
                       style: GoogleFonts.outfit(
                         fontSize: 18,
                         fontWeight: FontWeight.w800,
@@ -1777,12 +2640,13 @@ class _ReservationCardState extends State<_ReservationCard> {
               ),
             ],
           ),
-          content: SizedBox(
-            width: 480,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
@@ -1916,7 +2780,7 @@ class _ReservationCardState extends State<_ReservationCard> {
                               ),
                               const SizedBox(height: 3),
                               Text(
-                                'Mark guest as arrived and waiting in lobby. Table reservation hold is kept on ${reservation.tableName}, and staff can tap "Seat Now" as soon as it clears.',
+                                'Mark guest as arrived and waiting in lobby. Table reservation hold is kept on ${reservation.tableDisplayLabel}, and staff can tap "Seat Now" as soon as it clears.',
                                 style: GoogleFonts.inter(
                                   fontSize: 12,
                                   color: colors.textSecondary,
@@ -1934,6 +2798,7 @@ class _ReservationCardState extends State<_ReservationCard> {
                 ),
               ],
             ),
+            ),
           ),
           actions: [
             TextButton(
@@ -1947,7 +2812,7 @@ class _ReservationCardState extends State<_ReservationCard> {
     );
 
     if (choice == 'change_seat' && mounted) {
-      await _showReassignAndSeatDialog(context, reservation, actor);
+      await _showReassignAndSeatDialog(reservation, actor);
     } else if (choice == 'wait' && mounted) {
       setState(() => _busyAction = 'wait');
       try {
@@ -1981,34 +2846,66 @@ class _ReservationCardState extends State<_ReservationCard> {
     }
   }
 
-  Future<void> _showReassignAndSeatDialog(
-    BuildContext context,
-    TableReservation reservation,
-    String actor,
-  ) async {
+  Future<Map<String, dynamic>?> _pickCandidateTableDialog({
+    required TableReservation reservation,
+    required String title,
+    required String subtitle,
+    required String confirmLabel,
+    required bool showWaitAction,
+    required bool blockImpendingConflicts,
+  }) async {
     final tables = await widget.service.getAvailableTables(widget.branchId);
-    if (!mounted) return;
+    List<TableReservation> activeToday = const [];
+    try {
+      activeToday = await widget.service
+          .streamActiveReservationsForDate(
+            widget.branchId,
+            TimeUtils.nowQatar(),
+          )
+          .first
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {}
+    if (!mounted) return null;
 
+    final now = TimeUtils.nowQatar();
+    final checkDuration = blockImpendingConflicts
+        ? 60
+        : ReservationService.defaultDurationMinutes;
+    final currentAssignedIds = reservation.effectiveTableIds.toSet();
     final allAvailableTables = <Map<String, dynamic>>[];
+
     tables.forEach((key, val) {
       if (val is Map) {
-        final status = (val['status'] ?? 'available').toString().toLowerCase();
-        final seats = int.tryParse(val['seats']?.toString() ?? '') ?? 999;
+        final tableId = key.toString();
+        if (currentAssignedIds.contains(tableId)) return;
+        final mapVal = Map<String, dynamic>.from(val);
+        final status = (mapVal['status'] ?? 'available').toString().toLowerCase();
+        final seats = TableDataUtils.parseSeats(
+              mapVal['seats'] ?? mapVal['capacity'] ?? mapVal['seatCount'],
+            ) ??
+            999;
         if (status == 'available' || status == '') {
+          final upcomingConflict = ReservationService.firstConflictForWindow(
+            reservations: activeToday.where((r) => r.id != reservation.id),
+            tableId: tableId,
+            dateTime: now,
+            durationMinutes: checkDuration,
+          );
           allAvailableTables.add({
-            'id': key.toString(),
-            'name': val['name']?.toString() ?? 'Table $key',
+            'id': tableId,
+            'name': mapVal['name']?.toString() ?? 'Table $tableId',
             'seats': seats,
+            'upcomingConflict': upcomingConflict,
           });
         }
       }
     });
-    allAvailableTables.sort((a, b) =>
-        (a['name'] as String).compareTo(b['name'] as String));
+    allAvailableTables
+        .sort((a, b) => (a['name'] as String).compareTo(b['name'] as String));
 
-    if (!context.mounted) return;
+    if (!mounted) return null;
 
-    final selectedTable = await showDialog<Map<String, dynamic>>(
+    return showDialog<Map<String, dynamic>>(
       context: context,
       builder: (ctx) {
         bool showAllCapacities = false;
@@ -2019,10 +2916,6 @@ class _ReservationCardState extends State<_ReservationCard> {
               return (tbl['seats'] as int) >= reservation.partySize;
             }).toList();
 
-            final tableText = reservation.tableName.isNotEmpty
-                ? 'Table ${reservation.tableName}'
-                : 'Assigned table';
-
             return AlertDialog(
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(20)),
@@ -2030,121 +2923,155 @@ class _ReservationCardState extends State<_ReservationCard> {
                 children: [
                   Icon(Icons.swap_horiz_rounded, color: Colors.orange[800]),
                   const SizedBox(width: 10),
-                  const Expanded(
-                    child: Text('Table Occupied — Reassign'),
-                  ),
+                  Expanded(child: Text(title)),
                 ],
               ),
               content: SizedBox(
                 width: 460,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '$tableText is currently occupied or unavailable for seating.\nSelect a free table for ${reservation.customerName} (${reservation.partySize} guests):',
-                      style: GoogleFonts.inter(fontSize: 14, height: 1.4),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        const Text(
-                          'Filter by capacity:',
-                          style: TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.bold),
-                        ),
-                        const Spacer(),
-                        ChoiceChip(
-                          showCheckmark: false,
-                          label: Text(showAllCapacities
-                              ? 'Showing All Free Tables'
-                              : 'Fit ${reservation.partySize}+ Guests'),
-                          selected: showAllCapacities,
-                          onSelected: (val) {
-                            setDialogState(() => showAllCapacities = val);
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    if (filteredTables.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 20),
-                        child: Center(
-                          child: Column(
-                            children: [
-                              Text(
-                                'No free tables found for ${reservation.partySize}+ guests.',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  color: Colors.red[700],
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              TextButton(
-                                onPressed: () {
-                                  setDialogState(
-                                      () => showAllCapacities = true);
-                                },
-                                child: const Text('Show all available tables'),
-                              ),
-                            ],
-                          ),
-                        ),
-                      )
-                    else
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 280),
-                        child: ListView.separated(
-                          shrinkWrap: true,
-                          itemCount: filteredTables.length,
-                          separatorBuilder: (_, __) => const Divider(height: 1),
-                          itemBuilder: (context, index) {
-                            final tbl = filteredTables[index];
-                            final seats = tbl['seats'] as int;
-                            final fits = seats >= reservation.partySize;
-                            return ListTile(
-                              leading: CircleAvatar(
-                                backgroundColor: fits
-                                    ? Colors.green.withValues(alpha: 0.12)
-                                    : Colors.orange.withValues(alpha: 0.12),
-                                child: Icon(
-                                  Icons.table_bar,
-                                  color: fits
-                                      ? Colors.green[800]
-                                      : Colors.orange[800],
-                                  size: 20,
-                                ),
-                              ),
-                              title: Text(
-                                tbl['name'] as String,
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.bold),
-                              ),
-                              subtitle: Text('Capacity: $seats seats'),
-                              trailing: ElevatedButton(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor:
-                                      fits ? Colors.green : Colors.orange[800],
-                                  foregroundColor: Colors.white,
-                                ),
-                                onPressed: () => Navigator.pop(ctx, tbl),
-                                child: const Text('Seat Here'),
-                              ),
-                            );
-                          },
-                        ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        subtitle,
+                        style: GoogleFonts.inter(fontSize: 14, height: 1.4),
                       ),
-                  ],
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          const Text(
+                            'Filter by capacity:',
+                            style: TextStyle(
+                                fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                          ChoiceChip(
+                            showCheckmark: false,
+                            label: Text(showAllCapacities
+                                ? 'Showing All Free Tables'
+                                : 'Fit ${reservation.partySize}+ Guests'),
+                            selected: showAllCapacities,
+                            onSelected: (val) {
+                              setDialogState(() => showAllCapacities = val);
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      if (filteredTables.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 20),
+                          child: Center(
+                            child: Column(
+                              children: [
+                                Text(
+                                  'No free tables found for ${reservation.partySize}+ guests.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: Colors.red[700],
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                TextButton(
+                                  onPressed: () {
+                                    setDialogState(
+                                        () => showAllCapacities = true);
+                                  },
+                                  child:
+                                      const Text('Show all available tables'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      else
+                        for (int index = 0;
+                            index < filteredTables.length;
+                            index++) ...[
+                          if (index > 0) const Divider(height: 1),
+                          Builder(
+                            builder: (context) {
+                              final tbl = filteredTables[index];
+                              final seats = tbl['seats'] as int;
+                              final fits = seats >= reservation.partySize;
+                              final conflict =
+                                  tbl['upcomingConflict'] as TableReservation?;
+                              final conflictBlocked =
+                                  blockImpendingConflicts && conflict != null;
+                              final String seatCaption = seats >= 999
+                                  ? 'Capacity not set'
+                                  : 'Capacity: $seats seats';
+                              final String subtitleText = conflict == null
+                                  ? seatCaption
+                                  : '$seatCaption • Booked at ${conflict.timeDisplay}';
+                              return ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                leading: CircleAvatar(
+                                  backgroundColor: conflictBlocked
+                                      ? Colors.red.withValues(alpha: 0.12)
+                                      : fits
+                                          ? Colors.green.withValues(alpha: 0.12)
+                                          : Colors.orange
+                                              .withValues(alpha: 0.12),
+                                  child: Icon(
+                                    Icons.table_bar,
+                                    color: conflictBlocked
+                                        ? Colors.red[700]
+                                        : fits
+                                            ? Colors.green[800]
+                                            : Colors.orange[800],
+                                    size: 20,
+                                  ),
+                                ),
+                                title: Text(
+                                  tbl['name'] as String,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold),
+                                ),
+                                subtitle: Text(
+                                  subtitleText,
+                                  style: TextStyle(
+                                    color: conflict != null
+                                        ? Colors.orange[800]
+                                        : null,
+                                  ),
+                                ),
+                                trailing: ElevatedButton(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: conflict != null
+                                        ? Colors.orange[800]
+                                        : fits
+                                            ? Colors.green
+                                            : Colors.orange[800],
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  onPressed: conflictBlocked
+                                      ? null
+                                      : () => Navigator.pop(ctx, tbl),
+                                  child: Text(
+                                    conflictBlocked ? 'Reserved' : confirmLabel,
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                    ],
+                  ),
                 ),
               ),
               actions: [
-                TextButton.icon(
-                  icon: const Icon(Icons.hourglass_top_rounded, size: 16),
-                  label: Text('Wait for ${reservation.tableName}'),
-                  onPressed: () => Navigator.pop(ctx, {'_action': 'wait'}),
-                ),
+                if (showWaitAction)
+                  TextButton.icon(
+                    icon: const Icon(Icons.hourglass_top_rounded, size: 16),
+                    label: Text(
+                        'Wait for ${reservation.tableDisplayLabel}'),
+                    onPressed: () => Navigator.pop(ctx, {'_action': 'wait'}),
+                  ),
                 TextButton(
                   onPressed: () => Navigator.pop(ctx, null),
                   child: const Text('Cancel'),
@@ -2154,6 +3081,81 @@ class _ReservationCardState extends State<_ReservationCard> {
           },
         );
       },
+    );
+  }
+
+  Future<void> _showRelocateSeatedDialog(
+    TableReservation reservation,
+    String actor,
+  ) async {
+    if (_busyAction != null) return;
+    final tableHeading = reservation.tableDisplayLabel.isNotEmpty
+        ? TableReservation.formatTableHeading(reservation.tableDisplayLabel)
+        : 'Current table';
+    final selectedTable = await _pickCandidateTableDialog(
+      reservation: reservation,
+      title: 'Move Seated Party',
+      subtitle:
+          'Move ${reservation.customerName} (${reservation.partySize} guests) from $tableHeading to an available table. Previous table will be marked for cleaning.',
+      confirmLabel: 'Move Here',
+      showWaitAction: false,
+      blockImpendingConflicts: true,
+    );
+    if (selectedTable == null || !mounted) return;
+
+    setState(() => _busyAction = 'relocate');
+    try {
+      final result = await widget.service.relocateSeatedReservation(
+        branchId: widget.branchId,
+        reservationId: reservation.id,
+        fromTableId: reservation.tableId,
+        toTableId: selectedTable['id'] as String,
+        handledBy: actor,
+      );
+      widget.onRefreshTables();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(result.message),
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: context.appColors.success,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception(ReservationService.displayReservationError(e)),
+          title: 'Notice',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busyAction = null;
+          _isActionDialogOpen = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _showReassignAndSeatDialog(
+    TableReservation reservation,
+    String actor,
+  ) async {
+    if (_busyAction != null) return;
+    final tableText = reservation.tableDisplayLabel.isNotEmpty
+        ? TableReservation.formatTableHeading(reservation.tableDisplayLabel)
+        : 'Assigned table';
+    final selectedTable = await _pickCandidateTableDialog(
+      reservation: reservation,
+      title: 'Change Seat & Seat Now',
+      subtitle:
+          'Select an available table for ${reservation.customerName} (${reservation.partySize} guests) instead of $tableText:',
+      confirmLabel: 'Seat Here',
+      showWaitAction: true,
+      blockImpendingConflicts: false,
     );
 
     if (selectedTable != null && mounted) {
@@ -2202,7 +3204,17 @@ class _ReservationCardState extends State<_ReservationCard> {
           overrideTableName: overrideName,
           handledBy: actor,
         );
-        if (!context.mounted) return;
+        if (result.status != ReservationStatus.seated) {
+          if (mounted) {
+            showAppErrorDialog(
+              context,
+              Exception(result.message),
+              title: 'Cannot Seat Reservation',
+            );
+          }
+          return;
+        }
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(result.message),
@@ -2211,24 +3223,16 @@ class _ReservationCardState extends State<_ReservationCard> {
         );
         widget.onRefreshTables();
         widget.onSeatReservation(
-          TableReservation(
-            id: reservation.id,
-            branchIds: reservation.branchIds,
+          reservation.copyWith(
             tableId: overrideId,
             tableName: overrideName,
-            customerName: reservation.customerName,
-            customerPhone: reservation.customerPhone,
-            partySize: reservation.partySize,
-            dateTime: reservation.dateTime,
-            durationMinutes: reservation.durationMinutes,
-            notes: reservation.notes,
+            tableIds: [overrideId],
+            tableNames: [overrideName],
             status: ReservationStatus.seated,
-            createdBy: reservation.createdBy,
-            createdAt: reservation.createdAt,
           ),
         );
       } catch (e) {
-        if (context.mounted) {
+        if (mounted) {
           showAppErrorDialog(
             context,
             Exception(ReservationService.displayReservationError(e)),
@@ -2247,11 +3251,20 @@ class _ReservationCardState extends State<_ReservationCard> {
     required Future<ReservationActionResult> Function() onExecute,
   }) {
     final colors = context.appColors;
+    final bool isBulkLinkedDestructive =
+        reservation.bookingType == 'bulk_order' &&
+            (action == 'cancel' ||
+                action == 'no_show' ||
+                action == 'cancel_seating');
+    final bulkWarning = isBulkLinkedDestructive
+        ? '\n\nNote: This reservation is linked to Bulk / Event Order (${reservation.bookingId ?? reservation.id}). This releases the table reservation; review Bulk Orders if deposits or kitchen prep also need updating.'
+        : '';
+
     final config = switch (action) {
       'seat' => (
           title: 'Seat ${reservation.customerName}?',
           message:
-              'This will mark the reservation as seated and open ${reservation.tableName} for order taking.',
+              'This will mark the reservation as seated and open ${reservation.tableDisplayLabel} for order taking.',
           label: 'Seat Now',
           busyLabel: 'Seating...',
           color: colors.success,
@@ -2275,7 +3288,7 @@ class _ReservationCardState extends State<_ReservationCard> {
       'no_show' => (
           title: 'Mark as No Show?',
           message:
-              'This will mark ${reservation.customerName} as a no-show without freeing an occupied table.',
+              'This will mark ${reservation.customerName} as a no-show without freeing an occupied table.$bulkWarning',
           label: 'Mark No Show',
           busyLabel: 'Updating...',
           color: colors.warning,
@@ -2283,7 +3296,7 @@ class _ReservationCardState extends State<_ReservationCard> {
       'cancel_seating' => (
           title: 'Cancel Seating?',
           message:
-              'This will cancel the reservation and free the table. Do not proceed if the guests have already placed an order.',
+              'This will cancel the reservation and free the table. Do not proceed if the guests have already placed an order.$bulkWarning',
           label: 'Cancel Seating',
           busyLabel: 'Cancelling...',
           color: colors.danger,
@@ -2291,7 +3304,7 @@ class _ReservationCardState extends State<_ReservationCard> {
       _ => (
           title: 'Cancel Reservation?',
           message:
-              'This will cancel the reservation for ${reservation.customerName}. If the table is already occupied, it will not be freed.',
+              'This will cancel the reservation for ${reservation.customerName}. If the table is already occupied, it will not be freed.$bulkWarning',
           label: 'Cancel Reservation',
           busyLabel: 'Cancelling...',
           color: colors.danger,
@@ -2314,9 +3327,11 @@ class _ReservationCardState extends State<_ReservationCard> {
               color: colors.textPrimary,
             ),
           ),
-          content: Text(
-            config.message,
-            style: GoogleFonts.inter(color: colors.textSecondary, height: 1.35),
+          content: SingleChildScrollView(
+            child: Text(
+              config.message,
+              style: GoogleFonts.inter(color: colors.textSecondary, height: 1.35),
+            ),
           ),
           actions: [
             TextButton(
@@ -2390,8 +3405,9 @@ class _ReservationCardState extends State<_ReservationCard> {
     if (reservation.isCancelled) return _ArrivalState.cancelled;
     if (reservation.isNoShow) return _ArrivalState.noShow;
     if (reservation.isGuestWaiting) return _ArrivalState.guestWaiting;
+    final startTime = reservation.eventStartTime ?? reservation.dateTime;
     final minutes =
-        reservation.dateTime.difference(TimeUtils.nowQatar()).inMinutes;
+        startTime.difference(TimeUtils.nowQatar()).inMinutes;
     if (minutes < -15) return _ArrivalState.late;
     if (minutes <= 0) return _ArrivalState.dueNow;
     if (minutes <= 30) return _ArrivalState.arrivingSoon;
@@ -2586,26 +3602,29 @@ class _InlineNotice extends StatelessWidget {
   final AppThemeColors colors;
   final IconData icon;
   final String text;
+  final Color? accentColor;
 
   const _InlineNotice({
     required this.colors,
     required this.icon,
     required this.text,
+    this.accentColor,
   });
 
   @override
   Widget build(BuildContext context) {
+    final accent = accentColor ?? colors.warning;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: colors.warning.withValues(alpha: 0.09),
+        color: accent.withValues(alpha: 0.09),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: colors.warning.withValues(alpha: 0.28)),
+        border: Border.all(color: accent.withValues(alpha: 0.28)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, color: colors.warning, size: 18),
+          Icon(icon, color: accent, size: 18),
           const SizedBox(width: 8),
           Flexible(
             child: Text(
@@ -2735,6 +3754,8 @@ class _ActionButton extends StatelessWidget {
       'Seat Now' => 'Seating...',
       'Seat (Check)' => 'Seating...',
       'Change Seat' => 'Moving...',
+      'Move Table' => 'Moving...',
+      'Open POS' => 'Opening...',
       'Guest Dined' => 'Completing...',
       'Cancel' => 'Cancelling...',
       'Cancel Seating' => 'Cancelling...',

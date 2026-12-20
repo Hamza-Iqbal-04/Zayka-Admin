@@ -453,6 +453,8 @@ class BulkOrder {
   final DateTime? cancellationDispositionAt;
   final int prepLeadTimeHours;
   final BulkOrderPrepStatus kitchenPrepStatus;
+  final int eventDurationMinutes;
+  final int setupBufferMinutes;
 
   const BulkOrder({
     required this.id,
@@ -512,7 +514,25 @@ class BulkOrder {
     this.cancellationDispositionAt,
     this.prepLeadTimeHours = 4,
     this.kitchenPrepStatus = BulkOrderPrepStatus.scheduled,
+    this.eventDurationMinutes = 180,
+    this.setupBufferMinutes = 0,
   });
+
+  /// Event start timestamp normalized into the branch's restaurant timezone.
+  DateTime get restaurantEventDate => TimeUtils.getRestaurantTime(eventDate);
+
+  /// Event end timestamp in the branch's restaurant timezone.
+  DateTime get eventEndDate => restaurantEventDate
+      .add(Duration(minutes: eventDurationMinutes.clamp(15, 720)));
+
+  /// Effective start of the table block including any pre-event setup buffer.
+  DateTime get effectiveBlockStartDate => restaurantEventDate
+      .subtract(Duration(minutes: setupBufferMinutes.clamp(0, 360)));
+
+  /// Total blocked minutes for table reservation & overlap checks.
+  int get effectiveBlockDurationMinutes =>
+      (setupBufferMinutes.clamp(0, 360) + eventDurationMinutes.clamp(15, 720))
+          .clamp(15, 1440);
 
   List<String> get effectiveTableIds {
     if (tableIds.isNotEmpty) return tableIds;
@@ -557,15 +577,16 @@ class BulkOrder {
     if (!isConfirmed) return false;
     final now = TimeUtils.nowQatar();
     final today = DateTime(now.year, now.month, now.day);
-    final eventDay = DateTime(eventDate.year, eventDate.month, eventDate.day);
+    final localEvent = restaurantEventDate;
+    final eventDay = DateTime(localEvent.year, localEvent.month, localEvent.day);
     return eventDay.isBefore(today);
   }
 
   bool isPrepDue([DateTime? now]) {
     if (!isConfirmed) return false;
     final currentTime = now ?? TimeUtils.nowQatar();
-    final prepStartTime =
-        eventDate.subtract(Duration(hours: prepLeadTimeHours.clamp(1, 168)));
+    final prepStartTime = restaurantEventDate
+        .subtract(Duration(hours: prepLeadTimeHours.clamp(1, 168)));
     return currentTime.isAfter(prepStartTime);
   }
 
@@ -585,18 +606,19 @@ class BulkOrder {
     }
 
     final now = referenceTime ?? cancelTime ?? TimeUtils.nowQatar();
-    final hoursUntilEvent = eventDate.difference(now).inHours;
+    final eventInQatar = restaurantEventDate;
+    final minutesUntilEvent = eventInQatar.difference(now).inMinutes;
 
     double feePct;
     String policy;
 
-    if (hoursUntilEvent > 48) {
+    if (minutesUntilEvent > 48 * 60) {
       feePct = 0.0; // Free cancellation > 48h
       policy = 'Full Refund (>48h notice)';
-    } else if (hoursUntilEvent >= 24) {
+    } else if (minutesUntilEvent >= 24 * 60) {
       feePct = defaultFeePercent; // Standard partial fee 24-48h
       policy = 'Partial Refund with 20% Prep/Reservation Fee (24h-48h notice)';
-    } else if (hoursUntilEvent > 0) {
+    } else if (minutesUntilEvent > 0) {
       feePct = 0.50; // Same-day / < 24h cancellation
       policy = 'Late Cancellation with 50% Retained Deposit (<24h notice)';
     } else {
@@ -717,6 +739,8 @@ class BulkOrder {
     DateTime? cancellationDispositionAt,
     int? prepLeadTimeHours,
     BulkOrderPrepStatus? kitchenPrepStatus,
+    int? eventDurationMinutes,
+    int? setupBufferMinutes,
   }) {
     return BulkOrder(
       id: id ?? this.id,
@@ -781,6 +805,8 @@ class BulkOrder {
           cancellationDispositionAt ?? this.cancellationDispositionAt,
       prepLeadTimeHours: prepLeadTimeHours ?? this.prepLeadTimeHours,
       kitchenPrepStatus: kitchenPrepStatus ?? this.kitchenPrepStatus,
+      eventDurationMinutes: eventDurationMinutes ?? this.eventDurationMinutes,
+      setupBufferMinutes: setupBufferMinutes ?? this.setupBufferMinutes,
     );
   }
 
@@ -934,6 +960,10 @@ class BulkOrder {
       prepLeadTimeHours: _safeInt(m['prepLeadTimeHours'], fallback: 4),
       kitchenPrepStatus:
           BulkOrderPrepStatusX.fromString(m['kitchenPrepStatus']?.toString()),
+      eventDurationMinutes:
+          _safeInt(m['eventDurationMinutes'], fallback: 180).clamp(15, 720),
+      setupBufferMinutes:
+          _safeInt(m['setupBufferMinutes'], fallback: 0).clamp(0, 360),
     );
   }
 
@@ -1007,11 +1037,33 @@ class BulkOrder {
             paymentHistory.map((e) => Map<String, dynamic>.from(e)).toList(),
         'prepLeadTimeHours': prepLeadTimeHours,
         'kitchenPrepStatus': kitchenPrepStatus.firestoreValue,
+        'eventDurationMinutes': eventDurationMinutes.clamp(15, 720),
+        'setupBufferMinutes': setupBufferMinutes.clamp(0, 360),
         'createdBy': createdBy,
         'createdAt': FieldValue.serverTimestamp(),
       };
 
-  /// Human-readable event date (e.g. "Apr 25, 2026 · 7:30 PM")
+  static String formatClockTime(DateTime d) {
+    final h = d.hour;
+    final m = d.minute.toString().padLeft(2, '0');
+    final period = h < 12 ? 'AM' : 'PM';
+    final dh = h == 0
+        ? 12
+        : h > 12
+            ? h - 12
+            : h;
+    return '$dh:$m $period';
+  }
+
+  /// Human-readable event time window (e.g. "7:30 PM – 10:30 PM")
+  String get eventTimeWindowDisplay {
+    final start = restaurantEventDate;
+    final end = eventEndDate;
+    return '${formatClockTime(start)} – ${formatClockTime(end)}';
+  }
+
+  /// Human-readable event date & time window in restaurant timezone
+  /// (e.g. "Apr 25, 2026 · 7:30 PM – 10:30 PM")
   String get eventDateDisplay {
     const months = [
       '',
@@ -1028,20 +1080,14 @@ class BulkOrder {
       'Nov',
       'Dec',
     ];
-    final h = eventDate.hour;
-    final m = eventDate.minute.toString().padLeft(2, '0');
-    final period = h < 12 ? 'AM' : 'PM';
-    final dh = h == 0
-        ? 12
-        : h > 12
-            ? h - 12
-            : h;
-    return '${months[eventDate.month]} ${eventDate.day}, ${eventDate.year} · $dh:$m $period';
+    final start = restaurantEventDate;
+    return '${months[start.month]} ${start.day}, ${start.year} · $eventTimeWindowDisplay';
   }
 
   int get daysUntilEvent {
     final today = TimeUtils.nowQatar();
-    final d = DateTime(eventDate.year, eventDate.month, eventDate.day)
+    final start = restaurantEventDate;
+    final d = DateTime(start.year, start.month, start.day)
         .difference(DateTime(today.year, today.month, today.day))
         .inDays;
     return d;
@@ -1084,8 +1130,16 @@ bool _safeBool(dynamic value) {
 }
 
 DateTime? _safeDate(dynamic value) {
-  if (value is Timestamp) return value.toDate();
-  if (value is DateTime) return value;
-  if (value is String) return DateTime.tryParse(value);
+  if (value is Timestamp) return TimeUtils.getRestaurantTime(value.toDate());
+  if (value is DateTime) return TimeUtils.getRestaurantTime(value);
+  if (value is num) {
+    return TimeUtils.getRestaurantTime(
+      DateTime.fromMillisecondsSinceEpoch(value.toInt()),
+    );
+  }
+  if (value is String && value.trim().isNotEmpty) {
+    final parsed = DateTime.tryParse(value.trim());
+    return parsed == null ? null : TimeUtils.getRestaurantTime(parsed);
+  }
   return null;
 }

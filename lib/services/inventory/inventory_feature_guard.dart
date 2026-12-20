@@ -2,13 +2,21 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../core/feature_access_matrix.dart';
 
+enum RecipeStockControlStatus {
+  enabled,
+  disabled,
+  unavailable,
+}
+
 class InventoryFeatureSkip {
   final String reason;
   final String message;
+  final bool isTerminal;
 
   const InventoryFeatureSkip({
     required this.reason,
     required this.message,
+    this.isTerminal = true,
   });
 }
 
@@ -57,16 +65,26 @@ class InventoryFeatureGuard {
     }
   }
 
-  static Future<bool> isRecipeStockControlEnabled({
+  static Future<RecipeStockControlStatus> checkRecipeStockControl({
     required String action,
   }) async {
     try {
       final features = await _loadOperationalFeatures(action: action);
-      return FeatureAccessMatrix.menuInventoryIntegration
+      final allowed = FeatureAccessMatrix.menuInventoryIntegration
           .allowsRawOperational(features);
+      return allowed
+          ? RecipeStockControlStatus.enabled
+          : RecipeStockControlStatus.disabled;
     } catch (_) {
-      return false;
+      return RecipeStockControlStatus.unavailable;
     }
+  }
+
+  static Future<bool> isRecipeStockControlEnabled({
+    required String action,
+  }) async {
+    return (await checkRecipeStockControl(action: action)) ==
+        RecipeStockControlStatus.enabled;
   }
 
   static Future<InventoryFeatureSkip?> offlineSkipForType(String type) async {
@@ -80,11 +98,13 @@ class InventoryFeatureGuard {
       return InventoryFeatureSkip(
         reason: 'feature_disabled',
         message: '${requirement.label} is not enabled for this tier.',
+        isTerminal: true,
       );
     } catch (_) {
       return const InventoryFeatureSkip(
         reason: 'feature_config_unavailable',
         message: 'Feature configuration is unavailable. Retry sync later.',
+        isTerminal: false,
       );
     }
   }

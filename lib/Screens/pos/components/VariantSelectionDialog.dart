@@ -45,6 +45,11 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
         ? const Color(0xFF3C4043).withValues(alpha: 0.3)
         : Colors.black.withValues(alpha: 0.08);
 
+    final viewport = MediaQuery.sizeOf(context);
+    final dialogWidth =
+        viewport.width < 480 ? (viewport.width - 32).clamp(280.0, 440.0) : 440.0;
+    final dialogMaxHeight = (viewport.height - 48).clamp(320.0, 650.0);
+
     return Dialog(
       backgroundColor: cardBg,
       shape: RoundedRectangleBorder(
@@ -52,8 +57,8 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
         side: BorderSide(color: borderColor),
       ),
       child: Container(
-        width: 440,
-        constraints: const BoxConstraints(maxHeight: 650),
+        width: dialogWidth,
+        constraints: BoxConstraints(maxHeight: dialogMaxHeight),
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -133,9 +138,10 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                     final rawMax = variantData['maxQuantity'] ??
                         variantData['maxCount'] ??
                         variantData['max'];
-                    final maxQuantity = rawMax is num
+                    final parsedMax = rawMax is num
                         ? rawMax.toInt()
                         : (int.tryParse(rawMax?.toString() ?? '') ?? 10);
+                    final maxQuantity = parsedMax > 0 ? parsedMax : 10;
 
                     final int currentCount = _addonCounts[variantId] ?? 0;
                     final bool isSelected = currentCount > 0;
@@ -178,7 +184,10 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                                   ),
                                 ),
                                 const SizedBox(height: 2),
-                                Row(
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
                                     Text(
                                       '+ ${AppConstants.currencySymbol}${price.toStringAsFixed(2)} each',
@@ -191,8 +200,7 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                                       ),
                                     ),
                                     if (ingQty != null &&
-                                        ingQty.toString().isNotEmpty) ...[
-                                      const SizedBox(width: 6),
+                                        ingQty.toString().isNotEmpty)
                                       Container(
                                         padding: const EdgeInsets.symmetric(
                                             horizontal: 6, vertical: 1.5),
@@ -214,7 +222,6 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                                           ),
                                         ),
                                       ),
-                                    ],
                                   ],
                                 ),
                               ],
@@ -328,7 +335,7 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                     final raw = widget.variants[id];
                     if (raw is! Map) continue;
                     final data = Map<String, dynamic>.from(raw);
-                    final name = (data['name'] ?? data['title'] ?? '').toString();
+                    final name = (data['name'] ?? data['title'] ?? 'Addon').toString();
                     final rawPrice = data['variantprice'] ??
                         data['price'] ??
                         data['amount'];
@@ -337,10 +344,12 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                         : (double.tryParse(rawPrice?.toString() ?? '') ?? 0.0);
                     final recipeId = data['recipeId']?.toString();
                     final ingredientId = data['ingredientId']?.toString();
-                    final ingredientQuantity = ((data['ingredientQuantity'] ??
-                            data['quantity'] ??
-                            data['qty']) as num?)
-                        ?.toDouble();
+                    final rawIngQty = data['ingredientQuantity'] ??
+                        data['quantity'] ??
+                        data['qty'];
+                    final ingredientQuantity = rawIngQty is num
+                        ? rawIngQty.toDouble()
+                        : double.tryParse(rawIngQty?.toString() ?? '');
                     final ingredientUnit =
                         (data['ingredientUnit'] ?? data['unit'])?.toString();
                     final rawIngredients = data['ingredients'];

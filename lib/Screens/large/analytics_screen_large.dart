@@ -28,6 +28,7 @@ import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/responsive_helper.dart';
 import '../../Widgets/BusinessActivityLedger.dart';
+import '../../Widgets/qore_shimmer.dart';
 import '../../services/analytics/analytics_cache_service.dart';
 
 enum AnalyticsReportView { sales, finance, operations }
@@ -60,8 +61,10 @@ class AnalyticsScreenLarge extends StatefulWidget {
 
 class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   DateTimeRange _dateRange = DateTimeRange(
-    start: TimeUtils.nowQatar().subtract(const Duration(days: 7)),
-    end: TimeUtils.nowQatar(),
+    start: TimeUtils.startOfRestaurantDay(
+      TimeUtils.nowQatar().subtract(const Duration(days: 7)),
+    ),
+    end: TimeUtils.endOfRestaurantDay(TimeUtils.nowQatar()),
   );
   String _orderTypeFilter = 'All';
   String _statusFilter = 'All';
@@ -74,6 +77,16 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   // Dependency tracking
   List<String> _effectiveBranchIds = [];
   bool _isSuperAdmin = false;
+  String? _lastScopeSignature;
+
+  // Memoized filtered orders & metrics to avoid re-computing inside build()
+  List<QueryDocumentSnapshot<Map<String, dynamic>>>? _lastCachedOrdersRef;
+  String _lastFilteredKey = '';
+  List<QueryDocumentSnapshot<Map<String, dynamic>>> _memoFilteredOrders =
+      const [];
+  List<QueryDocumentSnapshot>? _lastMetricsOrdersRef;
+  String _lastMetricsKey = '';
+  _OrderReportMetrics? _memoOrderMetrics;
 
   // Cached futures to prevent infinite refetches & freezes on scroll
   Future<List<QueryDocumentSnapshot>>? _attendanceFuture;
@@ -93,8 +106,10 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     final cache = context.read<AnalyticsCacheService>();
     if (cache.cachedDateRange != null) {
       _dateRange = DateTimeRange(
-        start: cache.cachedDateRange!.start,
-        end: cache.cachedDateRange!.end.subtract(const Duration(days: 1)),
+        start: TimeUtils.startOfRestaurantDay(cache.cachedDateRange!.start),
+        end: TimeUtils.endOfRestaurantDay(
+          cache.cachedDateRange!.end.subtract(const Duration(days: 1)),
+        ),
       );
     }
 
@@ -115,21 +130,27 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final userScope = context.watch<UserScopeService>();
-    final branchFilter = context.watch<BranchFilterService>();
-    
-    _effectiveBranchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final userScope = context.read<UserScopeService>();
+    final branchFilter = context.read<BranchFilterService>();
+
+    final nextBranches = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final sorted = List<String>.from(nextBranches)..sort();
+    final signature = '${sorted.join('|')}::${userScope.isSuperAdmin}';
+    final scopeChanged = _lastScopeSignature != signature;
+    _effectiveBranchIds = nextBranches;
     _isSuperAdmin = userScope.isSuperAdmin;
 
-    // Delegate cache hit/miss logic to the global service.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _fetchData(force: false);
-    });
+    if (scopeChanged) {
+      _lastScopeSignature = signature;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _fetchData(force: false);
+      });
+    }
   }
 
   Future<void> _fetchData({bool force = false}) async {
     if (!mounted) return;
-    
+
     if (force) {
       _attendanceFuture = null;
       _attendanceQueryKey = null;
@@ -137,6 +158,9 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       _pnlQueryKey = null;
       _hrFuture = null;
       _hrQueryKey = null;
+      _lastFilteredKey = '';
+      _lastMetricsKey = '';
+      ProfitLossService.clearDishCostCache();
       _aggregatorConfigsFuture = AggregatorService().getConfigsOnce();
     }
 
@@ -167,12 +191,21 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     final effectiveBranchIds = branchFilter.getFilterBranchIds(
       userScope.branchIds,
     );
-    
+    final sortedBranches = List<String>.from(effectiveBranchIds)..sort();
+    final scopeSignature = '${sortedBranches.join('|')}::${userScope.isSuperAdmin}';
+    if (_lastScopeSignature != scopeSignature) {
+      _lastScopeSignature = scopeSignature;
+      _effectiveBranchIds = effectiveBranchIds;
+      _isSuperAdmin = userScope.isSuperAdmin;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _fetchData(force: false);
+      });
+    }
+
     final cacheService = context.watch<AnalyticsCacheService>();
     final _ordersError = cacheService.error;
     final _isLoadingOrders = cacheService.isLoading;
     final _cachedOrders = cacheService.cachedOrders;
-    final _lastFetchedAt = cacheService.lastFetchedAt;
 
     final theme = Theme.of(context);
     final primaryColor = theme.colorScheme.primary;
@@ -201,7 +234,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       backgroundColor: scaffoldBg,
       body: Builder(
         builder: (context) {
-          if (_ordersError != null) {
+          if (_ordersError != null && _cachedOrders == null) {
             return LargeScreenErrorState(
               title: 'Report data could not load',
               message:
@@ -210,65 +243,74 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               error: _ordersError,
             );
           }
-          if (_isLoadingOrders || _cachedOrders == null) {
-            return Center(
-              child: CircularProgressIndicator(color: primaryColor),
-            );
-          }
 
-          final allOrders = _cachedOrders!.where((doc) {
-                final data = _docData(doc);
+          final hasOrdersData = _cachedOrders != null;
+          final filterKey =
+              '$scopeSignature::${_dateRange.start.millisecondsSinceEpoch}_${_dateRange.end.millisecondsSinceEpoch}::$_orderTypeFilter::$_statusFilter';
+          if (hasOrdersData &&
+              (!identical(_lastCachedOrdersRef, _cachedOrders) ||
+                  _lastFilteredKey != filterKey)) {
+            _lastCachedOrdersRef = _cachedOrders;
+            _lastFilteredKey = filterKey;
+            _memoFilteredOrders = _cachedOrders.where((doc) {
+              final data = _docData(doc);
 
-                // 1. Branch Filter
-                if (!_matchesBranchScope(
-                  data,
-                  effectiveBranchIds,
-                  userScope.isSuperAdmin,
-                )) {
+              // 1. Branch Filter
+              if (!_matchesBranchScope(
+                data,
+                effectiveBranchIds,
+                userScope.isSuperAdmin,
+              )) {
+                return false;
+              }
+
+              // 2. Exact Date Range Filter
+              final ts = _orderTimestamp(data);
+              if (ts != null) {
+                if (ts.isBefore(_dateRange.start) ||
+                    ts.isAfter(_dateRange.end)) {
                   return false;
                 }
+              }
 
-                // 2. Exact Date Range Filter
-                final ts = _orderTimestamp(data);
-                if (ts != null) {
-                  if (ts.isBefore(_dateRange.start) || ts.isAfter(_dateRange.end)) {
-                    return false;
-                  }
+              // 3. Order Type Filter
+              if (_orderTypeFilter != 'All') {
+                final rawDocType = (data['Order_type'] ??
+                        data['orderType'] ??
+                        data['type'] ??
+                        data['fulfillmentType'])
+                    ?.toString();
+                final normalizedDocType = AppConstants.normalizeOrderType(
+                  rawDocType,
+                );
+                final normalizedFilter = AppConstants.normalizeOrderType(
+                  _orderTypeFilter,
+                );
+                if (normalizedDocType != normalizedFilter) return false;
+              }
+
+              // 4. Status Filter
+              if (_statusFilter != 'All') {
+                final rawStatus = data['status']?.toString() ?? '';
+                final normalizedDocStatus = AppConstants.normalizeStatus(
+                  rawStatus,
+                ).toLowerCase();
+                if (_statusFilter == 'Completed') {
+                  if (!AggregatorService.isBillableOrder(data)) return false;
+                } else {
+                  final normalizedFilter = _statusFilter.toLowerCase();
+                  if (normalizedDocStatus != normalizedFilter) return false;
                 }
+              }
 
-                // 3. Order Type Filter
-                if (_orderTypeFilter != 'All') {
-                  final rawDocType = (data['Order_type'] ??
-                          data['orderType'] ??
-                          data['type'] ??
-                          data['fulfillmentType'])
-                      ?.toString();
-                  final normalizedDocType = AppConstants.normalizeOrderType(
-                    rawDocType,
-                  );
-                  final normalizedFilter = AppConstants.normalizeOrderType(
-                    _orderTypeFilter,
-                  );
-                  if (normalizedDocType != normalizedFilter) return false;
-                }
-
-                // 3. Status Filter
-                if (_statusFilter != 'All') {
-                  final rawStatus = data['status']?.toString() ?? '';
-                  final normalizedDocStatus = AppConstants.normalizeStatus(
-                    rawStatus,
-                  ).toLowerCase();
-                  if (_statusFilter == 'Completed') {
-                    if (!AggregatorService.isBillableOrder(data)) return false;
-                  } else {
-                    final normalizedFilter = _statusFilter.toLowerCase();
-                    if (normalizedDocStatus != normalizedFilter) return false;
-                  }
-                }
-
-                return true;
-              }).toList() ??
-              [];
+              return true;
+            }).toList(growable: false);
+            _lastMetricsOrdersRef = null;
+          }
+          final List<QueryDocumentSnapshot<Map<String, dynamic>>> allOrders =
+              hasOrdersData
+                  ? _memoFilteredOrders
+                  : const <QueryDocumentSnapshot<Map<String, dynamic>>>[];
 
           return FutureBuilder<List<AggregatorConfig>>(
             future: _aggregatorConfigsFuture,
@@ -287,23 +329,72 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                       glassBorder,
                       premiumShadow,
                     ),
+                    QoreTopLoadingBar(
+                      visible: _isLoadingOrders && hasOrdersData,
+                      color: primaryColor,
+                    ),
+                    if (_ordersError != null && hasOrdersData)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.withValues(alpha: 0.14),
+                          border: Border(
+                            bottom: BorderSide(
+                              color: Colors.amber.withValues(alpha: 0.35),
+                            ),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.warning_amber_rounded,
+                              size: 18,
+                              color: Colors.amber.shade800,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Showing previously loaded data because the latest refresh failed.',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: appText,
+                                ),
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: _isLoadingOrders
+                                  ? null
+                                  : () => _fetchData(force: true),
+                              icon: const Icon(Icons.refresh, size: 16),
+                              label: const Text('Retry'),
+                            ),
+                          ],
+                        ),
+                      ),
                     // ── Scrollable body ────────────────────────────────
                     Expanded(
-                      child: _buildReportContent(
-                        allOrders: allOrders,
-                        aggregatorConfigs: aggregatorConfigs,
-                        effectiveBranchIds: effectiveBranchIds,
-                        primaryColor: primaryColor,
-                        isDark: isDark,
-                        cardBg: cardBg,
-                        innerBoxBg: innerBoxBg,
-                        glassBorder: glassBorder,
-                        premiumShadow: premiumShadow,
-                        appText: appText,
-                        appTextVariant: appTextVariant,
-                        chartLabelColor: chartLabelColor,
-                        chartGridColor: chartGridColor,
-                      ),
+                      child: !hasOrdersData
+                          ? const QoreAnalyticsSkeleton()
+                          : _buildReportContent(
+                              allOrders: allOrders,
+                              aggregatorConfigs: aggregatorConfigs,
+                              effectiveBranchIds: effectiveBranchIds,
+                              primaryColor: primaryColor,
+                              isDark: isDark,
+                              cardBg: cardBg,
+                              innerBoxBg: innerBoxBg,
+                              glassBorder: glassBorder,
+                              premiumShadow: premiumShadow,
+                              appText: appText,
+                              appTextVariant: appTextVariant,
+                              chartLabelColor: chartLabelColor,
+                              chartGridColor: chartGridColor,
+                            ),
                     ),
                   ],
                 ),
@@ -334,7 +425,17 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       builder: (context, bodyConstraints) {
         final width = bodyConstraints.maxWidth;
         final horizontalPadding = width < 960 ? 16.0 : 32.0;
-        final orderMetrics = _calculateOrderMetrics(allOrders, aggregatorConfigs);
+        final metricsKey =
+            '${allOrders.length}::${aggregatorConfigs.length}::$_lastFilteredKey';
+        if (_memoOrderMetrics == null ||
+            !identical(_lastMetricsOrdersRef, allOrders) ||
+            _lastMetricsKey != metricsKey) {
+          _lastMetricsOrdersRef = allOrders;
+          _lastMetricsKey = metricsKey;
+          _memoOrderMetrics =
+              _calculateOrderMetrics(allOrders, aggregatorConfigs);
+        }
+        final orderMetrics = _memoOrderMetrics!;
 
         // Filter billable orders for charts and leaderboards
         final billableOrders = allOrders.where((doc) {
@@ -996,7 +1097,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                           ),
                         ),
                         Text(
-                          TimeOfDay.fromDateTime(_lastFetchedAt!).format(context),
+                          TimeOfDay.fromDateTime(_lastFetchedAt).format(context),
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -1217,21 +1318,28 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       onTap: () {
         setState(() {
           if (label == 'Last 24h') {
+            final now = TimeUtils.nowQatar();
             _dateRange = DateTimeRange(
-              start: TimeUtils.nowQatar().subtract(const Duration(hours: 24)),
-              end: TimeUtils.nowQatar(),
+              start: now.subtract(const Duration(hours: 24)),
+              end: now,
             );
           }
           if (label == 'Last 7 Days') {
+            final now = TimeUtils.nowQatar();
             _dateRange = DateTimeRange(
-              start: TimeUtils.nowQatar().subtract(const Duration(days: 7)),
-              end: TimeUtils.nowQatar(),
+              start: TimeUtils.startOfRestaurantDay(
+                now.subtract(const Duration(days: 7)),
+              ),
+              end: TimeUtils.endOfRestaurantDay(now),
             );
           }
           if (label == 'Last 30 Days') {
+            final now = TimeUtils.nowQatar();
             _dateRange = DateTimeRange(
-              start: TimeUtils.nowQatar().subtract(const Duration(days: 30)),
-              end: TimeUtils.nowQatar(),
+              start: TimeUtils.startOfRestaurantDay(
+                now.subtract(const Duration(days: 30)),
+              ),
+              end: TimeUtils.endOfRestaurantDay(now),
             );
           }
         });
@@ -1272,8 +1380,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         );
         if (picked != null) {
           setState(() => _dateRange = DateTimeRange(
-            start: DateTime(picked.start.year, picked.start.month, picked.start.day, 0, 0, 0),
-            end: DateTime(picked.end.year, picked.end.month, picked.end.day, 23, 59, 59, 999),
+            start: TimeUtils.startOfRestaurantDay(picked.start),
+            end: TimeUtils.endOfRestaurantDay(picked.end),
           ));
           _fetchData(force: true);
         }
@@ -2312,23 +2420,44 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     Color appText,
     Color appTextVariant,
   ) {
-    final start = DateTime(
-      _dateRange.start.year,
-      _dateRange.start.month,
-      _dateRange.start.day,
-    );
-    final end = DateTime(
-      _dateRange.end.year,
-      _dateRange.end.month,
-      _dateRange.end.day,
-      23,
-      59,
-    );
+    final start = TimeUtils.startOfRestaurantDay(_dateRange.start);
+    final end = TimeUtils.endOfRestaurantDay(_dateRange.end);
+    final sortedPnlBranches = List<String>.from(branchIds)..sort();
     final pnlKey =
-        '${branchIds.join(",")}|${start.millisecondsSinceEpoch}|${end.millisecondsSinceEpoch}';
+        '${sortedPnlBranches.join(",")}|${start.millisecondsSinceEpoch}|${end.millisecondsSinceEpoch}';
     if (_pnlFuture == null || _pnlQueryKey != pnlKey) {
       _pnlQueryKey = pnlKey;
-      _pnlFuture = ProfitLossService().getPnLSnapshot(branchIds, start, end);
+      final cache = context.read<AnalyticsCacheService>();
+      final cachedOrders = cache.cachedOrders;
+      final cachedRange = cache.cachedDateRange;
+      final rangeMatches = cachedRange != null &&
+          !cachedRange.start.isAfter(start) &&
+          !cachedRange.end.isBefore(end);
+      // Reuse only branch-scoped, date-verified orders so super-admin
+      // single-branch views never pull orders from other branches into P&L.
+      final preloaded = (cachedOrders != null &&
+              rangeMatches &&
+              _orderTypeFilter == 'All' &&
+              _statusFilter == 'All')
+          ? cachedOrders.where((doc) {
+              final data = _docData(doc);
+              if (!_matchesBranchScope(data, branchIds, _isSuperAdmin)) {
+                return false;
+              }
+              final ts = _orderTimestamp(data);
+              if (ts != null && (ts.isBefore(start) || ts.isAfter(end))) {
+                return false;
+              }
+              return true;
+            }).toList(growable: false)
+          : null;
+      _pnlFuture = ProfitLossService().getPnLSnapshot(
+        branchIds,
+        start,
+        end,
+        useCache: true,
+        preloadedOrders: preloaded,
+      );
     }
 
     final compactPnl = ResponsiveHelper.isCompactWithinLarge(context);
@@ -2394,10 +2523,14 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 );
               }
               if (!snap.hasData) {
-                return const Center(
-                  child: Padding(
-                    padding: EdgeInsets.all(32),
-                    child: CircularProgressIndicator(),
+                return const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Column(
+                    children: [
+                      QoreKpiGridSkeleton(count: 4, cardHeight: 96),
+                      SizedBox(height: 16),
+                      QoreTableSkeleton(rows: 4, columns: 3),
+                    ],
                   ),
                 );
               }
@@ -4537,9 +4670,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             builder: (context, snap) {
               if (snap.connectionState == ConnectionState.waiting) {
                 return Padding(
-                  padding: EdgeInsets.all(compactHr ? 28 : 48),
-                  child: Center(
-                    child: CircularProgressIndicator(color: primaryColor),
+                  padding: EdgeInsets.fromLTRB(hrPad, 8, hrPad, compactHr ? 20 : 28),
+                  child: const Column(
+                    children: [
+                      QoreKpiGridSkeleton(count: 4, cardHeight: 96),
+                      SizedBox(height: 16),
+                      QoreChartSkeleton(height: 200),
+                    ],
                   ),
                 );
               }
@@ -5175,7 +5312,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               const SizedBox(height: 24),
               LargeScreenErrorState(
                 title: 'Unable to load attendance analytics',
-                message: '${snap.error}',
+                message:
+                    'Attendance data could not be loaded for this date range. Refresh and try again.',
                 source: 'AnalyticsScreenLarge.attendance',
                 error: snap.error,
                 onRetry: () {
@@ -5195,7 +5333,9 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             children: [
               header,
               const SizedBox(height: 24),
-              const Center(child: CircularProgressIndicator()),
+              const QoreKpiGridSkeleton(count: 4, cardHeight: 96),
+              const SizedBox(height: 20),
+              const QoreTableSkeleton(rows: 5, columns: 5),
             ],
           );
         }

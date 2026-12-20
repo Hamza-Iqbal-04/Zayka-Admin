@@ -109,6 +109,12 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
     try {
       final poService =
           Provider.of<PurchaseOrderService>(context, listen: false);
+      final existingBranches = widget.existingSupplier?.branchIds ?? const [];
+      final mergedBranchIds = {
+        ...existingBranches.map((id) => id.trim()).where((id) => id.isNotEmpty),
+        ...widget.branchIds.map((id) => id.trim()).where((id) => id.isNotEmpty),
+      }.toList()
+        ..sort();
       final supplier = Supplier(
         id: widget.existingSupplier?.id ?? '',
         companyName: _companyCtrl.text.trim(),
@@ -117,7 +123,7 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
         email: _emailCtrl.text.trim(),
         address: _addressCtrl.text.trim(),
         notes: _notesCtrl.text.trim(),
-        branchIds: widget.branchIds.toSet().toList(),
+        branchIds: mergedBranchIds,
         supplierCategories: _selectedCategories.toSet().toList(),
         paymentTerms: _paymentTerms,
         isActive: _isActive,
@@ -134,7 +140,13 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Error saving supplier: $e'));
+        final raw = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+        final friendly = raw.isEmpty ||
+                raw.contains('cloud_firestore') ||
+                raw.contains('permission-denied')
+            ? 'Could not save supplier. Please check your connection and try again.'
+            : raw;
+        showAppErrorDialog(context, Exception(friendly));
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);
@@ -148,16 +160,22 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
     final maxHeight = MediaQuery.sizeOf(context).height * 0.9;
 
-    return SafeArea(
-      top: false,
-      child: Container(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        padding: EdgeInsets.only(
-          left: 24,
-          right: 24,
-          top: 24,
-          bottom: bottomInset + 24,
-        ),
+    return PopScope(
+      canPop: !_isSaving,
+      child: SafeArea(
+        top: false,
+        child: Center(
+          heightFactor: 1.0,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: Container(
+              constraints: BoxConstraints(maxHeight: maxHeight),
+              padding: EdgeInsets.only(
+                left: 24,
+                right: 24,
+                top: 24,
+                bottom: bottomInset + 24,
+              ),
         decoration: BoxDecoration(
           color: colors.surface,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
@@ -338,6 +356,9 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
                   ),
                 ),
               ],
+            ),
+          ),
+        ),
             ),
           ),
         ),

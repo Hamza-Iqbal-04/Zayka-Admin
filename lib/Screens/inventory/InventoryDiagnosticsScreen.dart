@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/qore_shimmer.dart';
 import '../../constants.dart';
 import '../../main.dart';
 import '../../services/inventory/inventory_service.dart';
@@ -22,17 +23,27 @@ class _InventoryDiagnosticsScreenState
   final FirebaseFirestore _db = FirebaseFirestore.instance;
   final InventoryService _inventoryService = InventoryService();
   final OfflinePosSyncService _offlinePosSyncService = OfflinePosSyncService();
-  late Future<_InventoryDiagnosticsData> _future;
-  late Future<_PosOperationalDiagnosticsData> _posFuture;
+  bool _initialized = false;
+  Future<_InventoryDiagnosticsData>? _future;
+  Future<_PosOperationalDiagnosticsData>? _posFuture;
   final Set<String> _repairing = <String>{};
   final Set<String> _repairingPos = <String>{};
   String? _lastBranchKey;
 
   @override
-  void initState() {
-    super.initState();
-    _future = _load();
-    _posFuture = _loadPos();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final branchFilter = context.read<BranchFilterService>();
+    final userScope = context.read<UserScopeService>();
+    final effectiveBranch =
+        branchFilter.effectiveSelectedBranchId(userScope.branchIds);
+    final key = effectiveBranch ?? 'all::${userScope.branchIds.join('|')}';
+    if (!_initialized || _lastBranchKey != key) {
+      _initialized = true;
+      _lastBranchKey = key;
+      _future = _load();
+      _posFuture = _loadPos();
+    }
   }
 
   @override
@@ -53,8 +64,10 @@ class _InventoryDiagnosticsScreenState
         .orderBy('updatedAt', descending: true)
         .limit(200)
         .get()
-        .catchError((_) => _db.collectionGroup('inventoryOperations').limit(200).get());
+        .catchError(
+            (_) => _db.collectionGroup('inventoryOperations').limit(200).get());
     final rows = <_InventoryOperationRow>[];
+    final seenOrderIds = <String>{};
     final summary = <String, int>{
       'queued': 0,
       'reserved': 0,
@@ -64,8 +77,76 @@ class _InventoryDiagnosticsScreenState
       'repairable': 0,
     };
 
+    // Inspect V2 pos_inventory_outbox jobs scoped by branch when selected.
+    Query<Map<String, dynamic>> outboxQuery =
+        _db.collection('pos_inventory_outbox');
+    if (branchId != null && branchId.isNotEmpty) {
+      outboxQuery = outboxQuery.where('branchIds', arrayContains: branchId);
+    }
+    final outboxSnap = await outboxQuery
+        .limit(150)
+        .get()
+        .catchError((_) => _db.collection('pos_inventory_outbox').limit(150).get());
+
+    for (final doc in outboxSnap.docs) {
+      final data = doc.data();
+      final branches = _stringList(data['branchIds']);
+      if (branches.isNotEmpty &&
+          allowedBranches.isNotEmpty &&
+          !branches.any(allowedBranches.contains)) {
+        continue;
+      }
+      final status = data['status']?.toString() ?? 'pending';
+      if (status == 'completed' || status == 'skipped_feature_disabled') {
+        continue;
+      }
+      final orderId = data['orderId']?.toString() ?? doc.id;
+      seenOrderIds.add(orderId);
+      final normalizedStatus =
+          (status == 'pending' || status == 'retry_scheduled')
+              ? 'queued'
+              : status;
+      final warnings = _stringList(data['warnings']);
+      final repairable = status == 'failed' ||
+          status == 'pending_review' ||
+          status == 'retry_scheduled';
+      if (summary.containsKey(normalizedStatus)) {
+        summary[normalizedStatus] = summary[normalizedStatus]! + 1;
+      }
+      if (warnings.isNotEmpty) {
+        summary['applied_with_warnings'] =
+            summary['applied_with_warnings']! + 1;
+      }
+      if (repairable) summary['repairable'] = summary['repairable']! + 1;
+      rows.add(_InventoryOperationRow.fromMap({
+        'path': doc.reference.path,
+        'orderId': orderId,
+        'branchIds': branches,
+        'batchKey': 'outbox:${data['action'] ?? 'deduct'}',
+        'status': normalizedStatus,
+        'reservationStatus': status,
+        'retryable': repairable,
+        'stale': status == 'processing' &&
+            _ageMs(data['updatedAt']) >
+                const Duration(minutes: 15).inMilliseconds,
+        'repairable': repairable,
+        'movementCount': (data['attempts'] is num) ? data['attempts'] : 0,
+        'warnings': warnings,
+        'errorMessage':
+            data['lastError']?.toString() ?? data['errorMessage']?.toString() ?? '',
+        'lineIds': _stringList(data['lineIds']),
+      }));
+      if (rows.length >= 75) break;
+    }
+
     for (final doc in snap.docs) {
       final data = doc.data();
+      final docOrderId = data['orderId']?.toString() ??
+          doc.reference.parent.parent?.id ??
+          '';
+      if (docOrderId.isNotEmpty && seenOrderIds.contains(docOrderId)) {
+        continue;
+      }
       final branches = _stringList(data['branchIds']);
       if (branches.isNotEmpty &&
           allowedBranches.isNotEmpty &&
@@ -138,11 +219,17 @@ class _InventoryDiagnosticsScreenState
       'repairable': 0,
     };
 
-    final operations = await _db
+    Query<Map<String, dynamic>> opsQuery = _db
+        .collection('pos_client_operations')
+        .where('syncStatus', whereIn: ['pending', 'failed', 'conflict']);
+    if (branchId != null && branchId.isNotEmpty) {
+      opsQuery = opsQuery.where('branchIds', arrayContains: branchId);
+    }
+    final operations = await opsQuery.limit(75).get().catchError((_) => _db
         .collection('pos_client_operations')
         .where('syncStatus', whereIn: ['pending', 'failed', 'conflict'])
         .limit(75)
-        .get();
+        .get());
     for (final doc in operations.docs) {
       final data = doc.data();
       final branches = _stringList(data['branchIds']);
@@ -168,12 +255,19 @@ class _InventoryDiagnosticsScreenState
       }));
     }
 
-    final orderSnap = await _db
+    Query<Map<String, dynamic>> ordersQuery = _db
+        .collection(AppConstants.collectionOrders)
+        .where('offlineSyncStatus',
+            whereIn: ['pending_upload', 'failed', 'conflict']);
+    if (branchId != null && branchId.isNotEmpty) {
+      ordersQuery = ordersQuery.where('branchIds', arrayContains: branchId);
+    }
+    final orderSnap = await ordersQuery.limit(75).get().catchError((_) => _db
         .collection(AppConstants.collectionOrders)
         .where('offlineSyncStatus',
             whereIn: ['pending_upload', 'failed', 'conflict'])
         .limit(75)
-        .get();
+        .get());
     for (final doc in orderSnap.docs) {
       final data = doc.data();
       final branches = _stringList(data['branchIds']);
@@ -293,16 +387,28 @@ class _InventoryDiagnosticsScreenState
 
     setState(() => _repairing.add(row.path));
     try {
-      await _inventoryService.deductForOrder(
-        orderId: row.orderId,
-        branchIds: <String>[branchId],
-        recordedBy: userScope.userEmail.isNotEmpty
-            ? userScope.userEmail
-            : userScope.displayName,
-      );
+      // Retry via server outbox queue first when an outbox job exists (supports
+      // failed/retry_scheduled/pending jobs cleanly without client race conditions).
+      final outboxRef = _db.collection('pos_inventory_outbox').doc(row.orderId);
+      final outboxSnap = await outboxRef.get();
+      if (outboxSnap.exists) {
+        await outboxRef.set({
+          'status': 'pending',
+          'attempts': 0,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      } else {
+        await _inventoryService.deductForOrder(
+          orderId: row.orderId,
+          branchIds: <String>[branchId],
+          recordedBy: userScope.userEmail.isNotEmpty
+              ? userScope.userEmail
+              : userScope.displayName,
+        );
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Inventory operation rechecked.')),
+        const SnackBar(content: Text('Inventory operation requeued / rechecked.')),
       );
       _refresh();
     } catch (error) {
@@ -351,19 +457,24 @@ class _InventoryDiagnosticsScreenState
     final theme = Theme.of(context);
     final branchFilter = context.watch<BranchFilterService>();
     final userScope = context.watch<UserScopeService>();
+    final canRepair = userScope.isSuperAdmin || userScope.isDevAdmin;
     final effectiveBranch =
         branchFilter.effectiveSelectedBranchId(userScope.branchIds);
-    if (_lastBranchKey != effectiveBranch) {
-      _lastBranchKey = effectiveBranch;
-      _future = _load();
-      _posFuture = _loadPos();
+    final branchKey =
+        effectiveBranch ?? 'all::${userScope.branchIds.join('|')}';
+    if (_lastBranchKey != branchKey) {
+      _lastBranchKey = branchKey;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _refresh();
+      });
     }
 
     return FutureBuilder<_InventoryDiagnosticsData>(
       future: _future,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(child: CircularProgressIndicator());
+          return const QoreAnalyticsSkeleton(showChart: false, tableRows: 6);
         }
         if (snapshot.hasError) {
           return _DiagnosticsMessage(
@@ -392,8 +503,9 @@ class _InventoryDiagnosticsScreenState
               _SummaryGrid(summary: data.summary),
               const SizedBox(height: 16),
               _PosOperationalDiagnosticsSection(
-                future: _posFuture,
+                future: _posFuture ?? Future.value(_PosOperationalDiagnosticsData.empty()),
                 repairingKeys: _repairingPos,
+                canRepair: canRepair,
                 onRetry: _refresh,
                 onRepair: _repairPos,
               ),
@@ -417,7 +529,8 @@ class _InventoryDiagnosticsScreenState
                   (row) => _OperationCard(
                     row: row,
                     isRepairing: _repairing.contains(row.path),
-                    onRepair: row.repairable ? () => _repair(row) : null,
+                    onRepair:
+                        (canRepair && row.repairable) ? () => _repair(row) : null,
                   ),
                 ),
             ],
@@ -507,7 +620,7 @@ class _SummaryGrid extends StatelessWidget {
           physics: const NeverScrollableScrollPhysics(),
           mainAxisSpacing: 12,
           crossAxisSpacing: 12,
-          childAspectRatio: columns == 3 ? 3.8 : 3.2,
+          childAspectRatio: columns == 3 ? 3.2 : 2.8,
           children: entries
               .map((entry) => _SummaryTile(
                     label: entry.value,
@@ -773,12 +886,14 @@ class _DiagnosticsMessage extends StatelessWidget {
 class _PosOperationalDiagnosticsSection extends StatelessWidget {
   final Future<_PosOperationalDiagnosticsData> future;
   final Set<String> repairingKeys;
+  final bool canRepair;
   final VoidCallback onRetry;
   final Future<void> Function(_PosOperationalRow row) onRepair;
 
   const _PosOperationalDiagnosticsSection({
     required this.future,
     required this.repairingKeys,
+    required this.canRepair,
     required this.onRetry,
     required this.onRepair,
   });
@@ -833,7 +948,7 @@ class _PosOperationalDiagnosticsSection extends StatelessWidget {
                 return _PosOperationalCard(
                   row: row,
                   isRepairing: repairingKeys.contains(key),
-                  onRepair: row.repairable ? () => onRepair(row) : null,
+                  onRepair: (canRepair && row.repairable) ? () => onRepair(row) : null,
                 );
               }),
           ],

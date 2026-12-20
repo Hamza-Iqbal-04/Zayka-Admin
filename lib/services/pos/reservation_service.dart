@@ -7,6 +7,7 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
+import '../../Screens/management/table_data_utils.dart';
 import '../../Widgets/TimeUtils.dart';
 import 'reservation_model.dart';
 import 'bulk_order_model.dart';
@@ -46,10 +47,7 @@ class ReservationService {
         .where('dateTime', isLessThanOrEqualTo: Timestamp.fromDate(end))
         .orderBy('dateTime')
         .snapshots()
-        .map(_fromSnapshot)
-        .handleError((Object e) {
-      debugPrint('ReservationService: today stream error: $e');
-    });
+        .map(_fromSnapshot);
   }
 
   Stream<List<TableReservation>> streamUpcomingReservations(String branchId) {
@@ -61,10 +59,7 @@ class ReservationService {
         .where('dateTime', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
         .orderBy('dateTime')
         .snapshots()
-        .map(_fromSnapshot)
-        .handleError((Object e) {
-      debugPrint('ReservationService: upcoming stream error: $e');
-    });
+        .map(_fromSnapshot);
   }
 
   Stream<List<TableReservation>> streamAllReservations(String branchId) {
@@ -73,10 +68,7 @@ class ReservationService {
         .orderBy('dateTime', descending: true)
         .limit(75)
         .snapshots()
-        .map(_fromSnapshot)
-        .handleError((Object e) {
-      debugPrint('ReservationService: all stream error: $e');
-    });
+        .map(_fromSnapshot);
   }
 
   Stream<List<TableReservation>> streamFloorReservations(String branchId) {
@@ -92,11 +84,8 @@ class ReservationService {
         .orderBy('dateTime')
         .snapshots()
         .map((snap) => _fromSnapshot(snap)
-            .where((reservation) => reservation.tableId.trim().isNotEmpty)
-            .toList())
-        .handleError((Object e) {
-      debugPrint('ReservationService: floor stream error: $e');
-    });
+            .where((reservation) => reservation.effectiveTableIds.isNotEmpty)
+            .toList());
   }
 
   Stream<List<TableReservation>> streamActiveReservationsForDate(
@@ -111,16 +100,16 @@ class ReservationService {
         .add(const Duration(minutes: defaultDurationMinutes));
 
     return _reservations(branchId)
-        .where('status', isEqualTo: ReservationStatus.upcoming.firestoreValue)
+        .where('status', whereIn: [
+          ReservationStatus.upcoming.firestoreValue,
+          ReservationStatus.seated.firestoreValue,
+        ])
         .limit(500)
         .snapshots()
         .map((snap) => _fromSnapshot(snap).where((reservation) {
               return reservation.dateTime.isBefore(end) &&
                   reservation.endTime.isAfter(start);
-            }).toList())
-        .handleError((Object e) {
-      debugPrint('ReservationService: date availability stream error: $e');
-    });
+            }).toList());
   }
 
   static bool windowsOverlap({
@@ -139,11 +128,22 @@ class ReservationService {
     required String tableId,
     required DateTime dateTime,
     int durationMinutes = defaultDurationMinutes,
+    String? excludeReservationId,
+    bool includeSeated = false,
   }) {
     final cleanTableId = tableId.trim();
     if (cleanTableId.isEmpty) return null;
+    final cleanExclude = excludeReservationId?.trim();
     for (final reservation in reservations) {
-      if (!reservation.isUpcoming || reservation.tableId != cleanTableId) {
+      if (cleanExclude != null &&
+          cleanExclude.isNotEmpty &&
+          reservation.id == cleanExclude) {
+        continue;
+      }
+      final isBlockingStatus =
+          reservation.isUpcoming || (includeSeated && reservation.isSeated);
+      if (!isBlockingStatus ||
+          !reservation.effectiveTableIds.contains(cleanTableId)) {
         continue;
       }
       if (windowsOverlap(
@@ -161,7 +161,8 @@ class ReservationService {
   bool canMarkNoShow(TableReservation reservation, {DateTime? now}) {
     if (!reservation.isUpcoming) return false;
     final current = now ?? TimeUtils.nowQatar();
-    final allowedAt = reservation.dateTime.add(noShowGracePeriod);
+    final arrivalBase = reservation.eventStartTime ?? reservation.dateTime;
+    final allowedAt = arrivalBase.add(noShowGracePeriod);
     return !current.isBefore(allowedAt);
   }
 
@@ -267,7 +268,10 @@ class ReservationService {
         if (table == null) {
           throw StateError('Selected table ($tid) no longer exists.');
         }
-        final seats = int.tryParse(table['seats']?.toString() ?? '') ?? 0;
+        final seats = TableDataUtils.parseSeats(
+              table['seats'] ?? table['capacity'] ?? table['seatCount'],
+            ) ??
+            0;
         combinedCapacity += seats;
       }
 
@@ -294,12 +298,11 @@ class ReservationService {
 
       txn.set(reservationRef, reservation.toMap(branchId: branchId));
       for (final lockRef in lockRefs) {
-        final lockTableId = lockRef.id.split('_').first;
         txn.set(
             lockRef,
             {
               'branchIds': [branchId],
-              'tableId': Uri.decodeComponent(lockTableId),
+              'tableId': extractLockTableId(lockRef.id),
               'reservationId': reservationRef.id,
               'customerName': reservation.customerName,
               'startAtMs': reservation.startAtMs,
@@ -530,9 +533,17 @@ class ReservationService {
     required String branchId,
     required String tableId,
     required String reservationId,
+    List<String>? tableIds,
   }) async {
     final cleanBranchId = branchId.trim();
-    final cleanTableId = tableId.trim();
+    final normalizedIds = (tableIds != null && tableIds.isNotEmpty
+            ? tableIds
+            : <String>[tableId])
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+    final cleanTableId = normalizedIds.isNotEmpty ? normalizedIds.first : '';
     if (cleanBranchId.isEmpty || cleanTableId.isEmpty) {
       return TableSeatingAvailability(
         isAvailable: false,
@@ -555,67 +566,77 @@ class ReservationService {
       }
       final branchData = branchSnap.data() ?? {};
       final tables = _readTables(branchData);
-      final table = _readTable(tables[cleanTableId]);
-      if (table == null) {
-        return TableSeatingAvailability(
-          isAvailable: false,
-          status: 'not_found',
-          tableName: 'Table $cleanTableId',
-          reason: 'Selected table no longer exists.',
-        );
+
+      var allAlreadySeated = true;
+      String? firstTableName;
+      for (final tid in normalizedIds) {
+        final table = _readTable(tables[tid]);
+        if (table == null) {
+          return TableSeatingAvailability(
+            isAvailable: false,
+            status: 'not_found',
+            tableName: 'Table $tid',
+            reason: 'Selected table $tid no longer exists.',
+          );
+        }
+
+        final tableName = table['name']?.toString() ?? 'Table $tid';
+        firstTableName ??= tableName;
+        final status = (table['status'] ?? 'available').toString().toLowerCase();
+        final tableResId = table['reservationId']?.toString();
+        final occupiedResId = table['occupiedReservationId']?.toString();
+
+        if (status == 'occupied' && occupiedResId == reservationId) {
+          continue;
+        }
+        allAlreadySeated = false;
+
+        if (status == 'occupied') {
+          final guestCount = table['guestCount']?.toString();
+          return TableSeatingAvailability(
+            isAvailable: false,
+            status: 'occupied',
+            tableName: tableName,
+            reason: '$tableName is currently occupied by active diners.',
+            occupantDetails:
+                guestCount != null ? '$guestCount guests seated' : null,
+          );
+        }
+
+        if (status == 'dirty') {
+          return TableSeatingAvailability(
+            isAvailable: false,
+            status: 'dirty',
+            tableName: tableName,
+            reason: '$tableName needs bussing & cleaning before seating.',
+          );
+        }
+
+        if (status == 'reserved' &&
+            tableResId != null &&
+            tableResId.isNotEmpty &&
+            tableResId != reservationId) {
+          return TableSeatingAvailability(
+            isAvailable: false,
+            status: 'reserved_other',
+            tableName: tableName,
+            reason: '$tableName is currently held for another upcoming reservation.',
+          );
+        }
       }
 
-      final tableName = table['name']?.toString() ?? 'Table $cleanTableId';
-      final status = (table['status'] ?? 'available').toString().toLowerCase();
-      final tableResId = table['reservationId']?.toString();
-      final occupiedResId = table['occupiedReservationId']?.toString();
-
-      if (status == 'occupied' && occupiedResId == reservationId) {
+      if (allAlreadySeated) {
         return TableSeatingAvailability(
           isAvailable: true,
           status: 'already_seated',
-          tableName: tableName,
-        );
-      }
-
-      if (status == 'occupied') {
-        final occupiedBy = table['occupiedBy']?.toString();
-        final guestCount = table['guestCount']?.toString();
-        return TableSeatingAvailability(
-          isAvailable: false,
-          status: 'occupied',
-          tableName: tableName,
-          reason: 'Table is currently occupied by active diners.',
-          occupantDetails:
-              guestCount != null ? '$guestCount guests seated' : null,
-        );
-      }
-
-      if (status == 'dirty') {
-        return TableSeatingAvailability(
-          isAvailable: false,
-          status: 'dirty',
-          tableName: tableName,
-          reason: 'Table needs bussing & cleaning before seating.',
-        );
-      }
-
-      if (status == 'reserved' &&
-          tableResId != null &&
-          tableResId.isNotEmpty &&
-          tableResId != reservationId) {
-        return TableSeatingAvailability(
-          isAvailable: false,
-          status: 'reserved_other',
-          tableName: tableName,
-          reason: 'Table is currently held for another upcoming reservation.',
+          tableName: firstTableName ?? 'Table $cleanTableId',
         );
       }
 
       return TableSeatingAvailability(
         isAvailable: true,
-        status: status,
-        tableName: tableName,
+        status: 'available',
+        tableName: firstTableName ?? 'Table $cleanTableId',
       );
     } catch (e) {
       debugPrint('ReservationService: checkTableAvailability error: $e');
@@ -761,10 +782,12 @@ class ReservationService {
     try {
       final now = TimeUtils.nowQatar();
       final dayStart = TimeUtils.startOfRestaurantDay(now);
+      final queryStart =
+          dayStart.subtract(const Duration(minutes: maxDurationMinutes));
       final dayEnd = dayStart.add(const Duration(days: 2));
       final reservations = await _fetchUpcomingReservationsForWindow(
         branchId: branchId,
-        start: dayStart,
+        start: queryStart,
         end: dayEnd,
       );
       final activeById = {
@@ -773,76 +796,84 @@ class ReservationService {
       };
 
       final branchRef = _db.collection(_branchCollection).doc(branchId);
-      final branchSnap = await branchRef.get();
-      if (!branchSnap.exists) return;
-      final branchData = branchSnap.data() ?? {};
-      final tableRoot = _tablesRootKey(branchData);
-      final tables = _readTables(branchData);
-      final updates = <String, Object?>{};
+      await _db.runTransaction((txn) async {
+        final branchSnap = await txn.get(branchRef);
+        if (!branchSnap.exists) return;
+        final branchData = branchSnap.data() ?? {};
+        final tableRoot = _tablesRootKey(branchData);
+        final tables = _readTables(branchData);
+        final updates = <String, Object?>{};
+        final releasedTables = <String>{};
 
-      for (final entry in tables.entries) {
-        final tableId = entry.key;
-        final table = _readTable(entry.value);
-        if (table == null) continue;
-        final status = (table['status'] ?? '').toString().toLowerCase();
-        final reservationId = table['reservationId']?.toString();
-        if (status != 'reserved' || reservationId == null) continue;
-        final reservation = activeById[reservationId];
-        final stillHeld = reservation != null &&
-            reservation.tableId == tableId &&
-            shouldHoldTable(
-              reservation.dateTime,
-              now: now,
-              durationMinutes: reservation.durationMinutes,
-            );
-        if (!stillHeld) {
-          updates['$tableRoot.$tableId.status'] =
-              _statusAfterReservationRelease(table);
-          updates['$tableRoot.$tableId.reservationId'] = FieldValue.delete();
-          updates['$tableRoot.$tableId.reservationCustomer'] =
-              FieldValue.delete();
-          updates['$tableRoot.$tableId.reservationTime'] = FieldValue.delete();
+        for (final entry in tables.entries) {
+          final tableId = entry.key;
+          final table = _readTable(entry.value);
+          if (table == null) continue;
+          final status = (table['status'] ?? '').toString().toLowerCase();
+          final reservationId = table['reservationId']?.toString();
+          if (status != 'reserved' || reservationId == null) continue;
+          final reservation = activeById[reservationId];
+          final stillHeld = reservation != null &&
+              reservation.effectiveTableIds.contains(tableId) &&
+              shouldHoldTable(
+                reservation.dateTime,
+                now: now,
+                durationMinutes: reservation.durationMinutes,
+              );
+          if (!stillHeld) {
+            releasedTables.add(tableId);
+            updates['$tableRoot.$tableId.status'] =
+                _statusAfterReservationRelease(table);
+            updates['$tableRoot.$tableId.reservationId'] = FieldValue.delete();
+            updates['$tableRoot.$tableId.reservationCustomer'] =
+                FieldValue.delete();
+            updates['$tableRoot.$tableId.reservationTime'] = FieldValue.delete();
+          }
         }
-      }
 
-      for (final reservation in reservations) {
-        if (!shouldHoldTable(
-          reservation.dateTime,
-          now: now,
-          durationMinutes: reservation.durationMinutes,
-        )) {
-          continue;
+        for (final reservation in reservations) {
+          if (!shouldHoldTable(
+            reservation.dateTime,
+            now: now,
+            durationMinutes: reservation.durationMinutes,
+          )) {
+            continue;
+          }
+          for (final tid in reservation.effectiveTableIds) {
+            final table = _readTable(tables[tid]);
+            if (table == null) continue;
+            final wasReleased = releasedTables.contains(tid);
+            final status = wasReleased
+                ? _statusAfterReservationRelease(table)
+                : (table['status'] ?? 'available').toString().toLowerCase();
+            final reservationId =
+                wasReleased ? null : table['reservationId']?.toString();
+            if (status == 'occupied' || status == 'dirty') continue;
+            if (status == 'reserved' &&
+                reservationId != null &&
+                reservationId.isNotEmpty &&
+                reservationId != reservation.id) {
+              continue;
+            }
+            updates['$tableRoot.$tid.status'] = 'reserved';
+            updates['$tableRoot.$tid.reservationId'] = reservation.id;
+            updates['$tableRoot.$tid.reservationCustomer'] =
+                reservation.customerName;
+            updates['$tableRoot.$tid.reservationTime'] =
+                Timestamp.fromDate(reservation.dateTime);
+          }
         }
-        final table = _readTable(tables[reservation.tableId]);
-        if (table == null) continue;
-        final status =
-            (table['status'] ?? 'available').toString().toLowerCase();
-        final reservationId = table['reservationId']?.toString();
-        if (status == 'occupied' || status == 'dirty') continue;
-        if (status == 'reserved' &&
-            reservationId != null &&
-            reservationId.isNotEmpty &&
-            reservationId != reservation.id) {
-          continue;
-        }
-        updates['$tableRoot.${reservation.tableId}.status'] = 'reserved';
-        updates['$tableRoot.${reservation.tableId}.reservationId'] =
-            reservation.id;
-        updates['$tableRoot.${reservation.tableId}.reservationCustomer'] =
-            reservation.customerName;
-        updates['$tableRoot.${reservation.tableId}.reservationTime'] =
-            Timestamp.fromDate(reservation.dateTime);
-      }
 
-      if (updates.isNotEmpty) {
-        await branchRef.update(updates);
-      }
+        if (updates.isNotEmpty) {
+          txn.update(branchRef, updates);
+        }
+      });
     } catch (e) {
       debugPrint('ReservationService: hold sync skipped: $e');
     }
   }
 
-  bool shouldHoldTable(
+  static bool shouldHoldTableWindow(
     DateTime reservationTime, {
     DateTime? now,
     int durationMinutes = defaultDurationMinutes,
@@ -853,9 +884,24 @@ class ReservationService {
       return !current.isBefore(reservationTime) && !current.isAfter(end);
     }
     final start = reservationTime.subtract(holdBeforeReservation);
-    final end = reservationTime.add(holdAfterReservation);
+    // Multi-hour bulk events (> 90m) stay held across their setup + event duration;
+    // standard reservations stay held until the no-show grace expires (+15m).
+    final end = durationMinutes > defaultDurationMinutes
+        ? reservationTime.add(Duration(minutes: durationMinutes))
+        : reservationTime.add(holdAfterReservation);
     return !current.isBefore(start) && !current.isAfter(end);
   }
+
+  bool shouldHoldTable(
+    DateTime reservationTime, {
+    DateTime? now,
+    int durationMinutes = defaultDurationMinutes,
+  }) =>
+      shouldHoldTableWindow(
+        reservationTime,
+        now: now,
+        durationMinutes: durationMinutes,
+      );
 
   static String displayReservationError(Object? error) {
     final raw = error?.toString() ?? '';
@@ -952,8 +998,8 @@ class ReservationService {
           'No Show can be used 15 minutes after the reservation time.',
         );
       }
-      if (reservation.tableId.isNotEmpty &&
-          reservation.tableId != tableId &&
+      if (reservation.effectiveTableIds.isNotEmpty &&
+          !reservation.effectiveTableIds.contains(tableId) &&
           overrideTableId == null) {
         throw StateError(
             'Reservation table changed. Please refresh and retry.');
@@ -1001,28 +1047,81 @@ class ReservationService {
         lockSnaps.add(await txn.get(lockRef));
       }
 
-      final status = (table['status'] ?? '').toString().toLowerCase();
-      final tableReservationId = table['reservationId']?.toString();
+      List<DocumentReference<Map<String, dynamic>>> overrideLockRefs = const [];
+      if (overrideTableId != null &&
+          overrideTableId.trim().isNotEmpty &&
+          targetStatus == ReservationStatus.seated) {
+        overrideLockRefs = _reservationLockRefsForTables(
+          branchId: branchId,
+          tableIds: [effectiveTableId],
+          dateTime: reservation.dateTime,
+          durationMinutes: reservation.durationMinutes,
+        );
+        final overrideSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
+        for (final ref in overrideLockRefs) {
+          overrideSnaps.add(await txn.get(ref));
+        }
+        _assertReservationLocksAvailable(
+          overrideSnaps,
+          requestingReservationId: reservationId,
+        );
+      }
+
+      DocumentReference<Map<String, dynamic>>? bulkOrderRef;
+      bool bulkOrderExists = false;
+      if (overrideTableId != null &&
+          reservation.bookingType == 'bulk_order' &&
+          (reservation.bookingId?.trim().isNotEmpty ?? false)) {
+        bulkOrderRef = _db
+            .collection(_branchCollection)
+            .doc(branchId)
+            .collection('bulkOrders')
+            .doc(reservation.bookingId!.trim());
+        final bulkSnap = await txn.get(bulkOrderRef);
+        bulkOrderExists = bulkSnap.exists;
+      }
+
+      if (targetStatus == ReservationStatus.cancelled && reservation.isSeated) {
+        for (final tid in effectiveTableIds) {
+          final t = _readTable(tables[tid]);
+          if (t != null &&
+              t['occupiedReservationId']?.toString() == reservationId &&
+              _hasActiveTableBlocker(t)) {
+            throw StateError(
+              'Table ${t['name'] ?? tid} has active POS/QR orders. Close or void the table order before cancelling this seated reservation.',
+            );
+          }
+        }
+      }
+
       if (targetStatus == ReservationStatus.seated) {
         if (reservation.status == ReservationStatus.seated &&
             table['occupiedReservationId']?.toString() == reservationId) {
           // Idempotent: this reservation is already seated on this table
           return;
         }
-        final isAlreadyOccupiedByThisRes = status == 'occupied' &&
-            table['occupiedReservationId']?.toString() == reservationId;
-        if (!isAlreadyOccupiedByThisRes &&
-            (status == 'occupied' || status == 'dirty')) {
-          throw StateError(status == 'dirty'
-              ? 'This table needs cleaning before seating this reservation.'
-              : 'This table is already occupied.');
-        }
-        if (status == 'reserved' &&
-            tableReservationId != null &&
-            tableReservationId.isNotEmpty &&
-            tableReservationId != reservationId) {
-          throw StateError(
-              'This table is already held for another reservation.');
+        for (final tid in effectiveTableIds) {
+          final targetTable = _readTable(tables[tid]);
+          if (targetTable == null) {
+            throw StateError('Selected table $tid no longer exists.');
+          }
+          final tStatus = (targetTable['status'] ?? '').toString().toLowerCase();
+          final tResId = targetTable['reservationId']?.toString();
+          final isAlreadyOccupiedByThisRes = tStatus == 'occupied' &&
+              targetTable['occupiedReservationId']?.toString() == reservationId;
+          if (!isAlreadyOccupiedByThisRes &&
+              (tStatus == 'occupied' || tStatus == 'dirty')) {
+            throw StateError(tStatus == 'dirty'
+                ? 'This table needs cleaning before seating this reservation.'
+                : 'This table is already occupied.');
+          }
+          if (tStatus == 'reserved' &&
+              tResId != null &&
+              tResId.isNotEmpty &&
+              tResId != reservationId) {
+            throw StateError(
+                'This table is already held for another reservation.');
+          }
         }
       }
 
@@ -1060,6 +1159,15 @@ class ReservationService {
         resUpdates['tableName'] = effectiveTableName;
         resUpdates['tableIds'] = [effectiveTableId];
         resUpdates['tableNames'] = [effectiveTableName];
+        if (bulkOrderRef != null && bulkOrderExists) {
+          txn.update(bulkOrderRef, {
+            'tableId': effectiveTableId,
+            'tableName': effectiveTableName,
+            'tableIds': [effectiveTableId],
+            'tableNames': [effectiveTableName],
+            'lastUpdated': FieldValue.serverTimestamp(),
+          });
+        }
       }
 
       txn.update(resRef, resUpdates);
@@ -1076,6 +1184,19 @@ class ReservationService {
       }
 
       final updates = <String, Object?>{};
+      if (targetStatus == ReservationStatus.cancelled && reservation.isSeated) {
+        for (final tid in effectiveTableIds) {
+          final t = _readTable(tables[tid]);
+          if (t != null &&
+              t['occupiedReservationId']?.toString() == reservationId &&
+              _hasActiveTableBlocker(t)) {
+            throw StateError(
+              'Table ${t['name'] ?? tid} has active POS/QR orders. Close or void the table order before cancelling this seated reservation.',
+            );
+          }
+        }
+      }
+
       if (targetStatus == ReservationStatus.seated) {
         for (final tid in effectiveTableIds) {
           updates.addAll({
@@ -1084,7 +1205,8 @@ class ReservationService {
             '$tableRoot.$tid.occupiedSource': 'reservation',
             '$tableRoot.$tid.occupiedReservationId': reservationId,
             '$tableRoot.$tid.occupiedBy': actor,
-            '$tableRoot.$tid.guestCount': reservation.partySize,
+            '$tableRoot.$tid.guestCount':
+                tid == effectiveTableIds.first ? reservation.partySize : 0,
             '$tableRoot.$tid.reservationId': FieldValue.delete(),
             '$tableRoot.$tid.reservationCustomer': FieldValue.delete(),
             '$tableRoot.$tid.reservationTime': FieldValue.delete(),
@@ -1100,7 +1222,7 @@ class ReservationService {
               final origResId = origTable['reservationId']?.toString();
               final origStatus =
                   (origTable['status'] ?? '').toString().toLowerCase();
-              if (origResId == reservationId || origStatus == 'reserved') {
+              if (origResId == reservationId) {
                 updates['$tableRoot.$oldId.reservationId'] =
                     FieldValue.delete();
                 updates['$tableRoot.$oldId.reservationCustomer'] =
@@ -1158,16 +1280,20 @@ class ReservationService {
         for (final tid in effectiveTableIds) {
           final t = _readTable(tables[tid]);
           if (t != null &&
-              (t['status'] ?? '').toString().toLowerCase() == 'occupied' &&
               t['occupiedReservationId']?.toString() == reservationId) {
-            updates.addAll({
-              '$tableRoot.$tid.status': 'available',
-              '$tableRoot.$tid.occupiedAt': FieldValue.delete(),
-              '$tableRoot.$tid.occupiedSource': FieldValue.delete(),
-              '$tableRoot.$tid.occupiedReservationId': FieldValue.delete(),
-              '$tableRoot.$tid.occupiedBy': FieldValue.delete(),
-              '$tableRoot.$tid.guestCount': FieldValue.delete(),
-            });
+            updates['$tableRoot.$tid.occupiedReservationId'] =
+                FieldValue.delete();
+            if ((t['status'] ?? '').toString().toLowerCase() == 'occupied' &&
+                t['occupiedSource']?.toString() == 'reservation' &&
+                !_hasActiveTableBlocker(t)) {
+              updates.addAll({
+                '$tableRoot.$tid.status': 'available',
+                '$tableRoot.$tid.occupiedAt': FieldValue.delete(),
+                '$tableRoot.$tid.occupiedSource': FieldValue.delete(),
+                '$tableRoot.$tid.occupiedBy': FieldValue.delete(),
+                '$tableRoot.$tid.guestCount': FieldValue.delete(),
+              });
+            }
           }
         }
       } else {
@@ -1268,13 +1394,38 @@ class ReservationService {
   }
 
   String _tablesRootKey(Map<String, dynamic> branchData) {
+    if (branchData['Tables'] is Map && (branchData['Tables'] as Map).isNotEmpty) {
+      return 'Tables';
+    }
+    if (branchData['DineInTables'] is Map &&
+        (branchData['DineInTables'] as Map).isNotEmpty) {
+      return 'DineInTables';
+    }
+    if (branchData['tables'] is Map && (branchData['tables'] as Map).isNotEmpty) {
+      return 'tables';
+    }
+    if (branchData['Tables'] is Map) return 'Tables';
+    if (branchData['DineInTables'] is Map) return 'DineInTables';
+    if (branchData['tables'] is Map) return 'tables';
     return branchData.containsKey('Tables') ? 'Tables' : 'tables';
   }
 
   Map<String, dynamic> _readTables(Map<String, dynamic> branchData) {
-    final raw = branchData['Tables'] ?? branchData['tables'];
-    if (raw is Map) {
-      return raw.map((key, value) => MapEntry(key.toString(), value));
+    final tables = branchData['Tables'];
+    if (tables is Map && tables.isNotEmpty) {
+      return tables.map((key, value) => MapEntry(key.toString(), value));
+    }
+    final dineIn = branchData['DineInTables'];
+    if (dineIn is Map && dineIn.isNotEmpty) {
+      return dineIn.map((key, value) => MapEntry(key.toString(), value));
+    }
+    final lower = branchData['tables'];
+    if (lower is Map && lower.isNotEmpty) {
+      return lower.map((key, value) => MapEntry(key.toString(), value));
+    }
+    final fallback = tables ?? dineIn ?? lower;
+    if (fallback is Map) {
+      return fallback.map((key, value) => MapEntry(key.toString(), value));
     }
     return <String, dynamic>{};
   }
@@ -1285,13 +1436,6 @@ class ReservationService {
       return value.map((key, value) => MapEntry(key.toString(), value));
     }
     return null;
-  }
-
-  void _validateTableCapacity(Map<String, dynamic> table, int partySize) {
-    final seats = int.tryParse(table['seats']?.toString() ?? '');
-    if (seats != null && seats > 0 && partySize > seats) {
-      throw StateError('Party size exceeds this table capacity.');
-    }
   }
 
   void _validateTableCanBeHeld(Map<String, dynamic> table) {
@@ -1310,14 +1454,14 @@ class ReservationService {
     }
   }
 
-  String _statusAfterReservationRelease(Map<String, dynamic> table) {
+  static String _statusAfterReservationRelease(Map<String, dynamic> table) {
     final status = (table['status'] ?? 'available').toString().toLowerCase();
     if (status == 'dirty') return 'dirty';
     if (_hasActiveTableBlocker(table)) return 'occupied';
     return 'available';
   }
 
-  bool _hasActiveTableBlocker(Map<String, dynamic> table) {
+  static bool _hasActiveTableBlocker(Map<String, dynamic> table) {
     final currentOrderId = table['currentOrderId']?.toString().trim();
     if (currentOrderId != null && currentOrderId.isNotEmpty) return true;
     final activeOrderIds = table['activeOrderIds'];
@@ -1330,6 +1474,64 @@ class ReservationService {
       return true;
     }
     return false;
+  }
+
+  /// Computes branch table field updates to release reservation/seating holds
+  /// owned by [reservationId], optionally skipping [keepTableIds].
+  @visibleForTesting
+  static Map<String, Object?> buildReleasedTableUpdates({
+    required String tableRoot,
+    required Map<String, dynamic> tables,
+    required String reservationId,
+    Set<String> keepTableIds = const {},
+    bool releaseSeatedReservation = false,
+    String seatedReleaseStatus = 'available',
+    Object? deleteValue,
+    Object? timestampValue,
+  }) {
+    final deleteToken = deleteValue ?? FieldValue.delete();
+    final updates = <String, Object?>{};
+
+    for (final entry in tables.entries) {
+      final tId = entry.key;
+      if (keepTableIds.contains(tId)) continue;
+      final tData = entry.value is Map
+          ? Map<String, dynamic>.from(entry.value as Map)
+          : null;
+      if (tData == null) continue;
+
+      final tStatus = (tData['status'] ?? '').toString().toLowerCase();
+      final holderId = tData['reservationId']?.toString();
+      if (holderId == reservationId) {
+        updates['$tableRoot.$tId.reservationId'] = deleteToken;
+        updates['$tableRoot.$tId.reservationCustomer'] = deleteToken;
+        updates['$tableRoot.$tId.reservationTime'] = deleteToken;
+        if (tStatus == 'reserved') {
+          updates['$tableRoot.$tId.status'] =
+              _statusAfterReservationRelease(tData);
+        }
+      }
+
+      if (releaseSeatedReservation &&
+          tData['occupiedReservationId']?.toString() == reservationId) {
+        updates['$tableRoot.$tId.occupiedReservationId'] = deleteToken;
+        if (tStatus == 'occupied' &&
+            tData['occupiedSource']?.toString() == 'reservation' &&
+            !_hasActiveTableBlocker(tData)) {
+          updates['$tableRoot.$tId.status'] = seatedReleaseStatus;
+          updates['$tableRoot.$tId.occupiedSource'] = deleteToken;
+          updates['$tableRoot.$tId.occupiedAt'] = deleteToken;
+          updates['$tableRoot.$tId.occupiedBy'] = deleteToken;
+          updates['$tableRoot.$tId.guestCount'] = deleteToken;
+          if (seatedReleaseStatus == 'dirty') {
+            updates['$tableRoot.$tId.dirtyAt'] =
+                timestampValue ?? FieldValue.serverTimestamp();
+          }
+        }
+      }
+    }
+
+    return updates;
   }
 
   String _actionSuccessMessage(ReservationStatus status, {bool isOverride = false}) {
@@ -1364,20 +1566,6 @@ class ReservationService {
         .toList();
   }
 
-  List<DocumentReference<Map<String, dynamic>>> _reservationLockRefs({
-    required String branchId,
-    required String tableId,
-    required DateTime dateTime,
-    required int durationMinutes,
-  }) {
-    return _reservationLockRefsForTables(
-      branchId: branchId,
-      tableIds: [tableId],
-      dateTime: dateTime,
-      durationMinutes: durationMinutes,
-    );
-  }
-
   List<DocumentReference<Map<String, dynamic>>> _reservationLockRefsForTables({
     required String branchId,
     required List<String> tableIds,
@@ -1402,7 +1590,7 @@ class ReservationService {
       DateTime dateTime, int durationMinutes) {
     final normalizedDuration =
         durationMinutes.clamp(15, maxDurationMinutes).toInt();
-    final start = DateTime(
+    final start = TimeUtils.restaurantDateTime(
       dateTime.year,
       dateTime.month,
       dateTime.day,
@@ -1417,6 +1605,18 @@ class ReservationService {
       cursor = cursor.add(const Duration(minutes: lockSlotMinutes));
     }
     return slots;
+  }
+
+  /// Extracts the decoded table ID from a reservation lock document ID.
+  @visibleForTesting
+  static String extractLockTableId(String lockId) {
+    final idx = lockId.lastIndexOf('_');
+    final raw = idx > 0 ? lockId.substring(0, idx) : lockId;
+    try {
+      return Uri.decodeComponent(raw);
+    } catch (_) {
+      return raw;
+    }
   }
 
   String _reservationLockId({
@@ -1440,8 +1640,24 @@ class ReservationService {
           reservationId != null &&
           reservationId.isNotEmpty &&
           reservationId != requestingReservationId) {
+        final holder = data['customerName']?.toString().trim();
+        final startMs = (data['startAtMs'] as num?)?.toInt();
+        final endMs = (data['endAtMs'] as num?)?.toInt();
+        String windowNote = '';
+        if (startMs != null && endMs != null && endMs > startMs) {
+          final startDt = TimeUtils.getRestaurantTime(
+            DateTime.fromMillisecondsSinceEpoch(startMs),
+          );
+          final endDt = TimeUtils.getRestaurantTime(
+            DateTime.fromMillisecondsSinceEpoch(endMs),
+          );
+          windowNote =
+              ' (${ReservationTimeSlots.formatSlot(startDt)} – ${ReservationTimeSlots.formatSlot(endDt)})';
+        }
+        final holderNote =
+            (holder != null && holder.isNotEmpty) ? ' by $holder' : '';
         throw StateError(
-          'This table already has an active reservation during that time.',
+          'This table already has an active reservation$holderNote$windowNote.',
         );
       }
     }
@@ -1450,6 +1666,7 @@ class ReservationService {
   Future<void> syncBulkOrderReservation({
     required String branchId,
     required String bulkOrderId,
+    String? eventName,
     required String? tableId,
     required String? tableName,
     List<String> tableIds = const [],
@@ -1460,12 +1677,15 @@ class ReservationService {
     required DateTime eventDate,
     required BulkOrderStatus bulkOrderStatus,
     required String createdBy,
-    int setupBufferMinutes = 90,
+    int setupBufferMinutes = 0,
     int eventDurationMinutes = 180,
   }) async {
     final cleanBranchId = branchId.trim();
     final cleanBulkOrderId = bulkOrderId.trim();
     if (cleanBranchId.isEmpty || cleanBulkOrderId.isEmpty) return;
+    if (cleanBranchId.length > 120 || cleanBulkOrderId.length > 200) {
+      throw ArgumentError('Branch or booking ID exceeds the supported limit.');
+    }
 
     final effectiveTableIds = (tableIds.isNotEmpty
             ? tableIds
@@ -1473,6 +1693,8 @@ class ReservationService {
                 ? [tableId.trim()]
                 : <String>[]))
         .where((id) => id.trim().isNotEmpty)
+        .map((id) => id.trim())
+        .toSet()
         .toList();
 
     final effectiveTableNames = (tableNames.isNotEmpty
@@ -1481,6 +1703,7 @@ class ReservationService {
                 ? [tableName.trim()]
                 : <String>[]))
         .where((name) => name.trim().isNotEmpty)
+        .map((name) => name.trim())
         .toList();
 
     final primaryTableId =
@@ -1488,6 +1711,16 @@ class ReservationService {
     final primaryTableName = effectiveTableNames.isNotEmpty
         ? effectiveTableNames.first
         : (tableName?.trim() ?? '');
+    final resolvedPrimaryTableName = primaryTableName.isEmpty
+        ? (primaryTableId.isEmpty ? 'Table' : 'Table $primaryTableId')
+        : primaryTableName;
+
+    if (effectiveTableIds.length > 25 ||
+        effectiveTableIds.any((id) => id.length > 120) ||
+        effectiveTableNames.any((name) => name.length > 120) ||
+        resolvedPrimaryTableName.length > 120) {
+      throw ArgumentError('One of the selected tables exceeds the supported limit.');
+    }
 
     // 1. Query existing active reservation locks for this bulkOrderId
     final locksQuery = await _reservationLocks(cleanBranchId)
@@ -1512,10 +1745,27 @@ class ReservationService {
     final branchRef = _db.collection(_branchCollection).doc(cleanBranchId);
     final now = TimeUtils.nowQatar();
 
-    // Pre-event buffer: lock from 90 mins before event to 180 mins after start
+    if (eventName != null && eventName.trim().length > 200) {
+      throw ArgumentError('Event name cannot exceed 200 characters.');
+    }
+    if (customerName.length > 120 ||
+        (customerPhone?.length ?? 0) > 30 ||
+        partySize < 1 ||
+        partySize > 500) {
+      throw ArgumentError('Reservation details exceed the supported limits.');
+    }
+    final normalizedBuffer = setupBufferMinutes.clamp(0, 360);
+    final normalizedEventDuration = eventDurationMinutes.clamp(15, 720);
+    if (setupBufferMinutes < 0 ||
+        eventDurationMinutes < 15 ||
+        normalizedBuffer + normalizedEventDuration > maxDurationMinutes) {
+      throw ArgumentError('Reservation duration is outside the supported range.');
+    }
+
+    final normalizedEventDate = TimeUtils.getRestaurantTime(eventDate);
     final lockStartDate =
-        eventDate.subtract(Duration(minutes: setupBufferMinutes));
-    final totalDurationMinutes = setupBufferMinutes + eventDurationMinutes;
+        normalizedEventDate.subtract(Duration(minutes: normalizedBuffer));
+    final totalDurationMinutes = normalizedBuffer + normalizedEventDuration;
     final startAtMs = lockStartDate.millisecondsSinceEpoch;
     final endAtMs =
         lockStartDate.add(Duration(minutes: totalDurationMinutes)).millisecondsSinceEpoch;
@@ -1531,11 +1781,20 @@ class ReservationService {
     } else {
       newLockRefs = const [];
     }
+    if (newLockRefs.length > 200 ||
+        oldLockRefs.length + newLockRefs.length > 400) {
+      throw ArgumentError(
+        'This booking includes too many tables or time slots. Reduce the table count or event duration and try again.',
+      );
+    }
 
     await _db.runTransaction((txn) async {
-      // If we don't have a table or the bulk order is cancelled, we cancel or delete the reservation
+      // If we don't have a table or the bulk order is cancelled, we cancel or delete the reservation.
+      // Firestore transactions require all reads before any writes.
       if (!hasTable) {
         final resSnap = await txn.get(resRef);
+        final branchSnap = await txn.get(branchRef);
+
         if (resSnap.exists) {
           if (bulkOrderStatus == BulkOrderStatus.cancelled) {
             txn.update(resRef, {
@@ -1562,31 +1821,36 @@ class ReservationService {
               SetOptions(merge: true));
         }
 
-        // Release holds from branch document for all tables holding this order
-        final branchSnap = await txn.get(branchRef);
+        // Release reserved/seated holds from Branch doc for all tables holding this order
         if (branchSnap.exists) {
           final branchData = branchSnap.data() ?? {};
           final tableRoot = _tablesRootKey(branchData);
           final tables = _readTables(branchData);
-
-          for (final entry in tables.entries) {
-            final tId = entry.key;
-            final tData = _readTable(entry.value);
-            if (tData != null &&
-                tData['reservationId']?.toString() == cleanBulkOrderId) {
-              txn.update(branchRef, {
-                '$tableRoot.$tId.status': _statusAfterReservationRelease(tData),
-                '$tableRoot.$tId.reservationId': FieldValue.delete(),
-                '$tableRoot.$tId.reservationCustomer': FieldValue.delete(),
-                '$tableRoot.$tId.reservationTime': FieldValue.delete(),
-              });
-            }
+          final releaseUpdates = buildReleasedTableUpdates(
+            tableRoot: tableRoot,
+            tables: tables,
+            reservationId: cleanBulkOrderId,
+            releaseSeatedReservation: true,
+            seatedReleaseStatus: bulkOrderStatus == BulkOrderStatus.fulfilled
+                ? 'dirty'
+                : 'available',
+          );
+          if (releaseUpdates.isNotEmpty) {
+            txn.update(branchRef, releaseUpdates);
           }
         }
         return;
       }
 
       // If we have tables:
+      final resSnap = await txn.get(resRef);
+      final existingReservation =
+          resSnap.exists ? TableReservation.fromFirestore(resSnap) : null;
+      final effectiveResStatus = (resStatus == ReservationStatus.upcoming &&
+              existingReservation?.status == ReservationStatus.seated)
+          ? ReservationStatus.seated
+          : resStatus;
+
       final branchSnap = await txn.get(branchRef);
       if (!branchSnap.exists) {
         throw StateError('Selected branch no longer exists.');
@@ -1602,8 +1866,8 @@ class ReservationService {
         }
       }
 
-      // Check if new locks are available (only if status is upcoming)
-      if (resStatus == ReservationStatus.upcoming) {
+      // Check if new locks are available (only if status is upcoming, not seated)
+      if (effectiveResStatus == ReservationStatus.upcoming) {
         final lockSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
         for (final lockRef in newLockRefs) {
           lockSnaps.add(await txn.get(lockRef));
@@ -1614,12 +1878,17 @@ class ReservationService {
         );
       }
 
-      // Prepare TableReservation object with composite table support
+      // Prepare TableReservation object preserving seated/audit/createdAt state
+      final eventEndDate =
+          normalizedEventDate.add(Duration(minutes: normalizedEventDuration));
       final reservation = TableReservation(
         id: cleanBulkOrderId,
         branchIds: [cleanBranchId],
+        bookingId: cleanBulkOrderId,
+        bookingType: 'bulk_order',
+        eventName: eventName?.trim().isEmpty == true ? null : eventName?.trim(),
         tableId: primaryTableId,
-        tableName: primaryTableName.isEmpty ? 'Table $primaryTableId' : primaryTableName,
+        tableName: resolvedPrimaryTableName,
         tableIds: effectiveTableIds,
         tableNames: effectiveTableNames,
         customerName: customerName,
@@ -1627,15 +1896,23 @@ class ReservationService {
         partySize: partySize,
         dateTime: lockStartDate,
         durationMinutes: totalDurationMinutes,
+        eventStartTime: normalizedEventDate,
+        setupBufferMinutes: normalizedBuffer,
         notes:
-            'Bulk Order event - Start: ${ReservationTimeSlots.formatSlot(TimeUtils.getRestaurantTime(eventDate))} (${effectiveTableNames.join(" + ")})',
-        status: resStatus,
-        createdBy: createdBy,
-        createdAt: now,
+            'Bulk order${eventName?.trim().isNotEmpty == true ? ' · ${eventName!.trim()}' : ''} · Event ${ReservationTimeSlots.formatSlot(normalizedEventDate)} – ${ReservationTimeSlots.formatSlot(eventEndDate)}',
+        status: effectiveResStatus,
+        guestWaiting: existingReservation?.guestWaiting ?? false,
+        seatedAt: existingReservation?.seatedAt,
+        createdBy: existingReservation?.createdBy ?? createdBy,
+        createdAt: existingReservation?.createdAt ?? now,
       );
 
-      // Write reservation document
-      txn.set(resRef, reservation.toMap(branchId: cleanBranchId));
+      // Write reservation document preserving existing auditTrail
+      final resPayload = reservation.toMap(branchId: cleanBranchId);
+      if (resSnap.exists) {
+        resPayload.remove('createdAt');
+      }
+      txn.set(resRef, resPayload, SetOptions(merge: true));
 
       // Release old locks
       for (final lockRef in oldLockRefs) {
@@ -1650,14 +1927,14 @@ class ReservationService {
             SetOptions(merge: true));
       }
 
-      // Write new locks across all effective tables
-      if (resStatus == ReservationStatus.upcoming) {
+      // Write new locks across all effective tables when upcoming
+      if (effectiveResStatus == ReservationStatus.upcoming) {
         for (final lockRef in newLockRefs) {
           txn.set(
               lockRef,
               {
                 'branchIds': [cleanBranchId],
-                'tableId': primaryTableId,
+                'tableId': extractLockTableId(lockRef.id),
                 'tableIds': effectiveTableIds,
                 'reservationId': cleanBulkOrderId,
                 'customerName': customerName,
@@ -1675,44 +1952,99 @@ class ReservationService {
       // Update table statuses in Branch doc
       final shouldHold = shouldHoldTable(lockStartDate,
           now: now, durationMinutes: totalDurationMinutes);
-      for (final tid in effectiveTableIds) {
-        final table = _readTable(tables[tid]) ?? {};
-        if (shouldHold) {
-          if (resStatus == ReservationStatus.upcoming) {
-            txn.update(branchRef, {
-              '$tableRoot.$tid.status': 'reserved',
-              '$tableRoot.$tid.reservationId': cleanBulkOrderId,
-              '$tableRoot.$tid.reservationCustomer': customerName,
-              '$tableRoot.$tid.reservationTime':
-                  Timestamp.fromDate(TimeUtils.getRestaurantTime(eventDate)),
-            });
-          } else if (resStatus == ReservationStatus.seated) {
-            txn.update(branchRef, {
-              '$tableRoot.$tid.status': 'occupied',
-              '$tableRoot.$tid.occupiedAt': FieldValue.serverTimestamp(),
-              '$tableRoot.$tid.occupiedSource': 'reservation',
-              '$tableRoot.$tid.occupiedReservationId': cleanBulkOrderId,
-              '$tableRoot.$tid.occupiedBy': createdBy,
-              '$tableRoot.$tid.guestCount': partySize,
-              '$tableRoot.$tid.reservationId': FieldValue.delete(),
-              '$tableRoot.$tid.reservationCustomer': FieldValue.delete(),
-              '$tableRoot.$tid.reservationTime': FieldValue.delete(),
-            });
+      if (shouldHold && resStatus == ReservationStatus.upcoming) {
+        for (final tid in effectiveTableIds) {
+          final table = _readTable(tables[tid])!;
+          final tStatus = (table['status'] ?? 'available').toString().toLowerCase();
+          final holderId = table['reservationId']?.toString();
+          final occupiedResId = table['occupiedReservationId']?.toString();
+          if (tStatus == 'occupied' && occupiedResId != cleanBulkOrderId) {
+            final tName = table['name']?.toString() ?? 'Table $tid';
+            throw StateError('$tName is currently occupied and cannot be held now.');
           }
-        } else {
-          final tableStatus =
-              (table['status'] ?? '').toString().toLowerCase();
-          if (tableStatus == 'reserved' &&
-              table['reservationId']?.toString() == cleanBulkOrderId) {
-            txn.update(branchRef, {
-              '$tableRoot.$tid.status':
-                  _statusAfterReservationRelease(table),
-              '$tableRoot.$tid.reservationId': FieldValue.delete(),
-              '$tableRoot.$tid.reservationCustomer': FieldValue.delete(),
-              '$tableRoot.$tid.reservationTime': FieldValue.delete(),
-            });
+          if (tStatus == 'dirty') {
+            final tName = table['name']?.toString() ?? 'Table $tid';
+            throw StateError('$tName needs cleaning before it can be reserved now.');
+          }
+          if (tStatus == 'reserved' &&
+              holderId != null &&
+              holderId.isNotEmpty &&
+              holderId != cleanBulkOrderId) {
+            final tName = table['name']?.toString() ?? 'Table $tid';
+            final holderName = table['reservationCustomer']?.toString().trim();
+            throw StateError(
+              '$tName is currently held${holderName != null && holderName.isNotEmpty ? ' for $holderName' : ' for another reservation'}.',
+            );
           }
         }
+      }
+      final branchUpdates = <String, Object?>{};
+      final shouldReleaseAllForCompletion =
+          resStatus == ReservationStatus.completed;
+      final shouldReleaseAllForCancellation =
+          resStatus == ReservationStatus.cancelled;
+      if (shouldReleaseAllForCompletion || shouldReleaseAllForCancellation) {
+        branchUpdates.addAll(
+          buildReleasedTableUpdates(
+            tableRoot: tableRoot,
+            tables: tables,
+            reservationId: cleanBulkOrderId,
+            releaseSeatedReservation: true,
+            seatedReleaseStatus:
+                shouldReleaseAllForCompletion ? 'dirty' : 'available',
+          ),
+        );
+      } else {
+        // Release any previously attached tables that were removed during an edit
+        branchUpdates.addAll(
+          buildReleasedTableUpdates(
+            tableRoot: tableRoot,
+            tables: tables,
+            reservationId: cleanBulkOrderId,
+            keepTableIds: effectiveTableIds.toSet(),
+          ),
+        );
+        for (final tid in effectiveTableIds) {
+          final table = _readTable(tables[tid]) ?? {};
+          if (shouldHold) {
+            if (resStatus == ReservationStatus.upcoming) {
+              branchUpdates.addAll({
+                '$tableRoot.$tid.status': 'reserved',
+                '$tableRoot.$tid.reservationId': cleanBulkOrderId,
+                '$tableRoot.$tid.reservationCustomer': customerName,
+                '$tableRoot.$tid.reservationTime':
+                    Timestamp.fromDate(normalizedEventDate),
+              });
+            } else if (resStatus == ReservationStatus.seated) {
+              branchUpdates.addAll({
+                '$tableRoot.$tid.status': 'occupied',
+                '$tableRoot.$tid.occupiedAt': FieldValue.serverTimestamp(),
+                '$tableRoot.$tid.occupiedSource': 'reservation',
+                '$tableRoot.$tid.occupiedReservationId': cleanBulkOrderId,
+                '$tableRoot.$tid.occupiedBy': createdBy,
+                '$tableRoot.$tid.guestCount': partySize,
+                '$tableRoot.$tid.reservationId': FieldValue.delete(),
+                '$tableRoot.$tid.reservationCustomer': FieldValue.delete(),
+                '$tableRoot.$tid.reservationTime': FieldValue.delete(),
+              });
+            }
+          } else {
+            final tableStatus =
+                (table['status'] ?? '').toString().toLowerCase();
+            if (tableStatus == 'reserved' &&
+                table['reservationId']?.toString() == cleanBulkOrderId) {
+              branchUpdates.addAll({
+                '$tableRoot.$tid.status': _statusAfterReservationRelease(table),
+                '$tableRoot.$tid.reservationId': FieldValue.delete(),
+                '$tableRoot.$tid.reservationCustomer': FieldValue.delete(),
+                '$tableRoot.$tid.reservationTime': FieldValue.delete(),
+              });
+            }
+          }
+        }
+      }
+      if (branchUpdates.isNotEmpty) {
+        txn.update(branchRef, branchUpdates);
       }
     });
   }
@@ -2114,7 +2446,12 @@ class ReservationService {
       for (final entry in candidateTables) {
         final candId = entry.key;
         final candTable = entry.value!;
-        final seats = int.tryParse(candTable['seats']?.toString() ?? '') ?? 0;
+        final seats = TableDataUtils.parseSeats(
+              candTable['seats'] ??
+                  candTable['capacity'] ??
+                  candTable['seatCount'],
+            ) ??
+            0;
         if (seats > 0 && res.partySize > seats) continue;
 
         final conflict = firstConflictForWindow(
@@ -2328,6 +2665,9 @@ class ReservationService {
     final cleanBranch = branchId.trim();
     final cleanFrom = fromTableId.trim();
     final cleanTo = toTableId.trim();
+    if (cleanFrom == cleanTo) {
+      throw StateError('Choose a different destination table.');
+    }
     final actor = handledBy.trim().isEmpty ? 'Staff' : handledBy.trim();
     final now = TimeUtils.nowQatar();
 
@@ -2346,12 +2686,26 @@ class ReservationService {
     final resRef = _reservations(cleanBranch).doc(reservationId);
     final branchRef = _db.collection(_branchCollection).doc(cleanBranch);
 
+    String resolvedTableName = cleanTo;
     await _db.runTransaction((txn) async {
       final resSnap = await txn.get(resRef);
       if (!resSnap.exists) throw StateError('Reservation not found.');
       final res = TableReservation.fromFirestore(resSnap);
       if (res.status != ReservationStatus.seated) {
         throw StateError('Only seated reservations can be relocated.');
+      }
+
+      DocumentReference<Map<String, dynamic>>? bulkOrderRef;
+      bool bulkOrderExists = false;
+      if (res.bookingType == 'bulk_order' &&
+          (res.bookingId?.trim().isNotEmpty ?? false)) {
+        bulkOrderRef = _db
+            .collection(_branchCollection)
+            .doc(cleanBranch)
+            .collection('bulkOrders')
+            .doc(res.bookingId!.trim());
+        final bulkSnap = await txn.get(bulkOrderRef);
+        bulkOrderExists = bulkSnap.exists;
       }
 
       final branchSnap = await txn.get(branchRef);
@@ -2365,15 +2719,44 @@ class ReservationService {
       }
       final toStatus =
           (toTable['status'] ?? 'available').toString().toLowerCase();
-      if (toStatus == 'occupied' || toStatus == 'dirty') {
+      final toHolderId = toTable['reservationId']?.toString();
+      if (toStatus == 'occupied' ||
+          toStatus == 'dirty' ||
+          _hasActiveTableBlocker(toTable)) {
         throw StateError(
             'Destination table is not available (status: $toStatus).');
       }
+      if (toStatus == 'reserved' &&
+          toHolderId != null &&
+          toHolderId.isNotEmpty &&
+          toHolderId != reservationId) {
+        throw StateError(
+          'Destination table is currently held for another reservation.',
+        );
+      }
 
-      final fromTable = _readTable(tables[cleanFrom]);
+      final toSeats = TableDataUtils.parseSeats(
+            toTable['seats'] ?? toTable['capacity'] ?? toTable['seatCount'],
+          ) ??
+          0;
+      if (toSeats > 0 && res.partySize > toSeats) {
+        throw StateError(
+          'Party size (${res.partySize}) exceeds destination table capacity ($toSeats seats).',
+        );
+      }
+
       final toTableName = toTable['name']?.toString() ?? 'Table $cleanTo';
+      resolvedTableName = toTableName;
 
       final updates = <String, Object?>{
+        ...buildReleasedTableUpdates(
+          tableRoot: tableRoot,
+          tables: tables,
+          reservationId: reservationId,
+          keepTableIds: {cleanTo},
+          releaseSeatedReservation: true,
+          seatedReleaseStatus: 'dirty',
+        ),
         '$tableRoot.$cleanTo.status': 'occupied',
         '$tableRoot.$cleanTo.occupiedAt': FieldValue.serverTimestamp(),
         '$tableRoot.$cleanTo.occupiedSource': 'reservation',
@@ -2381,18 +2764,6 @@ class ReservationService {
         '$tableRoot.$cleanTo.occupiedBy': actor,
         '$tableRoot.$cleanTo.guestCount': res.partySize,
       };
-
-      if (fromTable != null) {
-        updates.addAll({
-          '$tableRoot.$cleanFrom.status': 'dirty',
-          '$tableRoot.$cleanFrom.occupiedReservationId': FieldValue.delete(),
-          '$tableRoot.$cleanFrom.occupiedSource': FieldValue.delete(),
-          '$tableRoot.$cleanFrom.occupiedAt': FieldValue.delete(),
-          '$tableRoot.$cleanFrom.occupiedBy': FieldValue.delete(),
-          '$tableRoot.$cleanFrom.guestCount': FieldValue.delete(),
-          '$tableRoot.$cleanFrom.dirtyAt': FieldValue.serverTimestamp(),
-        });
-      }
 
       txn.update(branchRef, updates);
 
@@ -2414,12 +2785,22 @@ class ReservationService {
           }
         ]),
       });
+
+      if (bulkOrderRef != null && bulkOrderExists) {
+        txn.update(bulkOrderRef, {
+          'tableId': cleanTo,
+          'tableName': toTableName,
+          'tableIds': [cleanTo],
+          'tableNames': [toTableName],
+          'lastUpdated': FieldValue.serverTimestamp(),
+        });
+      }
     });
 
     return ReservationActionResult(
       status: ReservationStatus.seated,
       message:
-          'Reservation relocated to Table $cleanTo. Previous table marked for cleaning.',
+          'Reservation relocated to ${TableReservation.formatTableHeading(resolvedTableName)}. Previous table marked for cleaning.',
     );
   }
 }

@@ -21,6 +21,7 @@ import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../Widgets/large_kpi_card.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../utils/currency_formatter.dart';
 import '../../utils/responsive_helper.dart';
 
 class StaffManagementScreenLarge extends StatefulWidget {
@@ -154,15 +155,23 @@ class _StaffManagementScreenLargeState
         searchService.query.isNotEmpty ? searchService.query : _searchQuery;
 
     // Handle global search sync and AppBar actions
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (searchService.query.isNotEmpty && _searchController.text != searchService.query) {
-        _searchController.text = searchService.query;
-      }
-      if (actionService.pendingAction == ScreenAction.addStaff) {
-        actionService.clearAction();
-        _showAddStaffDialog(context, staffService, userScope);
-      }
-    });
+    final needsSearchSync =
+        searchService.query.isNotEmpty && _searchController.text != searchService.query;
+    final hasAddStaffAction =
+        actionService.pendingAction == ScreenAction.addStaff;
+    if (needsSearchSync || hasAddStaffAction) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (searchService.query.isNotEmpty &&
+            _searchController.text != searchService.query) {
+          _searchController.text = searchService.query;
+        }
+        if (actionService.pendingAction == ScreenAction.addStaff) {
+          actionService.clearAction();
+          _showAddStaffDialog(context, staffService, userScope);
+        }
+      });
+    }
 
     return Scaffold(
       backgroundColor:
@@ -1377,22 +1386,35 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
     final name = _safeString(staffData['name'], fallback: 'Staff Member');
     final branchIds = _branchIdsFrom(staffData['branchIds']);
     try {
+      final attendanceDialogStream = staffService.getTodayAttendanceStream(
+        branchIds: branchIds,
+        staffId: staffId,
+      );
       await showDialog(
         context: context,
         builder: (ctx) {
           return StreamBuilder<QuerySnapshot>(
-            stream: staffService.getTodayAttendanceStream(
-              branchIds: branchIds,
-              staffId: staffId,
-            ),
+            stream: attendanceDialogStream,
             builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return AlertDialog(
+                  backgroundColor: context.appColors.surface,
+                  title: const Text('Attendance Unavailable'),
+                  content: const Text(
+                    'Could not load today\'s attendance for this staff member. Please try again.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Close'),
+                    ),
+                  ],
+                );
+              }
               if (!snapshot.hasData) {
                 return AlertDialog(
-                  backgroundColor:
-                      Theme.of(context).brightness == Brightness.dark
-                          ? const Color(0xFF303134)
-                          : Colors.white,
-                  content: SizedBox(
+                  backgroundColor: context.appColors.surface,
+                  content: const SizedBox(
                       height: 100,
                       child: Center(child: CircularProgressIndicator())),
                 );
@@ -2205,6 +2227,13 @@ List<String> _normalizeBranchIds(Iterable<dynamic> branchIds) {
 }
 
 List<String> _branchIdsFrom(dynamic rawBranchIds) {
+  if (rawBranchIds is Map) {
+    return _normalizeBranchIds([
+      ..._branchIdsFrom(rawBranchIds['branchIds']),
+      ..._branchIdsFrom(rawBranchIds['assignedBranchIds']),
+      ..._branchIdsFrom(rawBranchIds['branchId']),
+    ]);
+  }
   if (rawBranchIds is Iterable) return _normalizeBranchIds(rawBranchIds);
   if (rawBranchIds is String) {
     return _normalizeBranchIds(rawBranchIds.split(','));
@@ -2279,6 +2308,8 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
   List<int> _workingDays = [1, 2, 3, 4, 5, 6];
   String _employmentType = 'full_time';
   final Map<String, bool> _screenPermissions = {};
+  late final Stream<QuerySnapshot> _branchesStream =
+      FirebaseFirestore.instance.collection('Branch').snapshots();
 
   // Per-day schedule — key = dayOfWeek (1=Mon … 7=Sun)
   // Each entry: {'isOff': bool, 'start': TimeOfDay, 'end': TimeOfDay}
@@ -2345,7 +2376,11 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
       _passportC.text = _safeString(d['passportNumber']);
       final sal = d['salary'];
       _salaryC.text = (sal != null && sal != 0) ? sal.toString() : '';
-      String rawRole = (d['role'] ?? 'branch_admin').toString();
+      String rawRole = (d['role'] ??
+              d['roleNormalized'] ??
+              d['staffType'] ??
+              'branch_admin')
+          .toString();
       rawRole =
           rawRole.trim().toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '_');
       if (rawRole == 'superadmin') rawRole = 'super_admin';
@@ -2364,7 +2399,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
       }
       _role = rawRole;
       _isActive = d['isActive'] is bool ? d['isActive'] as bool : true;
-      _selectedBranches = _branchIdsFrom(d['branchIds']);
+      _selectedBranches = _branchIdsFrom(d);
       _employmentType = _safeString(d['employmentType'], fallback: 'full_time');
       if (d['workingDays'] is Iterable) {
         _workingDays = (d['workingDays'] as Iterable)
@@ -2565,7 +2600,9 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
         ),
       );
     }
-    return AlertDialog(
+    return PopScope(
+      canPop: !_saving,
+      child: AlertDialog(
       backgroundColor: cardBg,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       title: Text(isEditing ? 'Edit Staff Member' : 'Add New Staff',
@@ -2725,7 +2762,10 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                               Expanded(
                                 child: TextFormField(
                                   controller: _salaryC,
-                                  decoration: _dec('Salary (QAR)', Icons.payments),
+                                  decoration: _dec(
+                                    'Salary (${CurrencyFormatter.defaultSymbol.trim().isEmpty ? 'QAR' : CurrencyFormatter.defaultSymbol.trim()})',
+                                    Icons.payments,
+                                  ),
                                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                 ),
                               ),
@@ -2733,7 +2773,10 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                             ] else if (isEditing) ...[
                               Expanded(
                                 child: InputDecorator(
-                                  decoration: _dec('Salary (QAR)', Icons.payments),
+                                  decoration: _dec(
+                                    'Salary (${CurrencyFormatter.defaultSymbol.trim().isEmpty ? 'QAR' : CurrencyFormatter.defaultSymbol.trim()})',
+                                    Icons.payments,
+                                  ),
                                   child: Text('••••••',
                                       style: TextStyle(color: Theme.of(context).hintColor)),
                                 ),
@@ -2940,9 +2983,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                                   color: Theme.of(context).dividerColor),
                               borderRadius: BorderRadius.circular(12)),
                           child: StreamBuilder<QuerySnapshot>(
-                            stream: FirebaseFirestore.instance
-                                .collection('Branch')
-                                .snapshots(),
+                            stream: _branchesStream,
                             builder: (context, snapshot) {
                               if (snapshot.hasError) {
                                 return Center(
@@ -3058,6 +3099,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
               : Text(isEditing ? 'Update' : 'Add Staff'),
         ),
       ],
+    ),
     );
   }
 
@@ -3723,6 +3765,9 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
   bool _isOff = false;
   bool _saving = false;
   List<String> _selectedBranches = [];
+  late final Stream<QuerySnapshot> _staffListStream;
+  late final Stream<QuerySnapshot> _shiftBranchesStream =
+      FirebaseFirestore.instance.collection('Branch').snapshots();
 
   bool get isEditing => widget.existingShift != null;
 
@@ -3767,6 +3812,8 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
       _dayOfWeek = widget.prefilledDay ?? 1;
       _selectedBranches = List<String>.from(widget.branchIds);
     }
+    _staffListStream =
+        widget.staffService.getStaffStream(branchIds: widget.branchIds);
   }
 
   @override
@@ -3781,7 +3828,9 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
 
-    return AlertDialog(
+    return PopScope(
+      canPop: !_saving,
+      child: AlertDialog(
       backgroundColor: cardBg,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       title: Text(isEditing ? 'Edit Shift' : 'Add Shift'),
@@ -3797,9 +3846,14 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
                     if (!isEditing && widget.prefilledEmail == null) ...[
                       StreamBuilder<QuerySnapshot>(
-                        stream: widget.staffService
-                            .getStaffStream(branchIds: widget.branchIds),
+                        stream: _staffListStream,
                         builder: (context, snapshot) {
+                          if (snapshot.hasError) {
+                            return Text(
+                              'Could not load staff list.',
+                              style: TextStyle(color: Theme.of(context).colorScheme.error),
+                            );
+                          }
                           if (!snapshot.hasData) {
                             return const Padding(
                                 padding: EdgeInsets.all(8),
@@ -3832,8 +3886,11 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
                             items: staffItems,
                             onChanged: (val) {
                               if (val != null) {
-                                final selected =
-                                    staffList.firstWhere((s) => s['id'] == val);
+                                final selected = staffList.cast<Map<String, dynamic>?>().firstWhere(
+                                      (s) => s?['id'] == val,
+                                      orElse: () => null,
+                                    );
+                                if (selected == null) return;
                                 setState(() {
                                   _selectedStaffId = val;
                                   _emailC.text = _safeString(selected['email']);
@@ -3966,12 +4023,18 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
                               Border.all(color: Theme.of(context).dividerColor),
                           borderRadius: BorderRadius.circular(12)),
                       child: StreamBuilder<QuerySnapshot>(
-                        stream: FirebaseFirestore.instance
-                            .collection('Branch')
-                            .snapshots(),
+                        stream: _shiftBranchesStream,
                         builder: (context, snapshot) {
+                          if (snapshot.hasError) {
+                            return Center(
+                              child: Text(
+                                'Branches could not load.',
+                                style: TextStyle(color: Theme.of(context).hintColor),
+                              ),
+                            );
+                          }
                           if (!snapshot.hasData) {
-                            return Center(child: CircularProgressIndicator());
+                            return const Center(child: CircularProgressIndicator());
                           }
                           final branches = snapshot.data!.docs.where((doc) {
                             return widget.branchIds.isEmpty ||
@@ -3979,7 +4042,9 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
                           }).toList();
                           return ListView(
                               children: branches.map((doc) {
-                            final name = doc['name'];
+                            final branchData = _safeMap(doc.data());
+                            final name =
+                                _safeString(branchData['name'], fallback: doc.id);
                             final id = doc.id;
                             return CheckboxListTile(
                                 title: Text(name),
@@ -4061,6 +4126,7 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
               : Text(isEditing ? 'Update' : 'Add'),
         ),
       ],
+    ),
     );
   }
 
@@ -4154,7 +4220,9 @@ class _SalaryCellState extends State<_SalaryCell> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              _revealed ? 'QAR ${widget.salary.toStringAsFixed(0)}' : '••••',
+              _revealed
+                  ? CurrencyFormatter.format(widget.salary.toDouble(), null, 0)
+                  : '••••',
               style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w600,

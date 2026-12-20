@@ -1,8 +1,96 @@
+// ignore_for_file: depend_on_referenced_packages, subtype_of_sealed_class
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_core_platform_interface/firebase_core_platform_interface.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mdd/Screens/pos/KitchenDisplayScreen.dart';
 import 'package:mdd/constants.dart';
+import 'package:mdd/main.dart';
 import 'package:mdd/services/pos/pos_firestore_mutation_service.dart';
 import 'package:mdd/services/pos/pos_order_lifecycle.dart';
+import 'package:mdd/services/pos/pos_service.dart';
+import 'package:mdd/theme/app_theme_tokens.dart';
+import 'package:provider/provider.dart';
+
+class _TestFirebaseApp extends FirebaseAppPlatform {
+  _TestFirebaseApp()
+      : super(
+          defaultFirebaseAppName,
+          const FirebaseOptions(
+            apiKey: 'test-api-key',
+            appId: 'test-app-id',
+            messagingSenderId: 'test-sender',
+            projectId: 'test-project',
+          ),
+        );
+}
+
+class _TestFirebasePlatform extends FirebasePlatform {
+  final FirebaseAppPlatform _app = _TestFirebaseApp();
+
+  @override
+  Future<FirebaseAppPlatform> initializeApp({
+    String? name,
+    FirebaseOptions? options,
+  }) async =>
+      _app;
+
+  @override
+  FirebaseAppPlatform app([String name = defaultFirebaseAppName]) => _app;
+
+  @override
+  List<FirebaseAppPlatform> get apps => [_app];
+}
+
+class _FakeDocSnapshot implements DocumentSnapshot<Map<String, dynamic>> {
+  @override
+  final String id;
+  final Map<String, dynamic> _data;
+
+  _FakeDocSnapshot(this.id, this._data);
+
+  @override
+  Map<String, dynamic>? data() => _data;
+
+  @override
+  bool get exists => true;
+
+  @override
+  SnapshotMetadata get metadata => _FakeSnapshotMetadata();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeSnapshotMetadata implements SnapshotMetadata {
+  @override
+  bool get hasPendingWrites => false;
+
+  @override
+  bool get isFromCache => false;
+}
+
+class _StubUserScope extends ChangeNotifier implements UserScopeService {
+  @override
+  String get role => 'chef';
+
+  @override
+  bool get isSuperAdmin => false;
+
+  @override
+  bool get isDevAdmin => false;
+
+  @override
+  List<String> get branchIds => const ['branch_1'];
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _StubPosService extends ChangeNotifier implements PosService {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   group('KDS 2-Stage Dish Crossing Lifecycle', () {
@@ -460,6 +548,124 @@ void main() {
         isCancelled: false,
       );
       expect(cancelled, isTrue, reason: 'Cancelled dish must be crossed');
+    });
+  });
+
+  group('OdooKdsCard Widget Dish Crossing Verification', () {
+    setUpAll(() {
+      FirebasePlatform.instance = _TestFirebasePlatform();
+    });
+
+    Future<void> pumpCard(
+      WidgetTester tester,
+      Map<String, dynamic> data,
+    ) async {
+      final doc = _FakeDocSnapshot('order_widget_1', data);
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<UserScopeService>(
+                create: (_) => _StubUserScope()),
+            ChangeNotifierProvider<PosService>(
+                create: (_) => _StubPosService()),
+          ],
+          child: MaterialApp(
+            theme: ThemeData.light().copyWith(
+              extensions: [AppThemeColors.light(AppThemeColors.defaultPrimary)],
+            ),
+            home: Scaffold(
+              body: SizedBox(
+                width: 420,
+                height: 620,
+                child: OdooKdsCard(
+                  orderDoc: doc,
+                  isDuplicate: false,
+                  isProcessing: false,
+                  now: DateTime(2026, 12, 16, 12, 0),
+                  onStatusUpdate: (_) async {},
+                  onTap: () {},
+                  isGrid: true,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    testWidgets(
+        'To Cook (preparing) shows green checkmark without lineThrough for bumped dish',
+        (tester) async {
+      await pumpCard(tester, {
+        'status': AppConstants.statusPreparing,
+        'orderStatus': AppConstants.statusPreparing,
+        'Order_type': 'dine_in',
+        'tableName': 'Table 4',
+        'timestamp': Timestamp.fromDate(DateTime(2026, 12, 16, 11, 55)),
+        'items': [
+          {'name': 'Burger', 'quantity': 1, 'kdsCompleted': true},
+          {'name': 'Fries', 'quantity': 2, 'kdsCompleted': false},
+        ],
+        'completedItems': [0],
+      });
+
+      final burgerText = tester.widget<Text>(find.text('Burger'));
+      final friesText = tester.widget<Text>(find.text('Fries'));
+      expect(burgerText.style?.decoration, isNot(TextDecoration.lineThrough));
+      expect(friesText.style?.decoration, isNot(TextDecoration.lineThrough));
+      expect(find.byIcon(Icons.check_circle), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'Ready (prepared) shows lineThrough + checkmark for served dish and no lineThrough for remaining dish',
+        (tester) async {
+      await pumpCard(tester, {
+        'status': AppConstants.statusPrepared,
+        'orderStatus': AppConstants.statusPrepared,
+        'Order_type': 'dine_in',
+        'tableName': 'Table 4',
+        'timestamp': Timestamp.fromDate(DateTime(2026, 12, 16, 11, 55)),
+        'items': [
+          {'name': 'Burger', 'quantity': 1, 'kdsCompleted': true},
+          {'name': 'Fries', 'quantity': 2, 'kdsCompleted': false},
+        ],
+        'completedItems': [0],
+      });
+
+      final burgerText = tester.widget<Text>(find.text('Burger'));
+      final friesText = tester.widget<Text>(find.text('Fries'));
+      expect(burgerText.style?.decoration, equals(TextDecoration.lineThrough));
+      expect(friesText.style?.decoration, isNot(TextDecoration.lineThrough));
+      expect(find.byIcon(Icons.check_circle), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'Round-2 add-on in preparing crosses Round-1 dish only and shows NEW badge on Round-2 dish',
+        (tester) async {
+      await pumpCard(tester, {
+        'status': AppConstants.statusPreparing,
+        'orderStatus': AppConstants.statusPreparing,
+        'Order_type': 'dine_in',
+        'tableName': 'Table 8',
+        'hasActiveAddOns': true,
+        'previousItemCount': 1,
+        'timestamp': Timestamp.fromDate(DateTime(2026, 12, 16, 11, 55)),
+        'items': [
+          {'name': 'Round 1 Soup', 'quantity': 1, 'kdsCompleted': true},
+          {'name': 'Round 2 Pasta', 'quantity': 1, 'kdsCompleted': false},
+        ],
+        'completedItems': [0],
+      });
+
+      final soupText = tester.widget<Text>(find.text('Round 1 Soup'));
+      final pastaText = tester.widget<Text>(find.text('Round 2 Pasta'));
+      expect(soupText.style?.decoration, equals(TextDecoration.lineThrough));
+      expect(pastaText.style?.decoration, isNot(TextDecoration.lineThrough));
+      expect(find.text('NEW'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 }

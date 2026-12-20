@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../../constants.dart';
+import '../aggregators/aggregator_service.dart';
 import 'pos_money.dart';
 
 class PosOrderLifecycle {
@@ -41,8 +43,16 @@ class PosOrderLifecycle {
       case AppConstants.statusCollected:
       case AppConstants.statusDelivered:
       case 'completed':
+      case 'closed':
+      case 'settled':
         return stageCompleted;
       case AppConstants.statusCancelled:
+      case 'canceled':
+      case 'void':
+      case 'voided':
+      case 'rejected':
+      case 'forcecleared':
+      case 'force_cleared':
       case AppConstants.statusRefunded:
       case 'dismiss_cancelled':
       case 'acknowledge_cancelled':
@@ -66,6 +76,7 @@ class PosOrderLifecycle {
         rawStatus == 'voided' ||
         rawStatus == 'rejected' ||
         rawStatus == 'forcecleared' ||
+        rawStatus == 'force_cleared' ||
         rawStatus == 'dismiss_cancelled' ||
         rawStatus == 'acknowledge_cancelled' ||
         normalizedStatus == AppConstants.statusCancelled ||
@@ -80,10 +91,11 @@ class PosOrderLifecycle {
         return stageCancelled;
       }
     }
-    final rawOrderStage = data['orderStatus']?.toString();
+    final rawOrderStage = data['orderStatus']?.toString().trim().toLowerCase();
     final hasActiveKitchenStage = rawOrderStage == AppConstants.statusPending ||
                                   rawOrderStage == AppConstants.statusPreparing ||
-                                  rawOrderStage == AppConstants.statusPrepared;
+                                  rawOrderStage == AppConstants.statusPrepared ||
+                                  rawOrderStage == 'ready';
 
     // Active delivery transit stages: food is physically in transit and must
     // not be prematurely closed by a financial 'paid' write. Without this
@@ -92,10 +104,13 @@ class PosOrderLifecycle {
     final hasActiveDeliveryTransitStage =
         rawOrderStage == AppConstants.statusRiderAssigned ||
         rawOrderStage == AppConstants.statusPickedUp ||
+        rawOrderStage == AppConstants.statusPickedUpLegacy ||
         rawOrderStage == AppConstants.statusNeedsAssignment;
 
+    final rawOrderType = orderTypeFromData(data);
     final isDeliveryOrder =
-        orderTypeFromData(data) == AppConstants.orderTypeDelivery;
+        rawOrderType == AppConstants.orderTypeDelivery ||
+        AggregatorService.isKnownAggregatorSource(rawOrderType);
 
     // Delivery orders in transit (picked up by rider) remain active transit orders
     // until delivered to customer.
@@ -112,6 +127,7 @@ class PosOrderLifecycle {
 
     if (rawStatus == 'completed' ||
         rawStatus == 'closed' ||
+        rawStatus == 'settled' ||
         normalizedStatus == AppConstants.statusPaid) {
       
       // KDS Safeguard: If the kitchen is still actively preparing the order, OR the
@@ -238,11 +254,40 @@ class PosOrderLifecycle {
     ]);
     if (explicit > 0) return PosMoney.fromDouble(explicit).toDouble();
 
+    final payments = data['payments'];
+    if (payments is Iterable) {
+      var sum = PosMoney.zero();
+      for (final payment in payments) {
+        if (payment is Map) {
+          final pStatus = (payment['status'] ?? '').toString().trim().toLowerCase();
+          if (pStatus == 'failed' ||
+              pStatus == 'cancelled' ||
+              pStatus == 'canceled' ||
+              pStatus == 'voided' ||
+              pStatus == 'refunded') {
+            continue;
+          }
+          sum += PosMoney.fromDouble(
+            _money(payment['appliedAmount'] ?? payment['amount']),
+          );
+        }
+      }
+      if (sum.isPositive) return sum.toDouble();
+    }
+
     final history = data['paymentHistory'];
     if (history is Iterable) {
       var sum = PosMoney.zero();
       for (final payment in history) {
         if (payment is Map) {
+          final pStatus = (payment['status'] ?? '').toString().trim().toLowerCase();
+          if (pStatus == 'failed' ||
+              pStatus == 'cancelled' ||
+              pStatus == 'canceled' ||
+              pStatus == 'voided' ||
+              pStatus == 'refunded') {
+            continue;
+          }
           sum += PosMoney.fromDouble(_money(payment['amount']));
         }
       }
@@ -299,7 +344,8 @@ class PosOrderLifecycle {
       case AppConstants.orderTypeJobCard:
       case AppConstants.orderTypeHomeVisit:
       case AppConstants.orderTypePrescription:
-        return stage == AppConstants.statusPrepared;
+        return stage == AppConstants.statusPrepared ||
+            stage == AppConstants.statusServed;
       default:
         return false;
     }
@@ -357,6 +403,7 @@ class PosOrderLifecycle {
     Map<String, dynamic> data, {
     String? tableId,
     String? tableName,
+    DateTime? now,
   }) {
     if (!AppConstants.isDineInOrder(
       orderTypeFromData(data),
@@ -372,6 +419,15 @@ class PosOrderLifecycle {
     final stage = stageFromData(data);
     if (isCancelled(data)) return false;
     if (stage == stageCompleted || stage == 'completed') return false;
+
+    // Advance scheduled / bulk dine-in orders outside the immediate prep lead
+    // window (> 60 minutes in the future) must not mark a live table occupied.
+    final scheduled = scheduledTimeFromData(data);
+    final reference = (now ?? TimeUtils.nowQatar()).toUtc();
+    if (scheduled != null &&
+        scheduled.toUtc().isAfter(reference.add(const Duration(minutes: 60)))) {
+      return false;
+    }
 
     final isPaid = isPaymentCaptured(data);
 
@@ -492,19 +548,20 @@ class PosOrderLifecycle {
       }
     }
 
-    // Fallback: If order is pending, compute 20-second deadline from creation timestamp
+    // Fallback: If order is pending and auto-accept is not suppressed (or
+    // non-aggregator POS/QR ticket), compute 20-second deadline from creation
+    // timestamp. Pending aggregator orders must wait for explicit kitchen action
+    // unless `autoAcceptDeadline` / `autoAcceptEnabled == true` is set.
+    final isAggregator = data['isAggregatorOrder'] == true ||
+        data['isAggregator'] == true ||
+        data['aggregatorName'] != null;
+    if (isAggregator && data['autoAcceptEnabled'] != true) {
+      return null;
+    }
     final stage = stageFromData(data);
     if (stage == AppConstants.statusPending) {
       final rawTime = data['timestamp'] ?? data['createdAt'];
-      DateTime? createdTime;
-      if (rawTime is Timestamp) {
-        createdTime = rawTime.toDate();
-      } else if (rawTime is DateTime) {
-        createdTime = rawTime;
-      } else if (rawTime is String) {
-        createdTime = DateTime.tryParse(rawTime);
-      }
-
+      final createdTime = _parseDateTime(rawTime);
       if (createdTime != null) {
         return createdTime.add(const Duration(seconds: 20));
       }
@@ -518,7 +575,7 @@ class PosOrderLifecycle {
   }) {
     final deadline = kitchenResponseDeadlineFromData(data);
     if (deadline == null) return null;
-    final current = now ?? DateTime.now();
+    final current = now ?? TimeUtils.nowQatar();
     final remaining = deadline.toUtc().difference(current.toUtc());
     return remaining.isNegative ? Duration.zero : remaining;
   }
@@ -542,6 +599,7 @@ class PosOrderLifecycle {
       'scheduledFor',
       'scheduledTime',
       'scheduledAt',
+      'restaurantEventDate',
       'eventDate',
       'eventTimestamp',
       'scheduledPickupTime',
@@ -586,7 +644,14 @@ class PosOrderLifecycle {
       final minutes = parts.length > 1 ? (int.tryParse(parts[1].trim()) ?? 0) : 0;
       if (isPm && hours < 12) hours += 12;
       if (isAm && hours == 12) hours = 0;
-      return DateTime(date.year, date.month, date.day, hours, minutes);
+      final tzDate = TimeUtils.getRestaurantTime(date);
+      return TimeUtils.restaurantDateTime(
+        tzDate.year,
+        tzDate.month,
+        tzDate.day,
+        hours,
+        minutes,
+      );
     } catch (_) {
       return date;
     }
@@ -604,12 +669,12 @@ class PosOrderLifecycle {
     final scheduled = scheduledTimeFromData(data);
     if (scheduled == null) return false;
 
-    final current = now ?? DateTime.now();
+    final current = (now ?? TimeUtils.nowQatar()).toUtc();
     final isBulk = data['bulkOrderId'] != null &&
         data['bulkOrderId'].toString().trim().isNotEmpty;
     // Bulk orders receive a 2-hour prep window by default; standard scheduled orders receive 60 minutes.
     final effectiveWindow = isBulk ? const Duration(hours: 2) : prepWindow;
-    final threshold = scheduled.subtract(effectiveWindow);
+    final threshold = scheduled.toUtc().subtract(effectiveWindow);
     return current.isBefore(threshold);
   }
 
@@ -627,11 +692,11 @@ class PosOrderLifecycle {
     final scheduled = scheduledTimeFromData(data);
     if (scheduled == null) return true;
 
-    final current = now ?? DateTime.now();
+    final current = (now ?? TimeUtils.nowQatar()).toUtc();
     final isBulk = data['bulkOrderId'] != null &&
         data['bulkOrderId'].toString().trim().isNotEmpty;
     final effectiveWindow = isBulk ? const Duration(hours: 2) : prepWindow;
-    final threshold = scheduled.subtract(effectiveWindow);
+    final threshold = scheduled.toUtc().subtract(effectiveWindow);
     return !current.isBefore(threshold);
   }
 
@@ -669,11 +734,6 @@ class PosOrderLifecycle {
     final parsed = double.tryParse(text);
     if (parsed == null || !parsed.isFinite || parsed < 0) return 0;
     return parsed;
-  }
-
-  static double _roundMoney(double value) {
-    if (!value.isFinite) return 0;
-    return PosMoney.fromDouble(value).toDouble();
   }
 
   // ── Stale Order Detection ─────────────────────────────────────────────────
@@ -731,13 +791,15 @@ class PosOrderLifecycle {
     Map<String, dynamic> data, {
     DateTime? now,
     Duration threshold = const Duration(hours: 4),
+    bool includePaid = false,
   }) {
     final stage = stageFromData(data);
     if (stage == stageCancelled) return false;
+    if (!includePaid && isPaymentCaptured(data)) return false;
 
     final orderType = orderTypeFromData(data);
     if (orderType == AppConstants.orderTypeDineIn) {
-      if (!isActiveDineInTableOccupant(data)) {
+      if (!isActiveDineInTableOccupant(data, now: now)) {
         return false;
       }
     } else {
@@ -745,17 +807,22 @@ class PosOrderLifecycle {
     }
 
     final lastActivity = lastActivityAt(data);
-    final reference = now ?? DateTime.now().toUtc();
+    final reference = (now ?? TimeUtils.nowQatar()).toUtc();
 
     // A scheduled / bulk order whose event time is in the future is never stale.
     final scheduled = scheduledTimeFromData(data);
-    if (scheduled != null && scheduled.isAfter(reference)) {
+    if (scheduled != null && scheduled.toUtc().isAfter(reference)) {
       return false;
     }
 
     // No timestamps at all → treat as stale so the table can be cleaned.
     if (lastActivity == null) return true;
-    return reference.difference(lastActivity) >= threshold;
+    final effectiveActivity = (scheduled != null &&
+            !scheduled.toUtc().isAfter(reference) &&
+            scheduled.toUtc().isAfter(lastActivity.toUtc()))
+        ? scheduled.toUtc()
+        : lastActivity.toUtc();
+    return reference.difference(effectiveActivity) >= threshold;
   }
 
   /// Returns true for critically stale orders (≥ 24 h of inactivity).
@@ -763,11 +830,13 @@ class PosOrderLifecycle {
   static bool isCriticallyStaleOrder(
     Map<String, dynamic> data, {
     DateTime? now,
+    bool includePaid = false,
   }) {
     return isStaleOrder(
       data,
       now: now,
       threshold: const Duration(hours: 24),
+      includePaid: includePaid,
     );
   }
 
@@ -783,17 +852,21 @@ class PosOrderLifecycle {
     final lastActivity = lastActivityAt(data);
     // No timestamps at all: return sentinel so the UI shows "Unknown age".
     if (lastActivity == null) return staleMissingTimestampMinutes;
-    final reference = now ?? DateTime.now().toUtc();
-    final diff = reference.difference(lastActivity);
+    final reference = (now ?? TimeUtils.nowQatar()).toUtc();
+    final diff = reference.difference(lastActivity.toUtc());
     return diff.isNegative ? 0 : diff.inMinutes;
   }
+
+  static DateTime? parseTimestamp(dynamic raw) => _parseDateTime(raw);
 
   static DateTime? _parseDateTime(dynamic raw) {
     if (raw == null) return null;
     if (raw is DateTime) return raw;
     if (raw is Timestamp) return raw.toDate();
     if (raw is num) {
-      return DateTime.fromMillisecondsSinceEpoch(raw.toInt(), isUtc: true);
+      // Handle both epoch seconds (10 digits) and epoch milliseconds (13 digits).
+      final ms = raw.abs() < 100000000000 ? (raw * 1000).toInt() : raw.toInt();
+      return DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
     }
     if (raw is Map) {
       final seconds = raw['seconds'] ?? raw['_seconds'];
@@ -802,18 +875,31 @@ class PosOrderLifecycle {
       }
     }
     if (raw is String) {
-      final parsed = DateTime.tryParse(raw);
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) return null;
+      // Date-only ISO string (e.g. 2026-12-16) should anchor in restaurant timezone
+      // instead of device-local midnight.
+      final dateOnlyMatch = RegExp(r'^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$').firstMatch(trimmed);
+      if (dateOnlyMatch != null) {
+        final y = int.parse(dateOnlyMatch.group(1)!);
+        final m = int.parse(dateOnlyMatch.group(2)!);
+        final d = int.parse(dateOnlyMatch.group(3)!);
+        if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+          return TimeUtils.restaurantDateTime(y, m, d);
+        }
+      }
+      final parsed = DateTime.tryParse(trimmed);
       if (parsed != null) return parsed;
       try {
-        final parts = raw.split(RegExp(r'[-/]'));
+        final parts = trimmed.split(RegExp(r'[-/]'));
         if (parts.length == 3) {
           final p0 = int.tryParse(parts[0]) ?? 0;
           final p1 = int.tryParse(parts[1]) ?? 0;
           final p2 = int.tryParse(parts[2]) ?? 0;
-          if (p0 > 1000) {
-            return DateTime(p0, p1, p2);
-          } else if (p2 > 1000) {
-            return DateTime(p2, p1, p0);
+          if (p0 > 1000 && p1 >= 1 && p1 <= 12 && p2 >= 1 && p2 <= 31) {
+            return TimeUtils.restaurantDateTime(p0, p1, p2);
+          } else if (p2 > 1000 && p1 >= 1 && p1 <= 12 && p0 >= 1 && p0 <= 31) {
+            return TimeUtils.restaurantDateTime(p2, p1, p0);
           }
         }
       } catch (_) {}
@@ -829,11 +915,16 @@ class PosOrderLifecycle {
   static Map<String, String>? kdsPrimaryAction(
     Map<String, dynamic> data, {
     bool isRecall = false,
+    List<AggregatorConfig> aggregatorConfigs = const [],
   }) {
     final stage = stageFromData(data);
-    final orderType = orderTypeFromData(data);
+    final rawOrderType = orderTypeFromData(data);
+    final isAggregatorDeliveryType =
+        AggregatorService.isKnownAggregatorSource(rawOrderType);
+    final orderType = isAggregatorDeliveryType
+        ? AppConstants.orderTypeDelivery
+        : rawOrderType;
     final isPaid = isPaymentCaptured(data);
-    final paymentMethod = data['paymentMethod']?.toString();
 
     if (isRecall) {
       return {
@@ -861,8 +952,7 @@ class PosOrderLifecycle {
 
     if (stage == AppConstants.statusPreparing ||
         (orderType == AppConstants.orderTypeDelivery &&
-            (stage == AppConstants.statusRiderAssigned ||
-             stage == AppConstants.statusNeedsAssignment))) {
+            stage == AppConstants.statusNeedsAssignment)) {
       return {
         'label': 'MARK READY',
         'nextStatus': AppConstants.statusPrepared,
@@ -870,7 +960,9 @@ class PosOrderLifecycle {
       };
     }
 
-    if (stage != AppConstants.statusPrepared) {
+    if (stage != AppConstants.statusPrepared &&
+        !(orderType == AppConstants.orderTypeDelivery &&
+            stage == AppConstants.statusRiderAssigned)) {
       return null;
     }
 
@@ -896,11 +988,20 @@ class PosOrderLifecycle {
             .toString()
             .trim()
             .toLowerCase();
+        final aggCharge = AggregatorService.calculateOrderCharge(
+          data,
+          configs: aggregatorConfigs,
+        );
+        final explicitSelfRider =
+            deliveryRiderMode == 'self' || deliveryRiderMode == 'own' || data['deliveryByAggregator'] == false;
         final usesAggregatorRider = data['usingAggregatorRider'] == true ||
             deliveryRiderMode == 'aggregator' ||
             deliveryRiderMode == '3pl' ||
-            (data['isAggregatorOrder'] == true &&
-                data['deliveryByAggregator'] != false);
+            (!explicitSelfRider && aggCharge.isAggregator && aggCharge.isThirdPartyRiderFlow) ||
+            (!explicitSelfRider &&
+                data['isAggregatorOrder'] == true &&
+                data['deliveryByAggregator'] != false &&
+                aggregatorConfigs.isEmpty);
         if (riderId.isEmpty && !usesAggregatorRider) {
           return {
             'label': 'AWAITING RIDER',
@@ -921,12 +1022,10 @@ class PosOrderLifecycle {
       case AppConstants.orderTypeJobCard:
       case AppConstants.orderTypeHomeVisit:
       case AppConstants.orderTypePrescription:
-        final isPrepaid =
-            isPaid || AppConstants.isPrepaidPayment(paymentMethod);
-        if (!isPrepaid) {
+        if (!isPaid) {
           return {
             'label': 'AWAITING PAYMENT',
-            'nextStatus': AppConstants.statusPaid,
+            'nextStatus': '',
             'state': 'disabled',
           };
         }
@@ -936,12 +1035,10 @@ class PosOrderLifecycle {
           'state': 'success',
         };
       case AppConstants.orderTypePickup:
-        final isPrepaid =
-            isPaid || AppConstants.isPrepaidPayment(paymentMethod);
-        if (!isPrepaid) {
+        if (!isPaid) {
           return {
             'label': 'AWAITING PAYMENT',
-            'nextStatus': AppConstants.statusCollected,
+            'nextStatus': '',
             'state': 'disabled',
           };
         }
@@ -1009,7 +1106,7 @@ class PosOrderLifecycle {
       'authorizedByManager': managerPinAuthorizedBy,
       'cashierId': cashierId,
       'wasteTracked': wasteTracked,
-      'voidedAt': DateTime.now().toIso8601String(),
+      'voidedAt': TimeUtils.nowQatar().toIso8601String(),
       'type': 'post_kot_item_void',
     };
   }

@@ -401,6 +401,8 @@ class StaffService {
       'roleFields': data['roleFields'] ?? {},
       'isActive': data['isActive'],
       'branchIds': branchIds,
+      'assignedBranchIds': FieldValue.delete(),
+      'branchId': FieldValue.delete(),
       'permissions': data['permissions'] ?? {},
       if (data.containsKey('joiningDate')) 'joiningDate': data['joiningDate'],
       'lastUpdated': FieldValue.serverTimestamp(),

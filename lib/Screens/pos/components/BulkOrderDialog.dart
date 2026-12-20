@@ -4,6 +4,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../../Widgets/pos_touch_keyboard.dart';
 import '../../../constants.dart';
 import '../../../services/pos/pos_models.dart';
 
@@ -19,6 +20,8 @@ Future<BulkOrderResult?> showBulkOrderDialog(
   List<PosAddon> addons = const [],
   int initialQuantity = 1,
   String initialNotes = '',
+  int maxQuantity = 99,
+  String? confirmButtonLabel,
 }) {
   return showModalBottomSheet<BulkOrderResult>(
     context: context,
@@ -33,6 +36,8 @@ Future<BulkOrderResult?> showBulkOrderDialog(
       addons: addons,
       initialQuantity: initialQuantity,
       initialNotes: initialNotes,
+      maxQuantity: maxQuantity,
+      confirmButtonLabel: confirmButtonLabel,
     ),
   );
 }
@@ -53,6 +58,8 @@ class _BulkOrderSheet extends StatefulWidget {
   final List<PosAddon> addons;
   final int initialQuantity;
   final String initialNotes;
+  final int maxQuantity;
+  final String? confirmButtonLabel;
 
   const _BulkOrderSheet({
     required this.productId,
@@ -63,6 +70,8 @@ class _BulkOrderSheet extends StatefulWidget {
     this.addons = const [],
     this.initialQuantity = 1,
     this.initialNotes = '',
+    this.maxQuantity = 99,
+    this.confirmButtonLabel,
   });
 
   @override
@@ -74,11 +83,20 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
   late int _quantity;
   late TextEditingController _qtyController;
   late TextEditingController _notesController;
+  late FocusNode _qtyFocusNode;
   late AnimationController _animController;
   late Animation<double> _scaleAnim;
+  TouchKeyboardController? _touchKeyboard;
 
-  static const int _maxQty = 99;
+  int get _maxQty => widget.maxQuantity.clamp(1, 9999);
+  int get _qtyMaxLength => _maxQty.toString().length;
   static const int _minQty = 1;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _touchKeyboard = TouchKeyboardScope.maybeOf(context);
+  }
 
   @override
   void initState() {
@@ -86,6 +104,17 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
     _quantity = widget.initialQuantity.clamp(_minQty, _maxQty);
     _qtyController = TextEditingController(text: '$_quantity');
     _notesController = TextEditingController(text: widget.initialNotes);
+    _qtyFocusNode = FocusNode()
+      ..addListener(() {
+        if (!_qtyFocusNode.hasFocus &&
+            _qtyController.text.trim().isEmpty &&
+            mounted) {
+          _qtyController.text = '$_quantity';
+          _qtyController.selection = TextSelection.collapsed(
+            offset: _qtyController.text.length,
+          );
+        }
+      });
 
     _animController = AnimationController(
       vsync: this,
@@ -99,6 +128,9 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
 
   @override
   void dispose() {
+    _touchKeyboard?.detachIfMatching(_qtyController);
+    _touchKeyboard?.detachIfMatching(_notesController);
+    _qtyFocusNode.dispose();
     _qtyController.dispose();
     _notesController.dispose();
     _animController.dispose();
@@ -107,14 +139,31 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
 
   void _setQty(int qty) {
     final clamped = qty.clamp(_minQty, _maxQty);
-    if (clamped == _quantity) return;
+    final formatted = '$clamped';
+    if (clamped == _quantity) {
+      if (_qtyController.text != formatted) {
+        _qtyController.value = TextEditingValue(
+          text: formatted,
+          selection: TextSelection.collapsed(offset: formatted.length),
+        );
+      }
+      return;
+    }
     setState(() {
       _quantity = clamped;
-      _qtyController.text = '$clamped';
-      _qtyController.selection =
-          TextSelection.fromPosition(TextPosition(offset: _qtyController.text.length));
+      _qtyController.value = TextEditingValue(
+        text: formatted,
+        selection: TextSelection.collapsed(offset: formatted.length),
+      );
     });
     _animController.reverse().then((_) => _animController.forward());
+  }
+
+  void _handleQtyChanged(String v) {
+    final parsed = int.tryParse(v.trim());
+    if (parsed != null) {
+      _setQty(parsed);
+    }
   }
 
   void _increment() => _setQty(_quantity + 1);
@@ -148,9 +197,11 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
             )
           ],
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+        child: TouchDialogKeyboardHost(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
             // Handle
             Container(
               margin: const EdgeInsets.only(top: 12),
@@ -346,28 +397,49 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
                           child: Center(
                             child: SizedBox(
                               width: 100,
-                              child: TextField(
-                                controller: _qtyController,
-                                keyboardType: TextInputType.number,
-                                textAlign: TextAlign.center,
-                                inputFormatters: [
-                                  FilteringTextInputFormatter.digitsOnly,
-                                  LengthLimitingTextInputFormatter(2),
-                                ],
-                                onChanged: (v) {
-                                  final parsed = int.tryParse(v);
-                                  if (parsed != null) {
-                                    _setQty(parsed);
-                                  }
-                                },
-                                style: GoogleFonts.outfit(
-                                  fontSize: 36,
-                                  fontWeight: FontWeight.bold,
-                                  color: isDark ? Colors.white : Colors.grey[900],
-                                ),
-                                decoration: const InputDecoration(
-                                  border: InputBorder.none,
-                                  contentPadding: EdgeInsets.zero,
+                              child: Builder(
+                                builder: (kbCtx) => TextField(
+                                  controller: _qtyController,
+                                  focusNode: _qtyFocusNode,
+                                  keyboardType: TextInputType.number,
+                                  textAlign: TextAlign.center,
+                                  onTap: () => TouchKeyboardScope.openFor(
+                                    kbCtx,
+                                    _qtyController,
+                                    label: 'Quantity',
+                                    initialSymbols: true,
+                                    inputFormatters: [
+                                      FilteringTextInputFormatter.digitsOnly,
+                                    ],
+                                    maxLength: _qtyMaxLength,
+                                    onChanged: _handleQtyChanged,
+                                  ),
+                                  inputFormatters: [
+                                    FilteringTextInputFormatter.digitsOnly,
+                                    LengthLimitingTextInputFormatter(
+                                        _qtyMaxLength),
+                                  ],
+                                  onChanged: _handleQtyChanged,
+                                  style: GoogleFonts.outfit(
+                                    fontSize: 36,
+                                    fontWeight: FontWeight.bold,
+                                    color:
+                                        isDark ? Colors.white : Colors.grey[900],
+                                  ),
+                                  decoration: InputDecoration(
+                                    border: InputBorder.none,
+                                    contentPadding: EdgeInsets.zero,
+                                    suffixIcon: TouchKeyboardSuffixButton(
+                                      textController: _qtyController,
+                                      label: 'Quantity',
+                                      initialSymbols: true,
+                                      inputFormatters: [
+                                        FilteringTextInputFormatter.digitsOnly,
+                                      ],
+                                      maxLength: _qtyMaxLength,
+                                      onChanged: _handleQtyChanged,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -387,7 +459,16 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
                     // Quick select chips
                     Wrap(
                       spacing: 8,
-                      children: [5, 10, 15, 20, 25, 50].map((n) {
+                      runSpacing: 8,
+                      children: [
+                        5,
+                        10,
+                        15,
+                        20,
+                        25,
+                        50,
+                        if (_maxQty >= 100) 100,
+                      ].where((n) => n <= _maxQty).map((n) {
                         final isSelected = _quantity == n;
                         return InkWell(
                           onTap: () => _setQty(n),
@@ -431,18 +512,30 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
             // Notes field
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: TextField(
-                controller: _notesController,
-                maxLines: 2,
-                maxLength: 200,
-                decoration: InputDecoration(
-                  hintText: 'Kitchen notes (e.g. no onions, extra sauce)...',
-                  hintStyle: TextStyle(
-                    color: Colors.grey[400],
-                    fontSize: 13,
+              child: Builder(
+                builder: (kbCtx) => TextField(
+                  controller: _notesController,
+                  maxLines: 2,
+                  maxLength: 200,
+                  onTap: () => TouchKeyboardScope.openFor(
+                    kbCtx,
+                    _notesController,
+                    label: 'Kitchen Notes',
+                    maxLength: 200,
                   ),
-                  prefixIcon: Icon(Icons.notes_rounded,
-                      color: Colors.orange[400], size: 20),
+                  decoration: InputDecoration(
+                    hintText: 'Kitchen notes (e.g. no onions, extra sauce)...',
+                    hintStyle: TextStyle(
+                      color: Colors.grey[400],
+                      fontSize: 13,
+                    ),
+                    prefixIcon: Icon(Icons.notes_rounded,
+                        color: Colors.orange[400], size: 20),
+                    suffixIcon: TouchKeyboardSuffixButton(
+                      textController: _notesController,
+                      label: 'Kitchen Notes',
+                      maxLength: 200,
+                    ),
                   filled: true,
                   fillColor: surfaceColor,
                   border: OutlineInputBorder(
@@ -472,6 +565,7 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
                   fontSize: 13,
                   color: isDark ? Colors.white : Colors.grey[800],
                 ),
+              ),
               ),
             ),
 
@@ -521,7 +615,7 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
                       icon: const Icon(Icons.add_shopping_cart_rounded,
                           size: 20),
                       label: Text(
-                        'Add $_quantity to Cart',
+                        widget.confirmButtonLabel ?? 'Add $_quantity to Cart',
                         style: GoogleFonts.outfit(
                           fontSize: 15,
                           fontWeight: FontWeight.bold,
@@ -541,6 +635,8 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
               ),
             ),
           ],
+            ),
+          ),
         ),
       ),
     );

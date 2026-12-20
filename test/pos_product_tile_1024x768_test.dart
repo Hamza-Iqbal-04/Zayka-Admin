@@ -95,7 +95,7 @@ void main() {
     );
 
     testWidgets(
-      'renders unavailable overlay cleanly inside compact 135x85 box',
+      'renders unavailable pill below dish name inside compact 135x85 box without hiding dish name',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(1024, 768));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -117,7 +117,39 @@ void main() {
         );
 
         expect(tester.takeException(), isNull);
-        expect(find.text('Out of Stock'), findsOneWidget);
+        final badgeRect = tester.getRect(find.text('7'));
+        final titleRect = tester.getRect(find.text('Classic Margherita Pizza'));
+        final pillRect = tester.getRect(find.text('Out of Stock'));
+        expect(titleRect.top, greaterThanOrEqualTo(badgeRect.bottom));
+        expect(pillRect.top, greaterThanOrEqualTo(titleRect.bottom));
+      },
+    );
+
+    testWidgets(
+      'keeps long single-word dish tokens intact inside dense 125x86 tiles',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 768));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          _wrapTile(
+            width: 125,
+            height: 86,
+            child: PosProductTile(
+              name: 'Grilled Mediterranean Salmon',
+              price: 42.0,
+              sortOrder: 18,
+              chinColor: Colors.blue,
+              onTap: () {},
+            ),
+          ),
+        );
+
+        expect(tester.takeException(), isNull);
+        final textFinder = find.text('Grilled Mediterranean Salmon');
+        expect(textFinder, findsOneWidget);
+        final textWidget = tester.widget<Text>(textFinder);
+        expect(textWidget.style?.fontSize ?? 0, greaterThanOrEqualTo(10.5));
       },
     );
   });

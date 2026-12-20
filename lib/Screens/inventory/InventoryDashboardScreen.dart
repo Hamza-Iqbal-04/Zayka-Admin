@@ -25,12 +25,10 @@ import 'WasteDashboardScreen.dart';
 import 'WasteEntryScreenLarge.dart';
 import '../../Widgets/IngredientFormSheet.dart';
 import '../../services/ingredients/ingredient_service.dart';
-import '../../services/inventory/excel_import_service.dart';
 import '../settings/RecipesScreen.dart';
 import '../../services/export/export_report_service.dart';
 import '../../services/inventory/bulk_import_service.dart';
 import 'bulk_upload_studio.dart';
-import 'ingredient_import_format_dialog.dart';
 import 'QuickStockInScreen.dart';
 import '../../Widgets/Permissions.dart';
 
@@ -48,6 +46,7 @@ import '../../services/core/screen_action_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../../Widgets/large_kpi_card.dart';
+import '../../Widgets/qore_shimmer.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../services/core/app_config_service.dart';
 
@@ -65,23 +64,6 @@ String _movementUnit(Map<String, dynamic> movement) {
     if (value.isNotEmpty) return value;
   }
   return '';
-}
-
-// ─── Theme Colors (matching app ThemeData: light bg, deepPurple primary) ─────
-class _InvColors {
-  static Color background(BuildContext context) =>
-      Theme.of(context).scaffoldBackgroundColor;
-  static Color surface(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFF303134)
-          : Colors.white;
-  static Color border(BuildContext context) => Theme.of(context).dividerColor;
-  static Color primary(BuildContext context) => const Color(0xFF4A148C);
-  static Color textMain(BuildContext context) =>
-      Theme.of(context).textTheme.bodyLarge?.color ?? const Color(0xFF1E293B);
-  static Color textMuted(BuildContext context) =>
-      Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6) ??
-      const Color(0xFF64748B);
 }
 
 class _InventoryTabSpec {
@@ -108,8 +90,8 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     with TickerProviderStateMixin {
   late TabController _tabController;
   final TextEditingController _searchController = TextEditingController();
-  final String _searchQuery = '';
   bool _isImportingIngredients = false;
+  bool _isExporting = false;
   List<_InventoryTabSpec> _visibleTabs = const [];
   String _tabSignature = '';
   String? _selectedTabKey;
@@ -328,6 +310,8 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
   }
 
   Future<void> _handleInventoryExport(BuildContext context) async {
+    if (_isExporting) return;
+    _isExporting = true;
     try {
       final requirement =
           FeatureAccessMatrix.requirementForReportSection('inventory_stock');
@@ -439,6 +423,8 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
       );
     } catch (e) {
       _showSnackBar('Inventory export failed: $e');
+    } finally {
+      _isExporting = false;
     }
   }
 
@@ -948,6 +934,29 @@ class _StockOverviewTabState extends State<_StockOverviewTab>
   bool _serviceInitialized = false;
   int _rangeDays = 7;
   final ScrollController _scrollController = ScrollController();
+  Stream<List<IngredientModel>>? _ingredientsStream;
+  Stream<List<Map<String, dynamic>>>? _movementsStream;
+  String _overviewStreamKey = '';
+
+  void _ensureOverviewStreams(List<String> branchIds, bool isSuperAdmin) {
+    final sorted = List<String>.from(branchIds)..sort();
+    final key = '${sorted.join('|')}::$isSuperAdmin';
+    if (_ingredientsStream != null &&
+        _movementsStream != null &&
+        _overviewStreamKey == key) {
+      return;
+    }
+    _overviewStreamKey = key;
+    _ingredientsStream = _service.streamIngredients(
+      branchIds,
+      isSuperAdmin: isSuperAdmin,
+    );
+    _movementsStream = _service.streamRecentMovements(
+      branchIds,
+      limit: 500,
+      isSuperAdmin: isSuperAdmin,
+    );
+  }
 
   @override
   bool get wantKeepAlive => true;
@@ -993,9 +1002,9 @@ class _StockOverviewTabState extends State<_StockOverviewTab>
         FeatureAccessMatrix.requirementForRouteKey('stocktake')
             .allowsOperational(features);
 
+    _ensureOverviewStreams(branchIds, userScope.isSuperAdmin);
     return StreamBuilder<List<IngredientModel>>(
-      stream: _service.streamIngredients(branchIds,
-          isSuperAdmin: userScope.isSuperAdmin),
+      stream: _ingredientsStream,
       builder: (context, ingSnap) {
         if (branchIds.isEmpty && !userScope.isSuperAdmin) {
           return _buildNoBranchState(
@@ -1003,9 +1012,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab>
           );
         }
         if (ingSnap.connectionState == ConnectionState.waiting) {
-          return const Center(
-            child: CircularProgressIndicator(color: Color(0xFF4A148C)),
-          );
+          return const QoreAnalyticsSkeleton();
         }
         if (ingSnap.hasError) {
           return LargeScreenErrorState(
@@ -1025,7 +1032,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab>
             final totalValue = items.fold<double>(
               0,
               (total, i) =>
-                  total + (i.getStockForBranches(branchIds) * i.costPerUnit),
+                  total + (i.getUsableStockForBranches(branchIds) * i.costPerUnit),
             );
             final lowCount =
                 items.where((i) => i.isLowStockInAnyBranch(branchIds)).length;
@@ -1038,8 +1045,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab>
                 .length;
 
             return StreamBuilder<List<Map<String, dynamic>>>(
-              stream: _service.streamRecentMovements(branchIds,
-                  limit: 500, isSuperAdmin: userScope.isSuperAdmin),
+              stream: _movementsStream,
               builder: (context, movSnap) {
                 return _safeStockSection(
                   source: 'InventoryDashboardScreen.stockOverview.movementData',
@@ -2358,15 +2364,37 @@ class _CategoriesManagementTab extends StatefulWidget {
 }
 
 class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _categoriesStream;
+  String _categoriesStreamKey = '';
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> _getCategoriesStream(
+    List<String> filterBranchIds,
+    bool isSuperAdmin,
+  ) {
+    final sorted = List<String>.from(filterBranchIds)..sort();
+    final key = '${sorted.join('|')}::$isSuperAdmin';
+    if (_categoriesStream == null || _categoriesStreamKey != key) {
+      _categoriesStreamKey = key;
+      final query = FirebaseFirestore.instance
+          .collection('menu_categories')
+          .orderBy('sortOrder');
+      _categoriesStream = BranchQuerySnapshotHelper.streamByBranches(
+        baseQuery: query,
+        branchIds: filterBranchIds,
+        isSuperAdmin: isSuperAdmin && filterBranchIds.isEmpty,
+        operation: 'Inventory menu categories tab',
+      );
+    }
+    return _categoriesStream!;
+  }
+
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
-    final db = FirebaseFirestore.instance;
 
     final branchFilter = context.watch<BranchFilterService>();
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
-    final query = db.collection('menu_categories').orderBy('sortOrder');
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -2384,74 +2412,48 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
         elevation: 4,
       ),
       body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: BranchQuerySnapshotHelper.streamByBranches(
-          baseQuery: db.collection('menu_categories'),
-          branchIds: filterBranchIds,
-          isSuperAdmin: userScope.isSuperAdmin && filterBranchIds.isEmpty,
-          operation: 'Inventory categories map',
-        ),
-        builder: (context, catSnap) {
-          if (catSnap.hasError) {
+        stream: _getCategoriesStream(filterBranchIds, userScope.isSuperAdmin),
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const SingleChildScrollView(
+              padding: EdgeInsets.all(24),
+              child: QoreTableSkeleton(rows: 6, columns: 5),
+            );
+          }
+          if (snapshot.hasError) {
             return LargeScreenErrorState(
               title: 'Categories could not load',
               message:
                   'Refresh Inventory. If categories still do not load, contact an admin.',
-              source: 'InventoryDashboardScreen.menuCategoriesMap',
-              error: catSnap.error,
+              source: 'InventoryDashboardScreen.menuCategories',
+              error: snapshot.error,
               compact: true,
             );
           }
+          final docs = snapshot.data?.docs ?? [];
           final catMap = <String, String>{};
-          if (catSnap.hasData) {
-            for (var doc in catSnap.data!.docs) {
-              catMap[doc.id] =
-                  (doc.data())['name'] ?? 'Unnamed';
-            }
+          for (final doc in docs) {
+            catMap[doc.id] = (doc.data())['name']?.toString() ?? 'Unnamed';
           }
-          return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: BranchQuerySnapshotHelper.streamByBranches(
-              baseQuery: query,
-              branchIds: filterBranchIds,
-              isSuperAdmin: userScope.isSuperAdmin && filterBranchIds.isEmpty,
-              operation: 'Inventory menu categories tab',
-            ),
-            builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting) {
-                return Center(
-                  child: CircularProgressIndicator(
-                      color: Theme.of(context).colorScheme.primary),
-                );
-              }
-              if (snapshot.hasError) {
-                return LargeScreenErrorState(
-                  title: 'Categories could not load',
-                  message:
-                      'Refresh Inventory. If categories still do not load, contact an admin.',
-                  source: 'InventoryDashboardScreen.menuCategories',
-                  error: snapshot.error,
-                  compact: true,
-                );
-              }
-              final docs = snapshot.data?.docs ?? [];
-              final filtered = docs.where((doc) {
-                final data = doc.data() as Map<String, dynamic>;
-                if (data['isActive'] == false) {
-                  return false;
-                }
-                if (filterBranchIds.length > 10 &&
-                    !InventoryBranchQueryHelper.branchMatches(
-                      data['branchIds'] is Iterable
-                          ? data['branchIds'] as Iterable
-                          : const [],
-                      filterBranchIds,
-                    )) {
-                  return false;
-                }
-                final name = (data['name'] ?? '').toString().toLowerCase();
-                final nameAr = (data['name_ar'] ?? '').toString().toLowerCase();
-                return name.contains(widget.searchQuery) ||
-                    nameAr.contains(widget.searchQuery);
-              }).toList();
+          final filtered = docs.where((doc) {
+            final data = doc.data();
+            if (data['isActive'] == false) {
+              return false;
+            }
+            if (filterBranchIds.length > 10 &&
+                !InventoryBranchQueryHelper.branchMatches(
+                  data['branchIds'] is Iterable
+                      ? data['branchIds'] as Iterable
+                      : const [],
+                  filterBranchIds,
+                )) {
+              return false;
+            }
+            final name = (data['name'] ?? '').toString().toLowerCase();
+            final nameAr = (data['name_ar'] ?? '').toString().toLowerCase();
+            return name.contains(widget.searchQuery) ||
+                nameAr.contains(widget.searchQuery);
+          }).toList();
 
               if (filtered.isEmpty) {
                 return Center(
@@ -2586,7 +2588,7 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                       ),
                       // Data rows
                       ...filtered.map((category) {
-                        final data = category.data() as Map<String, dynamic>;
+                        final data = category.data();
                         final isActive = data['isActive'] ?? false;
                         final imageUrl = data['imageUrl'] as String? ?? '';
                         final name = data['name'] ?? 'Unnamed';
@@ -2784,8 +2786,6 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
           ),
         ),
       );
-            },
-          );
         },
       ),
     );
@@ -2805,6 +2805,33 @@ class _MenuItemsManagementTab extends StatefulWidget {
 }
 
 class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _categoriesStream;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _menuItemsStream;
+  String _menuStreamKey = '';
+
+  void _ensureMenuStreams(List<String> filterBranchIds, bool isSuperAdmin) {
+    final sorted = List<String>.from(filterBranchIds)..sort();
+    final key = '${sorted.join('|')}::$isSuperAdmin';
+    if (_categoriesStream != null &&
+        _menuItemsStream != null &&
+        _menuStreamKey == key) {
+      return;
+    }
+    _menuStreamKey = key;
+    final db = FirebaseFirestore.instance;
+    _categoriesStream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: db.collection('menu_categories'),
+      branchIds: filterBranchIds,
+      isSuperAdmin: isSuperAdmin && filterBranchIds.isEmpty,
+      operation: 'Inventory menu items categories',
+    );
+    _menuItemsStream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: db.collection('menu_items'),
+      branchIds: filterBranchIds,
+      isSuperAdmin: isSuperAdmin && filterBranchIds.isEmpty,
+      operation: 'Inventory menu items tab',
+    );
+  }
   int? _menuSortOrder(Map<String, dynamic> data) {
     final raw = data['sortOrder'];
     if (raw is num && raw.isFinite) return raw.round();
@@ -2885,12 +2912,11 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
-    final db = FirebaseFirestore.instance;
 
     final branchFilter = context.watch<BranchFilterService>();
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
-    final query = db.collection('menu_items');
+    _ensureMenuStreams(filterBranchIds, userScope.isSuperAdmin);
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -2907,28 +2933,32 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
             style: TextStyle(fontWeight: FontWeight.bold)),
         elevation: 4,
       ),
-      body: StreamBuilder<QuerySnapshot>(
-        stream: db.collection('menu_categories').snapshots(),
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: _categoriesStream,
         builder: (context, catSnap) {
+          if (catSnap.hasError) {
+            return LargeScreenErrorState(
+              title: 'Menu categories could not load',
+              message:
+                  'Refresh Inventory. If categories still do not load, contact an admin.',
+              source: 'InventoryDashboardScreen.menuItemsCategories',
+              error: catSnap.error,
+              compact: true,
+            );
+          }
           final catMap = <String, String>{};
           if (catSnap.hasData) {
             for (var doc in catSnap.data!.docs) {
-              catMap[doc.id] =
-                  (doc.data() as Map<String, dynamic>)['name'] ?? 'Unnamed';
+              catMap[doc.id] = (doc.data())['name']?.toString() ?? 'Unnamed';
             }
           }
           return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: BranchQuerySnapshotHelper.streamByBranches(
-              baseQuery: query,
-              branchIds: filterBranchIds,
-              isSuperAdmin: userScope.isSuperAdmin && filterBranchIds.isEmpty,
-              operation: 'Inventory menu items tab',
-            ),
+            stream: _menuItemsStream,
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
-                return Center(
-                  child: CircularProgressIndicator(
-                      color: Theme.of(context).colorScheme.primary),
+                return const SingleChildScrollView(
+                  padding: EdgeInsets.all(24),
+                  child: QoreTableSkeleton(rows: 7, columns: 6),
                 );
               }
               if (snapshot.hasError) {
@@ -2943,7 +2973,7 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
               }
               final docs = snapshot.data?.docs ?? [];
               final filtered = docs.where((doc) {
-                final data = doc.data() as Map<String, dynamic>;
+                final data = doc.data();
                 if (data['isActive'] == false) {
                   return false;
                 }
@@ -3168,7 +3198,7 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                       ),
                       // Data rows
                       ...filtered.map((item) {
-                        final data = item.data() as Map<String, dynamic>;
+                        final data = item.data();
                         final isActive = data['isAvailable'] ?? false;
                         final imageUrl = data['imageUrl'] as String? ?? '';
                         final name = data['name'] ?? 'Unnamed';

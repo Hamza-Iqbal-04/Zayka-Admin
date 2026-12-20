@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../theme/app_theme_tokens.dart';
 
 /// Reusable state illustration widget for loading, empty, and error views in the attendance screens.
 class AttendanceStateView extends StatelessWidget {
@@ -18,6 +19,7 @@ class AttendanceStateView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = context.appColors;
 
     return Center(
       child: Padding(
@@ -31,10 +33,10 @@ class AttendanceStateView extends StatelessWidget {
                 width: 80,
                 height: 80,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF8AB4F8).withValues(alpha: 0.12),
+                  color: colors.primary.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(24),
                 ),
-                child: Icon(icon, size: 36, color: const Color(0xFF8AB4F8)),
+                child: Icon(icon, size: 36, color: colors.primary),
               ),
               const SizedBox(height: 20),
               Text(
@@ -55,7 +57,7 @@ class AttendanceStateView extends StatelessWidget {
               ),
               if (showLoader) ...[
                 const SizedBox(height: 20),
-                const CircularProgressIndicator(color: Color(0xFF8AB4F8)),
+                CircularProgressIndicator(color: colors.primary),
               ],
             ],
           ),

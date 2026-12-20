@@ -13,6 +13,7 @@ Future<ReservedTableAction?> showReservedTableActionDialog({
   required String tableName,
   required TableReservation? hold,
 }) async {
+  final tableHeading = TableReservation.formatTableHeading(tableName);
   if (hold == null) {
     // Hold is inactive or manual marker
     return showDialog<ReservedTableAction>(
@@ -23,14 +24,17 @@ Future<ReservedTableAction?> showReservedTableActionDialog({
           children: [
             Icon(Icons.info_outline_rounded, color: Colors.orange[800]),
             const SizedBox(width: 8),
-            Text(
-              'Table $tableName',
-              style: GoogleFonts.outfit(fontWeight: FontWeight.bold),
+            Expanded(
+              child: Text(
+                tableHeading,
+                style: GoogleFonts.outfit(fontWeight: FontWeight.bold),
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
           ],
         ),
         content: Text(
-          'Table $tableName was marked reserved, but no active reservation was found.\n\nUse this table for a walk-in guest?',
+          '$tableHeading was marked reserved, but no active reservation was found.\n\nUse this table for a walk-in guest?',
           style: GoogleFonts.inter(),
         ),
         actions: [
@@ -65,7 +69,7 @@ Future<ReservedTableAction?> showReservedTableActionDialog({
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              'Table $tableName is Reserved',
+              '$tableHeading is Reserved',
               style: GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 18),
             ),
           ),
@@ -109,9 +113,33 @@ Future<ReservedTableAction?> showReservedTableActionDialog({
                       children: [
                         Icon(Icons.phone_rounded, size: 16, color: Colors.grey[600]),
                         const SizedBox(width: 6),
-                        Text(
-                          hold.customerPhone!,
-                          style: GoogleFonts.inter(fontSize: 13, color: Colors.grey[700]),
+                        Expanded(
+                          child: Text(
+                            hold.customerPhone!,
+                            style: GoogleFonts.inter(fontSize: 13, color: Colors.grey[700]),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (hold.effectiveTableIds.length > 1) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Icon(Icons.layers_rounded, size: 16, color: Colors.orange[700]),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Combined Tables: ${hold.effectiveTableNames.isNotEmpty ? hold.effectiveTableNames.join(' + ') : hold.tableName}',
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.orange[900],
+                            ),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ],
                     ),
@@ -122,17 +150,23 @@ Future<ReservedTableAction?> showReservedTableActionDialog({
                       Icon(Icons.people_outline_rounded,
                           size: 16, color: Colors.grey[600]),
                       const SizedBox(width: 6),
-                      Text(
-                        'Party of ${hold.partySize}',
-                        style: GoogleFonts.inter(fontSize: 13, color: Colors.grey[700]),
+                      Flexible(
+                        child: Text(
+                          'Party of ${hold.partySize}',
+                          style: GoogleFonts.inter(fontSize: 13, color: Colors.grey[700]),
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                      const SizedBox(width: 16),
+                      const SizedBox(width: 12),
                       Icon(Icons.access_time_rounded,
                           size: 16, color: Colors.grey[600]),
                       const SizedBox(width: 6),
-                      Text(
-                        hold.timeDisplay,
-                        style: GoogleFonts.inter(fontSize: 13, color: Colors.grey[700]),
+                      Flexible(
+                        child: Text(
+                          hold.timeDisplay,
+                          style: GoogleFonts.inter(fontSize: 13, color: Colors.grey[700]),
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ],
                   ),
@@ -160,7 +194,7 @@ Future<ReservedTableAction?> showReservedTableActionDialog({
             // Action 1: Seat Reservation Customer
             SizedBox(
               width: double.infinity,
-              child: ElevatedButton.icon(
+              child: ElevatedButton(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF2E7D32),
                   foregroundColor: Colors.white,
@@ -168,25 +202,36 @@ Future<ReservedTableAction?> showReservedTableActionDialog({
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10)),
                 ),
-                icon: const Icon(Icons.check_circle_outline, size: 20),
-                label: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                onPressed: () =>
+                    Navigator.pop(ctx, ReservedTableAction.seatReservation),
+                child: Row(
                   children: [
-                    Text(
-                      'Seat Reservation (${hold.customerName})',
-                      style: const TextStyle(
-                          fontWeight: FontWeight.bold, fontSize: 13),
-                    ),
-                    Text(
-                      'Customer has arrived • Start dining session',
-                      style: TextStyle(
-                          fontSize: 11,
-                          color: Colors.white.withValues(alpha: 0.85)),
+                    const Icon(Icons.check_circle_outline, size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Seat Reservation (${hold.customerName})',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 13),
+                          ),
+                          Text(
+                            'Customer has arrived • Start dining session',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 11,
+                                color: Colors.white.withValues(alpha: 0.85)),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
-                onPressed: () =>
-                    Navigator.pop(ctx, ReservedTableAction.seatReservation),
               ),
             ),
             const SizedBox(height: 8),
@@ -194,27 +239,13 @@ Future<ReservedTableAction?> showReservedTableActionDialog({
             // Action 2: Seat Walk-In (Override)
             SizedBox(
               width: double.infinity,
-              child: OutlinedButton.icon(
+              child: OutlinedButton(
                 style: OutlinedButton.styleFrom(
                   foregroundColor: Colors.orange[900],
                   side: BorderSide(color: Colors.orange.shade300),
                   padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10)),
-                ),
-                icon: const Icon(Icons.person_add_alt_1_rounded, size: 20),
-                label: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Seat Walk-In Guest (Override)',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                    ),
-                    Text(
-                      'Give table to a different customer',
-                      style: TextStyle(fontSize: 11, color: Colors.grey[700]),
-                    ),
-                  ],
                 ),
                 onPressed: () async {
                   // Secondary choice: Cancel or Keep reservation
@@ -228,7 +259,7 @@ Future<ReservedTableAction?> showReservedTableActionDialog({
                         style: GoogleFonts.outfit(fontWeight: FontWeight.bold),
                       ),
                       content: Text(
-                        'You are seating a walk-in guest at Table $tableName.\n\nWhat should happen to ${hold.customerName}\'s reservation?',
+                        'Keep ${hold.customerName}\'s reservation or cancel it?',
                         style: GoogleFonts.inter(),
                       ),
                       actions: [
@@ -241,7 +272,7 @@ Future<ReservedTableAction?> showReservedTableActionDialog({
                             subCtx,
                             ReservedTableAction.seatWalkInKeepReservation,
                           ),
-                          child: const Text('Keep Active (Reassign Later)'),
+                          child: const Text('Keep Reservation'),
                         ),
                         ElevatedButton(
                           style: ElevatedButton.styleFrom(
@@ -257,11 +288,35 @@ Future<ReservedTableAction?> showReservedTableActionDialog({
                       ],
                     ),
                   );
-
                   if (walkInChoice != null && ctx.mounted) {
                     Navigator.pop(ctx, walkInChoice);
                   }
                 },
+                child: Row(
+                  children: [
+                    const Icon(Icons.person_add_alt_1_rounded, size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Seat Walk-In Guest (Override)',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                          ),
+                          Text(
+                            'Give table to a different customer',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11, color: Colors.grey[700]),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ],

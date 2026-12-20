@@ -53,6 +53,16 @@
           "qr-chowking-qa"
         ]
       }
+    },
+    "qa-chowking": {
+      "hosting": {
+        "admin": [
+          "qa-chowking"
+        ],
+        "qr": [
+          "qr-qa-chowking"
+        ]
+      }
     }
   },
   "etags": {}

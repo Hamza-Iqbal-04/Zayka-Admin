@@ -2,9 +2,11 @@
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/SafeDropdown.dart';
+import '../../Widgets/pos_touch_keyboard.dart';
 import 'table_data_utils.dart';
 
 class TableDialogHelper {
@@ -64,55 +66,62 @@ class TableDialogHelper {
       context: context,
       barrierDismissible: false,
       builder: (BuildContext dialogContext) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            final bool isNameValid = nameController.text.trim().isNotEmpty;
-            final parsedSeats = TableDataUtils.parseSeats(seatsController.text);
-            final bool isSeatValid = parsedSeats != null;
-            final bool isZoneValid = !isCreatingNewZone ||
-                zoneController.text.trim().isNotEmpty;
+        return TouchDialogKeyboardHost(
+          child: StatefulBuilder(
+            builder: (context, setDialogState) {
+              final bool isNameValid = nameController.text.trim().isNotEmpty;
+              final parsedSeats =
+                  TableDataUtils.parseSeats(seatsController.text);
+              final bool isSeatValid = parsedSeats != null;
+              final bool isZoneValid = !isCreatingNewZone ||
+                  zoneController.text.trim().isNotEmpty;
 
-            return AlertDialog(
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(24)),
-              titlePadding: EdgeInsets.zero,
-              title: Container(
-                padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF8AB4F8),
-                  borderRadius:
-                      const BorderRadius.vertical(top: Radius.circular(24)),
-                  gradient: LinearGradient(
-                    colors: [
-                      const Color(0xFF8AB4F8),
-                      const Color(0xFF8AB4F8).withValues(alpha: 0.8)
+              return AlertDialog(
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(24)),
+                titlePadding: EdgeInsets.zero,
+                title: Container(
+                  padding: const EdgeInsets.all(24),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF8AB4F8),
+                    borderRadius:
+                        const BorderRadius.vertical(top: Radius.circular(24)),
+                    gradient: LinearGradient(
+                      colors: [
+                        const Color(0xFF8AB4F8),
+                        const Color(0xFF8AB4F8).withValues(alpha: 0.8)
+                      ],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                          isEdit
+                              ? Icons.edit_note_rounded
+                              : Icons.add_circle_outline_rounded,
+                          color: Colors.white,
+                          size: 28),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          isEdit ? 'Update Table Profile' : 'Register New Table',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.outfit(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 20,
+                          ),
+                        ),
+                      ),
                     ],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
                   ),
                 ),
-                child: Row(
-                  children: [
-                    Icon(
-                        isEdit
-                            ? Icons.edit_note_rounded
-                            : Icons.add_circle_outline_rounded,
-                        color: Colors.white,
-                        size: 28),
-                    const SizedBox(width: 12),
-                    Text(
-                      isEdit ? 'Update Table Profile' : 'Register New Table',
-                      style: GoogleFonts.outfit(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 20,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              content: SizedBox(
-                width: 480, // Slightly wider for better field alignment
+                content: SizedBox(
+                  width: (MediaQuery.sizeOf(context).width - 64)
+                      .clamp(280.0, 480.0),
                 child: SingleChildScrollView(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -139,6 +148,11 @@ class TableDialogHelper {
                               controller: seatsController,
                               icon: Icons.chair_rounded,
                               keyboardType: TextInputType.number,
+                              inputFormatters: [
+                                FilteringTextInputFormatter.digitsOnly,
+                              ],
+                              maxLength: 3,
+                              initialSymbols: false,
                               onChanged: (v) => setDialogState(() {}),
                               context: context,
                             ),
@@ -476,7 +490,8 @@ class TableDialogHelper {
               ],
             );
           },
-        );
+        ),
+      );
       },
     ).then((_) {
       // Cleanup controllers when dialog is closed
@@ -516,6 +531,9 @@ class TableDialogHelper {
     required IconData icon,
     String? hint,
     TextInputType keyboardType = TextInputType.text,
+    List<TextInputFormatter>? inputFormatters,
+    int? maxLength,
+    bool initialSymbols = false,
     ValueChanged<String>? onChanged,
     required BuildContext context,
   }) {
@@ -533,13 +551,33 @@ class TableDialogHelper {
           controller: controller,
           onChanged: onChanged,
           keyboardType: keyboardType,
+          inputFormatters: inputFormatters,
+          maxLength: maxLength,
+          onTap: () => TouchKeyboardScope.openFor(
+            context,
+            controller,
+            label: label,
+            initialSymbols: initialSymbols,
+            inputFormatters: inputFormatters,
+            maxLength: maxLength,
+            onChanged: onChanged,
+          ),
           style: GoogleFonts.inter(
               fontSize: 14, color: theme.textTheme.bodyLarge?.color),
           decoration: InputDecoration(
+            counterText: '',
             hintText: hint,
             hintStyle: TextStyle(
                 color: theme.textTheme.bodySmall?.color?.withValues(alpha: 0.5)),
             prefixIcon: Icon(icon, size: 18, color: const Color(0xFF8AB4F8)),
+            suffixIcon: TouchKeyboardSuffixButton(
+              textController: controller,
+              label: label,
+              initialSymbols: initialSymbols,
+              inputFormatters: inputFormatters,
+              maxLength: maxLength,
+              onChanged: onChanged,
+            ),
             filled: true,
             fillColor: theme.brightness == Brightness.dark
                 ? Colors.white.withValues(alpha: 0.02)

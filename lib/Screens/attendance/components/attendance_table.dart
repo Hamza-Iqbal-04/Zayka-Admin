@@ -211,9 +211,11 @@ class _AttendanceTableState extends State<AttendanceTable> {
       debugPrint('Bulk approval error: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Bulk approval issue: $e'),
-            backgroundColor: const Color(0xFFEF4444),
+          const SnackBar(
+            content: Text(
+              'Some attendance records could not be approved. Please retry.',
+            ),
+            backgroundColor: Color(0xFFEF4444),
           ),
         );
       }

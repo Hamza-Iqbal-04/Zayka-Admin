@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mdd/constants.dart';
 import 'package:mdd/services/pos/pos_models.dart';
 import 'package:mdd/services/pos/pos_order_lifecycle.dart';
+import 'package:mdd/services/pos/pos_service.dart';
 
 void main() {
   group('PosOrderLifecycle.stageFromData', () {
@@ -741,6 +742,95 @@ void main() {
       };
       expect(skippedOrder['paymentStatus'], 'unpaid');
       expect(skippedOrder['isPaid'], isFalse);
+    });
+  });
+
+  group('Dine-In Post-Submit Cart Clear', () {
+    test('clears cart, table selection, ongoing orders, and notes after placing fresh dine-in order', () async {
+      final pos = PosService();
+      await pos.loadTableContext('table_1', 'Table 1', guestCount: 4);
+      pos.setCustomer('Table Guest', phone: '55112233');
+      pos.setOrderDiscount(10);
+      pos.setOrderNotes('No onions');
+      pos.addItem(PosCartItem(productId: 'dish_1', name: 'Pancit Canton', price: 25.0));
+
+      pos.clearCartAfterOrderSubmit(targetOrderId: 'order_new');
+
+      expect(pos.orderType, PosOrderType.dineIn);
+      expect(pos.isEmpty, isTrue);
+      expect(pos.cartItems, isEmpty);
+      expect(pos.selectedTableId, isNull);
+      expect(pos.selectedTableName, isNull);
+      expect(pos.guestCount, isNull);
+      expect(pos.existingOrderId, isNull);
+      expect(pos.ongoingOrders, isEmpty);
+      expect(pos.isAppendMode, isFalse);
+      expect(pos.orderDiscount, 0.0);
+      expect(pos.orderNotes, '');
+      expect(pos.customerName, 'Walk-in Customer');
+      expect(pos.lastSubmittedAddOnRound, 1);
+      expect(pos.canRestoreCartOnSubmitFailure, isTrue);
+      expect(
+        pos.shouldSyncTableAfterBackgroundSubmit(
+          isDineInSubmit: true,
+          savedSelectedTableId: 'table_1',
+        ),
+        isFalse,
+      );
+      pos.dispose();
+    });
+
+    test('computes add-on round on append submit before clearing table state and prevents clobbering next table', () {
+      final pos = PosService();
+      pos.setOrderType(PosOrderType.dineIn);
+      pos.restoreCartState(
+        items: [PosCartItem(productId: 'dish_2', name: 'Halo-Halo', price: 18.0)],
+        orderType: PosOrderType.dineIn,
+        selectedTableId: 'table_1',
+        selectedTableName: 'Table 1',
+        orderDiscount: 0,
+        orderNotes: '',
+        existingOrderId: 'order_1',
+        ongoingOrders: [
+          PosOptimisticDocumentSnapshot('order_1', {'addOnRound': 2}),
+        ],
+      );
+
+      pos.clearCartAfterOrderSubmit(
+        targetOrderId: 'order_1',
+        savedExistingOrderId: 'order_1',
+        savedOngoingOrders: [
+          PosOptimisticDocumentSnapshot('order_1', {'addOnRound': 2}),
+        ],
+      );
+
+      expect(pos.lastSubmittedAddOnRound, 3);
+      expect(pos.isEmpty, isTrue);
+      expect(pos.selectedTableId, isNull);
+      expect(pos.ongoingOrders, isEmpty);
+      expect(pos.existingOrderId, isNull);
+
+      // Cashier opens a different table immediately -> background sync/failure for table_1 must not touch table_2
+      pos.selectTable('table_2', 'Table 2');
+      expect(
+        pos.shouldSyncTableAfterBackgroundSubmit(
+          isDineInSubmit: true,
+          savedSelectedTableId: 'table_1',
+        ),
+        isFalse,
+      );
+      expect(pos.canRestoreCartOnSubmitFailure, isFalse);
+
+      // Only if cashier explicitly re-selects the exact same table does background sync apply
+      pos.selectTable('table_1', 'Table 1');
+      expect(
+        pos.shouldSyncTableAfterBackgroundSubmit(
+          isDineInSubmit: true,
+          savedSelectedTableId: 'table_1',
+        ),
+        isTrue,
+      );
+      pos.dispose();
     });
   });
 }

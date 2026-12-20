@@ -4,6 +4,7 @@ import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/LargeScreenErrorState.dart';
+import '../../Widgets/qore_shimmer.dart';
 import '../../services/inventory/waste_service.dart';
 import '../../services/export/csv_export_service.dart';
 import '../../main.dart';
@@ -28,6 +29,34 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
   String _datePreset = 'all'; // New state for dropdown
   DateTimeRange? _range;
   final Set<String> _deletingIds = <String>{};
+  bool _isExporting = false;
+  Stream<List<Map<String, dynamic>>>? _historyStream;
+  String _historyStreamKey = '';
+
+  Stream<List<Map<String, dynamic>>> _getHistoryStream(
+    List<String> branchIds,
+    bool isSuperAdmin,
+  ) {
+    final sorted = List<String>.from(branchIds)..sort();
+    final startKey = _range == null
+        ? 'null'
+        : '${_range!.start.year}-${_range!.start.month}-${_range!.start.day}';
+    final endKey = _range == null
+        ? 'null'
+        : '${_range!.end.year}-${_range!.end.month}-${_range!.end.day}';
+    final key = '${sorted.join('|')}::$isSuperAdmin::$startKey::$endKey';
+    if (_historyStream == null || _historyStreamKey != key) {
+      _historyStreamKey = key;
+      _historyStream = _service.streamWasteEntries(
+        branchIds,
+        isSuperAdmin: isSuperAdmin,
+        startDate: _range?.start,
+        endDate: _range?.end,
+        limit: 5000,
+      );
+    }
+    return _historyStream!;
+  }
 
   void _applyDatePreset(String preset) async {
     final now = DateTime.now();
@@ -67,7 +96,21 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
       if (picked != null) {
         setState(() {
           _datePreset = preset;
-          _range = picked;
+          _range = DateTimeRange(
+            start: DateTime(
+              picked.start.year,
+              picked.start.month,
+              picked.start.day,
+            ),
+            end: DateTime(
+              picked.end.year,
+              picked.end.month,
+              picked.end.day,
+              23,
+              59,
+              59,
+            ),
+          );
         });
       } else {
         // User cancelled, keep previous preset or revert to all
@@ -115,15 +158,43 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
         iconTheme: IconThemeData(color: colors.primary),
         actions: [
           IconButton(
-            icon: Icon(Icons.download, color: colors.primary),
+            icon: _isExporting
+                ? SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: colors.primary,
+                    ),
+                  )
+                : Icon(Icons.download, color: colors.primary),
             tooltip: 'Export CSV',
-            onPressed: () {
-              final range = _range ??
-                  DateTimeRange(
-                      start: DateTime(2020, 1, 1),
-                      end: DateTime.now());
-              CsvExportService.exportWasteHistory(context, branchIds, range);
-            },
+            onPressed: _isExporting
+                ? null
+                : () async {
+                    setState(() => _isExporting = true);
+                    try {
+                      final range = _range ??
+                          DateTimeRange(
+                            start: DateTime(2020, 1, 1),
+                            end: DateTime.now(),
+                          );
+                      await CsvExportService.exportWasteHistory(
+                        context,
+                        branchIds,
+                        range,
+                      );
+                    } catch (e) {
+                      if (mounted) {
+                        showAppErrorDialog(
+                          context,
+                          Exception('Waste CSV export failed: $e'),
+                        );
+                      }
+                    } finally {
+                      if (mounted) setState(() => _isExporting = false);
+                    }
+                  },
           )
         ],
       ),
@@ -132,17 +203,12 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
           _filters(),
           Expanded(
             child: StreamBuilder<List<Map<String, dynamic>>>(
-              stream: _service.streamWasteEntries(
-                branchIds,
-                isSuperAdmin: userScope.isSuperAdmin,
-                startDate: _range?.start,
-                endDate: _range?.end,
-                limit: 5000,
-              ),
+              stream: _getHistoryStream(branchIds, userScope.isSuperAdmin),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
-                  return Center(
-                    child: CircularProgressIndicator(color: colors.primary),
+                  return const SingleChildScrollView(
+                    padding: EdgeInsets.all(16),
+                    child: QoreListCardSkeleton(count: 6, padding: EdgeInsets.zero),
                   );
                 }
                 if (snapshot.hasError) {
@@ -411,21 +477,21 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
   Future<void> _deleteEntry(String id) async {
     final ok = await showDialog<bool>(
           context: context,
-          builder: (_) => AlertDialog(
+          builder: (dialogCtx) => AlertDialog(
             title: const Text('Delete Waste Entry?'),
             content: const Text(
-              'This will remove the entry and reverse inventory deduction for ingredient entries.',
+              'This will remove the entry and reverse any inventory deductions (ingredients and prepared dish portions).',
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(context, false),
+                onPressed: () => Navigator.pop(dialogCtx, false),
                 child: const Text('Cancel'),
               ),
               ElevatedButton(
-                onPressed: () => Navigator.pop(context, true),
+                onPressed: () => Navigator.pop(dialogCtx, true),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: context.appColors.danger,
-                  foregroundColor: context.appColors.onPrimary,
+                  backgroundColor: dialogCtx.appColors.danger,
+                  foregroundColor: dialogCtx.appColors.onPrimary,
                 ),
                 child: const Text('Delete'),
               ),

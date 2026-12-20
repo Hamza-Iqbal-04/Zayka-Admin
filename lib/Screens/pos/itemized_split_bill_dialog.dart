@@ -4,6 +4,7 @@
 // per-person payment collection with undo.
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
@@ -12,9 +13,11 @@ import 'package:provider/provider.dart';
 import '../../../../main.dart';
 import '../../../../constants.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/pos_touch_keyboard.dart';
 import '../../../../services/core/app_feature_service.dart';
 import '../../../../services/core/feature_access_matrix.dart';
 import '../../../../services/pos/pos_models.dart';
+import '../../../../services/pos/pos_money.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../../../services/wallet/wallet_service.dart';
 import '../../theme/app_theme_tokens.dart';
@@ -89,6 +92,12 @@ class ItemizedSplitBillDialog extends StatefulWidget {
   /// Discount amount applied.
   final double discountAmount;
 
+  /// Exclusive tax amount applied across the bill.
+  final double taxAmount;
+
+  /// Delivery fee applied across the bill.
+  final double deliveryFee;
+
   /// Branch IDs for payment submission.
   final List<String> branchIds;
 
@@ -107,6 +116,8 @@ class ItemizedSplitBillDialog extends StatefulWidget {
     required this.totalAmount,
     this.subtotal = 0,
     this.discountAmount = 0,
+    this.taxAmount = 0,
+    this.deliveryFee = 0,
     required this.branchIds,
     this.existingOrders = const [],
     required this.onPaymentComplete,
@@ -118,11 +129,9 @@ class ItemizedSplitBillDialog extends StatefulWidget {
       _ItemizedSplitBillDialogState();
 }
 
-class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
-    with SingleTickerProviderStateMixin {
+class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
   // ── Step Management ──
   int _currentStep = 0; // 0: Add People, 1: Assign Items, 2: Review & Pay
-  late final TabController _tabController;
 
   // ── People ──
   final List<_SplitPerson> _people = [];
@@ -242,12 +251,6 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
-    _tabController.addListener(() {
-      if (!_tabController.indexIsChanging) {
-        setState(() => _currentStep = _tabController.index);
-      }
-    });
     _assignments = List.generate(
       widget.orderItems.length,
       (i) => _ItemAssignment(itemIndex: i),
@@ -266,7 +269,6 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     if (!_walletOrderWriteSucceeded && !_walletReturnedPaymentOnly) {
       _releaseCollectedWalletHolds('itemized_dialog_closed');
     }
-    _tabController.dispose();
     _nameController.dispose();
     _walletPhoneController.dispose();
     _walletNameController.dispose();
@@ -297,9 +299,14 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     return count;
   }
 
-  bool get _allPaymentsCollected =>
-      _people.isNotEmpty &&
-      _people.every((p) => _collectedPayments.containsKey(p.id));
+  bool get _allPaymentsCollected {
+    if (_people.isEmpty) return false;
+    final totals = _correctedPersonTotals();
+    return _people.every((p) {
+      final total = totals[p.id] ?? 0.0;
+      return total <= 0.005 || _collectedPayments.containsKey(p.id);
+    });
+  }
 
   int _walletPointsForAmount(double amount) {
     final pointValueMinor = _walletBalance?.pointValueMinor ??
@@ -307,7 +314,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     final value = (pointValueMinor == null || pointValueMinor <= 0)
         ? 100
         : pointValueMinor;
-    return ((amount * 100) / value).round();
+    return ((amount * 100) / value).ceil();
   }
 
   void _primeWalletCustomerFields() {
@@ -378,17 +385,28 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     }
   }
 
-  double _personTotal(String personId) {
+  double _personItemsRawCost(String personId) {
     double itemsTotal = 0;
     for (int i = 0; i < widget.orderItems.length; i++) {
       itemsTotal += _personItemCost(i, personId);
     }
+    return itemsTotal;
+  }
 
-    // Proportional discount
-    if (widget.subtotal > 0 && itemsTotal > 0) {
-      final proportion = itemsTotal / widget.subtotal;
-      final discount = widget.discountAmount * proportion;
-      itemsTotal = itemsTotal - discount;
+  double _personTotal(String personId) {
+    final itemsTotal = _personItemsRawCost(personId);
+    if (itemsTotal <= 0) return 0;
+
+    final effectiveSubtotal = widget.subtotal > 0
+        ? widget.subtotal
+        : _people.fold<double>(
+            0.0, (acc, p) => acc + _personItemsRawCost(p.id));
+    if (effectiveSubtotal > 0) {
+      final proportion = itemsTotal / effectiveSubtotal;
+      final adjustment =
+          (widget.taxAmount + widget.deliveryFee - widget.discountAmount) *
+              proportion;
+      return _round((itemsTotal + adjustment).clamp(0.0, double.infinity));
     }
 
     return _round(itemsTotal);
@@ -422,18 +440,34 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
   /// any sub-cent drift.
   Map<String, double> _correctedPersonTotals() {
     final totals = <String, double>{};
+    if (_people.isEmpty) return totals;
+
+    if (_allItemsAssigned) {
+      final rawByPerson = <String, double>{
+        for (final p in _people) p.id: _personItemsRawCost(p.id),
+      };
+      final nonZeroPeople =
+          _people.where((p) => (rawByPerson[p.id] ?? 0) > 0).toList();
+      if (nonZeroPeople.isNotEmpty) {
+        final weights = nonZeroPeople
+            .map((p) => PosMoney.fromDouble(rawByPerson[p.id]!))
+            .toList(growable: false);
+        final proRated = PosMoney.splitProRata(
+          feeToDistribute: PosMoney.fromDouble(widget.totalAmount),
+          shareAmounts: weights,
+        );
+        for (final p in _people) {
+          totals[p.id] = 0.0;
+        }
+        for (var i = 0; i < nonZeroPeople.length; i++) {
+          totals[nonZeroPeople[i].id] = proRated[i].toDouble();
+        }
+        return totals;
+      }
+    }
+
     for (final p in _people) {
       totals[p.id] = _personTotal(p.id);
-    }
-    if (_people.length >= 2 && _allItemsAssigned) {
-      final sumOthers = _people
-          .take(_people.length - 1)
-          .fold(0.0, (double s, p) => s + (totals[p.id] ?? 0));
-      final corrected = _round(widget.totalAmount - sumOthers);
-      // Only correct if drift is tiny (< QAR 0.05)
-      if ((corrected - (totals[_people.last.id] ?? 0)).abs() < 0.05) {
-        totals[_people.last.id] = corrected;
-      }
     }
     return totals;
   }
@@ -517,18 +551,23 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             border: Border.all(color: _border),
             boxShadow: _colors.panelShadow(blur: 40, y: 18),
           ),
-          child: Column(
-            children: [
-              _buildHeader(),
-              _buildStepIndicator(),
-              Expanded(
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 300),
-                  child: _buildCurrentStep(),
-                ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(24),
+            child: TouchDialogKeyboardHost(
+              child: Column(
+                children: [
+                  _buildHeader(),
+                  _buildStepIndicator(),
+                  Expanded(
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 300),
+                      child: _buildCurrentStep(),
+                    ),
+                  ),
+                  _buildFooter(),
+                ],
               ),
-              _buildFooter(),
-            ],
+            ),
           ),
         ),
       ),
@@ -705,9 +744,10 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
           // Left: Add person form
           Expanded(
             flex: 4,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                 Text(
                   'Who\'s splitting the bill?',
                   style: TextStyle(
@@ -728,30 +768,43 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                 Row(
                   children: [
                     Expanded(
-                      child: TextField(
-                        controller: _nameController,
-                        style: TextStyle(color: _textPrimary),
-                        decoration: InputDecoration(
-                          hintText: 'Enter person name...',
-                          hintStyle: TextStyle(color: _textMuted),
-                          prefixIcon: Icon(Icons.person_add_outlined,
-                              color: _textMuted),
-                          filled: true,
-                          fillColor: _surfaceRaised,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide(color: _border),
+                      child: Builder(
+                        builder: (kbCtx) => TextField(
+                          controller: _nameController,
+                          onTap: () => TouchKeyboardScope.openFor(
+                            kbCtx,
+                            _nameController,
+                            label: 'Person Name',
+                            onSubmitted: _addPersonFromInput,
                           ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide(color: _border),
+                          style: TextStyle(color: _textPrimary),
+                          decoration: InputDecoration(
+                            hintText: 'Enter person name...',
+                            hintStyle: TextStyle(color: _textMuted),
+                            prefixIcon: Icon(Icons.person_add_outlined,
+                                color: _textMuted),
+                            suffixIcon: TouchKeyboardSuffixButton(
+                              textController: _nameController,
+                              label: 'Person Name',
+                              onSubmitted: _addPersonFromInput,
+                            ),
+                            filled: true,
+                            fillColor: _surfaceRaised,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              borderSide: BorderSide(color: _border),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              borderSide: BorderSide(color: _border),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              borderSide: BorderSide(color: _primary, width: 2),
+                            ),
                           ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide(color: _primary, width: 2),
-                          ),
+                          onSubmitted: (_) => _addPersonFromInput(),
                         ),
-                        onSubmitted: (_) => _addPersonFromInput(),
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -785,33 +838,34 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                 const SizedBox(height: 24),
 
                 // Info card
-                if (_people.length < 2)
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: _tint(_warning, 0.10),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: _tint(_warning, 0.30)),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.info_outline, color: _warning, size: 20),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            'Add at least 2 people to enable itemized splitting.',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: _warning,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
+                    if (_people.length < 2)
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: _tint(_warning, 0.10),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: _tint(_warning, 0.30)),
                         ),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.info_outline, color: _warning, size: 20),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                'Add at least 2 people to enable itemized splitting.',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: _warning,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
           ),
           const SizedBox(width: 28),
 
@@ -1738,18 +1792,37 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
               if (isPaid) ...[
                 const SizedBox(width: 8),
                 IconButton(
-                  onPressed: () => _undoPayment(person.id),
+                  onPressed:
+                      _isProcessing ? null : () => _undoPayment(person.id),
                   icon: Icon(Icons.undo, size: 18, color: _warning),
                   tooltip: 'Undo payment',
                   constraints: const BoxConstraints(),
                   padding: const EdgeInsets.all(4),
                 ),
+              ] else if (total <= 0.005) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: _tint(_success, 0.10),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    'No Share Due',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: _success,
+                    ),
+                  ),
+                ),
               ] else ...[
                 const SizedBox(width: 8),
                 ElevatedButton(
-                  onPressed: total > 0 && !_walletLoading
-                      ? () => _collectPaymentForPerson(person)
-                      : null,
+                  onPressed: (_isProcessing || _walletLoading)
+                      ? null
+                      : () => _collectPaymentForPerson(person),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: person.color,
                     foregroundColor: _onPrimary,
@@ -1972,7 +2045,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
               TextButton.icon(
                 onPressed: (_walletLoading || _walletSettingsLoading)
                     ? null
-                    : _loadWalletBalance,
+                    : () => _loadWalletBalance(forceRefresh: true),
                 icon: _walletLoading
                     ? SizedBox(
                         width: 14,
@@ -2018,39 +2091,65 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             ),
           ],
           const SizedBox(height: 10),
-          TextField(
-            controller: _walletPhoneController,
-            keyboardType: TextInputType.phone,
-            inputFormatters: [
-              FilteringTextInputFormatter.allow(RegExp(r'[0-9+]')),
-              LengthLimitingTextInputFormatter(16),
-            ],
-            decoration: const InputDecoration(
-              labelText: 'Phone number',
-              hintText: '55123456',
-              suffixText: '+974',
-              suffixStyle: TextStyle(
-                fontWeight: FontWeight.w700,
-                fontSize: 13,
+          Builder(
+            builder: (kbCtx) => TextField(
+              controller: _walletPhoneController,
+              keyboardType: TextInputType.phone,
+              onTap: () => TouchKeyboardScope.openFor(
+                kbCtx,
+                _walletPhoneController,
+                label: 'Wallet Phone',
+                initialSymbols: true,
+                onChanged: _handleWalletPhoneChanged,
               ),
-              isDense: true,
-              prefixIcon: Icon(Icons.phone_outlined, size: 18),
+              inputFormatters: [
+                FilteringTextInputFormatter.allow(RegExp(r'[0-9+]')),
+                LengthLimitingTextInputFormatter(16),
+              ],
+              decoration: InputDecoration(
+                labelText: 'Phone number',
+                hintText: '55123456',
+                suffixText: '+974',
+                suffixStyle: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
+                isDense: true,
+                prefixIcon: const Icon(Icons.phone_outlined, size: 18),
+                suffixIcon: TouchKeyboardSuffixButton(
+                  textController: _walletPhoneController,
+                  label: 'Wallet Phone',
+                  onChanged: _handleWalletPhoneChanged,
+                ),
+              ),
+              onChanged: _handleWalletPhoneChanged,
             ),
-            onChanged: _handleWalletPhoneChanged,
           ),
           const SizedBox(height: 8),
-          TextField(
-            controller: _walletNameController,
-            readOnly: _walletNameLocked,
-            decoration: InputDecoration(
-              labelText: 'Customer name',
-              isDense: true,
-              helperText:
-                  _walletNameLocked ? 'Matched from wallet account' : null,
-              prefixIcon: const Icon(Icons.person_outline, size: 18),
-              suffixIcon: _walletNameLocked
-                  ? Icon(Icons.verified_rounded, color: _success, size: 18)
-                  : null,
+          Builder(
+            builder: (kbCtx) => TextField(
+              controller: _walletNameController,
+              readOnly: _walletNameLocked,
+              onTap: _walletNameLocked
+                  ? null
+                  : () => TouchKeyboardScope.openFor(
+                        kbCtx,
+                        _walletNameController,
+                        label: 'Customer Name',
+                      ),
+              decoration: InputDecoration(
+                labelText: 'Customer name',
+                isDense: true,
+                helperText:
+                    _walletNameLocked ? 'Matched from wallet account' : null,
+                prefixIcon: const Icon(Icons.person_outline, size: 18),
+                suffixIcon: _walletNameLocked
+                    ? Icon(Icons.verified_rounded, color: _success, size: 18)
+                    : TouchKeyboardSuffixButton(
+                        textController: _walletNameController,
+                        label: 'Customer Name',
+                      ),
+              ),
             ),
           ),
           const SizedBox(height: 10),
@@ -2265,12 +2364,11 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
       _showSnack('Maximum 12 people allowed');
       return;
     }
-    final id =
-        'person_${DateTime.now().millisecondsSinceEpoch}_${_people.length}';
+    final num = _nextPersonNumber++;
+    final id = 'person_${DateTime.now().millisecondsSinceEpoch}_$num';
     final color = _personColors[_people.length % _personColors.length];
     setState(() {
       _people.add(_SplitPerson(id: id, name: name, color: color));
-      _nextPersonNumber = _people.length + 1;
     });
   }
 
@@ -2283,7 +2381,6 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     _releaseCollectedWalletHolds('itemized_people_changed');
     setState(() {
       _people.removeWhere((p) => p.id == personId);
-      _nextPersonNumber = _people.length + 1;
     });
   }
 
@@ -2383,12 +2480,16 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
           orderAmountMinor: (amount * 100).round(),
           branchId: _primaryBranchId,
         );
+        final walletCoveredAmount = math.min(
+          amount,
+          _round(hold.value),
+        );
         payment = PosPayment(
           method: 'wallet_points',
           label: '${person.name} Wallet',
-          amount: amount,
+          amount: walletCoveredAmount,
           change: 0,
-          appliedAmount: amount,
+          appliedAmount: walletCoveredAmount,
           walletHoldId: hold.holdId,
           walletAccountId: hold.walletId,
           walletPoints: hold.points,
@@ -2423,9 +2524,15 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     });
 
     // Show change feedback for cash
-    if (change > 0) {
-      _showSnack(
-          'Change for ${person.name}: ${AppConstants.currencySymbol}${change.toStringAsFixed(2)}');
+    if (change > 0 && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Change for ${person.name}: ${AppConstants.currencySymbol}${change.toStringAsFixed(2)}',
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
     }
   }
 
@@ -2506,6 +2613,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
         branchIds: widget.branchIds,
         payment: payment,
         existingOrders: widget.existingOrders,
+        useExplicitOrdersOnly: widget.existingOrders.isNotEmpty,
       );
       _walletOrderWriteSucceeded = true;
       try {
@@ -2535,6 +2643,9 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
       final totalTendered = _round(
         payments.fold(0.0, (paid, p) => paid + p.amount),
       );
+      final totalApplied = _round(
+        payments.fold(0.0, (paid, p) => paid + p.appliedAmount),
+      );
       final totalChange = _round(
         payments.fold(0.0, (chg, p) => chg + p.change),
       );
@@ -2542,7 +2653,8 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
       // ISSUE #5 FIX: Build per-person item breakdown for database.
       // Structure: { "Person Name": [ {name, qty, amount}, ... ] }
       final itemAssignments = <String, List<Map<String, dynamic>>>{};
-      for (final person in _people) {
+      for (var pIdx = 0; pIdx < _people.length; pIdx++) {
+        final person = _people[pIdx];
         final items = <Map<String, dynamic>>[];
         for (int i = 0; i < widget.orderItems.length; i++) {
           final qty = _assignments[i].personQuantities[person.id] ?? 0;
@@ -2561,7 +2673,10 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
           });
         }
         if (items.isNotEmpty) {
-          itemAssignments[person.name] = items;
+          final key = itemAssignments.containsKey(person.name)
+              ? '${person.name} (#${pIdx + 1})'
+              : person.name;
+          itemAssignments[key] = items;
         }
       }
 
@@ -2570,7 +2685,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
         label: 'Itemized Split Bill',
         amount: totalTendered,
         change: totalChange,
-        appliedAmount: widget.totalAmount,
+        appliedAmount: totalApplied > 0 ? totalApplied : widget.totalAmount,
         splits: payments,
         itemAssignments: itemAssignments,
       );
@@ -2634,7 +2749,10 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     showAppErrorDialog(context, Exception(message));
   }
 
-  Future<void> _loadWalletBalance({bool automatic = false}) async {
+  Future<void> _loadWalletBalance({
+    bool automatic = false,
+    bool forceRefresh = false,
+  }) async {
     final phone = _normalizedWalletPhone;
     if (phone.length < 8) {
       if (!automatic) {
@@ -2643,7 +2761,9 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
       return;
     }
     if (_walletLoading ||
-        (_walletBalance != null && _walletResolvedPhone == phone)) {
+        (!forceRefresh &&
+            _walletBalance != null &&
+            _walletResolvedPhone == phone)) {
       return;
     }
     setState(() {

@@ -25,6 +25,7 @@ import '../../utils/responsive_helper.dart';
 import '../../utils/safe_firestore_value.dart';
 import '../../utils/unit_utils.dart';
 import '../../Widgets/SafeDropdown.dart';
+import '../../Widgets/qore_shimmer.dart';
 import '../../theme/app_theme_tokens.dart';
 
 class IngredientStockListScreen extends StatefulWidget {
@@ -60,9 +61,27 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
   }
 
   // ✅ Cache the combined stream so it is NOT recreated on every setState/build.
-  // Recreate only when branch IDs actually change.
+  // Recreate only when branch IDs or super-admin scope actually change.
   Stream<Map<String, dynamic>>? _dataStream;
-  List<String> _lastBranchIds = [];
+  String _lastStreamKey = '';
+
+  void _ensureDataStream(List<String> branchIds, bool isSuperAdmin) {
+    final sorted = List<String>.from(branchIds)..sort();
+    final key = '${sorted.join('|')}::$isSuperAdmin';
+    if (_dataStream != null && _lastStreamKey == key) return;
+    final branchChanged = _lastStreamKey.isNotEmpty && _lastStreamKey != key;
+    _lastStreamKey = key;
+    if (branchChanged) {
+      _currentPage = 0;
+    }
+    _dataStream = Rx.combineLatest2<List<IngredientModel>, List<RecipeModel>,
+        Map<String, dynamic>>(
+      _service.streamIngredients(branchIds, isSuperAdmin: isSuperAdmin),
+      _service.streamRecipes(branchIds, isSuperAdmin: isSuperAdmin),
+      (ingredients, recipes) =>
+          {'ingredients': ingredients, 'recipes': recipes},
+    );
+  }
 
   @override
   void didChangeDependencies() {
@@ -71,31 +90,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       _serviceInitialized = true;
       _service = Provider.of<InventoryService>(context, listen: false);
     }
-    // ✅ Rebuild stream only if branch IDs changed, not on every setState
     final userScope = Provider.of<UserScopeService>(context, listen: false);
     final branchFilter =
         Provider.of<BranchFilterService>(context, listen: false);
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
-    if (_dataStream == null || !_listsEqual(branchIds, _lastBranchIds)) {
-      _lastBranchIds = List.from(branchIds);
-      _dataStream = Rx.combineLatest2<List<IngredientModel>, List<RecipeModel>,
-          Map<String, dynamic>>(
-        _service.streamIngredients(branchIds,
-            isSuperAdmin: userScope.isSuperAdmin),
-        _service.streamRecipes(branchIds, isSuperAdmin: userScope.isSuperAdmin),
-        (ingredients, recipes) =>
-            {'ingredients': ingredients, 'recipes': recipes},
-      );
-    }
-  }
-
-  bool _listsEqual(List<String> a, List<String> b) {
-    if (a.length != b.length) return false;
-    final setA = a.toSet();
-    for (final item in b) {
-      if (!setA.contains(item)) return false;
-    }
-    return true;
+    _ensureDataStream(branchIds, userScope.isSuperAdmin);
   }
 
   @override
@@ -111,18 +110,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     final branchFilter = context.watch<BranchFilterService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
 
-    // Ensure _dataStream is synchronized when branch IDs change
-    if (_dataStream == null || !_listsEqual(branchIds, _lastBranchIds)) {
-      _lastBranchIds = List.from(branchIds);
-      _dataStream = Rx.combineLatest2<List<IngredientModel>, List<RecipeModel>,
-          Map<String, dynamic>>(
-        _service.streamIngredients(branchIds,
-            isSuperAdmin: userScope.isSuperAdmin),
-        _service.streamRecipes(branchIds, isSuperAdmin: userScope.isSuperAdmin),
-        (ingredients, recipes) =>
-            {'ingredients': ingredients, 'recipes': recipes},
-      );
-    }
+    // Ensure _dataStream is synchronized when branch IDs or role scope change
+    _ensureDataStream(branchIds, userScope.isSuperAdmin);
 
     final canRestock = context.select<AppFeatureService, bool>(
       (features) =>
@@ -154,10 +143,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           stream: _dataStream,
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
-              return Center(
-                child: CircularProgressIndicator(
-                    color: Theme.of(context).colorScheme.primary),
-              );
+              return const QoreAnalyticsSkeleton(showChart: false, tableRows: 8);
             }
             if (snapshot.hasError) {
               return LargeScreenErrorState(
@@ -343,7 +329,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
             )
           else
             SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 32.0).copyWith(bottom: 32.0),
+              padding: const EdgeInsets.symmetric(horizontal: 32.0)
+                  .copyWith(bottom: 96.0),
               sliver: _isGridView
                   ? _buildInventoryGridPC(
                       filtered, recipes, userScope, branchIds)
@@ -648,11 +635,14 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           ),
         ],
       ),
-      child: Row(
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 10,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           // ── Inline Search ──────────────────────────────────────
           SizedBox(
-            width: 260,
+            width: 240,
             height: 38,
             child: TextField(
               controller: _searchController,
@@ -675,6 +665,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                           setState(() {
                             _search = '';
                             _searchController.clear();
+                            _currentPage = 0;
                           });
                         },
                       )
@@ -700,10 +691,6 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               ),
             ),
           ),
-          const SizedBox(width: 16),
-          Container(
-              height: 28, width: 1, color: Theme.of(context).dividerColor),
-          const SizedBox(width: 16),
           Text('FILTERS:',
               style: TextStyle(
                   color: Theme.of(context)
@@ -714,7 +701,6 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                   fontSize: 12,
                   fontWeight: FontWeight.bold,
                   letterSpacing: 1.0)),
-          const SizedBox(width: 12),
           _buildFilterDropdown(
             label: 'Category',
             value: _selectedCategory,
@@ -727,7 +713,6 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               _currentPage = 0;
             }),
           ),
-          const SizedBox(width: 12),
           _buildFilterDropdown(
             label: 'Status',
             value: _filter,
@@ -744,84 +729,85 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               _currentPage = 0;
             }),
           ),
-          const Spacer(),
           // ── Active filter chip ─────────────────────────────────
           if (_search.isNotEmpty ||
               _filter != 'all' ||
               _selectedCategory != 'all')
-            Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: ActionChip(
-                avatar: const Icon(Icons.clear, size: 14, color: Colors.white),
-                label: const Text('Clear All',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600)),
-                backgroundColor: Theme.of(context).colorScheme.primary,
-                side: BorderSide.none,
-                onPressed: () {
-                  _searchDebounce?.cancel();
-                  setState(() {
-                    _search = '';
-                    _searchController.clear();
-                    _filter = 'all';
-                    _selectedCategory = 'all';
-                    _currentPage = 0;
-                  });
-                },
-              ),
+            ActionChip(
+              avatar: const Icon(Icons.clear, size: 14, color: Colors.white),
+              label: const Text('Clear All',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600)),
+              backgroundColor: Theme.of(context).colorScheme.primary,
+              side: BorderSide.none,
+              onPressed: () {
+                _searchDebounce?.cancel();
+                setState(() {
+                  _search = '';
+                  _searchController.clear();
+                  _filter = 'all';
+                  _selectedCategory = 'all';
+                  _currentPage = 0;
+                });
+              },
             ),
-          GestureDetector(
-            onTap: () => setState(() => _isGridView = false),
-            child: Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: !_isGridView
-                    ? Theme.of(context).colorScheme.primary.withOpacity(0.2)
-                    : (Theme.of(context).brightness == Brightness.dark
-                        ? Colors.white.withOpacity(0.02)
-                        : Colors.white),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              GestureDetector(
+                onTap: () => setState(() => _isGridView = false),
+                child: Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
                     color: !_isGridView
-                        ? Colors.transparent
-                        : Theme.of(context).dividerColor),
+                        ? Theme.of(context).colorScheme.primary.withOpacity(0.2)
+                        : (Theme.of(context).brightness == Brightness.dark
+                            ? Colors.white.withOpacity(0.02)
+                            : Colors.white),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                        color: !_isGridView
+                            ? Colors.transparent
+                            : Theme.of(context).dividerColor),
+                  ),
+                  child: Icon(Icons.view_list,
+                      color: !_isGridView
+                          ? Theme.of(context).colorScheme.primary
+                          : (Theme.of(context).brightness == Brightness.dark
+                              ? Colors.white.withOpacity(0.4)
+                              : Colors.grey.shade400),
+                      size: 18),
+                ),
               ),
-              child: Icon(Icons.view_list,
-                  color: !_isGridView
-                      ? Theme.of(context).colorScheme.primary
-                      : (Theme.of(context).brightness == Brightness.dark
-                          ? Colors.white.withOpacity(0.4)
-                          : Colors.grey.shade400),
-                  size: 18),
-            ),
-          ),
-          const SizedBox(width: 8),
-          GestureDetector(
-            onTap: () => setState(() => _isGridView = true),
-            child: Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: _isGridView
-                    ? Theme.of(context).colorScheme.primary.withOpacity(0.2)
-                    : (Theme.of(context).brightness == Brightness.dark
-                        ? Colors.white.withOpacity(0.02)
-                        : Colors.white),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: () => setState(() => _isGridView = true),
+                child: Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
                     color: _isGridView
-                        ? Colors.transparent
-                        : Theme.of(context).dividerColor),
+                        ? Theme.of(context).colorScheme.primary.withOpacity(0.2)
+                        : (Theme.of(context).brightness == Brightness.dark
+                            ? Colors.white.withOpacity(0.02)
+                            : Colors.white),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                        color: _isGridView
+                            ? Colors.transparent
+                            : Theme.of(context).dividerColor),
+                  ),
+                  child: Icon(Icons.grid_view,
+                      color: _isGridView
+                          ? Theme.of(context).colorScheme.primary
+                          : (Theme.of(context).brightness == Brightness.dark
+                              ? Colors.white.withOpacity(0.4)
+                              : Colors.grey.shade400),
+                      size: 18),
+                ),
               ),
-              child: Icon(Icons.grid_view,
-                  color: _isGridView
-                      ? Theme.of(context).colorScheme.primary
-                      : (Theme.of(context).brightness == Brightness.dark
-                          ? Colors.white.withOpacity(0.4)
-                          : Colors.grey.shade400),
-                  size: 18),
-            ),
+            ],
           ),
         ],
       ),

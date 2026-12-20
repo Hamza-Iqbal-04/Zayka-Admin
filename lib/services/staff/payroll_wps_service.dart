@@ -331,9 +331,11 @@ class PayrollWpsService {
       debugPrint('⚠️ [PayrollWpsService] Export failed: $e');
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to export WPS file: $e'),
-            backgroundColor: const Color(0xFFEF4444),
+          const SnackBar(
+            content: Text(
+              'Could not export WPS file. Verify bank details and try again.',
+            ),
+            backgroundColor: Color(0xFFEF4444),
           ),
         );
       }

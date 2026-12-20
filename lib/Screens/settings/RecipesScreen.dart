@@ -16,6 +16,7 @@ import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/SafeDropdown.dart';
+import '../../Widgets/qore_shimmer.dart';
 import '../../utils/currency_formatter.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/Permissions.dart';
@@ -34,6 +35,24 @@ class _RecipesScreenState extends State<RecipesScreen> {
   bool _serviceInitialized = false;
   String _searchQuery = '';
   bool _isRecalculating = false;
+  Stream<List<RecipeModel>>? _recipesStream;
+  String? _streamKey;
+
+  Stream<List<RecipeModel>> _getRecipesStream(
+    List<String> branchIds,
+    bool isSuperAdmin,
+  ) {
+    final sorted = List<String>.from(branchIds)..sort();
+    final key = '${sorted.join('|')}::$isSuperAdmin';
+    if (_recipesStream == null || _streamKey != key) {
+      _streamKey = key;
+      _recipesStream = _recipeService.streamRecipes(
+        branchIds,
+        isSuperAdmin: isSuperAdmin,
+      );
+    }
+    return _recipesStream!;
+  }
 
   @override
   void didChangeDependencies() {
@@ -58,11 +77,15 @@ class _RecipesScreenState extends State<RecipesScreen> {
           _buildHeader(context, userScope, branchIds),
           Expanded(
             child: StreamBuilder<List<RecipeModel>>(
-              stream: _recipeService.streamRecipes(branchIds),
+              stream: _getRecipesStream(
+                branchIds,
+                userScope.isSuperAdmin,
+              ),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
-                  return Center(
-                    child: CircularProgressIndicator(color: colors.primary),
+                  return const SingleChildScrollView(
+                    padding: EdgeInsets.all(20),
+                    child: QoreListCardSkeleton(count: 6, padding: EdgeInsets.zero),
                   );
                 }
                 if (snapshot.hasError) {

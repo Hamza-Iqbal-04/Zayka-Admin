@@ -24,6 +24,15 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
   late TextEditingController _notesController;
   DateTime _paymentDate = DateTime.now();
   bool _isLoading = false;
+  static const List<String> _paymentMethodOptions = [
+    'Cash',
+    'Bank Transfer',
+    'Company Card',
+    'Cheque',
+    'Petty Cash',
+    'Online / UPI',
+  ];
+  String _paymentMethod = 'Cash';
   int _cycles = 1;
   final List<UploadedDocument> _attachments = [];
 
@@ -55,6 +64,11 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
     _amountController =
         TextEditingController(text: defaultAmount.toStringAsFixed(2));
     _notesController = TextEditingController();
+    final existingMethod =
+        widget.expense.extraFields['paymentMethod']?.toString() ?? 'Cash';
+    _paymentMethod = _paymentMethodOptions.contains(existingMethod)
+        ? existingMethod
+        : 'Cash';
   }
 
   @override
@@ -92,6 +106,20 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
     }
   }
 
+  String _friendlyPaymentError(Object error) {
+    final text = error.toString().replaceFirst('Exception: ', '').trim();
+    if (text.contains('permission-denied') || text.contains('PERMISSION')) {
+      return 'You do not have permission to record this payment.';
+    }
+    if (text.contains('unavailable') || text.contains('offline')) {
+      return 'Network unavailable. Please check your connection and try again.';
+    }
+    if (text.isEmpty || text.contains('FirebaseException')) {
+      return 'Could not record payment right now. Please try again.';
+    }
+    return text;
+  }
+
   void _submit() async {
     if (_isLoading) return;
     if (!ExpenseService.canRecordPayment(widget.expense)) {
@@ -102,7 +130,15 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
       return;
     }
     if (!_formKey.currentState!.validate()) return;
-    final amount = double.parse(_amountController.text.trim());
+    final amount =
+        double.tryParse(_amountController.text.replaceAll(',', '').trim());
+    if (amount == null || amount <= 0 || amount.isNaN || amount.isInfinite) {
+      showAppErrorDialog(
+        context,
+        Exception('Please enter a valid payment amount greater than zero.'),
+      );
+      return;
+    }
 
     setState(() => _isLoading = true);
     try {
@@ -116,13 +152,17 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
           : (userNotes.isEmpty ? null : userNotes);
 
       final payment = ExpensePayment(
-        id: FirebaseFirestore.instance.collection('expenses').doc().id,
+        id: FirebaseFirestore.instance
+            .collection(AppConstants.collectionExpenses)
+            .doc()
+            .id,
         amount: amount,
         paidAt: _paymentDate,
         paidBy: userScope.userIdentifier,
         paidByName: userScope.userEmail.isNotEmpty
             ? userScope.userEmail
             : userScope.userIdentifier,
+        paymentMethod: _paymentMethod,
         notes: finalNotes,
         attachments: _attachments.map((a) => a.toMap()).toList(),
       );
@@ -135,7 +175,7 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
       }
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, e);
+        showAppErrorDialog(context, Exception(_friendlyPaymentError(e)));
       }
     } finally {
       if (mounted) {
@@ -169,13 +209,16 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
           ],
         ),
         content: SizedBox(
-          width: 400,
-          child: Form(
-            key: _formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+          width: (MediaQuery.sizeOf(context).width - 64)
+              .clamp(280.0, 420.0)
+              .toDouble(),
+          child: SingleChildScrollView(
+            child: Form(
+              key: _formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                 Text('Paying: ${widget.expense.title}',
                     style: TextStyle(
                         fontWeight: FontWeight.bold,
@@ -236,7 +279,8 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                   ),
                   const SizedBox(height: 12),
                 ],
-                _buildAttachmentsSection(userScope),
+                _buildAttachmentsSection(userScope,
+                    enabled: canRecordPayment && !_isLoading),
                 const SizedBox(height: 16),
                 if (widget.expense.frequency != ExpenseFrequency.oneTime) ...[
                   Row(children: [
@@ -249,19 +293,28 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                           12,
                           (i) => DropdownMenuItem(
                               value: i + 1, child: Text('${i + 1}'))),
-                      onChanged: (v) {
-                        if (v != null) {
-                          setState(() {
-                            _cycles = v;
-                            final balanceDue = _doubleFromValue(widget.expense.extraFields['balanceDue']);
-                            final cycleAmount = widget.expense.amount;
-                            final totalToPay = _cycles == 1
-                                ? (balanceDue > 0 ? balanceDue : cycleAmount)
-                                : ((balanceDue > 0 ? balanceDue : cycleAmount) + (cycleAmount * (_cycles - 1)));
-                            _amountController.text = totalToPay.toStringAsFixed(2);
-                          });
-                        }
-                      },
+                      onChanged: !canRecordPayment || _isLoading
+                          ? null
+                          : (v) {
+                              if (v != null) {
+                                setState(() {
+                                  _cycles = v;
+                                  final balanceDue = _doubleFromValue(
+                                      widget.expense.extraFields['balanceDue']);
+                                  final cycleAmount = widget.expense.amount;
+                                  final totalToPay = _cycles == 1
+                                      ? (balanceDue > 0
+                                          ? balanceDue
+                                          : cycleAmount)
+                                      : ((balanceDue > 0
+                                              ? balanceDue
+                                              : cycleAmount) +
+                                          (cycleAmount * (_cycles - 1)));
+                                  _amountController.text =
+                                      totalToPay.toStringAsFixed(2);
+                                });
+                              }
+                            },
                       dropdownColor:
                           Theme.of(context).brightness == Brightness.dark
                               ? const Color(0xFF303134)
@@ -278,6 +331,7 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                 ],
                 TextFormField(
                   controller: _amountController,
+                  enabled: canRecordPayment && !_isLoading,
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
                   decoration: InputDecoration(
@@ -287,10 +341,13 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                   validator: (v) {
                     if (v == null || v.trim().isEmpty) return 'Required';
                     final val = double.tryParse(v.replaceAll(',', '').trim());
-                    if (val == null) return 'Invalid number';
+                    if (val == null || val.isNaN || val.isInfinite) {
+                      return 'Invalid number';
+                    }
                     if (val <= 0) return 'Must be > 0';
                     final policy = ExpenseMutationPolicy.fromExpense(widget.expense);
-                    final isBalanceTracked = policy.isSourceLinked || widget.expense.frequency == ExpenseFrequency.oneTime;
+                    final isBalanceTracked = policy.isSourceLinked ||
+                        widget.expense.frequency == ExpenseFrequency.oneTime;
                     if (isBalanceTracked) {
                       if (val > policy.balanceDue + 0.01) {
                         return 'Exceeds remaining balance of ${CurrencyFormatter.format(policy.balanceDue)}';
@@ -300,8 +357,25 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                   },
                 ),
                 const SizedBox(height: 16),
+                DropdownButtonFormField<String>(
+                  value: _paymentMethod,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Payment Method',
+                    prefixIcon: Icon(Icons.account_balance_wallet_outlined, size: 18),
+                  ),
+                  items: _paymentMethodOptions
+                      .map((m) => DropdownMenuItem(value: m, child: Text(m)))
+                      .toList(),
+                  onChanged: !canRecordPayment || _isLoading
+                      ? null
+                      : (v) {
+                          if (v != null) setState(() => _paymentMethod = v);
+                        },
+                ),
+                const SizedBox(height: 16),
                 InkWell(
-                  onTap: _pickDate,
+                  onTap: canRecordPayment && !_isLoading ? _pickDate : null,
                   child: InputDecorator(
                     decoration:
                         const InputDecoration(labelText: 'Payment Date'),
@@ -314,12 +388,14 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                 const SizedBox(height: 16),
                 TextField(
                   controller: _notesController,
+                  enabled: canRecordPayment && !_isLoading,
                   maxLines: 2,
                   decoration: const InputDecoration(
                       labelText: 'Notes / Reference Number'),
                 ),
               ],
             ),
+          ),
           ),
         ),
         actions: [
@@ -341,7 +417,8 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
     );
   }
 
-  Widget _buildAttachmentsSection(UserScopeService userScope) {
+  Widget _buildAttachmentsSection(UserScopeService userScope,
+      {bool enabled = true}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -351,7 +428,7 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
             const Text('Receipts',
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
             TextButton.icon(
-              onPressed: _isLoading
+              onPressed: _isLoading || !enabled
                   ? null
                   : () async {
                       final doc =
@@ -360,7 +437,7 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                         storageFolder:
                             'expenses/${userScope.userIdentifier}/payments',
                       );
-                      if (doc != null) {
+                      if (doc != null && mounted) {
                         setState(() => _attachments.add(doc));
                       }
                     },

@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/app_scroll_behavior.dart';
@@ -40,7 +41,9 @@ import 'components/BulkOrderDialog.dart';
 import 'TableReservationPanel.dart';
 import 'BulkOrderPanel.dart';
 import 'components/offline_vault_recovery_dialog.dart';
+import 'force_clear_pin_dialog.dart';
 import '../../services/pos/offline_pos_storage_queue.dart';
+import '../../services/pos/pos_firestore_mutation_service.dart';
 import '../../services/pos/pos_register_service.dart';
 import '../../utils/responsive_helper.dart';
 
@@ -198,16 +201,8 @@ class _PosScreenState extends State<PosScreen> {
     }
 
     if (isSingleBranch) {
-      if (!_hasCheckedOfflineVaultOnBoot) {
-        _hasCheckedOfflineVaultOnBoot = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          _checkAndPromptOfflineVault(globalBranchId);
-        });
-      }
-    }
-
-    if (isSingleBranch && cashRegisterEnabled) {
-      // Sync PosService active branch without a postFrameCallback
+      // Always keep PosService.activeBranchId synced with the selected branch,
+      // even when cash_register is disabled.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         final pos = context.read<PosService>();
@@ -215,12 +210,29 @@ class _PosScreenState extends State<PosScreen> {
           pos.setActiveBranch(globalBranchId);
         }
       });
+      if (!_hasCheckedOfflineVaultOnBoot) {
+        _hasCheckedOfflineVaultOnBoot = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _checkAndPromptOfflineVault(globalBranchId);
+        });
+      }
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final pos = context.read<PosService>();
+        if (pos.activeBranchId != null) {
+          pos.setActiveBranch(null);
+        }
+      });
+    }
+
+    if (isSingleBranch && cashRegisterEnabled) {
       // Start (or reuse) the register subscription for this branch
       if (_activePosRegisterBranchId != globalBranchId) {
         _startRegisterSubscription(globalBranchId);
       }
     } else {
-      // No specific branch — tear down subscription
+      // No specific branch or register disabled — tear down subscription
       _cancelRegisterSubscription();
     }
   }
@@ -236,31 +248,45 @@ class _PosScreenState extends State<PosScreen> {
     }
   }
 
+  Future<void> _openOfflineVaultDialog({String? branchIdOverride}) async {
+    if (!mounted || _isOfflineVaultDialogOpen) return;
+    _isOfflineVaultDialogOpen = true;
+    try {
+      final userScope = context.read<UserScopeService>();
+      final pos = context.read<PosService>();
+      final branchFilter = context.read<BranchFilterService>();
+      final resolvedBranchId = branchIdOverride ??
+          pos.activeBranchId ??
+          branchFilter.effectiveSelectedBranchId(userScope.branchIds) ??
+          '';
+      await OfflineVaultRecoveryDialog.show(
+        context,
+        branchId: resolvedBranchId,
+        cashierName: userScope.displayName.isNotEmpty
+            ? userScope.displayName
+            : (userScope.userEmail.isNotEmpty ? userScope.userEmail : 'Cashier'),
+        cashierId: userScope.staffDocumentId.isNotEmpty
+            ? userScope.staffDocumentId
+            : userScope.userIdentifier,
+        userEmail: userScope.userEmail,
+        userRole: userScope.role,
+        onOrdersChanged: () {
+          if (mounted) setState(() {});
+        },
+      );
+    } finally {
+      _isOfflineVaultDialogOpen = false;
+      if (mounted) setState(() {});
+    }
+  }
+
   Future<void> _checkAndPromptOfflineVault(String? branchId) async {
     if (!mounted || _isOfflineVaultDialogOpen) return;
     try {
       final pending =
           await OfflinePosStorageQueue.getPendingOrders(branchId: branchId);
       if (pending.isNotEmpty && mounted && !_isOfflineVaultDialogOpen) {
-        _isOfflineVaultDialogOpen = true;
-        final userScope = context.read<UserScopeService>();
-        await OfflineVaultRecoveryDialog.show(
-          context,
-          branchId: branchId ?? '',
-          cashierName: userScope.displayName.isNotEmpty
-              ? userScope.displayName
-              : (userScope.userEmail.isNotEmpty ? userScope.userEmail : 'Cashier'),
-          cashierId: userScope.staffDocumentId.isNotEmpty
-              ? userScope.staffDocumentId
-              : userScope.userIdentifier,
-          onOrdersChanged: () {
-            if (mounted) setState(() {});
-          },
-        );
-        if (mounted) {
-          _isOfflineVaultDialogOpen = false;
-          setState(() {});
-        }
+        await _openOfflineVaultDialog(branchIdOverride: branchId ?? '');
       }
     } catch (e) {
       debugPrint('Error checking vault orders: $e');
@@ -399,8 +425,11 @@ class _PosScreenState extends State<PosScreen> {
     if (backgroundError != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
+        final msg = backgroundError.contains('payment was not finalized')
+            ? backgroundError
+            : 'Failed to place order: $backgroundError. Items restored to cart.';
         _showPosMessage(
-          'Failed to place order: $backgroundError. Items restored to cart.',
+          msg,
           isError: true,
         );
         context.read<PosService>().clearBackgroundError();
@@ -931,10 +960,12 @@ class _PosScreenState extends State<PosScreen> {
 
           return LayoutBuilder(
             builder: (context, constraints) {
-              final tabletPos = constraints.maxWidth < 1120;
-              final tightTabletPos = constraints.maxWidth < 860;
-              final productFlex = tightTabletPos ? 60 : (tabletPos ? 64 : 65);
-              final cartFlex = 100 - productFlex;
+              final workspaceWidth = constraints.maxWidth;
+              final compactRail = workspaceWidth < 1120;
+              final cartWidth =
+                  PosGridLayoutSpec.cartPanelWidthFor(workspaceWidth);
+              final sidebarWidth =
+                  PosGridLayoutSpec.categorySidebarWidthFor(workspaceWidth);
 
               Widget productPanel() => Container(
                     color: cardBg,
@@ -947,7 +978,8 @@ class _PosScreenState extends State<PosScreen> {
                               _buildCategorySidebar(
                                 context,
                                 categories,
-                                compact: tabletPos,
+                                width: sidebarWidth,
+                                compact: compactRail,
                                 isLoadingCategories: categoriesAreLoading,
                                 onRefreshCategories: _refreshCategoryStream,
                               ),
@@ -983,13 +1015,12 @@ class _PosScreenState extends State<PosScreen> {
                 key: const ValueKey('pos-desktop-split'),
                 children: [
                   Expanded(
-                    flex: productFlex,
                     child: KeyedSubtree(
                       key: const PageStorageKey('pos-product-workspace'),
                       child: productPanel(),
                     ),
                   ),
-                  Expanded(flex: cartFlex, child: cartPanel()),
+                  SizedBox(width: cartWidth, child: cartPanel()),
                 ],
               );
             },
@@ -1330,8 +1361,6 @@ class _PosScreenState extends State<PosScreen> {
     final isSpecificBranchSelected = filterBranchIds.length == 1;
     final isPhone = ResponsiveHelper.isMobile(context);
     final compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
-    final showReservations = _isPosSubFeatureEnabled('floor_management') &&
-        _isPosSubFeatureEnabled('table_reservations');
     final hasSelectedTable =
         _viewMode == PosViewMode.pos && posService.selectedTableId != null;
     final hasMultipleBranches = isPhone && userScope.branchIds.length > 1;
@@ -1353,28 +1382,13 @@ class _PosScreenState extends State<PosScreen> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final compactHeader = constraints.maxWidth < 1050;
-            final twoRowHeader = !isPhone &&
-                (constraints.maxWidth < 860 ||
-                    (kioskMode.isKioskModeActive && constraints.maxWidth < 990));
-            final double searchWidth = isPhone
-                ? 220
-                : twoRowHeader
-                    ? 240
-                    : (compactHeader ? 180 : 340);
+            final twoRowHeader = isPhone ||
+                constraints.maxWidth < 900 ||
+                (kioskMode.isKioskModeActive && constraints.maxWidth < 990);
 
             final leftChildren = <Widget>[
               _buildViewToggle(compact: compactHeader),
               SizedBox(width: compactHeader ? 8 : 12),
-              if (!twoRowHeader && _viewMode == PosViewMode.pos) ...[
-                SizedBox(
-                  width: searchWidth,
-                  child: _buildProductSearchBar(
-                    compact: true,
-                    denseHeight: compactHeader ? 38 : 42,
-                  ),
-                ),
-                SizedBox(width: compactHeader ? 8 : 12),
-              ],
               if (hasMultipleBranches)
                 const QoreMobileBranchSelector(
                   allowAllBranches: false,
@@ -1383,6 +1397,17 @@ class _PosScreenState extends State<PosScreen> {
               if (!twoRowHeader && hasSelectedTable)
                 _buildSelectedTableChip(colors, posService, compact: compactHeader),
             ];
+
+            final showRegisterButton = _viewMode == PosViewMode.pos &&
+                isSpecificBranchSelected &&
+                _isPosSubFeatureEnabled('cash_register');
+            final showCashDrawerButton =
+                _viewMode == PosViewMode.pos && isSpecificBranchSelected;
+            const showOfflineVault = true;
+            final showTrailingPrinterButton = !kioskMode.isKioskModeActive;
+            const hasRightContentAfterKiosk = true;
+            final vaultBranchFilterId = posService.activeBranchId ??
+                branchFilter.effectiveSelectedBranchId(userScope.branchIds);
 
             final rightChildren = <Widget>[
               if (kioskMode.isKioskModeActive) ...[
@@ -1396,74 +1421,25 @@ class _PosScreenState extends State<PosScreen> {
                   _buildPosKioskExitButton(colors, kioskMode),
                   const SizedBox(width: 8),
                 ],
-                _buildPosKioskLogoutButton(colors, kioskMode),
+                _buildPosKioskLogoutButton(colors),
+                const SizedBox(width: 8),
+                _buildPrinterSettingsButton(),
+                if (hasRightContentAfterKiosk)
+                  SizedBox(width: compactHeader ? 8 : 12),
+              ],
+              if (showRegisterButton) ...[
+                _buildRegisterButton(context),
                 SizedBox(width: compactHeader ? 8 : 12),
               ],
-              if (_viewMode == PosViewMode.dineIn &&
-                  isSpecificBranchSelected &&
-                  showReservations) ...[
-                ElevatedButton.icon(
-                  onPressed: () {
-                    final branchFilter = context.read<BranchFilterService>();
-                    final userScope = context.read<UserScopeService>();
-                    final pos = context.read<PosService>();
-                    final branchId = pos.activeBranchId ??
-                        branchFilter
-                            .effectiveSelectedBranchId(userScope.branchIds) ??
-                        '';
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => TableReservationPanel(
-                          onSeatReservation: (tableId, tableName, partySize) {
-                            setState(() => _viewMode = PosViewMode.pos);
-                            final pos = context.read<PosService>();
-                            pos.loadTableContext(
-                              tableId,
-                              tableName,
-                              guestCount: partySize,
-                              branchIds: [branchId],
-                            );
-                          },
-                        ),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.event_available_rounded, size: 18),
-                  label: Text(
-                    compactHeader ? 'Reservations' : 'Table Reservations',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: compactHeader ? 12 : 13,
-                    ),
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.teal,
-                    foregroundColor: Colors.white,
-                    padding: EdgeInsets.symmetric(
-                      horizontal: compactHeader ? 10 : 14,
-                      vertical: compactHeader ? 8 : 10,
-                    ),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10)),
-                    elevation: 0,
-                  ),
-                ),
-                SizedBox(width: compactHeader ? 8 : 12),
-              ],
-              if (_viewMode == PosViewMode.pos &&
-                  isSpecificBranchSelected &&
-                  _isPosSubFeatureEnabled('cash_register')) ...[
-                _buildRegisterButton(context, compact: compactHeader),
-                SizedBox(width: compactHeader ? 8 : 12),
-              ],
-              if (_viewMode == PosViewMode.pos && isSpecificBranchSelected) ...[
+              if (showCashDrawerButton) ...[
                 _buildCashDrawerButton(context, compact: compactHeader),
                 SizedBox(width: compactHeader ? 8 : 12),
               ],
-              if (!userScope.isPosOnlyUser) ...[
+              if (showOfflineVault) ...[
                 FutureBuilder<List<QueuedOfflineOrder>>(
-                  future: OfflinePosStorageQueue.getPendingOrders(),
+                  future: OfflinePosStorageQueue.getPendingOrders(
+                    branchId: vaultBranchFilterId,
+                  ),
                   builder: (context, snapshot) {
                     final pending = snapshot.data ?? [];
                     final count = pending.length;
@@ -1474,29 +1450,7 @@ class _PosScreenState extends State<PosScreen> {
                           : 'Offline Order Vault (Safe & Synced)',
                       child: InkWell(
                         key: const Key('pos_header_offline_vault_btn'),
-                        onTap: () {
-                          final userScope = context.read<UserScopeService>();
-                          final pos = context.read<PosService>();
-                          final branchFilter =
-                              context.read<BranchFilterService>();
-                          final branchId = pos.activeBranchId ??
-                              branchFilter.effectiveSelectedBranchId(
-                                      userScope.branchIds) ??
-                              '';
-                          OfflineVaultRecoveryDialog.show(
-                            context,
-                            branchId: branchId,
-                            cashierName: userScope.displayName.isNotEmpty
-                                ? userScope.displayName
-                                : (userScope.userEmail.isNotEmpty
-                                    ? userScope.userEmail
-                                    : 'Cashier'),
-                            cashierId: userScope.staffDocumentId.isNotEmpty
-                                ? userScope.staffDocumentId
-                                : userScope.userIdentifier,
-                            onOrdersChanged: () => setState(() {}),
-                          );
-                        },
+                        onTap: () => _openOfflineVaultDialog(),
                         borderRadius: BorderRadius.circular(10),
                         child: Container(
                           padding: EdgeInsets.symmetric(
@@ -1545,54 +1499,62 @@ class _PosScreenState extends State<PosScreen> {
                     );
                   },
                 ),
-                const SizedBox(width: 8),
-                Tooltip(
-                  message: 'Printer Settings',
-                  child: InkWell(
-                    onTap: () => PrinterSettingsDialog.show(context),
-                    borderRadius: BorderRadius.circular(10),
-                    child: Container(
-                      padding: EdgeInsets.all(compactHeader ? 7 : 8),
-                      decoration: BoxDecoration(
-                        color: colors.surfaceSubtle,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: colors.border),
-                      ),
-                      child: Icon(Icons.print_rounded,
-                          size: 18, color: colors.textSecondary),
-                    ),
-                  ),
-                ),
+                if (showTrailingPrinterButton) const SizedBox(width: 8),
               ],
+              if (showTrailingPrinterButton) _buildPrinterSettingsButton(),
             ];
 
-            final topRow = SingleChildScrollView(
-              controller: _posHeaderScrollController,
-              scrollDirection: Axis.horizontal,
-              physics: const BouncingScrollPhysics(),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(minWidth: constraints.maxWidth),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: leftChildren,
-                    ),
-                    Padding(
-                      padding: EdgeInsets.only(left: compactHeader ? 10 : 16),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: rightChildren,
-                      ),
-                    ),
-                  ],
-                ),
+            final showSearchOnTopRow =
+                !twoRowHeader && _viewMode == PosViewMode.pos;
+            final leftGroup = Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: leftChildren,
+            );
+            final rightGroup = Padding(
+              padding: EdgeInsets.only(left: compactHeader ? 10 : 16),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: rightChildren,
               ),
             );
+
+            final topRow = isPhone
+                ? SingleChildScrollView(
+                    controller: _posHeaderScrollController,
+                    scrollDirection: Axis.horizontal,
+                    physics: const BouncingScrollPhysics(),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(minWidth: constraints.maxWidth),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [leftGroup, rightGroup],
+                      ),
+                    ),
+                  )
+                : SizedBox(
+                    width: constraints.maxWidth,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        leftGroup,
+                        if (showSearchOnTopRow) ...[
+                          SizedBox(width: compactHeader ? 8 : 12),
+                          Expanded(
+                            child: _buildProductSearchBar(
+                              compact: true,
+                              denseHeight: compactHeader ? 38 : 42,
+                            ),
+                          ),
+                          SizedBox(width: compactHeader ? 8 : 12),
+                        ] else
+                          const Spacer(),
+                        rightGroup,
+                      ],
+                    ),
+                  );
 
             if (!twoRowHeader ||
                 (_viewMode != PosViewMode.pos && !hasSelectedTable)) {
@@ -1668,63 +1630,19 @@ class _PosScreenState extends State<PosScreen> {
     );
   }
 
-  Widget _buildRegisterButton(BuildContext context, {bool compact = false}) {
+  Widget _buildPrinterSettingsButton() {
+    return PosPrinterSettingsIconButton(
+      onTap: () => PrinterSettingsDialog.show(context),
+    );
+  }
+
+  Widget _buildRegisterButton(BuildContext context) {
     final isOpen = _currentRegisterSession != null;
-    final openLabel = compact ? 'Open Register' : 'Open Register (Required)';
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: isOpen
-            ? () => _showCloseRegisterDialog(context)
-            : () => _showOpenRegisterDialog(context),
-        child: Container(
-          padding: EdgeInsets.symmetric(
-            horizontal: compact ? 10 : 14,
-            vertical: compact ? 7 : 8,
-          ),
-          decoration: BoxDecoration(
-            color: isOpen
-                ? Colors.green.withValues(alpha: 0.08)
-                : Colors.amber.shade700.withValues(alpha: 0.15),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-                color: isOpen
-                    ? Colors.green.withValues(alpha: 0.3)
-                    : Colors.amber.shade700.withValues(alpha: 0.6),
-                width: isOpen ? 1.0 : 1.5),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: isOpen ? Colors.green : Colors.amber.shade800,
-                  shape: BoxShape.circle,
-                ),
-              ),
-              SizedBox(width: compact ? 6 : 8),
-              Text(
-                isOpen ? 'Register Open' : openLabel,
-                style: TextStyle(
-                  fontSize: compact ? 11.5 : 12,
-                  fontWeight: FontWeight.w700,
-                  color: isOpen ? Colors.green[800] : Colors.amber[900],
-                ),
-              ),
-              if (isOpen) ...[
-                const SizedBox(width: 5),
-                Icon(Icons.lock_open, size: 14, color: Colors.green[600]),
-              ] else ...[
-                const SizedBox(width: 5),
-                Icon(Icons.lock, size: 14, color: Colors.amber[800]),
-              ],
-            ],
-          ),
-        ),
-      ),
+    return PosRegisterStatusIconButton(
+      isOpen: isOpen,
+      onTap: isOpen
+          ? () => _showCloseRegisterDialog(context)
+          : () => _showOpenRegisterDialog(context),
     );
   }
 
@@ -1774,7 +1692,9 @@ class _PosScreenState extends State<PosScreen> {
     final userScope = context.read<UserScopeService>();
     final pos = context.read<PosService>();
     final branchId = pos.activeBranchId ??
-        context.read<BranchFilterService>().selectedBranchId ??
+        context
+            .read<BranchFilterService>()
+            .effectiveSelectedBranchId(userScope.branchIds) ??
         '';
 
     final reasons = [
@@ -1915,31 +1835,64 @@ class _PosScreenState extends State<PosScreen> {
                               ? '$selectedReason - ${notesController.text.trim()}'
                               : selectedReason);
 
-                      final config = PrinterConfigService.instance;
-                      final success = await config.kickCashDrawer();
+                      try {
+                        final config = PrinterConfigService.instance;
+                        var kickResult = await config.kickCashDrawerDetailed();
+                        if (!kickResult.success) {
+                          // Automatically retry pulsing both pins when the default pin fails
+                          // (handles paper-out error state or Pin 2 vs Pin 5 RJ11 wiring).
+                          kickResult = await config.kickCashDrawerDetailed(
+                            pulseBothPins: true,
+                          );
+                        }
 
-                      if (context.mounted) {
-                        unawaited(
-                          _registerService.logCashDrawerEvent(
-                            branchId: branchId,
-                            registerSessionId: _currentRegisterSession?.id,
-                            openedBy: userScope.userEmail.isNotEmpty
-                                ? userScope.userEmail
-                                : userScope.displayName,
-                            trigger: 'manual_no_sale',
-                            reason: finalReason,
-                          ),
-                        );
-                      }
+                        if (context.mounted) {
+                          unawaited(
+                            _registerService.logCashDrawerEvent(
+                              branchId: branchId,
+                              registerSessionId: _currentRegisterSession?.id,
+                              openedBy: userScope.userEmail.isNotEmpty
+                                  ? userScope.userEmail
+                                  : userScope.displayName,
+                              trigger: 'manual_no_sale',
+                              reason: finalReason,
+                            ),
+                          );
+                        }
 
-                      if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                        if (dialogCtx.mounted) Navigator.pop(dialogCtx);
 
-                      if (context.mounted) {
-                        if (success) {
-                          _showPosMessage('Cash drawer opened.');
-                        } else {
+                        if (context.mounted) {
+                          if (kickResult.success) {
+                            _showPosMessage('Cash drawer opened.');
+                          } else {
+                            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                              SnackBar(
+                                content: Text(kickResult.message),
+                                backgroundColor: Colors.red.shade700,
+                                duration: const Duration(seconds: 6),
+                                action: SnackBarAction(
+                                  label: 'Retry Both Pins',
+                                  textColor: Colors.white,
+                                  onPressed: () {
+                                    unawaited(
+                                      config.kickCashDrawerDetailed(
+                                        pulseBothPins: true,
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            );
+                          }
+                        }
+                      } catch (e) {
+                        if (dialogCtx.mounted) {
+                          setDialogState(() => isKicking = false);
+                        }
+                        if (context.mounted) {
                           _showPosMessage(
-                            'Cash drawer command sent. If it did not pop open, check receipt printer cable and QoreHardware connection.',
+                            'Failed to open cash drawer: $e',
                             isError: true,
                           );
                         }
@@ -1966,7 +1919,7 @@ class _PosScreenState extends State<PosScreen> {
           ],
         ),
       ),
-    );
+    ).whenComplete(notesController.dispose);
   }
 
   // Register session check is now handled by StreamBuilder in _buildBranchCheckWrapper
@@ -1997,25 +1950,31 @@ class _PosScreenState extends State<PosScreen> {
 
       PosRegisterSession? staleSession;
       bool staleCheckTimedOut = false;
+      String? staleCheckWarning;
       try {
         final isOnline =
             Provider.of<ConnectivityService>(context, listen: false).isOnline;
-        staleSession = await _registerService
-            .getStaleOpenSession(activeBranchId, isOnline: isOnline)
-            .timeout(const Duration(seconds: 4), onTimeout: () {
-          staleCheckTimedOut = true;
-          return null;
-        });
+        staleSession = await runWithPosLoadingOverlay(
+          context,
+          message: 'Checking register session...',
+          subtitle: 'Verifying open or stale shifts for $branchName',
+          task: () => _registerService
+              .getStaleOpenSession(activeBranchId, isOnline: isOnline)
+              .timeout(const Duration(seconds: 6), onTimeout: () {
+            staleCheckTimedOut = true;
+            return null;
+          }),
+        );
       } catch (e) {
         debugPrint('Error checking for stale session: $e');
+        staleCheckWarning =
+            'Could not verify previous register sessions: ${PosRegisterService.displayError(e)}';
       }
 
       if (!context.mounted) return;
       if (staleCheckTimedOut) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Warning: Stale register session check timed out. Please verify connectivity.'),
-          duration: Duration(seconds: 3),
-        ));
+        staleCheckWarning =
+            'Previous register check timed out. Verify connectivity before opening.';
       }
 
       final result = await showDialog<dynamic>(
@@ -2030,6 +1989,9 @@ class _PosScreenState extends State<PosScreen> {
               : userScope.userIdentifier,
           registerService: _registerService,
           staleSession: staleSession,
+          staleCheckWarning: staleCheckWarning,
+          requireManagerPinForForceClose:
+              !PosService.canApproveCancellation(userScope),
         ),
       );
       if (result is PosRegisterSession && context.mounted) {
@@ -2115,76 +2077,132 @@ class _PosScreenState extends State<PosScreen> {
       }
       final userScope = Provider.of<UserScopeService>(context, listen: false);
       final isSuperAdmin = userScope.isSuperAdmin;
+      final canForceCloseDirectly =
+          isSuperAdmin || PosService.canApproveCancellation(userScope);
 
       // ── Check if there are active ongoing orders that need completing ──
       List<String> activeOrderNumbers = [];
       try {
-        activeOrderNumbers =
-            await _registerService.getActiveOrderIds(sessionBranchId);
-      } catch (e) {
-        debugPrint('Error checking ongoing orders: $e');
-      }
-
-      if (activeOrderNumbers.isNotEmpty && !isSuperAdmin) {
-        if (!context.mounted) return;
-        _showMenuItemBlockedDialog(
+        activeOrderNumbers = await runWithPosLoadingOverlay(
           context,
-          title: 'Active Orders Remaining',
-          message:
-              'The register cannot be closed because of ongoing orders: ${activeOrderNumbers.join(", ")}.\n\nPlease complete, cancel, or settle these orders before closing.',
+          message: 'Checking active orders...',
+          subtitle: 'Verifying open tickets before closing register',
+          task: () => _registerService.getActiveOrderIds(sessionBranchId),
         );
+      } catch (e) {
+        if (context.mounted) {
+          _showPosMessage(
+            'Could not verify active orders before closing: ${PosRegisterService.displayError(e)}',
+            isError: true,
+          );
+        }
         return;
       }
 
+      bool managerPinVerified = false;
+      if (activeOrderNumbers.isNotEmpty && !canForceCloseDirectly) {
+        if (!context.mounted) return;
+        final pin = await showForceClearPinDialog(
+          context,
+          tableName: 'Register (${activeOrderNumbers.length} active)',
+          message:
+              'Active orders remain (${activeOrderNumbers.join(", ")}). Enter the Manager PIN to force-close the register now, or complete/cancel the active orders first.',
+        );
+        if (pin == null || pin.trim().isEmpty || !context.mounted) return;
+        try {
+          await runWithPosLoadingOverlay(
+            context,
+            message: 'Verifying Manager PIN...',
+            task: () => PosFirestoreMutationService.instance.verifyManagerPin(
+              branchId: sessionBranchId,
+              tableId: 'register_force_close_${session.id}',
+              managerPin: pin,
+              actor: PosService.actorFromScope(userScope),
+            ),
+          );
+          managerPinVerified = true;
+        } catch (e) {
+          if (context.mounted) {
+            _showPosMessage(
+              PosService.displayTableActionError(e),
+              isError: true,
+            );
+          }
+          return;
+        }
+      }
+
+      if (!context.mounted) return;
       double totalSales = 0.0;
       RegisterSessionMetrics? metrics;
       try {
-        final results = await Future.wait([
-          _registerService.getSessionSales(
-            sessionBranchId,
-            session.openedAt,
-            sessionId: session.id,
-          ),
-          _registerService.computeSessionMetrics(
-            sessionBranchId,
-            session.openedAt,
-            sessionId: session.id,
-          ),
-        ]);
+        final results = await runWithPosLoadingOverlay(
+          context,
+          message: 'Loading shift summary...',
+          subtitle: 'Calculating sales & cash drawer totals',
+          task: () => Future.wait([
+            _registerService.getSessionSales(
+              sessionBranchId,
+              session.openedAt,
+              sessionId: session.id,
+            ),
+            _registerService.computeSessionMetrics(
+              sessionBranchId,
+              session.openedAt,
+              sessionId: session.id,
+            ),
+          ]),
+        );
         totalSales = results[0] as double;
         metrics = results[1] as RegisterSessionMetrics;
       } catch (e) {
-        debugPrint('Error calculating sales: $e');
+        if (context.mounted) {
+          _showPosMessage(
+            'Could not load shift sales & cash movements: ${PosRegisterService.displayError(e)}',
+            isError: true,
+          );
+        }
+        return;
       }
 
       if (!context.mounted) return;
 
+      final actorIdentity = userScope.userEmail.isNotEmpty
+          ? userScope.userEmail
+          : userScope.userIdentifier;
       final result = await showDialog<bool?>(
         context: context,
         barrierDismissible: false,
         builder: (_) => PosRegisterClosingDialog(
           session: session,
-          userEmail: context.read<UserScopeService>().userEmail,
+          userEmail: actorIdentity,
           registerService: _registerService,
           totalSales: totalSales,
           metrics: metrics,
           isForceClosed: activeOrderNumbers.isNotEmpty,
           activeOrderCount: activeOrderNumbers.length,
-          isSuperAdmin: isSuperAdmin,
+          isSuperAdmin: canForceCloseDirectly || managerPinVerified,
         ),
       );
       if (result == true && context.mounted) {
         // SEC-2 & R1 FIX: Write audit log when register is force-closed with active orders
-        if (activeOrderNumbers.isNotEmpty && isSuperAdmin) {
+        if (activeOrderNumbers.isNotEmpty &&
+            (canForceCloseDirectly || managerPinVerified)) {
           try {
             await FirebaseFirestore.instance.collection('audit_logs').add({
               'action': 'register_force_closed',
               'branchId': sessionBranchId,
+              'branchIds': [sessionBranchId],
               'sessionId': session.id,
               'activeOrderIds': activeOrderNumbers,
-              'closedBy': userScope.userEmail.isNotEmpty ? userScope.userEmail : userScope.userIdentifier,
+              'closedBy': actorIdentity,
+              'actorUid': FirebaseAuth.instance.currentUser?.uid ?? '',
+              'managerPinVerified': managerPinVerified,
+              'createdAt': FieldValue.serverTimestamp(),
               'timestamp': FieldValue.serverTimestamp(),
-              'reason': 'Super-admin force-close with ${activeOrderNumbers.length} active orders',
+              'reason': managerPinVerified
+                  ? 'Cashier force-close with Manager PIN (${activeOrderNumbers.length} active orders)'
+                  : 'Manager/Admin force-close with ${activeOrderNumbers.length} active orders',
             });
           } catch (auditErr) {
             debugPrint('Error writing force-close audit log: $auditErr');
@@ -2366,6 +2384,7 @@ class _PosScreenState extends State<PosScreen> {
     _searchController.clear();
     setState(() => _searchQuery = '');
     _searchFocus.unfocus();
+    TouchKeyboardScope.controllerOf(context)?.hide();
   }
 
   Widget _buildProductSearchBar({
@@ -2562,12 +2581,13 @@ class _PosScreenState extends State<PosScreen> {
   Widget _buildCategorySidebar(
     BuildContext context,
     List<QueryDocumentSnapshot<Map<String, dynamic>>> categories, {
+    double? width,
     bool compact = false,
     bool isLoadingCategories = false,
     VoidCallback? onRefreshCategories,
   }) {
     return Container(
-      width: compact ? 84 : 130,
+      width: width ?? (compact ? 80 : 112),
       color: Colors.transparent,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2796,7 +2816,8 @@ class _PosScreenState extends State<PosScreen> {
     return StreamBuilder<QuerySnapshot>(
       stream: _productStream,
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
           return Center(
               child: CircularProgressIndicator(color: colors.primary));
         }
@@ -2887,22 +2908,8 @@ class _PosScreenState extends State<PosScreen> {
 
         return LayoutBuilder(
           builder: (context, constraints) {
-            final width = constraints.maxWidth;
-            // Use 2 large high-readability columns on 1024x768 POS workspaces (~513px grid width)
-            // so dish titles render un-densed with generous padding and large bold typography.
-            final int crossAxisCount = width < 600
-                ? 2
-                : width < 860
-                    ? 3
-                    : width < 1120
-                        ? 4
-                        : 5;
-            final spacing = width < 600 ? 10.0 : 12.0;
-            final aspectRatio = width < 600
-                ? 1.54
-                : width < 860
-                    ? 1.34
-                    : 1.42;
+            final layout =
+                PosGridLayoutSpec.resolveForGridWidth(constraints.maxWidth);
 
             return Scrollbar(
               controller: _productScrollController,
@@ -2916,12 +2923,17 @@ class _PosScreenState extends State<PosScreen> {
                 ),
                 controller: _productScrollController,
                 primary: false,
-                padding: EdgeInsets.all(width < 560 ? 10 : 12),
+                padding: EdgeInsets.fromLTRB(
+                  layout.padding,
+                  layout.padding,
+                  layout.rightPadding,
+                  layout.padding,
+                ),
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: crossAxisCount,
-                  crossAxisSpacing: spacing,
-                  mainAxisSpacing: spacing,
-                  childAspectRatio: aspectRatio,
+                  crossAxisCount: layout.crossAxisCount,
+                  crossAxisSpacing: layout.spacing,
+                  mainAxisSpacing: layout.spacing,
+                  childAspectRatio: layout.childAspectRatio,
                 ),
                 itemCount: docs.length,
                 itemBuilder: (context, index) {
@@ -2970,6 +2982,25 @@ class _PosScreenState extends State<PosScreen> {
                           if (_tappingProductIds.contains(doc.id)) return;
                           _tappingProductIds.add(doc.id);
                           try {
+                            final rawVariants = data['variants'];
+                            final variants = rawVariants is Map
+                                ? Map<String, dynamic>.from(rawVariants)
+                                : null;
+
+                            List<PosAddon> selectedAddons = [];
+                            if (variants != null && variants.isNotEmpty) {
+                              if (!mounted) return;
+                              final variantRes = await showDialog<List<PosAddon>>(
+                                context: this.context,
+                                builder: (ctx) => VariantSelectionDialog(
+                                  productName: name,
+                                  variants: variants,
+                                ),
+                              );
+                              if (variantRes == null || !mounted) return;
+                              selectedAddons = variantRes;
+                            }
+
                             final result = await showBulkOrderDialog(
                               context,
                               productId: doc.id,
@@ -2977,6 +3008,7 @@ class _PosScreenState extends State<PosScreen> {
                               price: price,
                               imageUrl: imageUrl,
                               categoryName: catName,
+                              addons: selectedAddons,
                             );
                             if (result == null || !mounted) return;
 
@@ -3005,7 +3037,15 @@ class _PosScreenState extends State<PosScreen> {
                               if (!canProceed || !mounted) return;
                             }
 
-                            pos.addItem(PosCartItem(
+                            final taxPercent =
+                                (data['taxPercent'] as num?)?.toDouble() ??
+                                    (data['vatPercent'] as num?)?.toDouble() ??
+                                    0.0;
+                            final taxLabel = data['taxLabel']?.toString() ?? '';
+                            final isTaxInclusive =
+                                data['isTaxInclusive'] as bool? ?? true;
+
+                            final added = pos.addItem(PosCartItem(
                               productId: doc.id,
                               name: name,
                               nameAr: (data['name_ar'] ?? data['nameAr'])
@@ -3016,7 +3056,17 @@ class _PosScreenState extends State<PosScreen> {
                               categoryName: catName,
                               quantity: result.quantity,
                               notes: result.notes,
+                              addons: selectedAddons,
+                              taxPercent: taxPercent,
+                              taxLabel: taxLabel,
+                              isTaxInclusive: isTaxInclusive,
                             ));
+                            if (!added && mounted) {
+                              _showPosMessage(
+                                'Cart limit reached (max ${PosService.maxCartItems} distinct items).',
+                                isError: true,
+                              );
+                            }
                           } finally {
                             _tappingProductIds.remove(doc.id);
                           }
@@ -3125,7 +3175,15 @@ class _PosScreenState extends State<PosScreen> {
                         selectedAddons = result;
                       }
 
-                      pos.addItem(PosCartItem(
+                      final taxPercent =
+                          (data['taxPercent'] as num?)?.toDouble() ??
+                              (data['vatPercent'] as num?)?.toDouble() ??
+                              0.0;
+                      final taxLabel = data['taxLabel']?.toString() ?? '';
+                      final isTaxInclusive =
+                          data['isTaxInclusive'] as bool? ?? true;
+
+                      final added = pos.addItem(PosCartItem(
                         productId: doc.id,
                         name: name,
                         nameAr: (data['name_ar'] ?? data['nameAr'])?.toString(),
@@ -3134,7 +3192,16 @@ class _PosScreenState extends State<PosScreen> {
                         categoryId: catId,
                         categoryName: catName,
                         addons: selectedAddons,
+                        taxPercent: taxPercent,
+                        taxLabel: taxLabel,
+                        isTaxInclusive: isTaxInclusive,
                       ));
+                      if (!added && mounted) {
+                        _showPosMessage(
+                          'Cart limit reached (max ${PosService.maxCartItems} distinct items).',
+                          isError: true,
+                        );
+                      }
                     } finally {
                       _tappingProductIds.remove(doc.id);
                     }
@@ -3539,8 +3606,9 @@ class _PosScreenState extends State<PosScreen> {
           );
         }
 
-        // KOT printing is strictly deferred until the order is accepted by the kitchen/staff
-        // (via KDS, notification popup, or order board) so no ticket is printed upon placement.
+        if (printerConfig.autoPrintKotOnPosSubmit) {
+          unawaited(_printKotForOrder(orderId, expectedRound: addOnRound));
+        }
       }
     } catch (e) {
       final errorMessage = PosService.displayError(e);
@@ -3636,7 +3704,8 @@ class _PosScreenState extends State<PosScreen> {
         }
       }
 
-      if ((pos.total + existingTableTotal) <= 0.001) {
+      final isComplimentaryCart = !pos.isEmpty && pos.orderDiscount >= 99.99;
+      if ((pos.total + existingTableTotal) <= 0.001 && !isComplimentaryCart) {
         if (mounted) {
           _showPosMessage(
             pos.orderType == PosOrderType.dineIn
@@ -3696,6 +3765,7 @@ class _PosScreenState extends State<PosScreen> {
 
   Future<void> _showPaymentSuccessPrompt(String orderId) async {
     if (!mounted) return;
+    if (!PrinterConfigService.instance.autoPrintReceiptOnPayment) return;
     unawaited(_printReceiptWithSnackBar(orderId));
   }
 
@@ -3923,77 +3993,25 @@ class _PosScreenState extends State<PosScreen> {
     );
   }
 
-  Widget _buildPosKioskLogoutButton(
-      AppThemeColors colors, KioskModeProvider kioskMode) {
-    final isCloseOnly = kioskMode.isKioskUser;
-    return Tooltip(
-      message: isCloseOnly ? 'Close POS' : 'Logout',
-      child: Container(
-        height: 38,
-        decoration: BoxDecoration(
-          color: colors.danger.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: colors.danger.withValues(alpha: 0.2)),
-        ),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            key: const Key('pos_kiosk_close_or_logout_btn'),
-            onTap: () {
-              final authService = context.read<AuthService>();
-              _showLogoutDialog(
-                context,
-                authService,
-                kioskMode,
-                closeMode: isCloseOnly,
-              );
-            },
-            borderRadius: BorderRadius.circular(10),
-            child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: isCloseOnly ? 12 : 9),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    isCloseOnly ? Icons.close_rounded : Icons.logout_rounded,
-                    color: colors.danger,
-                    size: 20,
-                  ),
-                  if (isCloseOnly) ...[
-                    const SizedBox(width: 6),
-                    Text(
-                      'Close',
-                      style: TextStyle(
-                        color: colors.danger,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
+  Widget _buildPosKioskLogoutButton(AppThemeColors colors) {
+    return PosLogoutIconButton(
+      colors: colors,
+      onTap: () {
+        final authService = context.read<AuthService>();
+        _showLogoutDialog(context, authService);
+      },
     );
   }
 
   void _showLogoutDialog(
     BuildContext context,
     AuthService authService,
-    KioskModeProvider kioskMode, {
-    bool closeMode = false,
-  }) {
+  ) {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(closeMode ? 'Close POS' : 'Sign Out'),
-        content: Text(
-          closeMode
-              ? 'Close POS session and sign out?'
-              : 'Are you sure you want to sign out?',
-        ),
+        title: const Text('Sign Out'),
+        content: const Text('Are you sure you want to sign out?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -4003,12 +4021,9 @@ class _PosScreenState extends State<PosScreen> {
             onPressed: () async {
               Navigator.pop(context);
               await authService.signOut();
-              if (closeMode) {
-                await kioskMode.attemptCloseWindow();
-              }
             },
             style: TextButton.styleFrom(foregroundColor: Colors.red),
-            child: Text(closeMode ? 'Close' : 'Sign Out'),
+            child: const Text('Sign Out'),
           ),
         ],
       ),
@@ -4118,6 +4133,162 @@ class _OccupancyDurationWidget extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// Shared square icon button frame used by POS header controls.
+class _PosHeaderIconFrame extends StatelessWidget {
+  const _PosHeaderIconFrame({
+    required this.buttonKey,
+    required this.tooltip,
+    required this.backgroundColor,
+    required this.borderColor,
+    required this.onTap,
+    required this.child,
+    this.borderWidth = 1.0,
+  });
+
+  final Key buttonKey;
+  final String tooltip;
+  final Color backgroundColor;
+  final Color borderColor;
+  final double borderWidth;
+  final VoidCallback onTap;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Container(
+        height: 38,
+        width: 38,
+        decoration: BoxDecoration(
+          color: backgroundColor,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: borderColor, width: borderWidth),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: buttonKey,
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(10),
+            child: Center(child: child),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Icon-only logout action button shown in the POS header.
+class PosLogoutIconButton extends StatelessWidget {
+  const PosLogoutIconButton({
+    super.key,
+    required this.onTap,
+    this.colors,
+  });
+
+  final VoidCallback onTap;
+  final AppThemeColors? colors;
+
+  @override
+  Widget build(BuildContext context) {
+    final resolvedColors = colors ?? context.appColors;
+    return _PosHeaderIconFrame(
+      buttonKey: const Key('pos_kiosk_close_or_logout_btn'),
+      tooltip: 'Logout',
+      backgroundColor: resolvedColors.danger.withValues(alpha: 0.08),
+      borderColor: resolvedColors.danger.withValues(alpha: 0.2),
+      onTap: onTap,
+      child: Icon(
+        Icons.logout_rounded,
+        color: resolvedColors.danger,
+        size: 20,
+      ),
+    );
+  }
+}
+
+/// Icon-only thermal printer settings button shown next to POS logout.
+class PosPrinterSettingsIconButton extends StatelessWidget {
+  const PosPrinterSettingsIconButton({
+    super.key,
+    required this.onTap,
+    this.colors,
+  });
+
+  final VoidCallback onTap;
+  final AppThemeColors? colors;
+
+  @override
+  Widget build(BuildContext context) {
+    final resolvedColors = colors ?? context.appColors;
+    return _PosHeaderIconFrame(
+      buttonKey: const Key('pos_header_printer_settings_btn'),
+      tooltip: 'Printer Settings',
+      backgroundColor: resolvedColors.surfaceSubtle,
+      borderColor: resolvedColors.border,
+      onTap: onTap,
+      child: Icon(
+        Icons.print_rounded,
+        size: 19,
+        color: resolvedColors.textSecondary,
+      ),
+    );
+  }
+}
+
+/// Icon-only register open/close status toggle button in the POS header.
+class PosRegisterStatusIconButton extends StatelessWidget {
+  const PosRegisterStatusIconButton({
+    super.key,
+    required this.isOpen,
+    required this.onTap,
+  });
+
+  final bool isOpen;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return _PosHeaderIconFrame(
+      buttonKey: const Key('pos_header_register_btn'),
+      tooltip: isOpen
+          ? 'Register Open — Tap to Close Register'
+          : 'Register Closed — Tap to Open Register',
+      backgroundColor: isOpen
+          ? Colors.green.withValues(alpha: 0.08)
+          : Colors.amber.shade700.withValues(alpha: 0.15),
+      borderColor: isOpen
+          ? Colors.green.withValues(alpha: 0.35)
+          : Colors.amber.shade700.withValues(alpha: 0.65),
+      borderWidth: isOpen ? 1.0 : 1.5,
+      onTap: onTap,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Icon(
+            isOpen ? Icons.lock_open_rounded : Icons.lock_rounded,
+            size: 19,
+            color: isOpen ? Colors.green[700] : Colors.amber[800],
+          ),
+          Positioned(
+            top: 6,
+            right: 6,
+            child: Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(
+                color: isOpen ? Colors.green : Colors.amber.shade800,
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

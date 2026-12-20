@@ -36,6 +36,14 @@ class PurchaseOrderFilters extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final selectedSupplierName = selection.supplierId == null
+        ? null
+        : supplierOptions
+            .cast<Map<String, String>?>()
+            .firstWhere(
+              (s) => s?['id'] == selection.supplierId,
+              orElse: () => null,
+            )?['name'];
     return Wrap(
       spacing: 8,
       runSpacing: 8,
@@ -49,12 +57,16 @@ class PurchaseOrderFilters extends StatelessWidget {
         _FilterChip(
           label: selection.supplierId == null
               ? 'All Suppliers'
-              : 'Supplier Filtered',
+              : (selectedSupplierName?.trim().isNotEmpty == true
+                  ? selectedSupplierName!.trim()
+                  : 'Supplier Filtered'),
           isActive: selection.supplierId != null,
           onTap: () => _showFilterDialog(context),
         ),
         _FilterChip(
-          label: selection.dateRange == null ? 'All Dates' : 'Date Range',
+          label: selection.dateRange == null
+              ? 'All Dates'
+              : '${DateFormat('MMM dd').format(selection.dateRange!.start)} - ${DateFormat('MMM dd').format(selection.dateRange!.end)}',
           isActive: selection.dateRange != null,
           onTap: () => _showFilterDialog(context),
         ),
@@ -99,59 +111,65 @@ class PurchaseOrderFilters extends StatelessWidget {
             );
             return AlertDialog(
               title: const Text('Filter Orders'),
-              content: SizedBox(
-                width: 400,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    DropdownButtonFormField<String>(
-                      value: SafeDropdown.value(
-                        tempStatus,
-                        statusItems,
-                        fallback: 'all',
-                      ),
-                      decoration: const InputDecoration(
-                          labelText: 'Order Status',
-                          border: OutlineInputBorder()),
-                      items: statusItems,
-                      onChanged: (val) =>
-                          setDialogState(() => tempStatus = val!),
-                    ),
-                    const SizedBox(height: 16),
-                    DropdownButtonFormField<String?>(
-                      value: SafeDropdown.value<String?>(
-                          tempSupplierId, supplierItems),
-                      decoration: const InputDecoration(
-                          labelText: 'Supplier', border: OutlineInputBorder()),
-                      items: supplierItems,
-                      onChanged: (val) =>
-                          setDialogState(() => tempSupplierId = val),
-                    ),
-                    const SizedBox(height: 16),
-                    InkWell(
-                      onTap: () async {
-                        final picked = await showDateRangePicker(
-                          context: context,
-                          firstDate: DateTime(2020),
-                          lastDate:
-                              DateTime.now().add(const Duration(days: 365)),
-                          initialDateRange: tempDateRange,
-                        );
-                        if (picked != null)
-                          setDialogState(() => tempDateRange = picked);
-                      },
-                      child: InputDecorator(
+              content: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420, minWidth: 260),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      DropdownButtonFormField<String>(
+                        value: SafeDropdown.value(
+                          tempStatus,
+                          statusItems,
+                          fallback: 'all',
+                        ),
+                        isExpanded: true,
                         decoration: const InputDecoration(
-                            labelText: 'Order Date',
+                            labelText: 'Order Status',
                             border: OutlineInputBorder()),
-                        child: Text(
-                          tempDateRange == null
-                              ? 'All Dates'
-                              : '${DateFormat('MMM dd').format(tempDateRange!.start)} - ${DateFormat('MMM dd').format(tempDateRange!.end)}',
+                        items: statusItems,
+                        onChanged: (val) =>
+                            setDialogState(() => tempStatus = val ?? 'all'),
+                      ),
+                      const SizedBox(height: 16),
+                      DropdownButtonFormField<String?>(
+                        value: SafeDropdown.value<String?>(
+                            tempSupplierId, supplierItems),
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                            labelText: 'Supplier',
+                            border: OutlineInputBorder()),
+                        items: supplierItems,
+                        onChanged: (val) =>
+                            setDialogState(() => tempSupplierId = val),
+                      ),
+                      const SizedBox(height: 16),
+                      InkWell(
+                        onTap: () async {
+                          final picked = await showDateRangePicker(
+                            context: context,
+                            firstDate: DateTime(2020),
+                            lastDate:
+                                DateTime.now().add(const Duration(days: 365)),
+                            initialDateRange: tempDateRange,
+                          );
+                          if (picked != null) {
+                            setDialogState(() => tempDateRange = picked);
+                          }
+                        },
+                        child: InputDecorator(
+                          decoration: const InputDecoration(
+                              labelText: 'Order Date',
+                              border: OutlineInputBorder()),
+                          child: Text(
+                            tempDateRange == null
+                                ? 'All Dates'
+                                : '${DateFormat('MMM dd').format(tempDateRange!.start)} - ${DateFormat('MMM dd').format(tempDateRange!.end)}',
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
               actions: [

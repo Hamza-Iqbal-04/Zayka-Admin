@@ -148,6 +148,7 @@ void _handleRequest(HttpRequest request) async {
       final jsonMap = jsonDecode(body) as Map<String, dynamic>;
       final printerName = (jsonMap['printer'] as String? ?? '').trim();
       final pin = (jsonMap['pin'] as num?)?.toInt() ?? 0;
+      final pulseBothPins = jsonMap['pulseBothPins'] == true;
       final pinByte = pin == 1 ? 0x01 : 0x00;
 
       if (printerName.isEmpty) {
@@ -155,9 +156,21 @@ void _handleRequest(HttpRequest request) async {
         return;
       }
 
-      // ESC p m t1 t2: Kick drawer pin 0 (Pin 2) or pin 1 (Pin 5) with 50ms pulse
-      final success = await _sendRawBytesToPrinter(printerName, Uint8List.fromList([0x1B, 0x70, pinByte, 0x19, 0xFA]));
-      _sendJson(response, {'status': success ? 'ok' : 'error'});
+      final payload = _buildCashDrawerKickBytes(
+        pinByte: pinByte,
+        pulseBothPins: pulseBothPins,
+      );
+      final result = await _openCashDrawerRobust(printerName, payload);
+      final success = result['success'] == true;
+      _sendJson(
+        response,
+        {
+          'status': success ? 'ok' : 'error',
+          'method': result['method'],
+          if (result['message'] != null) 'message': result['message'],
+        },
+        status: success ? HttpStatus.ok : HttpStatus.internalServerError,
+      );
       return;
     }
 
@@ -452,6 +465,116 @@ try {
 }
 ''';
 
+Uint8List _buildCashDrawerKickBytes({
+  required int pinByte,
+  bool pulseBothPins = false,
+}) {
+  // Include Real-Time Drawer Kick (DLE DC4 fn=1: 10 14 01 m t) BEFORE standard ESC p
+  // so printers in Paper-End / buffered error states still fire the solenoid immediately.
+  if (pulseBothPins) {
+    return Uint8List.fromList([
+      0x10, 0x14, 0x01, 0x00, 0x05,
+      0x1B, 0x70, 0x00, 0x19, 0xFA,
+      0x10, 0x14, 0x01, 0x01, 0x05,
+      0x1B, 0x70, 0x01, 0x19, 0xFA,
+    ]);
+  }
+  return Uint8List.fromList([
+    0x10, 0x14, 0x01, pinByte, 0x05,
+    0x1B, 0x70, pinByte, 0x19, 0xFA,
+  ]);
+}
+
+Future<Map<String, dynamic>> _openCashDrawerRobust(
+  String printerName,
+  Uint8List bytes,
+) async {
+  // 1. Check if printer uses a network TCP/IP port: direct TCP:9100 bypasses Windows spooler
+  //    completely even when paper is out or an old receipt job is stuck in queue.
+  String? resolvedPort;
+  String? resolvedHostIp;
+  if (Platform.isWindows) {
+    try {
+      final safePrinter = printerName.replaceAll("'", "''");
+      final res = await Process.run('powershell', [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "\$p = Get-CimInstance Win32_Printer -Filter \"Name='$safePrinter'\" | Select-Object -First 1 PortName; "
+            "if (\$p) { \$port = \$p.PortName; \$tcp = Get-CimInstance Win32_TCPIPPrinterPort -Filter \"Name='\$port'\" -ErrorAction SilentlyContinue | Select-Object -First 1 HostAddress,PortNumber; "
+            "@{ port = \$port; host = \$tcp.HostAddress; tcpPort = \$tcp.PortNumber } | ConvertTo-Json -Compress }",
+      ]).timeout(const Duration(seconds: 3));
+      if (res.exitCode == 0 && (res.stdout as String).trim().isNotEmpty) {
+        final info = jsonDecode((res.stdout as String).trim());
+        if (info is Map) {
+          resolvedPort = info['port']?.toString().trim();
+          resolvedHostIp = info['host']?.toString().trim();
+          if ((resolvedHostIp == null || resolvedHostIp.isEmpty) &&
+              resolvedPort != null &&
+              resolvedPort.toUpperCase().startsWith('IP_')) {
+            resolvedHostIp = resolvedPort.substring(3).trim();
+          }
+          final tcpPort = (info['tcpPort'] as num?)?.toInt() ?? 9100;
+          if (resolvedHostIp != null && resolvedHostIp.isNotEmpty) {
+            try {
+              final socket = await Socket.connect(
+                resolvedHostIp,
+                tcpPort > 0 ? tcpPort : 9100,
+                timeout: const Duration(seconds: 2),
+              );
+              socket.add(bytes);
+              await socket.flush();
+              await socket.close();
+              _log('Cash drawer kicked directly via TCP $resolvedHostIp:$tcpPort');
+              return {
+                'success': true,
+                'method': 'tcp_direct',
+              };
+            } catch (tcpErr) {
+              _log('TCP drawer kick failed ($resolvedHostIp:$tcpPort): $tcpErr');
+            }
+          }
+        }
+      }
+    } catch (e) {
+      _log('Port lookup before drawer kick failed: $e');
+    }
+  }
+
+  // 2. Try standard winspool.drv RAW write (with un-pause safeguard)
+  final spoolerOk = await _sendRawBytesToPrinter(printerName, bytes);
+  if (spoolerOk) {
+    return {
+      'success': true,
+      'method': 'winspool_raw',
+    };
+  }
+
+  // 3. Fallback for serial/parallel local ports (COMx / LPTx) if spooler rejected
+  if (Platform.isWindows &&
+      resolvedPort != null &&
+      RegExp(r'^(COM|LPT)\d+:?$', caseSensitive: false).hasMatch(resolvedPort)) {
+    try {
+      final cleanPort = resolvedPort.replaceAll(':', '').toUpperCase();
+      final portFile = File(r'\\.\' + cleanPort);
+      await portFile.writeAsBytes(bytes, flush: true);
+      _log('Cash drawer kicked directly via local port $cleanPort');
+      return {
+        'success': true,
+        'method': 'direct_port',
+      };
+    } catch (portErr) {
+      _log('Direct port drawer fallback failed ($resolvedPort): $portErr');
+    }
+  }
+
+  return {
+    'success': false,
+    'method': 'none',
+    'message': 'Could not send drawer pulse to "$printerName". Check USB/RJ11 cable or printer power.',
+  };
+}
+
 /// Send raw bytes (ESC/POS) directly to Windows printer spooler via winspool.drv
 Future<bool> _sendRawBytesToPrinter(String printerName, Uint8List bytes) async {
   final tempDir = Directory.systemTemp;
@@ -498,7 +621,8 @@ String _ensureRawSpoolerScript() {
     appDataDir.createSync(recursive: true);
   }
   final scriptFile = File('${appDataDir.path}\\qore_raw_spooler.ps1');
-  if (!scriptFile.existsSync()) {
+  if (!scriptFile.existsSync() ||
+      scriptFile.readAsStringSync() != _kRawSpoolerScriptContent) {
     scriptFile.writeAsStringSync(_kRawSpoolerScriptContent);
   }
   return scriptFile.path;

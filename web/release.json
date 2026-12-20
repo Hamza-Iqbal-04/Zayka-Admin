@@ -1,8 +1,8 @@
 {
-  "buildId": "20261208182434",
+  "buildId": "20261218161828",
   "version": "1.2.1+1",
-  "publishedAt": "2026-12-08T18:24:34.573Z",
-  "minSupportedBuildId": "20261208182434",
+  "publishedAt": "2026-12-18T16:18:28.829Z",
+  "minSupportedBuildId": "20261218161828",
   "updateMode": "defer_until_safe_checkpoint",
-  "message": "Use dynamic projectId for QR fallback URL"
+  "message": "Latest POS cashier rules, dine-in fixes, and staff claim updates"
 }

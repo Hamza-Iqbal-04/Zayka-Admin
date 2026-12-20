@@ -3,6 +3,7 @@
 // Shows: Revenue → COGS → Gross Profit → Operating Expenses (by category) → Labour → NET PROFIT
 
 import 'package:flutter/material.dart';
+import 'qore_shimmer.dart';
 import '../services/analytics/financial_statement_service.dart';
 import '../services/analytics/profit_loss_service.dart';
 import '../utils/currency_formatter.dart';
@@ -137,11 +138,16 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
               AnimatedSwitcher(
                 duration: const Duration(milliseconds: 300),
                 child: _lastData == null && isLoading
-                    ? const Center(
-                        child: Padding(
-                        padding: EdgeInsets.all(40),
-                        child: CircularProgressIndicator(),
-                      ))
+                    ? const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8),
+                        child: Column(
+                          children: [
+                            QoreKpiGridSkeleton(count: 4, cardHeight: 92),
+                            SizedBox(height: 16),
+                            QoreTableSkeleton(rows: 4, columns: 3),
+                          ],
+                        ),
+                      )
                     : snapshot.hasError && _lastData == null
                         ? _errorRow('Failed to load financial statements.')
                         : _buildStatements(_lastData ?? snapshot.data!),

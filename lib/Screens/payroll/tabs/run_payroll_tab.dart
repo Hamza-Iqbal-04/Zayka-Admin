@@ -11,6 +11,7 @@ import '../../../services/core/app_feature_service.dart';
 import '../../../services/staff/payroll_service.dart';
 import '../../../services/staff/payroll_action_guard.dart';
 import '../../../services/staff/payroll_config_service.dart';
+import '../../../utils/currency_formatter.dart';
 import '../../../utils/responsive_helper.dart';
 import '../../../theme/app_theme_tokens.dart';
 import '../../../Widgets/large_kpi_card.dart';
@@ -138,7 +139,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final branchFilter = context.watch<BranchFilterService>();
+    final branchFilter = Provider.of<BranchFilterService>(context, listen: true);
     final currentBranchId = branchFilter.selectedBranchId;
     if (!_hasInitializedBranch) {
       _lastObservedBranchId = currentBranchId;
@@ -898,7 +899,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
                           size: 12, color: colors.danger),
                       const SizedBox(width: 4),
                       Text(
-                        'Below QAR 1,000 Min Wage',
+                        'Below ${CurrencyFormatter.format(1000, null, 0)} Min Wage',
                         style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.bold,
@@ -2368,7 +2369,7 @@ class _PayrollReviewRow extends StatelessWidget {
                         ),
                       if (summary.hasMinWageWarning)
                         Text(
-                          '⚠ Below QAR 1,000 min',
+                          '⚠ Below ${CurrencyFormatter.format(1000, null, 0)} min',
                           style: TextStyle(
                             color: colors.danger,
                             fontSize: 11,

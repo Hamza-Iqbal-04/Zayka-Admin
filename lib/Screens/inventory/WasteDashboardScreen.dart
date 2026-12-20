@@ -5,6 +5,7 @@ import 'package:syncfusion_flutter_charts/charts.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/LargeScreenErrorState.dart';
+import '../../Widgets/qore_shimmer.dart';
 import '../../main.dart';
 import '../../services/inventory/waste_service.dart';
 import '../../services/core/feature_access_matrix.dart';
@@ -19,8 +20,6 @@ import '../../theme/app_theme_tokens.dart';
 
 // ─── Theme Colors ───────────────────────────────────────────────────────────
 class _WColors {
-  static Color background(BuildContext context) =>
-      context.appColors.pageBackground;
   static Color surface(BuildContext context) => context.appColors.surface;
   static Color surfaceSubtle(BuildContext context) =>
       context.appColors.surfaceSubtle;
@@ -49,6 +48,36 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
   String _datePreset = 'this_month'; // Default to this month for dashboard
   DateTimeRange? _range;
   final Set<String> _writeOffBusyKeys = <String>{};
+  Stream<List<Map<String, dynamic>>>? _wasteStream;
+  String _wasteStreamKey = '';
+
+  Stream<List<Map<String, dynamic>>> _getWasteStream({
+    required List<String> branchIds,
+    required bool isSuperAdmin,
+    DateTime? startDate,
+    DateTime? endDate,
+  }) {
+    final sorted = List<String>.from(branchIds)..sort();
+    // Bucket dates by day so clock-tick rebuilds reuse the same Firestore stream.
+    final startKey = startDate == null
+        ? 'null'
+        : '${startDate.year}-${startDate.month}-${startDate.day}';
+    final endKey = endDate == null
+        ? 'null'
+        : '${endDate.year}-${endDate.month}-${endDate.day}';
+    final key = '${sorted.join('|')}::$isSuperAdmin::$_datePreset::$startKey::$endKey';
+    if (_wasteStream == null || _wasteStreamKey != key) {
+      _wasteStreamKey = key;
+      _wasteStream = _service.streamWasteEntries(
+        branchIds,
+        limit: 10000,
+        isSuperAdmin: isSuperAdmin,
+        startDate: startDate,
+        endDate: endDate,
+      );
+    }
+    return _wasteStream!;
+  }
 
   void _showSnackBar(String message, {Color? backgroundColor}) {
     if (!mounted) {
@@ -106,7 +135,21 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
       if (picked != null) {
         setState(() {
           _datePreset = preset;
-          _range = picked;
+          _range = DateTimeRange(
+            start: DateTime(
+              picked.start.year,
+              picked.start.month,
+              picked.start.day,
+            ),
+            end: DateTime(
+              picked.end.year,
+              picked.end.month,
+              picked.end.day,
+              23,
+              59,
+              59,
+            ),
+          );
         });
       } else {
         // User cancelled, keep previous preset or revert to this_month
@@ -139,7 +182,6 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     // FIX H20: determine the start of the *previous* period first so we can
     // pass it as startDate to the stream and avoid fetching thousands of docs.
     final now = DateTime.now();
-    final todayStart = DateTime(now.year, now.month, now.day);
     final todayEnd = DateTime(now.year, now.month, now.day, 23, 59, 59);
     DateTime startCurrent = DateTime(now.year, now.month, 1);
     DateTime endCurrent = todayEnd;
@@ -156,20 +198,15 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         : endPrev.subtract(Duration(days: rangeDurationDays));
 
     return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: _service.streamWasteEntries(
-        branchIds,
-        limit: 10000,
+      stream: _getWasteStream(
+        branchIds: branchIds,
         isSuperAdmin: userScope.isSuperAdmin,
-        // FIX H20: push the date range into Firestore so we only
-        // fetch documents relevant to the current+previous window.
         startDate: startPrev,
         endDate: _datePreset == 'all' ? null : endCurrent,
       ),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
-          return Center(
-            child: CircularProgressIndicator(color: _WColors.primary(context)),
-          );
+          return const QoreAnalyticsSkeleton();
         }
         if (snapshot.hasError) {
           return LargeScreenErrorState(
@@ -223,24 +260,37 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         // FIX H21: for 'all time', compare against the first half vs second half
         // of the entire dataset rather than using a 10-year-ago anchor.
         List<Map<String, dynamic>> prevWindow;
+        double currentPeriodLoss;
         if (_datePreset == 'all') {
-          // Sort to find earliest date
           final sorted = [...entries]..sort((a, b) {
-              final da = SafeFirestoreValue.timestamp(a['wasteDate']) ?? DateTime.now();
-              final db = SafeFirestoreValue.timestamp(b['wasteDate']) ?? DateTime.now();
+              final da = SafeFirestoreValue.timestamp(a['wasteDate']) ??
+                  DateTime.now();
+              final db = SafeFirestoreValue.timestamp(b['wasteDate']) ??
+                  DateTime.now();
               return da.compareTo(db);
             });
-          if (sorted.isEmpty) {
+          if (sorted.length < 2) {
             prevWindow = [];
+            currentPeriodLoss = _sumLoss(currentWindow);
           } else {
-            final firstDate = SafeFirestoreValue.timestamp(sorted.first['wasteDate']) ?? DateTime.now();
-            final lastDate = SafeFirestoreValue.timestamp(sorted.last['wasteDate']) ?? DateTime.now();
-            final midpointDate = firstDate.add(Duration(days: lastDate.difference(firstDate).inDays ~/ 2));
+            final firstDate =
+                SafeFirestoreValue.timestamp(sorted.first['wasteDate']) ??
+                    DateTime.now();
+            final lastDate =
+                SafeFirestoreValue.timestamp(sorted.last['wasteDate']) ??
+                    DateTime.now();
+            final midpointDate = firstDate.add(
+              Duration(days: lastDate.difference(firstDate).inDays ~/ 2),
+            );
             prevWindow = entries.where((e) {
               final dt = SafeFirestoreValue.timestamp(e['wasteDate']);
-              if (dt == null) return false;
-              return dt.isBefore(midpointDate);
+              return dt != null && dt.isBefore(midpointDate);
             }).toList();
+            final secondHalf = entries.where((e) {
+              final dt = SafeFirestoreValue.timestamp(e['wasteDate']);
+              return dt != null && !dt.isBefore(midpointDate);
+            }).toList();
+            currentPeriodLoss = _sumLoss(secondHalf);
           }
         } else {
           prevWindow = entries.where((e) {
@@ -248,13 +298,14 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
             if (dt == null || startPrev == null) return false;
             return !dt.isBefore(startPrev) && !dt.isAfter(endPrev);
           }).toList();
+          currentPeriodLoss = _sumLoss(currentWindow);
         }
 
         final currentLoss = _sumLoss(currentWindow);
         final prevLoss = _sumLoss(prevWindow);
         final deltaPct = prevLoss == 0
             ? 0.0
-            : (((currentLoss - prevLoss) / prevLoss) * 100).toDouble();
+            : (((currentPeriodLoss - prevLoss) / prevLoss) * 100).toDouble();
         final reasonBreakdown = _groupByReason(currentWindow);
         final trendPoints = _buildTrendData(currentWindow, mode: _trendMode);
         final topItems = _topItems(currentWindow);

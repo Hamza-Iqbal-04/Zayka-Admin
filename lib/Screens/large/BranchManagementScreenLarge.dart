@@ -1819,9 +1819,69 @@ class _BranchManagementScreenLargeState
     if (_statusUpdatingBranchIds.contains(id)) return;
     setState(() => _statusUpdatingBranchIds.add(id));
     try {
+      final scheduleStatus =
+          await RestaurantStatusService.checkBranchScheduleStatus(id);
+      if (!mounted) return;
+      final isScheduleOpen = scheduleStatus['isScheduleOpen'] == true;
+      final isOverride =
+          (val && !isScheduleOpen) || (!val && isScheduleOpen);
+      final branchName = context.read<BranchFilterService>().getBranchName(id);
+
+      setState(() => _statusUpdatingBranchIds.remove(id));
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Row(
+            children: [
+              Icon(
+                isOverride ? Icons.warning_amber_rounded : Icons.storefront,
+                color: val ? Colors.green : Colors.red,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  isOverride
+                      ? (val ? 'Open Outside Schedule?' : 'Close During Schedule?')
+                      : (val ? 'Open Branch?' : 'Close Branch?'),
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            isOverride
+                ? '"$branchName" is scheduled to be ${isScheduleOpen ? "OPEN" : "CLOSED"} right now. Continuing creates a manual override until the next scheduled transition.'
+                : 'Change live status of "$branchName" to ${val ? "OPEN" : "CLOSED"}?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: val ? Colors.green : Colors.red,
+                foregroundColor: Colors.white,
+              ),
+              child: Text(val ? 'Open Branch' : 'Close Branch'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+
+      final userScope = context.read<UserScopeService>();
+      final actorName = userScope.displayName.trim().isNotEmpty
+          ? userScope.displayName.trim()
+          : (userScope.userEmail.trim().isNotEmpty
+              ? userScope.userEmail.trim()
+              : 'Admin');
+
+      setState(() => _statusUpdatingBranchIds.add(id));
       await RestaurantStatusService.setBranchOpenStatus(
         branchId: id,
         isOpen: val,
+        actorName: actorName,
       );
     } catch (error) {
       if (!mounted) return;

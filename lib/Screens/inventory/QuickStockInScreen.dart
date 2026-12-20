@@ -26,6 +26,7 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
   final Map<String, Map<String, dynamic>> _sessionItems = {};
   final Set<String> _lookupInFlightBarcodes = {};
   bool _isSaving = false;
+  String _lastBranchKey = '';
 
   Future<void> _openCameraScanner() async {
     final barcode = await InventoryCameraBarcodeScanner.open(
@@ -142,14 +143,15 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
           ElevatedButton(
             onPressed: () {
               final v = double.tryParse(ctrl.text.trim());
-              Navigator.pop(ctx, v);
+              Navigator.pop(ctx, (v != null && v.isFinite) ? v : null);
             },
             child: const Text('Set'),
           ),
         ],
       ),
     ).then((v) {
-      if (v == null) return;
+      ctrl.dispose();
+      if (!mounted || v == null || !v.isFinite) return;
       if (v <= 0) {
         setState(() => _sessionItems.remove(id));
       } else {
@@ -159,7 +161,7 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
   }
 
   Future<void> _commitSession() async {
-    if (_sessionItems.isEmpty) return;
+    if (_isSaving || _sessionItems.isEmpty) return;
     final requirement = FeatureAccessMatrix.requirementForScreenAction(
       ScreenAction.quickStockIn,
     );
@@ -215,26 +217,28 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
           ? userScope.displayName
           : (userScope.userEmail.isNotEmpty ? userScope.userEmail : recordedBy);
 
-      // FIX H18: run all adjustments in parallel and collect failures
-      // instead of failing the whole session if one item errors.
+      // Run all adjustments in parallel, retaining only failed items so staff
+      // can retry without re-scanning everything.
       final errors = <String>[];
+      final succeededIds = <String>[];
+      final snapshot = Map<String, Map<String, dynamic>>.from(_sessionItems);
       await Future.wait(
-        _sessionItems.values.map((item) async {
-          final ingredient = item['ingredient'] as IngredientModel;
-          final qty = item['scannedQty'] as double;
+        snapshot.entries.map((entry) async {
+          final ingredient = entry.value['ingredient'] as IngredientModel;
+          final qty = entry.value['scannedQty'] as double;
           try {
-            final effectiveExpiry = ingredient.isPerishable
-                ? (PerishableBatchUtils.expiryFromShelfLife(
-                      receivedAt: TimeUtils.nowQatar(),
-                      shelfLifeDays: ingredient.shelfLifeDays ?? 0,
-                    ) ??
-                    ingredient.expiryDate)
+            // Avoid stamping a fresh receipt with a stale/expired batch date.
+            final DateTime? effectiveExpiry = ingredient.isPerishable
+                ? PerishableBatchUtils.expiryFromShelfLife(
+                    receivedAt: TimeUtils.nowQatar(),
+                    shelfLifeDays: ingredient.shelfLifeDays ?? 0,
+                  )
                 : null;
             await ingService.adjustStock(
               ingredientId: ingredient.id,
               branchIds: [targetBranch],
               delta: qty,
-              movementType: 'manual_adjustment',
+              movementType: 'receiving',
               reason: 'Quick Stock-In',
               expiryDate: effectiveExpiry,
               recordedBy: recordedBy,
@@ -242,6 +246,7 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
               recordedByEmail: userScope.userEmail,
               recordedByUid: userScope.userIdentifier,
             );
+            succeededIds.add(entry.key);
           } catch (e) {
             errors.add('${ingredient.name}: $e');
           }
@@ -249,11 +254,17 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
       );
 
       if (mounted) {
+        setState(() {
+          for (final id in succeededIds) {
+            _sessionItems.remove(id);
+          }
+        });
         if (errors.isNotEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content:
-                Text('${_sessionItems.length - errors.length} items saved. '
-                    '${errors.length} failed:\n${errors.join('\n')}'),
+            content: Text(
+              '${succeededIds.length} items saved. '
+              '${errors.length} failed and kept in queue:\n${errors.join('\n')}',
+            ),
             backgroundColor: Colors.orange,
             duration: const Duration(seconds: 6),
           ));
@@ -262,9 +273,6 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
               content: Text('Stock successfully added!'),
               backgroundColor: Colors.green));
         }
-        setState(() {
-          _sessionItems.clear();
-        });
       }
     } catch (e) {
       if (mounted) {
@@ -300,6 +308,23 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
       );
     }
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final branchKey = (List<String>.from(branchIds)..sort()).join('|');
+    if (_lastBranchKey.isNotEmpty &&
+        _lastBranchKey != branchKey &&
+        _sessionItems.isNotEmpty) {
+      _sessionItems.clear();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+                'Branch changed — cleared scanned items from the previous branch.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      });
+    }
+    _lastBranchKey = branchKey;
     final bool singleBranchSelected = branchIds.length == 1;
 
     return BarcodeScannerListener(

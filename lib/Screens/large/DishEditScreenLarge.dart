@@ -20,6 +20,7 @@ import '../../services/ingredients/ingredient_service.dart';
 import '../../services/ingredients/recipe_validation_service.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/feature_access_matrix.dart';
+import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../services/inventory/inventory_service.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
 import '../../services/inventory/out_of_stock_resolver.dart';
@@ -663,27 +664,47 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     _ingredientStreamSub?.cancel();
     _ingredientStreamSub = _inventoryService
         .streamIngredients(branchIds, isSuperAdmin: userScope.isSuperAdmin)
-        .listen((snap) {
-      if (!_menuInventoryIntegrationEnabled) return;
-      if (mounted) {
-        setState(() {
-          _allIngredients = snap;
-          _loadingIngredients = false;
-        });
-        _recalcLiveRecipeCost();
-      }
-    });
+        .listen(
+      (snap) {
+        if (!_menuInventoryIntegrationEnabled) return;
+        if (mounted) {
+          setState(() {
+            _allIngredients = snap;
+            _loadingIngredients = false;
+          });
+          _recalcLiveRecipeCost();
+        }
+      },
+      onError: (Object error) {
+        debugPrint('DishEditScreenLarge ingredient stream error: $error');
+        if (mounted) {
+          setState(() => _loadingIngredients = false);
+        }
+      },
+    );
   }
 
   Future<void> _fetchAllRecipes() async {
     if (!_menuInventoryIntegrationEnabled) return;
     try {
-      final snap = await FirebaseFirestore.instance
+      final userScope = context.read<UserScopeService>();
+      final scopedBranchIds = InventoryBranchQueryHelper.normalizeBranchIds(
+        userScope.branchIds,
+      );
+      if (scopedBranchIds.isEmpty && !userScope.isSuperAdmin) {
+        if (mounted) setState(() => _loadingRecipes = false);
+        return;
+      }
+      final baseQuery = FirebaseFirestore.instance
           .collection('recipes')
-          .where('isActive', isEqualTo: true)
-          .get();
+          .where('isActive', isEqualTo: true);
+      final docs = await InventoryBranchQueryHelper.getBranchDocs(
+        baseQuery: baseQuery,
+        branchIds: scopedBranchIds,
+        isSuperAdmin: userScope.isSuperAdmin,
+      );
       if (!mounted) return;
-      final recipes = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+      final recipes = docs.map((d) => {'id': d.id, ...d.data()}).toList();
       // Sort client-side by name to avoid needing a composite Firestore index
       recipes.sort((a, b) => (a['name']?.toString() ?? '')
           .toLowerCase()
@@ -732,6 +753,9 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     String? bottleneckName;
     final List<Map<String, dynamic>> forecastRows = [];
 
+    final Map<String, double> requiredByIngredient = {};
+    final Map<String, IngredientModel> ingredientLookup = {};
+
     for (final line in _ingredientLines) {
       if (line.ingredientId.isEmpty) continue;
       final ingredient =
@@ -750,44 +774,53 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       final rawYield = ingredient.yieldPercent;
       final effectiveYield =
           (rawYield > 0 && rawYield <= 100) ? rawYield / 100.0 : 1.0;
-      cost += (ingredient.costPerUnit * qty) / effectiveYield;
+      final grossQty = qty / effectiveYield;
+      cost += ingredient.costPerUnit * grossQty;
 
-      if (qty > 0) {
-        final filter = context.read<BranchFilterService>();
-        final activeBranch = filter.selectedBranchId;
-        double availableStock;
-        if (activeBranch != null && activeBranch.isNotEmpty) {
-          availableStock = ingredient.getAvailable(activeBranch);
-        } else if (_selectedBranchIds.isNotEmpty) {
-          // Bottleneck across selected branches to avoid false pooled stock
-          double minStock = double.infinity;
-          for (final bid in _selectedBranchIds) {
-            final bStock = ingredient.getAvailable(bid);
-            if (bStock < minStock) minStock = bStock;
-          }
-          availableStock = minStock.isFinite ? minStock : 0.0;
-        } else {
-          availableStock = ingredient.currentStock;
+      if (grossQty > 0) {
+        requiredByIngredient[ingredient.id] =
+            (requiredByIngredient[ingredient.id] ?? 0.0) + grossQty;
+        ingredientLookup[ingredient.id] = ingredient;
+      }
+    }
+
+    for (final entry in requiredByIngredient.entries) {
+      final ingredient = ingredientLookup[entry.key]!;
+      final grossQty = entry.value;
+      final filter = context.read<BranchFilterService>();
+      final activeBranch = filter.selectedBranchId;
+      double availableStock;
+      if (activeBranch != null && activeBranch.isNotEmpty) {
+        availableStock = ingredient.getAvailable(activeBranch);
+      } else if (_selectedBranchIds.isNotEmpty) {
+        // Bottleneck across selected branches to avoid false pooled stock
+        double minStock = double.infinity;
+        for (final bid in _selectedBranchIds) {
+          final bStock = ingredient.getAvailable(bid);
+          if (bStock < minStock) minStock = bStock;
         }
-        final possible = (availableStock / qty).floor();
-        final statusColor = possible <= 0
-            ? Colors.red
-            : possible < 10
-                ? Colors.orange
-                : Colors.green;
+        availableStock = minStock.isFinite ? minStock : 0.0;
+      } else {
+        availableStock = ingredient.currentStock;
+      }
+      final possible = (availableStock / grossQty).floor();
+      final statusColor = possible <= 0
+          ? Colors.red
+          : possible < 10
+              ? Colors.orange
+              : Colors.green;
 
-        forecastRows.add({
-          'name': ingredient.name,
-          'stock': availableStock,
-          'unit': ingredient.unit,
-          'possible': possible,
-          'statusColor': statusColor,
-        });
+      forecastRows.add({
+        'name': ingredient.name,
+        'stock': availableStock,
+        'unit': ingredient.unit,
+        'possible': possible,
+        'statusColor': statusColor,
+      });
 
-        if (maxServings == null || possible < maxServings) {
-          maxServings = possible;
-          bottleneckName = ingredient.name;
-        }
+      if (maxServings == null || possible < maxServings) {
+        maxServings = possible;
+        bottleneckName = ingredient.name;
       }
     }
     setState(() {
@@ -1160,7 +1193,9 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     final Map<String, Map<String, dynamic>> variantsMap = {};
     for (var variant in _variants) {
       if (variant['name'].toString().isNotEmpty) {
-        variantsMap[variant['id']] = {
+        final variantId = variant['id'].toString();
+        variantsMap[variantId] = {
+          'id': variantId,
           'name': variant['name'],
           'variantprice': variant['variantprice'],
           if (variant['recipeId'] != null) 'recipeId': variant['recipeId'],
@@ -1241,68 +1276,72 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
       // ── Handle Recipe saving/updating ──
       String? finalRecipeId = _linkedRecipeId;
-      if (_menuInventoryIntegrationEnabled &&
-          (_ingredientLines.isNotEmpty ||
-              _instructions.any((s) => s.trim().isNotEmpty))) {
+      if (_menuInventoryIntegrationEnabled && finalRecipeId != null) {
         final cleanInstructions =
             _instructions.where((s) => s.trim().isNotEmpty).toList();
         final cleanIngredients = _normalizedRecipeLinesForSave();
-
-        if (cleanInstructions.isNotEmpty || cleanIngredients.isNotEmpty) {
-          if (finalRecipeId != null) {
-            // Update existing recipe
-            final existingRecipe =
-                await _recipeService.getRecipe(finalRecipeId);
-            if (existingRecipe != null) {
-              final dishName = _nameController.text.trim();
-              final isExclusiveRecipe = existingRecipe.linkedMenuItemId == docId ||
+        // Update linked recipe even if all ingredients were cleared, so stale
+        // ingredients are never kept deducting on future orders.
+        final existingRecipe = await _recipeService.getRecipe(finalRecipeId);
+        if (existingRecipe != null) {
+          final dishName = _nameController.text.trim();
+          final isExclusiveRecipe =
+              existingRecipe.linkedMenuItemId == null ||
+                  existingRecipe.linkedMenuItemId!.isEmpty ||
+                  existingRecipe.linkedMenuItemId == docId ||
                   existingRecipe.name == '$dishName Recipe' ||
                   existingRecipe.name == 'New Recipe';
-              final recipeNameToKeep = isExclusiveRecipe && dishName.isNotEmpty
-                  ? '$dishName Recipe'
-                  : existingRecipe.name;
-
-              final updatedRecipe = existingRecipe.copyWith(
-                branchIds: branchIdsToSave,
-                name: recipeNameToKeep,
-                description: _descController.text.trim(),
-                ingredients: cleanIngredients,
-                totalCost: _liveRecipeCost,
-                instructions: cleanInstructions,
-                prepTimeMinutes: _preparationTime,
-                linkedMenuItemId: docId,
-                linkedMenuItemName: dishName,
-                updatedAt: TimeUtils.nowQatar(),
-              );
-              await _recipeService.updateRecipe(updatedRecipe);
-            }
-          } else {
-            // Create new recipe
-            final newRecipeId = db.collection('recipes').doc().id;
-            final newRecipe = RecipeModel(
-              id: newRecipeId,
+          if (isExclusiveRecipe) {
+            final recipeNameToKeep = dishName.isNotEmpty
+                ? '$dishName Recipe'
+                : existingRecipe.name;
+            final updatedRecipe = existingRecipe.copyWith(
               branchIds: branchIdsToSave,
-              name: _nameController.text.trim(),
+              name: recipeNameToKeep,
               description: _descController.text.trim(),
               ingredients: cleanIngredients,
               totalCost: _liveRecipeCost,
               instructions: cleanInstructions,
               prepTimeMinutes: _preparationTime,
-              yield_: '',
-              servingSize: '',
-              difficultyLevel: 'medium',
-              categoryTags: [],
-              allergenTags: [],
-              photoUrls: [],
               linkedMenuItemId: docId,
-              linkedMenuItemName: _nameController.text.trim(),
-              isActive: true,
-              createdAt: TimeUtils.nowQatar(),
+              linkedMenuItemName: dishName,
               updatedAt: TimeUtils.nowQatar(),
             );
-            await _recipeService.addRecipe(newRecipe);
-            finalRecipeId = newRecipeId;
+            await _recipeService.updateRecipe(updatedRecipe);
           }
+        }
+      } else if (_menuInventoryIntegrationEnabled &&
+          (_ingredientLines.isNotEmpty ||
+              _instructions.any((s) => s.trim().isNotEmpty))) {
+        final cleanInstructions =
+            _instructions.where((s) => s.trim().isNotEmpty).toList();
+        final cleanIngredients = _normalizedRecipeLinesForSave();
+        if (cleanInstructions.isNotEmpty || cleanIngredients.isNotEmpty) {
+          final newRecipeId = db.collection('recipes').doc().id;
+          final newRecipe = RecipeModel(
+            id: newRecipeId,
+            branchIds: branchIdsToSave,
+            name: _nameController.text.trim(),
+            description: _descController.text.trim(),
+            ingredients: cleanIngredients,
+            totalCost: _liveRecipeCost,
+            instructions: cleanInstructions,
+            prepTimeMinutes: _preparationTime,
+            yield_: '',
+            servingSize: '',
+            difficultyLevel: 'medium',
+            categoryTags: [],
+            allergenTags: [],
+            photoUrls: [],
+            linkedMenuItemId: docId,
+            linkedMenuItemName: _nameController.text.trim(),
+            isActive: true,
+            createdAt: TimeUtils.nowQatar(),
+            updatedAt: TimeUtils.nowQatar(),
+          );
+          // Skip stubbing menu_items before the main dish save succeeds.
+          await _recipeService.addRecipe(newRecipe, syncMenuItem: false);
+          finalRecipeId = newRecipeId;
         }
       }
 
@@ -3208,8 +3247,15 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                           Expanded(
                             flex: 3,
                             child: DropdownButtonFormField<String>(
-                              value: v['ingredientId']?.toString() ??
-                                  _allIngredients.first.id,
+                              value: _allIngredients.any((ing) =>
+                                      ing.id == v['ingredientId']?.toString())
+                                  ? v['ingredientId']?.toString()
+                                  : null,
+                              hint: v['ingredientId'] != null &&
+                                      !_allIngredients.any((ing) =>
+                                          ing.id == v['ingredientId']?.toString())
+                                  ? const Text('Unavailable ingredient')
+                                  : null,
                               isExpanded: true,
                               decoration: const InputDecoration(
                                 labelText: 'Select Raw Ingredient',
@@ -3259,10 +3305,17 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                                   const TextInputType.numberWithOptions(
                                       decimal: true),
                               onChanged: (val) {
-                                final parsed = double.tryParse(val) ?? 1.0;
-                                v['ingredientQuantity'] =
-                                    parsed > 0 ? parsed : 1.0;
-                                _isDirty = true;
+                                final trimmed = val.trim();
+                                if (trimmed.isEmpty) {
+                                  v['ingredientQuantity'] = null;
+                                  _isDirty = true;
+                                  return;
+                                }
+                                final parsed = double.tryParse(trimmed);
+                                if (parsed != null && parsed > 0) {
+                                  v['ingredientQuantity'] = parsed;
+                                  _isDirty = true;
+                                }
                               },
                             ),
                           ),
@@ -3272,7 +3325,16 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                     if (linkType == 'recipe' && _allRecipes.isNotEmpty) ...[
                       const SizedBox(height: 12),
                       DropdownButtonFormField<String?>(
-                        value: v['recipeId']?.toString(),
+                        value: _allRecipes.any((r) =>
+                                r['id']?.toString() == v['recipeId']?.toString())
+                            ? v['recipeId']?.toString()
+                            : null,
+                        hint: v['recipeId'] != null &&
+                                !_allRecipes.any((r) =>
+                                    r['id']?.toString() ==
+                                    v['recipeId']?.toString())
+                            ? const Text('Unavailable recipe')
+                            : null,
                         isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Linked Sub-Recipe / Kitchen Prep',

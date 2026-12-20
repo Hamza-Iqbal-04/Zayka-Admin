@@ -9,10 +9,13 @@ import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'package:provider/provider.dart';
+import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/LargeScreenSafeSection.dart';
 import '../../Widgets/large_kpi_card.dart';
 import '../../Widgets/large_segmented_tabs.dart';
+import '../../main.dart';
 import '../../services/staff/attendance_read_model.dart';
 import '../../services/staff/hr_safety.dart';
 import '../../services/staff/staff_service.dart';
@@ -190,19 +193,75 @@ class _FullAttendancePageState extends State<FullAttendancePage>
     }
   }
 
+  List<String> _scopedBranchIds() {
+    final userScope = Provider.of<UserScopeService>(context, listen: false);
+    final branchFilter =
+        Provider.of<BranchFilterService>(context, listen: false);
+    final filtered = branchFilter.getFilterBranchIds(userScope.branchIds);
+    if (filtered.isNotEmpty) {
+      return filtered
+          .map((id) => id.trim())
+          .where((id) => id.isNotEmpty)
+          .toSet()
+          .toList()
+        ..sort();
+    }
+    return userScope.branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+  }
+
   // ── Reference data (staff + branches) ─────────────────────────────────────
   Future<void> _loadReferenceData() async {
-    final results = await Future.wait([
-      FirebaseFirestore.instance.collection('staff').get(),
-      FirebaseFirestore.instance.collection('Branch').get(),
-    ]);
+    final userScope = Provider.of<UserScopeService>(context, listen: false);
+    final scopedBranches = _scopedBranchIds();
+    final isUnrestrictedSuperAdmin =
+        userScope.isSuperAdmin && scopedBranches.isEmpty;
 
-    final staffSnap = results[0];
-    final branchSnap = results[1];
+    final List<QueryDocumentSnapshot<Map<String, dynamic>>> staffDocs = [];
+    final List<QueryDocumentSnapshot<Map<String, dynamic>>> branchDocs = [];
+
+    if (isUnrestrictedSuperAdmin) {
+      final results = await Future.wait([
+        FirebaseFirestore.instance.collection('staff').limit(500).get(),
+        FirebaseFirestore.instance.collection('Branch').limit(100).get(),
+      ]);
+      staffDocs.addAll(results[0].docs);
+      branchDocs.addAll(results[1].docs);
+    } else if (scopedBranches.isNotEmpty) {
+      final seenStaff = <String>{};
+      final seenBranches = <String>{};
+      for (var i = 0; i < scopedBranches.length; i += 10) {
+        final chunk = scopedBranches.sublist(
+          i,
+          i + 10 > scopedBranches.length ? scopedBranches.length : i + 10,
+        );
+        final results = await Future.wait([
+          FirebaseFirestore.instance
+              .collection('staff')
+              .where('branchIds', arrayContainsAny: chunk)
+              .limit(500)
+              .get(),
+          FirebaseFirestore.instance
+              .collection('Branch')
+              .where(FieldPath.documentId, whereIn: chunk)
+              .get(),
+        ]);
+        for (final doc in results[0].docs) {
+          if (seenStaff.add(doc.id)) staffDocs.add(doc);
+        }
+        for (final doc in results[1].docs) {
+          if (seenBranches.add(doc.id)) branchDocs.add(doc);
+        }
+      }
+    }
 
     if (!mounted) return;
 
-    _staffList = staffSnap.docs.map((d) {
+    _staffList = staffDocs.map((d) {
       final data = d.data();
       return {
         'id': HrSafety.text(data['email'], fallback: d.id),
@@ -214,7 +273,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
     }).toList()
       ..sort((a, b) => (a['name'] as String).compareTo(b['name'] as String));
 
-    _branchList = branchSnap.docs.map((d) {
+    _branchList = branchDocs.map((d) {
       final data = d.data();
       _branchTimings[d.id] = HrSafety.map(data['workingHours']);
       return {'id': d.id, 'name': HrSafety.text(data['name'], fallback: d.id)};
@@ -223,22 +282,63 @@ class _FullAttendancePageState extends State<FullAttendancePage>
 
   // ── 1. Data Fetching (Network) ───────────────────────────────────────────
   Future<void> _fetchData() async {
-    // 1. Fetch ALL shifts (unfiltered)
-    _rawShifts = await _staffService.getShiftsForBranch();
+    final userScope = Provider.of<UserScopeService>(context, listen: false);
+    final scopedBranches = (_selectedBranchId != null &&
+            _selectedBranchId!.trim().isNotEmpty)
+        ? [_selectedBranchId!.trim()]
+        : _scopedBranchIds();
 
-    // 2. Fetch ALL attendance in date range
+    // 1. Fetch branch-scoped shifts
+    if (scopedBranches.length == 1) {
+      _rawShifts =
+          await _staffService.getShiftsForBranch(branchId: scopedBranches.first);
+    } else {
+      _rawShifts = await _staffService.getShiftsForBranch();
+      if (scopedBranches.isNotEmpty) {
+        _rawShifts = _rawShifts.where((s) {
+          final ids = HrSafety.stringList(s['branchIds']);
+          return ids.any(scopedBranches.contains);
+        }).toList();
+      }
+    }
+
+    // 2. Fetch branch-scoped attendance in date range
     final startStr = _dateStr(_start);
     final endStr = _dateStr(_end);
 
-    final attSnap = await FirebaseFirestore.instance
-        .collection('attendance')
-        .where('date', isGreaterThanOrEqualTo: startStr)
-        .where('date', isLessThanOrEqualTo: endStr)
-        .orderBy('date')
-        .get();
+    final List<Map<String, dynamic>> attRows = [];
+    if (scopedBranches.isNotEmpty) {
+      final seenAttIds = <String>{};
+      for (var i = 0; i < scopedBranches.length; i += 10) {
+        final chunk = scopedBranches.sublist(
+          i,
+          i + 10 > scopedBranches.length ? scopedBranches.length : i + 10,
+        );
+        final attSnap = await FirebaseFirestore.instance
+            .collection('attendance')
+            .where('branchIds', arrayContainsAny: chunk)
+            .where('date', isGreaterThanOrEqualTo: startStr)
+            .where('date', isLessThanOrEqualTo: endStr)
+            .orderBy('date')
+            .get();
+        for (final d in attSnap.docs) {
+          if (seenAttIds.add(d.id)) {
+            attRows.add({...d.data(), '_docId': d.id});
+          }
+        }
+      }
+    } else if (userScope.isSuperAdmin) {
+      final attSnap = await FirebaseFirestore.instance
+          .collection('attendance')
+          .where('date', isGreaterThanOrEqualTo: startStr)
+          .where('date', isLessThanOrEqualTo: endStr)
+          .orderBy('date')
+          .limit(3000)
+          .get();
+      attRows.addAll(attSnap.docs.map((d) => {...d.data(), '_docId': d.id}));
+    }
 
-    _rawAttendance =
-        attSnap.docs.map((d) => {...d.data(), '_docId': d.id}).toList();
+    _rawAttendance = attRows;
 
     _rebuildRows(); // instantly build view models
   }

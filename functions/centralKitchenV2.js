@@ -98,8 +98,12 @@ function actorFrom(request, staff, normalizeRole) {
     };
 }
 
+function globalAdminRole(role) {
+    return ["dev_admin", "devadmin", "super_admin", "superadmin", "admin"].includes(clean(role).toLowerCase());
+}
+
 function managerRole(role) {
-    return ["dev_admin", "devadmin", "super_admin", "superadmin", "admin", "branch_admin", "branchadmin", "branch_manager", "branchmanager", "manager"].includes(clean(role).toLowerCase());
+    return [...["dev_admin", "devadmin", "super_admin", "superadmin", "admin"], "branch_admin", "branchadmin", "branch_manager", "branchmanager", "manager"].includes(clean(role).toLowerCase());
 }
 
 async function requireStaff(ctx, request, action) {
@@ -114,19 +118,25 @@ async function requireStaff(ctx, request, action) {
     return { staff, staffData: data, actor: actorFrom(request, staff, ctx.normalizeStaffRole) };
 }
 
-function assertBranchAccess(ctx, staffData, branchIds, action) {
+function assertBranchAccess(ctx, staffData, branchIds, action, options = {}) {
     const requested = ctx.normalizeIdList(branchIds);
     if (!requested.length) {
         throw new ctx.HttpsError("invalid-argument", "A branch is required.", { reason: "missing_branch", action });
     }
     const role = ctx.normalizeStaffRole(staffData.role || staffData.staffType || "");
-    if (managerRole(role)) return requested;
+    if (globalAdminRole(role)) return requested;
     const assigned = new Set(ctx.normalizeIdList([
         ...ctx.normalizeIdList(staffData.branchIds),
         ...ctx.normalizeIdList(staffData.assignedBranchIds),
         ...ctx.normalizeIdList(staffData.branchId),
+        ...ctx.normalizeIdList(staffData.branch),
     ]));
-    if (!requested.some((branchId) => assigned.has(branchId))) {
+    if (assigned.has("*") || assigned.has("all")) return requested;
+    const requireAll = options?.mode === "all";
+    const allowed = requireAll
+        ? requested.every((branchId) => assigned.has(branchId))
+        : requested.some((branchId) => assigned.has(branchId));
+    if (!allowed) {
         throw new ctx.HttpsError("permission-denied", "You can only work with assigned branches.", { reason: "branch_denied", action });
     }
     return requested;
@@ -382,17 +392,42 @@ function restoreIngredientBatches(existing, allocations) {
     return rows;
 }
 
-function receivedQuantityFor(item, received) {
+function receivedDetailFor(item, received, HttpsError) {
     const exact = received.find((row) => clean(row.transferItemId, 100) === item.transferItemId);
     const legacy = exact || received.find((row) => {
         const identifier = item.itemType === "dish" ? item.menuItemId : item.ingredientId;
         return clean(row.menuItemId || row.ingredientId, 180) === identifier;
     });
-    return Math.min(item.quantity, qty(legacy?.receivedQuantity ?? legacy?.quantity ?? item.quantity));
+    const rawValue = legacy?.receivedQuantity ?? legacy?.quantity;
+    let quantity = item.quantity;
+    if (rawValue !== undefined && rawValue !== null && rawValue !== "") {
+        const parsed = typeof rawValue === "number" ? rawValue : Number.parseFloat(String(rawValue).replace(/,/g, ""));
+        if (!Number.isFinite(parsed) || parsed < 0) {
+            if (HttpsError) {
+                throw new HttpsError("invalid-argument", `Invalid received quantity for ${item.itemName || item.ingredientName || item.transferItemId}.`, { reason: "invalid_received_quantity", transferItemId: item.transferItemId });
+            }
+            quantity = 0;
+        } else if (parsed > item.quantity + EPSILON) {
+            if (HttpsError) {
+                throw new HttpsError("invalid-argument", `Received quantity (${parsed}) cannot exceed dispatched quantity (${item.quantity}) for ${item.itemName || item.ingredientName || item.transferItemId}.`, { reason: "received_exceeds_dispatched", transferItemId: item.transferItemId, dispatched: item.quantity, received: parsed });
+            }
+            quantity = item.quantity;
+        } else {
+            quantity = Math.min(item.quantity, fixed(parsed));
+        }
+    }
+    return {
+        quantity: fixed(quantity),
+        discrepancyReason: clean(legacy?.discrepancyReason || legacy?.reason, 300),
+    };
+}
+
+function receivedQuantityFor(item, received) {
+    return receivedDetailFor(item, received).quantity;
 }
 
 function callable(ctx, exports, name, handler) {
-    const opts = { region: ctx.GCP_LOCATION, maxInstances: 2 };
+    const opts = { region: ctx.GCP_LOCATION, maxInstances: 10 };
     if (process.env.COMPUTE_SERVICE_ACCOUNT) {
         opts.serviceAccount = process.env.COMPUTE_SERVICE_ACCOUNT;
     }
@@ -414,7 +449,7 @@ async function searchTargets(ctx, request) {
     assertBranchAccess(ctx, staffData, [branchId], "bulkSearchFulfillmentTargets");
     const search = clean(request.data?.search, 120).toLowerCase();
     const snap = await ctx.db.collection(COLLECTIONS.branches).doc(branchId).collection(COLLECTIONS.bulkOrders)
-        .where("status", "in", ["confirmed", "draft"]).limit(100).get();
+        .where("status", "in", ["confirmed"]).limit(100).get();
     const orders = snap.docs.map((doc) => {
         const data = doc.data() || {};
         const lines = planLines(data).map((line) => ({
@@ -446,9 +481,15 @@ async function createTransfer(ctx, request) {
     const operationId = requireOperationId(data.operationId, ctx.HttpsError, "ckCreateTransferV2");
     const sourceBranchId = clean(data.sourceBranchId, 180);
     const destinationBranchId = clean(data.destinationBranchId, 180);
-    assertBranchAccess(ctx, staffData, [sourceBranchId, destinationBranchId], "ckCreateTransferV2");
+    const transferType = clean(data.transferType || "production_distribution", 80);
     if (!sourceBranchId || !destinationBranchId || sourceBranchId === destinationBranchId) {
         throw new ctx.HttpsError("invalid-argument", "Choose different source and destination branches.", { reason: "invalid_transfer_branches" });
+    }
+    // Branch requests are initiated by the destination branch; dispatches/distributions by source.
+    if (transferType === "branch_request") {
+        assertBranchAccess(ctx, staffData, [destinationBranchId], "ckCreateTransferV2");
+    } else {
+        assertBranchAccess(ctx, staffData, [sourceBranchId], "ckCreateTransferV2");
     }
     const items = normalizedItems(data.items);
     if (!items.length) throw new ctx.HttpsError("invalid-argument", "At least one transfer item is required.", { reason: "missing_transfer_items" });
@@ -483,12 +524,8 @@ async function createTransfer(ctx, request) {
             if (!snap?.exists) throw new ctx.HttpsError("not-found", "The selected bulk order no longer exists.", { reason: "bulk_order_not_found", bulkOrderId: item.bulkOrderId });
             const order = snap.data() || {};
             const orderStatus = clean(order.status).toLowerCase();
-            if (orderStatus === "cancelled" || orderStatus === "fulfilled") {
-                throw new ctx.HttpsError("failed-precondition", `Cannot transfer to a ${orderStatus} bulk order.`, { reason: "bulk_order_inactive", bulkOrderId: item.bulkOrderId });
-            }
-            if (orderStatus === "draft") {
-                order.status = "confirmed";
-                tx.update(ref, { status: "confirmed", confirmedAt: new Date(), lastUpdated: new Date() });
+            if (orderStatus !== "confirmed") {
+                throw new ctx.HttpsError("failed-precondition", `Cannot transfer to a ${orderStatus || "non-confirmed"} bulk order. Confirm the bulk order first.`, { reason: "bulk_order_not_confirmed", bulkOrderId: item.bulkOrderId });
             }
             const resolved = orderLine(order, item.bulkOrderLineId, item.menuItemId);
             if (!resolved) throw new ctx.HttpsError("failed-precondition", "The selected bulk-order line is no longer valid. Refresh and choose it again.", { reason: "bulk_line_not_found", bulkOrderId: item.bulkOrderId, lineId: item.bulkOrderLineId });
@@ -516,7 +553,7 @@ async function createTransfer(ctx, request) {
             destinationBranchId,
             destinationBranchName: clean(data.destinationBranchName || destination.name || destinationBranchId, 180),
             destinationIsCentralKitchen: destination.isCentralKitchen === true,
-            transferType: clean(data.transferType || "production_distribution", 80),
+            transferType,
             status: "pending",
             items,
             totalCost: fixed(items.reduce((total, item) => total + item.quantity * item.unitCost, 0), 2),
@@ -562,7 +599,7 @@ async function dispatchTransfer(ctx, request) {
         const transferSnap = await tx.get(transferRef);
         if (!transferSnap.exists) throw new ctx.HttpsError("not-found", "Transfer not found.", { reason: "transfer_not_found" });
         const transfer = { id: transferSnap.id, ...(transferSnap.data() || {}) };
-        assertBranchAccess(ctx, staffData, [transfer.sourceBranchId, transfer.destinationBranchId], "ckDispatchTransferV2");
+        assertBranchAccess(ctx, staffData, [transfer.sourceBranchId], "ckDispatchTransferV2");
         if (transfer.status === "in_transit" || transfer.status === "received" || transfer.status === "received_with_variance") {
             result = { transferId, status: transfer.status, alreadyHandled: true };
             writeOperation(tx, opRef, { type: "ck.dispatch.v2", operationId, actor, branchIds: transfer.branchIds || [], result });
@@ -618,85 +655,136 @@ async function dispatchTransfer(ctx, request) {
 
         const dishPlans = new Map();
         const ingredientPlans = new Map();
+        // Track running balances in-memory across duplicate menuItemId / ingredientId lines.
+        const runningLotState = new Map();
+        const runningMenuState = new Map();
+        const runningIngredientState = new Map();
         for (const item of items) {
             if (item.itemType === "dish") {
                 const menuSnap = menuSnaps.get(item.menuItemId);
                 if (!menuSnap?.exists) throw new ctx.HttpsError("not-found", `Dish ${item.itemName || item.menuItemId} no longer exists.`, { reason: "menu_item_not_found" });
                 const menu = menuSnap.data() || {};
-                const currentProjection = currentPortionStock(menu, transfer.sourceBranchId);
-                const actualLots = lotSnaps.get(item.menuItemId) || [];
-                const actualAvailable = actualLots.reduce((sum, lot) => sum + qty(lot.data()?.quantity), 0);
-                const virtualSnap = virtualSnaps.get(item.menuItemId);
-                const virtualQuantity = Math.max(0, currentProjection - actualAvailable);
-                const candidates = [...actualLots];
-                if (virtualQuantity > EPSILON) {
+                if (!runningMenuState.has(item.menuItemId)) {
+                    const actualLots = lotSnaps.get(item.menuItemId) || [];
+                    const actualAvailable = actualLots.reduce((sum, lot) => sum + qty(lot.data()?.quantity), 0);
+                    const currentProjection = currentPortionStock(menu, transfer.sourceBranchId);
+                    const virtualSnap = virtualSnaps.get(item.menuItemId);
+                    const virtualRefObj = virtualSnap?.ref || virtualLotRef(ctx, transfer.sourceBranchId, item.menuItemId);
                     const virtualData = virtualSnap?.exists ? virtualSnap.data() || {} : {};
-                    candidates.push({
-                        id: virtualSnap?.id || virtualLotRef(ctx, transfer.sourceBranchId, item.menuItemId).id,
-                        ref: virtualSnap?.ref || virtualLotRef(ctx, transfer.sourceBranchId, item.menuItemId),
-                        data: () => ({ ...virtualData, quantity: virtualQuantity, unitCost: qty(virtualData.unitCost || menu.dishCost), state: "available", legacyProjection: true }),
+                    const virtualQuantity = Math.max(0, fixed(currentProjection - actualAvailable));
+                    const candidateRefs = actualLots.map((lot) => {
+                        const lotData = lot.data() || {};
+                        runningLotState.set(lot.id, { ref: lot.ref, id: lot.id, data: { ...lotData }, remaining: qty(lotData.quantity) });
+                        return lot.id;
+                    });
+                    if (virtualQuantity > EPSILON) {
+                        const virtualId = virtualSnap?.id || virtualRefObj.id;
+                        runningLotState.set(virtualId, {
+                            ref: virtualRefObj,
+                            id: virtualId,
+                            data: { ...virtualData, unitCost: qty(virtualData.unitCost || menu.dishCost), state: "available", legacyProjection: true },
+                            remaining: virtualQuantity,
+                            isVirtual: true,
+                        });
+                        if (!candidateRefs.includes(virtualId)) candidateRefs.push(virtualId);
+                    }
+                    runningMenuState.set(item.menuItemId, {
+                        menuSnap,
+                        menu,
+                        initialProjection: currentProjection,
+                        totalDispatched: 0,
+                        candidateLotIds: candidateRefs,
                     });
                 }
+                const menuState = runningMenuState.get(item.menuItemId);
+                const candidates = menuState.candidateLotIds
+                    .map((id) => runningLotState.get(id))
+                    .filter((entry) => entry && entry.remaining > EPSILON)
+                    .map((entry) => ({
+                        id: entry.id,
+                        ref: entry.ref,
+                        data: () => ({ ...entry.data, quantity: entry.remaining }),
+                    }));
                 const allocation = allocateLots(candidates, item.quantity, now);
-                const lotAllocations = [...allocation.allocations];
                 if (allocation.remaining > EPSILON) {
-                    const kitchenLotId = cleanId(`ck_prod_${transferId}_${item.transferItemId}`, "ck_lot");
-                    lotAllocations.push({
-                        id: kitchenLotId,
-                        ref: null,
-                        data: {
-                            id: kitchenLotId,
-                            branchId: transfer.sourceBranchId,
+                    throw new ctx.HttpsError(
+                        "failed-precondition",
+                        `Insufficient finished dish stock for ${item.itemName || menu.name || item.menuItemId}. Available: ${fixed(item.quantity - allocation.remaining)}, Required: ${item.quantity}. Produce stock before dispatching.`,
+                        {
+                            reason: "insufficient_dish_stock",
                             menuItemId: item.menuItemId,
-                            menuItemName: item.itemName || menu.name || item.menuItemId,
-                            quantity: allocation.remaining,
-                            unitCost: qty(item.unitCost ?? menu.dishCost),
-                            state: "available",
-                            isKitchenProduced: true,
+                            available: fixed(item.quantity - allocation.remaining),
+                            required: item.quantity,
                         },
-                        quantity: allocation.remaining,
-                        isKitchenProduced: true,
-                    });
+                    );
                 }
-                dishPlans.set(item.transferItemId, { item, menuSnap, menu, allocation: lotAllocations, virtualQuantity });
+                for (const row of allocation.allocations) {
+                    const tracked = runningLotState.get(row.id);
+                    if (tracked) {
+                        tracked.remaining = fixed(Math.max(0, tracked.remaining - row.quantity));
+                        tracked.touched = true;
+                    }
+                }
+                menuState.totalDispatched = fixed(menuState.totalDispatched + item.quantity);
+                dishPlans.set(item.transferItemId, { item, menuSnap, menu, allocation: allocation.allocations });
             } else {
                 const snap = ingredientSnaps.get(item.ingredientId);
                 if (!snap?.exists) throw new ctx.HttpsError("not-found", `Ingredient ${item.ingredientName || item.ingredientId} no longer exists.`, { reason: "ingredient_not_found" });
                 const ingredient = snap.data() || {};
-                const sourceStock = qty(asMap(ingredient.branchStocks)[transfer.sourceBranchId]);
-                const batches = ingredientBatches(ingredient, transfer.sourceBranchId);
-                const isBatchManaged = ingredient.isPerishable === true || batches.length > 0;
-                const consumed = isBatchManaged ? consumeIngredientBatches(batches, item.quantity, now) : { batches, allocations: [], remaining: Math.max(0, item.quantity - sourceStock) };
-                const available = isBatchManaged ? item.quantity - consumed.remaining : sourceStock;
-                if (available + EPSILON < item.quantity) throw new ctx.HttpsError("failed-precondition", `Insufficient ingredient stock for ${item.ingredientName || item.ingredientId}.`, { reason: "insufficient_ingredient_stock", ingredientId: item.ingredientId });
-                ingredientPlans.set(item.transferItemId, { item, snap, ingredient, sourceStock, consumed });
+                if (!runningIngredientState.has(item.ingredientId)) {
+                    runningIngredientState.set(item.ingredientId, {
+                        snap,
+                        ingredient,
+                        sourceStock: qty(asMap(ingredient.branchStocks)[transfer.sourceBranchId]),
+                        destInTransit: qty(asMap(ingredient.branchInTransitStocks)[transfer.destinationBranchId]),
+                        batches: ingredientBatches(ingredient, transfer.sourceBranchId),
+                        batchesMutated: false,
+                        isBatchManaged: ingredient.isPerishable === true || ingredientBatches(ingredient, transfer.sourceBranchId).length > 0,
+                    });
+                }
+                const ingState = runningIngredientState.get(item.ingredientId);
+                const consumed = ingState.isBatchManaged
+                    ? consumeIngredientBatches(ingState.batches, item.quantity, now)
+                    : { batches: ingState.batches, allocations: [], remaining: Math.max(0, fixed(item.quantity - ingState.sourceStock)) };
+                const available = ingState.isBatchManaged ? fixed(item.quantity - consumed.remaining) : ingState.sourceStock;
+                if (available + EPSILON < item.quantity) {
+                    throw new ctx.HttpsError("failed-precondition", `Insufficient ingredient stock for ${item.ingredientName || item.ingredientId}.`, { reason: "insufficient_ingredient_stock", ingredientId: item.ingredientId });
+                }
+                ingState.sourceStock = fixed(Math.max(0, ingState.sourceStock - item.quantity));
+                ingState.destInTransit = fixed(ingState.destInTransit + item.quantity);
+                if (consumed.allocations.length) {
+                    ingState.batches = consumed.batches;
+                    ingState.batchesMutated = true;
+                }
+                ingredientPlans.set(item.transferItemId, { item, consumed });
             }
         }
 
-        let estimatedWrites = 3 + items.length * 4;
+        let estimatedWrites = 3 + items.length * 3 + runningMenuState.size + runningIngredientState.size;
         for (const plan of dishPlans.values()) estimatedWrites += plan.allocation.length * 2;
         if (estimatedWrites > MAX_TRANSACTION_WRITES) throw new ctx.HttpsError("resource-exhausted", "This transfer exceeds the safe atomic inventory limit. Split it into smaller transfers.", { reason: "transaction_write_budget_exceeded" });
 
+        // Commit each mutated source lot exactly once with its final remaining balance.
+        for (const tracked of runningLotState.values()) {
+            if (!tracked.touched || !tracked.ref) continue;
+            const after = fixed(tracked.remaining);
+            tx.set(tracked.ref, {
+                ...tracked.data,
+                branchId: transfer.sourceBranchId,
+                menuItemId: tracked.data.menuItemId || tracked.data.id,
+                quantity: after,
+                state: after <= EPSILON ? "depleted" : "available",
+                updatedAt: now,
+                ...(tracked.data.legacyProjection ? { legacyProjection: true } : {}),
+            }, { merge: true });
+        }
+
         const dispatchedItems = [];
         for (const plan of dishPlans.values()) {
-            const { item, menuSnap, menu, allocation } = plan;
-            const sourceBefore = currentPortionStock(menu, transfer.sourceBranchId);
+            const { item, menu, allocation } = plan;
             const sourceLotAllocations = [];
             for (const allocationRow of allocation) {
                 const lot = allocationRow.data || {};
-                if (allocationRow.ref) {
-                    const before = qty(lot.quantity);
-                    const after = fixed(before - allocationRow.quantity);
-                    tx.set(allocationRow.ref, {
-                        ...lot,
-                        branchId: transfer.sourceBranchId,
-                        menuItemId: item.menuItemId,
-                        quantity: after,
-                        state: after <= EPSILON ? "depleted" : "available",
-                        updatedAt: now,
-                        ...(lot.legacyProjection ? { legacyProjection: true } : {}),
-                    }, { merge: true });
-                }
                 const transitRef = ctx.db.collection(COLLECTIONS.lots).doc(cleanId(`${transferId}_${item.transferItemId}_${allocationRow.id}`, "transit_lot"));
                 tx.set(transitRef, {
                     schemaVersion: 2,
@@ -721,23 +809,33 @@ async function dispatchTransfer(ctx, request) {
                 });
                 sourceLotAllocations.push({ lotId: allocationRow.id, transitLotId: transitRef.id, quantity: allocationRow.quantity, unitCost: fixed(lot.unitCost ?? item.unitCost ?? menu.dishCost, 6), expiresAt: lot.expiresAt || item.expiryAt || null });
             }
-            if (sourceBefore > EPSILON) {
-                tx.update(menuSnap.ref, { [path(transfer.sourceBranchId, "pos_sale")]: fixed(Math.max(0, sourceBefore - item.quantity)), updatedAt: now });
-            }
             writeMovement(ctx, tx, movementBase({ branchId: transfer.sourceBranchId, sourceBranchId: transfer.sourceBranchId, destinationBranchId: transfer.destinationBranchId, transfer, actor, operationId, itemType: "dish", quantity: -item.quantity, movementType: "dish_transfer_out", reason: `Dispatched finished dishes to ${transfer.destinationBranchName}`, extra: { menuItemId: item.menuItemId, itemName: item.itemName, bulkOrderId: item.bulkOrderId, bulkOrderLineId: item.bulkOrderLineId, sourceLotAllocations, unitCost: item.unitCost, totalCost: fixed(item.quantity * item.unitCost, 2) } }));
             writeMovement(ctx, tx, movementBase({ branchId: transfer.destinationBranchId, sourceBranchId: transfer.sourceBranchId, destinationBranchId: transfer.destinationBranchId, transfer, actor, operationId, itemType: "dish", quantity: item.quantity, movementType: "dish_transfer_in_transit", reason: `Finished dishes dispatched from ${transfer.sourceBranchName}`, extra: { menuItemId: item.menuItemId, itemName: item.itemName, bulkOrderId: item.bulkOrderId, bulkOrderLineId: item.bulkOrderLineId, unitCost: item.unitCost, totalCost: fixed(item.quantity * item.unitCost, 2) } }));
             dispatchedItems.push({ ...item, sourceLotAllocations });
         }
-        for (const plan of ingredientPlans.values()) {
-            const { item, snap, ingredient, sourceStock, consumed } = plan;
-            const destinationStock = qty(asMap(ingredient.branchStocks)[transfer.destinationBranchId]);
+        // Single update per menu_items doc.
+        for (const menuState of runningMenuState.values()) {
+            if (menuState.initialProjection > EPSILON && menuState.totalDispatched > EPSILON) {
+                tx.update(menuState.menuSnap.ref, {
+                    [path(transfer.sourceBranchId, "pos_sale")]: fixed(Math.max(0, menuState.initialProjection - menuState.totalDispatched)),
+                    updatedAt: now,
+                });
+            }
+        }
+        // Single update per ingredients doc + movements per line.
+        for (const ingState of runningIngredientState.values()) {
             const updates = {
-                [`branchStocks.${transfer.sourceBranchId}`]: fixed(Math.max(0, sourceStock - item.quantity)),
-                [`branchInTransitStocks.${transfer.destinationBranchId}`]: fixed(qty(asMap(ingredient.branchInTransitStocks)[transfer.destinationBranchId]) + item.quantity),
+                [`branchStocks.${transfer.sourceBranchId}`]: ingState.sourceStock,
+                [`branchInTransitStocks.${transfer.destinationBranchId}`]: ingState.destInTransit,
                 updatedAt: now,
             };
-            if (consumed.allocations.length) updates[`branchExpiryBatches.${transfer.sourceBranchId}`] = consumed.batches;
-            tx.update(snap.ref, updates);
+            if (ingState.batchesMutated) updates[`branchExpiryBatches.${transfer.sourceBranchId}`] = ingState.batches;
+            tx.update(ingState.snap.ref, updates);
+        }
+        for (const plan of ingredientPlans.values()) {
+            const { item, consumed } = plan;
+            const ingState = runningIngredientState.get(item.ingredientId);
+            const destinationStock = qty(asMap(ingState.ingredient.branchStocks)[transfer.destinationBranchId]);
             writeMovement(ctx, tx, movementBase({ branchId: transfer.sourceBranchId, sourceBranchId: transfer.sourceBranchId, destinationBranchId: transfer.destinationBranchId, transfer, actor, operationId, itemType: "ingredient", quantity: -item.quantity, movementType: "transfer_out", reason: `Stock transfer to ${transfer.destinationBranchName}`, extra: { ingredientId: item.ingredientId, ingredientName: item.ingredientName, unitCost: item.unitCost, totalCost: fixed(item.quantity * item.unitCost, 2), batchAllocations: consumed.allocations } }));
             writeMovement(ctx, tx, movementBase({ branchId: transfer.destinationBranchId, sourceBranchId: transfer.sourceBranchId, destinationBranchId: transfer.destinationBranchId, transfer, actor, operationId, itemType: "ingredient", quantity: item.quantity, movementType: "transfer_in_transit", reason: `Stock dispatched from ${transfer.sourceBranchName}`, extra: { ingredientId: item.ingredientId, ingredientName: item.ingredientName, balanceBefore: destinationStock, balanceAfter: destinationStock, unitCost: item.unitCost, totalCost: fixed(item.quantity * item.unitCost, 2), batchAllocations: consumed.allocations } }));
             dispatchedItems.push({ ...item, batchAllocations: consumed.allocations });
@@ -849,8 +947,17 @@ async function receiveTransfer(ctx, request) {
         const finalizedItems = [];
         const branchData = branchSnap.data() || {};
         const branchReservationUpdates = {};
+        const estimatedReceiveWrites = 3 + items.length * 4 + [...transitLotSnaps.values()].reduce((s, list) => s + list.length * 2, 0);
+        if (estimatedReceiveWrites > MAX_TRANSACTION_WRITES) {
+            throw new ctx.HttpsError("resource-exhausted", "This transfer exceeds the safe atomic receive limit. Split it into smaller transfers.", { reason: "transaction_write_budget_exceeded" });
+        }
+        // Aggregate per-doc mutations across duplicate menuItemId / ingredientId lines.
+        const menuReceiveAgg = new Map();
+        const ingReceiveAgg = new Map();
         for (const item of items) {
-            const accepted = fixed(receivedQuantityFor(item, received));
+            const detail = receivedDetailFor(item, received, ctx.HttpsError);
+            const accepted = detail.quantity;
+            const discrepancyReason = detail.discrepancyReason;
             const shortage = fixed(item.quantity - accepted);
             if (shortage > EPSILON) hasVariance = true;
             if (item.itemType === "dish") {
@@ -902,71 +1009,114 @@ async function receiveTransfer(ctx, request) {
                         }
                     }
                 }
-                if (!item.bulkOrderId && accepted > EPSILON) {
-                    const before = currentPortionStock(menu, transfer.destinationBranchId);
-                    tx.update(menuSnap.ref, {
-                        [path(transfer.destinationBranchId, "pos_sale")]: fixed(before + accepted),
-                        branchIds: ctx.FieldValue.arrayUnion(transfer.destinationBranchId),
-                        updatedAt: now,
-                    });
+                if (accepted > EPSILON) {
+                    if (!menuReceiveAgg.has(item.menuItemId)) {
+                        menuReceiveAgg.set(item.menuItemId, { ref: menuSnap.ref, menu, posAdd: 0, bulkAdd: new Map() });
+                    }
+                    const agg = menuReceiveAgg.get(item.menuItemId);
+                    if (!item.bulkOrderId) {
+                        agg.posAdd = fixed(agg.posAdd + accepted);
+                    } else {
+                        agg.bulkAdd.set(item.bulkOrderId, fixed(qty(agg.bulkAdd.get(item.bulkOrderId)) + accepted));
+                    }
                 }
-                if (item.bulkOrderId && accepted > EPSILON) {
-                    // Compatibility projection only. V2 lots/allocation records
-                    // are authoritative; this keeps old reporting and widgets
-                    // accurate during the phased migration.
-                    const before = portionPool(menu, transfer.destinationBranchId, "bulk_order", item.bulkOrderId);
-                    tx.update(menuSnap.ref, {
-                        [path(transfer.destinationBranchId, "bulk_order", item.bulkOrderId)]: fixed(before + accepted),
-                        branchIds: ctx.FieldValue.arrayUnion(transfer.destinationBranchId),
-                        updatedAt: now,
-                    });
-                }
-                if (item.bulkOrderId && accepted > EPSILON) {
+                if (item.bulkOrderId) {
                     const record = orders.get(bulkOrderRef(ctx, transfer.destinationBranchId, item.bulkOrderId).path);
                     if (!record?.snap.exists) throw new ctx.HttpsError("not-found", "Linked bulk order no longer exists.", { reason: "bulk_order_not_found" });
                     const line = record.lines.find((entry) => clean(entry.lineId, 180) === item.bulkOrderLineId && clean(entry.menuItemId, 180) === item.menuItemId) ||
                         record.lines.find((entry) => clean(entry.menuItemId, 180) === item.menuItemId);
                     if (!line) throw new ctx.HttpsError("failed-precondition", "Linked bulk-order line no longer exists.", { reason: "bulk_line_not_found" });
-                    const release = releaseRawClaims({ branchData, line, receivedQuantity: accepted });
-                    Object.assign(branchData.bulkIngredientReservations || (branchData.bulkIngredientReservations = {}), Object.fromEntries(Object.entries(release.updates).map(([key, value]) => [key.split(".").pop(), value])));
-                    Object.assign(branchReservationUpdates, release.updates);
+                    let releasedPortions = 0;
+                    if (accepted > EPSILON) {
+                        const release = releaseRawClaims({ branchData, line, receivedQuantity: accepted });
+                        Object.assign(branchData.bulkIngredientReservations || (branchData.bulkIngredientReservations = {}), Object.fromEntries(Object.entries(release.updates).map(([key, value]) => [key.split(".").pop(), value])));
+                        Object.assign(branchReservationUpdates, release.updates);
+                        releasedPortions = release.releasePortions;
+                        record.transferredByMenuItem[item.menuItemId] = fixed(
+                            qty(record.transferredByMenuItem[item.menuItemId]) + accepted,
+                        );
+                    }
                     Object.assign(line, {
                         plannedTransferQty: fixed(Math.max(0, qty(line.plannedTransferQty) - item.quantity)),
                         receivedQty: fixed(qty(line.receivedQty) + accepted),
-                        rawReleasedQty: fixed(qty(line.rawReleasedQty) + release.releasePortions),
+                        rawReleasedQty: fixed(qty(line.rawReleasedQty) + releasedPortions),
                     });
-                    record.transferredByMenuItem[item.menuItemId] = fixed(
-                        qty(record.transferredByMenuItem[item.menuItemId]) + accepted,
-                    );
                 }
-                writeMovement(ctx, tx, movementBase({ branchId: transfer.destinationBranchId, sourceBranchId: transfer.sourceBranchId, destinationBranchId: transfer.destinationBranchId, transfer, actor, operationId, itemType: "dish", quantity: accepted, movementType: item.bulkOrderId ? "bulk_dish_allocation_received" : "dish_transfer_in", reason: `Finished dishes received from ${transfer.sourceBranchName}`, extra: { menuItemId: item.menuItemId, itemName: item.itemName, bulkOrderId: item.bulkOrderId, bulkOrderLineId: item.bulkOrderLineId, unitCost: item.unitCost, totalCost: fixed(accepted * item.unitCost, 2) } }));
+                writeMovement(ctx, tx, movementBase({ branchId: transfer.destinationBranchId, sourceBranchId: transfer.sourceBranchId, destinationBranchId: transfer.destinationBranchId, transfer, actor, operationId, itemType: "dish", quantity: accepted, movementType: item.bulkOrderId ? "bulk_dish_allocation_received" : "dish_transfer_in", reason: `Finished dishes received from ${transfer.sourceBranchName}`, extra: { menuItemId: item.menuItemId, itemName: item.itemName, bulkOrderId: item.bulkOrderId, bulkOrderLineId: item.bulkOrderLineId, unitCost: item.unitCost, totalCost: fixed(accepted * item.unitCost, 2), ...(discrepancyReason ? { discrepancyReason } : {}) } }));
                 if (shortage > EPSILON) {
                     const lossRef = ctx.db.collection(COLLECTIONS.waste).doc();
-                    tx.set(lossRef, { branchIds: [transfer.destinationBranchId], itemType: "dish", itemId: item.menuItemId, itemName: item.itemName, quantity: shortage, unit: item.unit, reason: "transit_damage", reasonNote: `Transfer ${transfer.transferNumber}: short received`, sourceType: "transfer_in_shrinkage", referenceId: transferId, unitCost: item.unitCost, estimatedLoss: fixed(shortage * item.unitCost, 2), recordedBy: actor.name, wasteDate: now, createdAt: now, updatedAt: now });
-                    writeMovement(ctx, tx, movementBase({ branchId: transfer.destinationBranchId, sourceBranchId: transfer.sourceBranchId, destinationBranchId: transfer.destinationBranchId, transfer, actor, operationId, itemType: "dish", quantity: -shortage, movementType: "transfer_in_shrinkage", reason: "Dish short received in transit", extra: { menuItemId: item.menuItemId, itemName: item.itemName, bulkOrderId: item.bulkOrderId, bulkOrderLineId: item.bulkOrderLineId, unitCost: item.unitCost, totalCost: fixed(shortage * item.unitCost, 2) } }));
+                    const wasteNote = discrepancyReason
+                        ? `Transfer ${transfer.transferNumber}: short received (${discrepancyReason})`
+                        : `Transfer ${transfer.transferNumber}: short received`;
+                    tx.set(lossRef, { branchIds: [transfer.destinationBranchId], itemType: "dish", itemId: item.menuItemId, itemName: item.itemName, quantity: shortage, unit: item.unit, reason: discrepancyReason || "transit_damage", reasonNote: wasteNote, sourceType: "transfer_in_shrinkage", referenceId: transferId, unitCost: item.unitCost, estimatedLoss: fixed(shortage * item.unitCost, 2), recordedBy: actor.name, wasteDate: now, createdAt: now, updatedAt: now });
+                    writeMovement(ctx, tx, movementBase({ branchId: transfer.destinationBranchId, sourceBranchId: transfer.sourceBranchId, destinationBranchId: transfer.destinationBranchId, transfer, actor, operationId, itemType: "dish", quantity: -shortage, movementType: "transfer_in_shrinkage", reason: discrepancyReason ? `Dish short received in transit: ${discrepancyReason}` : "Dish short received in transit", extra: { menuItemId: item.menuItemId, itemName: item.itemName, bulkOrderId: item.bulkOrderId, bulkOrderLineId: item.bulkOrderLineId, unitCost: item.unitCost, totalCost: fixed(shortage * item.unitCost, 2), ...(discrepancyReason ? { discrepancyReason } : {}) } }));
                 }
-                finalizedItems.push({ ...item, receivedQuantity: accepted, shortageQuantity: shortage });
+                finalizedItems.push({ ...item, receivedQuantity: accepted, shortageQuantity: shortage, ...(discrepancyReason ? { discrepancyReason } : {}) });
             } else {
                 const ingSnap = ingredientSnaps.get(item.ingredientId);
                 if (!ingSnap?.exists) throw new ctx.HttpsError("not-found", "A transferred ingredient no longer exists.", { reason: "ingredient_not_found" });
                 const ing = ingSnap.data() || {};
-                const stockMap = asMap(ing.branchStocks);
-                const transitMap = asMap(ing.branchInTransitStocks);
-                const transit = qty(transitMap[transfer.destinationBranchId]);
-                if (transit + EPSILON < item.quantity) throw new ctx.HttpsError("failed-precondition", "Ingredient in-transit quantity does not match the transfer document.", { reason: "ingredient_in_transit_mismatch" });
-                const updates = {
-                    [`branchInTransitStocks.${transfer.destinationBranchId}`]: fixed(Math.max(0, transit - item.quantity)),
-                    [`branchStocks.${transfer.destinationBranchId}`]: fixed(qty(stockMap[transfer.destinationBranchId]) + accepted),
-                    updatedAt: now,
-                };
+                if (!ingReceiveAgg.has(item.ingredientId)) {
+                    ingReceiveAgg.set(item.ingredientId, {
+                        ref: ingSnap.ref,
+                        transit: qty(asMap(ing.branchInTransitStocks)[transfer.destinationBranchId]),
+                        stock: qty(asMap(ing.branchStocks)[transfer.destinationBranchId]),
+                        batches: ingredientBatches(ing, transfer.destinationBranchId),
+                        batchesMutated: false,
+                    });
+                }
+                const ingAgg = ingReceiveAgg.get(item.ingredientId);
+                if (ingAgg.transit + EPSILON < item.quantity) throw new ctx.HttpsError("failed-precondition", "Ingredient in-transit quantity does not match the transfer document.", { reason: "ingredient_in_transit_mismatch", ingredientId: item.ingredientId });
+                ingAgg.transit = fixed(Math.max(0, ingAgg.transit - item.quantity));
+                ingAgg.stock = fixed(ingAgg.stock + accepted);
                 const sourceItem = asList(transfer.items).find((row) => clean(asMap(row).transferItemId, 100) === item.transferItemId) || {};
                 const allocations = asList(sourceItem.batchAllocations);
-                if (allocations.length && accepted > EPSILON) updates[`branchExpiryBatches.${transfer.destinationBranchId}`] = restoreIngredientBatches(ingredientBatches(ing, transfer.destinationBranchId), allocations.map((row) => ({ ...row, quantity: fixed(qty(row.quantity) * (accepted / item.quantity)) })));
-                tx.update(ingSnap.ref, updates);
-                writeMovement(ctx, tx, movementBase({ branchId: transfer.destinationBranchId, sourceBranchId: transfer.sourceBranchId, destinationBranchId: transfer.destinationBranchId, transfer, actor, operationId, itemType: "ingredient", quantity: accepted, movementType: "transfer_in", reason: `Stock received from ${transfer.sourceBranchName}`, extra: { ingredientId: item.ingredientId, ingredientName: item.ingredientName, unitCost: item.unitCost, totalCost: fixed(accepted * item.unitCost, 2) } }));
-                if (shortage > EPSILON) writeMovement(ctx, tx, movementBase({ branchId: transfer.destinationBranchId, sourceBranchId: transfer.sourceBranchId, destinationBranchId: transfer.destinationBranchId, transfer, actor, operationId, itemType: "ingredient", quantity: -shortage, movementType: "transfer_in_shrinkage", reason: "Ingredient short received in transit", extra: { ingredientId: item.ingredientId, ingredientName: item.ingredientName, unitCost: item.unitCost, totalCost: fixed(shortage * item.unitCost, 2) } }));
-                finalizedItems.push({ ...item, receivedQuantity: accepted, shortageQuantity: shortage });
+                if (allocations.length && accepted > EPSILON) {
+                    ingAgg.batches = restoreIngredientBatches(
+                        ingAgg.batches,
+                        allocations.map((row) => ({ ...row, quantity: fixed(qty(row.quantity) * (accepted / item.quantity)) })),
+                    );
+                    ingAgg.batchesMutated = true;
+                }
+                writeMovement(ctx, tx, movementBase({ branchId: transfer.destinationBranchId, sourceBranchId: transfer.sourceBranchId, destinationBranchId: transfer.destinationBranchId, transfer, actor, operationId, itemType: "ingredient", quantity: accepted, movementType: "transfer_in", reason: `Stock received from ${transfer.sourceBranchName}`, extra: { ingredientId: item.ingredientId, ingredientName: item.ingredientName, unitCost: item.unitCost, totalCost: fixed(accepted * item.unitCost, 2), ...(discrepancyReason ? { discrepancyReason } : {}) } }));
+                if (shortage > EPSILON) {
+                    const lossRef = ctx.db.collection(COLLECTIONS.waste).doc();
+                    const wasteNote = discrepancyReason
+                        ? `Transfer ${transfer.transferNumber}: short received (${discrepancyReason})`
+                        : `Transfer ${transfer.transferNumber}: short received`;
+                    tx.set(lossRef, { branchIds: [transfer.destinationBranchId], itemType: "ingredient", itemId: item.ingredientId, itemName: item.ingredientName, quantity: shortage, unit: item.unit, reason: discrepancyReason || "transit_damage", reasonNote: wasteNote, sourceType: "transfer_in_shrinkage", referenceId: transferId, unitCost: item.unitCost, estimatedLoss: fixed(shortage * item.unitCost, 2), recordedBy: actor.name, wasteDate: now, createdAt: now, updatedAt: now });
+                    writeMovement(ctx, tx, movementBase({ branchId: transfer.destinationBranchId, sourceBranchId: transfer.sourceBranchId, destinationBranchId: transfer.destinationBranchId, transfer, actor, operationId, itemType: "ingredient", quantity: -shortage, movementType: "transfer_in_shrinkage", reason: discrepancyReason ? `Ingredient short received in transit: ${discrepancyReason}` : "Ingredient short received in transit", extra: { ingredientId: item.ingredientId, ingredientName: item.ingredientName, unitCost: item.unitCost, totalCost: fixed(shortage * item.unitCost, 2), ...(discrepancyReason ? { discrepancyReason } : {}) } }));
+                }
+                finalizedItems.push({ ...item, receivedQuantity: accepted, shortageQuantity: shortage, ...(discrepancyReason ? { discrepancyReason } : {}) });
             }
+        }
+        // Single update per menu_items doc.
+        for (const agg of menuReceiveAgg.values()) {
+            const updates = {
+                branchIds: ctx.FieldValue.arrayUnion(transfer.destinationBranchId),
+                updatedAt: now,
+            };
+            if (agg.posAdd > EPSILON) {
+                updates[path(transfer.destinationBranchId, "pos_sale")] = fixed(currentPortionStock(agg.menu, transfer.destinationBranchId) + agg.posAdd);
+            }
+            for (const [bulkId, addQty] of agg.bulkAdd) {
+                if (addQty > EPSILON) {
+                    updates[path(transfer.destinationBranchId, "bulk_order", bulkId)] = fixed(portionPool(agg.menu, transfer.destinationBranchId, "bulk_order", bulkId) + addQty);
+                }
+            }
+            tx.update(agg.ref, updates);
+        }
+        // Single update per ingredients doc.
+        for (const ingAgg of ingReceiveAgg.values()) {
+            const updates = {
+                [`branchInTransitStocks.${transfer.destinationBranchId}`]: ingAgg.transit,
+                [`branchStocks.${transfer.destinationBranchId}`]: ingAgg.stock,
+                updatedAt: now,
+            };
+            if (ingAgg.batchesMutated) {
+                updates[`branchExpiryBatches.${transfer.destinationBranchId}`] = ingAgg.batches;
+            }
+            tx.update(ingAgg.ref, updates);
         }
         if (Object.keys(branchReservationUpdates).length) {
             tx.update(branchRef, branchReservationUpdates);
@@ -1005,10 +1155,17 @@ async function cancelTransfer(ctx, request) {
         const snap = await tx.get(transferRef);
         if (!snap.exists) throw new ctx.HttpsError("not-found", "Transfer not found.", { reason: "transfer_not_found" });
         const transfer = { id: snap.id, ...(snap.data() || {}) };
-        assertBranchAccess(ctx, staffData, transfer.branchIds || [], "ckCancelTransferV2");
         if (transfer.status === "cancelled") { result = { transferId, status: "cancelled", alreadyHandled: true }; writeOperation(tx, opRef, { type: "ck.cancel.v2", operationId, actor, branchIds: transfer.branchIds || [], result }); return; }
         if (["received", "received_with_variance"].includes(transfer.status)) throw new ctx.HttpsError("failed-precondition", "Received transfers require a reversal or disposition; they cannot be cancelled.", { reason: "transfer_already_received" });
+        // In-transit cancellations return stock to the source branch, so require source branch access.
+        // Pending transfers may be cancelled by either party.
+        if (transfer.status === "in_transit") {
+            assertBranchAccess(ctx, staffData, [transfer.sourceBranchId], "ckCancelTransferV2");
+        } else {
+            assertBranchAccess(ctx, staffData, transfer.branchIds || [transfer.sourceBranchId, transfer.destinationBranchId], "ckCancelTransferV2");
+        }
         const items = normalizedItems(transfer.items);
+        const rawItems = asList(transfer.items).map((row) => asMap(row));
         const orderRefs = new Map();
         for (const item of items.filter((item) => item.itemType === "dish" && item.bulkOrderId)) {
             const ref = bulkOrderRef(ctx, transfer.destinationBranchId, item.bulkOrderId);
@@ -1017,6 +1174,7 @@ async function cancelTransfer(ctx, request) {
         // Firestore transactions require every read before the first write.
         const menuSnaps = new Map();
         const transitLots = new Map();
+        const sourceLotSnaps = new Map();
         const ingredientSnaps = new Map();
         if (transfer.status === "in_transit") {
             for (const item of items) {
@@ -1025,20 +1183,52 @@ async function cancelTransfer(ctx, request) {
                         menuSnaps.set(item.menuItemId, await tx.get(ctx.db.collection(COLLECTIONS.menuItems).doc(item.menuItemId)));
                     }
                     transitLots.set(item.transferItemId, await tx.get(ctx.db.collection(COLLECTIONS.lots).where("transferId", "==", transferId).where("transferItemId", "==", item.transferItemId).where("state", "==", "in_transit")));
+                    const rawItem = rawItems.find((row) => clean(row.transferItemId, 100) === item.transferItemId) || {};
+                    for (const alloc of asList(rawItem.sourceLotAllocations)) {
+                        const lotId = clean(asMap(alloc).lotId, 180);
+                        // Skip legacy synthetic kitchen-produced lots that never existed in finished_dish_lots.
+                        if (!lotId || lotId.startsWith("ck_prod_") || sourceLotSnaps.has(lotId)) continue;
+                        sourceLotSnaps.set(lotId, await tx.get(ctx.db.collection(COLLECTIONS.lots).doc(lotId)));
+                    }
                 } else if (!ingredientSnaps.has(item.ingredientId)) {
                     ingredientSnaps.set(item.ingredientId, await tx.get(ctx.db.collection(COLLECTIONS.ingredients).doc(item.ingredientId)));
                 }
             }
+            const estimatedCancelWrites = 3 + items.length * 2 + sourceLotSnaps.size +
+                [...transitLots.values()].reduce((s, l) => s + (l?.docs?.length || 0), 0);
+            if (estimatedCancelWrites > MAX_TRANSACTION_WRITES) {
+                throw new ctx.HttpsError("resource-exhausted", "This transfer exceeds the safe atomic cancel limit. Contact an administrator to reverse it.", { reason: "transaction_write_budget_exceeded" });
+            }
         }
         const now = new Date();
         if (transfer.status === "in_transit") {
+            const menuRestoreAgg = new Map();
+            const sourceLotRestoreAgg = new Map();
+            const ingRestoreAgg = new Map();
             for (const item of items) {
+                const rawItem = rawItems.find((row) => clean(row.transferItemId, 100) === item.transferItemId) || {};
                 if (item.itemType === "dish") {
-                    const menuSnap = menuSnaps.get(item.menuItemId);
-                    if (menuSnap?.exists) {
-                        const menu = menuSnap.data() || {};
-                        const before = currentPortionStock(menu, transfer.sourceBranchId);
-                        tx.update(menuSnap.ref, { [path(transfer.sourceBranchId, "pos_sale")]: fixed(before + item.quantity), updatedAt: now });
+                    if (!menuRestoreAgg.has(item.menuItemId)) {
+                        menuRestoreAgg.set(item.menuItemId, { snap: menuSnaps.get(item.menuItemId), addQty: 0 });
+                    }
+                    menuRestoreAgg.get(item.menuItemId).addQty = fixed(menuRestoreAgg.get(item.menuItemId).addQty + item.quantity);
+                    for (const allocRaw of asList(rawItem.sourceLotAllocations)) {
+                        const alloc = asMap(allocRaw);
+                        const lotId = clean(alloc.lotId, 180);
+                        const restoreQty = fixed(qty(alloc.quantity));
+                        if (!lotId || lotId.startsWith("ck_prod_") || restoreQty <= EPSILON) continue;
+                        if (!sourceLotRestoreAgg.has(lotId)) {
+                            sourceLotRestoreAgg.set(lotId, {
+                                snap: sourceLotSnaps.get(lotId),
+                                addQty: 0,
+                                unitCost: qty(alloc.unitCost ?? item.unitCost),
+                                expiresAt: alloc.expiresAt || item.expiryAt || null,
+                                menuItemId: item.menuItemId,
+                                menuItemName: item.itemName,
+                                unit: item.unit,
+                            });
+                        }
+                        sourceLotRestoreAgg.get(lotId).addQty = fixed(sourceLotRestoreAgg.get(lotId).addQty + restoreQty);
                     }
                     const transit = transitLots.get(item.transferItemId);
                     for (const lot of (transit?.docs || [])) tx.update(lot.ref, { quantity: 0, state: "depleted", cancelledAt: now, updatedAt: now });
@@ -1046,14 +1236,83 @@ async function cancelTransfer(ctx, request) {
                 } else {
                     const ingSnap = ingredientSnaps.get(item.ingredientId);
                     if (ingSnap?.exists) {
-                        const ing = ingSnap.data() || {};
-                        tx.update(ingSnap.ref, {
-                            [`branchStocks.${transfer.sourceBranchId}`]: fixed(qty(asMap(ing.branchStocks)[transfer.sourceBranchId]) + item.quantity),
-                            [`branchInTransitStocks.${transfer.destinationBranchId}`]: fixed(Math.max(0, qty(asMap(ing.branchInTransitStocks)[transfer.destinationBranchId]) - item.quantity)),
-                            updatedAt: now,
-                        });
+                        if (!ingRestoreAgg.has(item.ingredientId)) {
+                            const ing = ingSnap.data() || {};
+                            ingRestoreAgg.set(item.ingredientId, {
+                                ref: ingSnap.ref,
+                                stock: qty(asMap(ing.branchStocks)[transfer.sourceBranchId]),
+                                transit: qty(asMap(ing.branchInTransitStocks)[transfer.destinationBranchId]),
+                                batches: ingredientBatches(ing, transfer.sourceBranchId),
+                                batchesMutated: false,
+                            });
+                        }
+                        const agg = ingRestoreAgg.get(item.ingredientId);
+                        agg.stock = fixed(agg.stock + item.quantity);
+                        agg.transit = fixed(Math.max(0, agg.transit - item.quantity));
+                        const allocations = asList(rawItem.batchAllocations);
+                        if (allocations.length) {
+                            agg.batches = restoreIngredientBatches(agg.batches, allocations);
+                            agg.batchesMutated = true;
+                        }
+                        writeMovement(ctx, tx, movementBase({
+                            branchId: transfer.sourceBranchId,
+                            sourceBranchId: transfer.sourceBranchId,
+                            destinationBranchId: transfer.destinationBranchId,
+                            transfer,
+                            actor,
+                            operationId,
+                            itemType: "ingredient",
+                            quantity: item.quantity,
+                            movementType: "transfer_cancelled_return",
+                            reason: clean(data.reason || "In-transit transfer cancelled", 500),
+                            extra: {
+                                ingredientId: item.ingredientId,
+                                ingredientName: item.ingredientName,
+                                unitCost: item.unitCost,
+                                totalCost: fixed(item.quantity * item.unitCost, 2),
+                                ...(allocations.length ? { batchAllocations: allocations } : {}),
+                            },
+                        }));
                     }
                 }
+            }
+            // Restore original source finished_dish_lots (single write per lot).
+            for (const [lotId, agg] of sourceLotRestoreAgg) {
+                const lotRef = agg.snap?.ref || ctx.db.collection(COLLECTIONS.lots).doc(lotId);
+                const existingData = agg.snap?.exists ? (agg.snap.data() || {}) : {};
+                const restoredQty = fixed(qty(existingData.quantity) + agg.addQty);
+                tx.set(lotRef, {
+                    ...existingData,
+                    branchId: existingData.branchId || transfer.sourceBranchId,
+                    menuItemId: existingData.menuItemId || agg.menuItemId,
+                    menuItemName: existingData.menuItemName || agg.menuItemName,
+                    unit: existingData.unit || agg.unit,
+                    unitCost: qty(existingData.unitCost ?? agg.unitCost),
+                    expiresAt: existingData.expiresAt || agg.expiresAt || null,
+                    quantity: restoredQty,
+                    state: "available",
+                    updatedAt: now,
+                }, { merge: true });
+            }
+            // Single update per menu_items doc.
+            for (const agg of menuRestoreAgg.values()) {
+                if (agg.snap?.exists && agg.addQty > EPSILON) {
+                    const menu = agg.snap.data() || {};
+                    const before = currentPortionStock(menu, transfer.sourceBranchId);
+                    tx.update(agg.snap.ref, { [path(transfer.sourceBranchId, "pos_sale")]: fixed(before + agg.addQty), updatedAt: now });
+                }
+            }
+            // Single update per ingredients doc.
+            for (const agg of ingRestoreAgg.values()) {
+                const updates = {
+                    [`branchStocks.${transfer.sourceBranchId}`]: agg.stock,
+                    [`branchInTransitStocks.${transfer.destinationBranchId}`]: agg.transit,
+                    updatedAt: now,
+                };
+                if (agg.batchesMutated) {
+                    updates[`branchExpiryBatches.${transfer.sourceBranchId}`] = agg.batches;
+                }
+                tx.update(agg.ref, updates);
             }
         }
         for (const record of orderRefs.values()) {
@@ -1123,22 +1382,46 @@ async function fulfillBulkOrder(ctx, request) {
             }
         }
         const ingredientNeeds = new Map();
+        const immediateClaimRelease = new Map();
         const fulfillPlan = [];
         const discrepancies = [];
+        // Track remaining lot & local pos_sale balances across lines to prevent double-consumption.
+        const remainingByLotId = new Map();
+        for (const lot of allocationSnaps.docs) {
+            const lotData = lot.data() || {};
+            if (!isExpired(lotData.expiresAt)) {
+                remainingByLotId.set(lot.id, qty(lotData.quantity));
+            }
+        }
+        const remainingPosByMenu = new Map();
         for (const line of lines) {
             const ordered = qty(line.orderedQty ?? line.quantity);
-            const lineLots = lotsByLine.get(clean(line.lineId, 180)) ||
+            const rawLineLots = lotsByLine.get(clean(line.lineId, 180)) ||
                 lotsByMenuItem.get(clean(line.menuItemId, 180)) ||
                 [];
+            const lineLots = rawLineLots
+                .filter((lot) => qty(remainingByLotId.get(lot.id)) > EPSILON)
+                .map((lot) => ({
+                    id: lot.id,
+                    ref: lot.ref,
+                    data: () => ({ ...(lot.data() || {}), quantity: qty(remainingByLotId.get(lot.id)) }),
+                }));
             const allocation = allocateLots(lineLots, ordered, new Date());
+            for (const taken of allocation.allocations) {
+                remainingByLotId.set(taken.id, fixed(Math.max(0, qty(remainingByLotId.get(taken.id)) - taken.quantity)));
+            }
             const portionsNeededAfterLots = allocation.remaining;
 
             // Check if local branch has prepared/sellable dish portions in pos_sale
             const menuItemId = clean(line.menuItemId, 180);
             const menuSnap = menuSnaps.get(menuItemId);
             const menuData = menuSnap?.exists ? (menuSnap.data() || {}) : {};
-            const availablePosStock = portionPool(menuData, branchId, "pos_sale");
+            if (!remainingPosByMenu.has(menuItemId)) {
+                remainingPosByMenu.set(menuItemId, portionPool(menuData, branchId, "pos_sale"));
+            }
+            const availablePosStock = qty(remainingPosByMenu.get(menuItemId));
             const dishPortionsFromLocal = Math.min(portionsNeededAfterLots, availablePosStock);
+            remainingPosByMenu.set(menuItemId, fixed(Math.max(0, availablePosStock - dishPortionsFromLocal)));
             const rawPortions = fixed(portionsNeededAfterLots - dishPortionsFromLocal);
 
             const expectedRaw = openRawPortions(line);
@@ -1157,9 +1440,16 @@ async function fulfillBulkOrder(ctx, request) {
             }
             for (const claim of lineClaims(line)) {
                 if (claim.isDeferred === true && !allowVariance) throw new ctx.HttpsError("failed-precondition", "Deferred ingredient procurement must be resolved before fulfillment.", { reason: "deferred_claim_unresolved", ingredientId: claim.ingredientId });
+                const ingIdClean = clean(claim.ingredientId, 180);
                 const perPortion = qty(claim.quantityPerPortion ?? qty(claim.totalQty) / Math.max(1, ordered));
                 const needed = fixed(perPortion * Math.min(rawPortions, expectedRaw));
-                if (needed > EPSILON) ingredientNeeds.set(clean(claim.ingredientId, 180), { claim, quantity: fixed(qty(ingredientNeeds.get(clean(claim.ingredientId, 180))?.quantity) + needed) });
+                if (needed > EPSILON) ingredientNeeds.set(ingIdClean, { claim, quantity: fixed(qty(ingredientNeeds.get(ingIdClean)?.quantity) + needed) });
+                if (claim.isDeferred !== true && ingIdClean) {
+                    const releaseTotal = fixed(perPortion * expectedRaw);
+                    if (releaseTotal > EPSILON) {
+                        immediateClaimRelease.set(ingIdClean, fixed(qty(immediateClaimRelease.get(ingIdClean)) + releaseTotal));
+                    }
+                }
             }
             fulfillPlan.push({
                 line,
@@ -1204,11 +1494,13 @@ async function fulfillBulkOrder(ctx, request) {
         const posOrderRef = ctx.db.collection(COLLECTIONS.orders).doc(cleanId(`bulk_${bulkOrderId}`, "bulk_order"));
         const existingPos = await tx.get(posOrderRef);
         if (existingPos.exists) { result = { bulkOrderId, orderId: posOrderRef.id, alreadyHandled: true }; writeOperation(tx, opRef, { type: "bulk.fulfill.v2", operationId, actor, branchIds: [branchId], result }); return; }
+        const finalLotUpdates = new Map();
+        const menuFulfillAgg = new Map();
         for (const row of fulfillPlan) {
             for (const allocation of row.allocated) {
                 const lot = allocation.data || {};
-                const remaining = fixed(qty(lot.quantity) - allocation.quantity);
-                tx.update(allocation.ref, { quantity: remaining, state: remaining <= EPSILON ? "consumed" : "allocated", consumedAt: remaining <= EPSILON ? now : null, updatedAt: now });
+                const remaining = fixed(qty(remainingByLotId.get(allocation.id)));
+                finalLotUpdates.set(allocation.id, { ref: allocation.ref, remaining });
                 writeMovement(ctx, tx, movementBase({ branchId, sourceBranchId: branchId, destinationBranchId: branchId, transfer: null, actor, operationId, itemType: "dish", quantity: -allocation.quantity, movementType: "bulk_order_dish_consumption", reason: `Bulk-order fulfillment ${bulkOrderId}`, extra: { menuItemId: row.line.menuItemId, itemName: row.line.menuItemName, bulkOrderId, bulkOrderLineId: row.line.lineId, lotId: allocation.id, unitCost: qty(lot.unitCost), totalCost: fixed(allocation.quantity * qty(lot.unitCost), 2) } }));
             }
             row.line.consumedAllocatedQty = fixed(qty(row.line.consumedAllocatedQty) + row.allocatedQty);
@@ -1218,13 +1510,11 @@ async function fulfillBulkOrder(ctx, request) {
             const menuItemId = clean(row.line.menuItemId, 180);
             const menuSnap = menuSnaps.get(menuItemId);
             if (menuSnap?.exists) {
-                const menuUpdates = {
-                    [path(branchId, "bulk_order", bulkOrderId)]: ctx.FieldValue.delete(),
-                    updatedAt: now,
-                };
+                if (!menuFulfillAgg.has(menuItemId)) {
+                    menuFulfillAgg.set(menuItemId, { ref: menuSnap.ref, localDeduct: 0 });
+                }
                 if (row.dishPortionsFromLocal > EPSILON) {
-                    const currentPos = portionPool(menuSnap.data() || {}, branchId, "pos_sale");
-                    menuUpdates[path(branchId, "pos_sale")] = fixed(Math.max(0, currentPos - row.dishPortionsFromLocal));
+                    menuFulfillAgg.get(menuItemId).localDeduct = fixed(menuFulfillAgg.get(menuItemId).localDeduct + row.dishPortionsFromLocal);
                     writeMovement(ctx, tx, movementBase({
                         branchId,
                         sourceBranchId: branchId,
@@ -1246,10 +1536,24 @@ async function fulfillBulkOrder(ctx, request) {
                         },
                     }));
                 }
-                tx.update(menuSnap.ref, menuUpdates);
             }
         }
+        // Single update per lot doc and per menu_items doc.
+        for (const { ref, remaining } of finalLotUpdates.values()) {
+            tx.update(ref, { quantity: remaining, state: remaining <= EPSILON ? "consumed" : "allocated", consumedAt: remaining <= EPSILON ? now : null, updatedAt: now });
+        }
+        for (const [menuItemId, agg] of menuFulfillAgg) {
+            const menuUpdates = {
+                [path(branchId, "bulk_order", bulkOrderId)]: ctx.FieldValue.delete(),
+                updatedAt: now,
+            };
+            if (agg.localDeduct > EPSILON) {
+                menuUpdates[path(branchId, "pos_sale")] = fixed(Math.max(0, qty(remainingPosByMenu.get(menuItemId))));
+            }
+            tx.update(agg.ref, menuUpdates);
+        }
         const branchUpdates = {};
+        const handledReservationIds = new Set();
         for (const [ingredientId, need] of ingredientNeeds) {
             const snap = ingredientSnaps.get(ingredientId);
             if (!snap?.exists) continue;
@@ -1258,8 +1562,18 @@ async function fulfillBulkOrder(ctx, request) {
             const deduction = Math.min(before, need.quantity);
             if (deduction > EPSILON) {
                 tx.update(snap.ref, { [`branchStocks.${branchId}`]: fixed(before - deduction), updatedAt: now });
-                branchUpdates[`bulkIngredientReservations.${ingredientId}`] = fixed(Math.max(0, qty(reserveMap[ingredientId]) - deduction));
+                const releaseQty = Math.max(deduction, qty(immediateClaimRelease.get(ingredientId)));
+                handledReservationIds.add(ingredientId);
+                branchUpdates[`bulkIngredientReservations.${ingredientId}`] = fixed(Math.max(0, qty(reserveMap[ingredientId]) - releaseQty));
                 writeMovement(ctx, tx, movementBase({ branchId, sourceBranchId: branchId, destinationBranchId: branchId, transfer: null, actor, operationId, itemType: "ingredient", quantity: -deduction, movementType: "bulk_order_raw_consumption", reason: `Bulk-order fulfillment ${bulkOrderId}`, extra: { ingredientId, ingredientName: need.claim.ingredientName, bulkOrderId, unit: need.claim.unit } }));
+            }
+        }
+        // Also release any remaining immediate ingredient reservations covered by CK/local cooked dish portions
+        for (const [ingredientId, releaseQty] of immediateClaimRelease) {
+            if (handledReservationIds.has(ingredientId)) continue;
+            const existingReserved = qty(reserveMap[ingredientId]);
+            if (existingReserved > EPSILON && releaseQty > EPSILON) {
+                branchUpdates[`bulkIngredientReservations.${ingredientId}`] = fixed(Math.max(0, existingReserved - releaseQty));
             }
         }
         if (Object.keys(branchUpdates).length) tx.update(branchRef, branchUpdates);
@@ -1306,21 +1620,53 @@ async function fulfillBulkOrder(ctx, request) {
             });
         }
 
+        const rawFulfillmentType = clean(order.fulfillmentType || "in_house", 60).toLowerCase();
+        const mappedOrderType = (rawFulfillmentType === "delivery" || rawFulfillmentType === "catering_delivery")
+            ? "delivery"
+            : ((rawFulfillmentType === "takeaway" || rawFulfillmentType === "pickup") ? "takeaway" : "dine_in");
+        const orderTableId = clean(order.tableId, 120);
+        const orderTableName = clean(order.tableName, 120);
+        const orderTableIds = asList(order.tableIds).map((t) => clean(t, 120)).filter(Boolean);
+        const initialPosStatus = allPrepared ? "prepared" : "pending";
+
         tx.set(posOrderRef, {
+            branchId,
             branchIds: [branchId],
             source: "pos",
             orderSource: "pos",
-            status: allPrepared ? "prepared" : "pending",
-            orderStatus: allPrepared ? "prepared" : "pending",
+            posOrder: true,
+            Order_type: mappedOrderType,
+            orderType: mappedOrderType,
+            status: initialPosStatus,
+            orderStatus: initialPosStatus,
             bulkOrderId,
             eventName: clean(order.eventName, 180),
+            bulkOrderEventName: clean(order.eventName, 180),
+            ...(order.eventDate ? { eventDate: order.eventDate, scheduledFor: order.eventDate } : {}),
             customerName: clean(order.customerName, 180),
             customerPhone: clean(order.customerPhone, 80),
+            ...(mappedOrderType === "dine_in" && orderTableId ? {
+                tableId: orderTableId,
+                tableName: orderTableName || orderTableId,
+                tableNumber: orderTableName || orderTableId,
+                tableIds: orderTableIds.length ? orderTableIds : [orderTableId],
+            } : {}),
+            ...(qty(order.partySize) > 0 ? { guestCount: Math.max(1, Math.round(qty(order.partySize))) } : {}),
+            ...(mappedOrderType === "delivery" ? {
+                deliveryAddress: clean(order.deliveryAddress, 300),
+                deliveryPhone: clean(order.deliveryPhone || order.customerPhone, 80),
+                ...(order.dispatchTime ? { dispatchTime: order.dispatchTime } : {}),
+                ...(order.driverNotes ? { driverNotes: clean(order.driverNotes, 300) } : {}),
+            } : {}),
             items: posItems,
-            subtotal: qty(order.totalAmount),
+            subtotal: qty(order.subtotal ?? order.totalAmount),
+            taxAmount: qty(order.taxAmount),
+            discount: qty(order.discount ?? order.discountAmount),
+            deliveryFee: qty(order.deliveryFee),
             totalAmount: orderTotal,
             paidAmount: totalPaid,
             balanceDue,
+            isPaid: paymentStatus === "paid",
             paymentStatus,
             paymentHistory: mergedPaymentHistory,
             paymentMethod: hasPayment ? clean(paymentData.method || paymentData.paymentMethod || "card", 40) : (totalPaid >= orderTotal ? "advance_deposit" : "split"),
@@ -1333,7 +1679,10 @@ async function fulfillBulkOrder(ctx, request) {
                 varianceApprovedBy: actor.name,
                 varianceReason: varianceReason || "Manager override",
             } : {}),
+            timestamps: { [initialPosStatus]: now },
+            timestamp: now,
             createdAt: now,
+            createdBy: clean(actor.email || actor.id || "system", 180),
             updatedAt: now,
             fulfillmentOperationId: operationId,
         });
@@ -1451,7 +1800,23 @@ async function cancelBulkOrder(ctx, request) {
         }
         const lines = planLines(order);
         if (!lines.length) throw new ctx.HttpsError("failed-precondition", "This order has no V2 fulfillment plan. Migrate it before cancelling.", { reason: "missing_fulfillment_plan" });
-        const allocatedLots = await tx.get(ctx.db.collection(COLLECTIONS.lots).where("branchId", "==", branchId).where("state", "==", "allocated").where("bulkOrderId", "==", bulkOrderId));
+        const [allocatedLots, pendingTransfers, inTransitTransfers] = await Promise.all([
+            tx.get(ctx.db.collection(COLLECTIONS.lots).where("branchId", "==", branchId).where("state", "==", "allocated").where("bulkOrderId", "==", bulkOrderId)),
+            tx.get(ctx.db.collection(COLLECTIONS.transfers).where("branchIds", "array-contains", branchId).where("status", "==", "pending")),
+            tx.get(ctx.db.collection(COLLECTIONS.transfers).where("branchIds", "array-contains", branchId).where("status", "==", "in_transit")),
+        ]);
+        const activeLinkedTransfers = [...pendingTransfers.docs, ...inTransitTransfers.docs].filter((doc) => {
+            const t = doc.data() || {};
+            return asList(t.items).some((row) => clean(asMap(row).bulkOrderId, 180) === bulkOrderId);
+        });
+        if (activeLinkedTransfers.length > 0) {
+            const numbers = activeLinkedTransfers.map((doc) => clean(doc.data()?.transferNumber || doc.id, 60)).join(", ");
+            throw new ctx.HttpsError(
+                "failed-precondition",
+                `Cancel or receive linked transfer(s) first before cancelling this bulk order: ${numbers}.`,
+                { reason: "active_transfers_exist", transferIds: activeLinkedTransfers.map((doc) => doc.id) },
+            );
+        }
         const branch = branchSnap.data() || {};
         const reserves = asMap(branch.bulkIngredientReservations);
         const releaseByIngredient = new Map();
@@ -1512,40 +1877,87 @@ async function amendBulkOrder(ctx, request) {
         const order = snap.data() || {};
         if (!ACTIVE_BULK_STATUS.has(clean(order.status).toLowerCase())) throw new ctx.HttpsError("failed-precondition", "Only confirmed bulk orders can be amended.", { reason: "bulk_order_not_active" });
         const branchData = branchSnap.data() || {};
-        const reserves = asMap(branchData.bulkIngredientReservations);
+        const reserves = { ...asMap(branchData.bulkIngredientReservations) };
         const branchUpdates = {};
 
         const lines = planLines(order);
+        const increasedIngredientIds = new Set();
+        const plannedIngredientDeltas = new Map();
         for (const line of lines) {
             const proposed = requested.get(clean(line.lineId, 180));
             if (proposed === undefined) continue;
             const committed = qty(line.plannedTransferQty) + qty(line.receivedQty) + qty(line.localProducedQty) + qty(line.rawConsumedQty);
             if (proposed + EPSILON < committed) throw new ctx.HttpsError("failed-precondition", "A line cannot be reduced below dispatched, received, produced, or consumed quantity.", { reason: "amendment_below_committed_quantity", lineId: line.lineId, committed });
-            
             const oldOrdered = qty(line.orderedQty ?? line.quantity);
             const delta = fixed(proposed - oldOrdered);
             if (Math.abs(delta) > EPSILON) {
                 for (const claim of lineClaims(line)) {
                     if (claim.isDeferred === true) continue;
+                    const ingId = clean(claim.ingredientId, 180);
+                    if (!ingId) continue;
                     const perPortion = qty(claim.quantityPerPortion ?? (qty(claim.totalQty) / Math.max(1, oldOrdered)));
                     const ingDelta = fixed(perPortion * delta);
-                    const currentRes = qty(reserves[claim.ingredientId]);
-                    const newRes = fixed(Math.max(0, currentRes + ingDelta));
-                    reserves[claim.ingredientId] = newRes;
-                    branchUpdates[`bulkIngredientReservations.${claim.ingredientId}`] = newRes;
+                    plannedIngredientDeltas.set(ingId, fixed(qty(plannedIngredientDeltas.get(ingId)) + ingDelta));
+                    if (ingDelta > EPSILON) increasedIngredientIds.add(ingId);
                 }
             }
-
+        }
+        // Validate stock availability before applying any reservation increase.
+        if (increasedIngredientIds.size > 0) {
+            const ingIds = [...increasedIngredientIds];
+            const ingSnaps = await Promise.all(ingIds.map((ingId) => tx.get(ctx.db.collection(COLLECTIONS.ingredients).doc(ingId))));
+            ingIds.forEach((ingId, idx) => {
+                const ingSnap = ingSnaps[idx];
+                if (!ingSnap?.exists) {
+                    throw new ctx.HttpsError("not-found", `Ingredient ${ingId} no longer exists.`, { reason: "ingredient_not_found", ingredientId: ingId });
+                }
+                const ingData = ingSnap.data() || {};
+                const available = qty(asMap(ingData.branchStocks)[branchId]);
+                const targetReserved = fixed(Math.max(0, qty(reserves[ingId]) + qty(plannedIngredientDeltas.get(ingId))));
+                if (targetReserved > available + EPSILON) {
+                    throw new ctx.HttpsError(
+                        "failed-precondition",
+                        `Insufficient stock for ${clean(ingData.name || ingId, 180)} to increase this bulk order. Available: ${available}, Required reserved: ${targetReserved}.`,
+                        { reason: "insufficient_ingredient_stock", ingredientId: ingId, available, required: targetReserved },
+                    );
+                }
+            });
+        }
+        for (const [ingId, ingDelta] of plannedIngredientDeltas) {
+            const newRes = fixed(Math.max(0, qty(reserves[ingId]) + ingDelta));
+            reserves[ingId] = newRes;
+            branchUpdates[`bulkIngredientReservations.${ingId}`] = newRes;
+        }
+        for (const line of lines) {
+            const proposed = requested.get(clean(line.lineId, 180));
+            if (proposed === undefined) continue;
             line.orderedQty = fixed(proposed);
             line.quantity = fixed(proposed);
         }
+
+        const newSubtotal = fixed(lines.reduce((sum, line) => sum + qty(line.orderedQty ?? line.quantity) * qty(line.unitPrice), 0), 2);
+        const taxAmount = qty(order.taxAmount);
+        const discount = qty(order.discount ?? order.discountAmount);
+        const deliveryFee = qty(order.deliveryFee);
+        const newTotalAmount = Math.max(0, fixed(newSubtotal + taxAmount + deliveryFee - discount, 2));
+        const priorPaid = qty(order.paidAmount ?? order.advanceDeposit);
+        const newBalanceDue = Math.max(0, fixed(newTotalAmount - priorPaid, 2));
+        const newPaymentStatus = newBalanceDue <= EPSILON ? "paid" : (priorPaid > EPSILON ? "partial" : "unpaid");
 
         if (Object.keys(branchUpdates).length) {
             tx.update(branchRef, branchUpdates);
         }
 
-        tx.update(orderRef, { fulfillmentV2: writePlan(order, lines), amendmentHistory: ctx.FieldValue.arrayUnion([{ operationId, reason, actor: actor.name, at: new Date() }]), lastUpdated: new Date() });
-        result = { bulkOrderId, amended: true };
+        tx.update(orderRef, {
+            subtotal: newSubtotal,
+            totalAmount: newTotalAmount,
+            balanceDue: newBalanceDue,
+            paymentStatus: newPaymentStatus,
+            fulfillmentV2: writePlan(order, lines),
+            amendmentHistory: ctx.FieldValue.arrayUnion([{ operationId, reason, actor: actor.name, at: new Date() }]),
+            lastUpdated: new Date(),
+        });
+        result = { bulkOrderId, amended: true, totalAmount: newTotalAmount, balanceDue: newBalanceDue, paymentStatus: newPaymentStatus };
         writeOperation(tx, opRef, { type: "bulk.amend.v2", operationId, actor, branchIds: [branchId], result });
     });
     return result;
@@ -1565,5 +1977,17 @@ function registerCentralKitchenV2(exports, ctx) {
 
 module.exports = {
     registerCentralKitchenV2,
-    __test: { normalizedItems, availableLineCapacity, openRawPortions, releaseRawClaims, consumeIngredientBatches, restoreIngredientBatches },
+    __test: {
+        normalizedItems,
+        availableLineCapacity,
+        openRawPortions,
+        releaseRawClaims,
+        consumeIngredientBatches,
+        restoreIngredientBatches,
+        globalAdminRole,
+        managerRole,
+        assertBranchAccess,
+        receivedQuantityFor,
+        receivedDetailFor,
+    },
 };

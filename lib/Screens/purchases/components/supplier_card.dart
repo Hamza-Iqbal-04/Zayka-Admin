@@ -46,14 +46,17 @@ class _SupplierCardState extends State<SupplierCard> {
     }
   }
 
-  Future<void> _launchUri(Uri uri, String failureMsg) async {
+  Future<void> _launchUri(Uri? uri, String failureMsg) async {
+    if (uri == null) {
+      _showError(failureMsg);
+      return;
+    }
     try {
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri);
-      } else {
+      final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!launched) {
         _showError(failureMsg);
       }
-    } catch (e) {
+    } catch (_) {
       _showError(failureMsg);
     }
   }
@@ -69,7 +72,10 @@ class _SupplierCardState extends State<SupplierCard> {
     if (widget.supplier.isActive) {
       setState(() => _isTogglingStatus = true);
       try {
-        final allPos = await poService.streamPurchaseOrders(widget.branchIds, supplierId: widget.supplier.id).first;
+        final allPos = await poService
+            .streamPurchaseOrders(widget.branchIds, supplierId: widget.supplier.id)
+            .first
+            .timeout(const Duration(seconds: 10));
         final hasPending = allPos.any((po) => po.status != 'received' && po.status != 'cancelled' && po.status != 'deleted');
         
         if (hasPending && mounted) {
@@ -92,13 +98,13 @@ class _SupplierCardState extends State<SupplierCard> {
             ),
           );
           if (confirm != true) {
-            setState(() => _isTogglingStatus = false);
+            if (mounted) setState(() => _isTogglingStatus = false);
             return;
           }
         }
       } catch (e) {
-        _showError('Failed to check pending orders: $e');
-        setState(() => _isTogglingStatus = false);
+        _showError('Could not check pending purchase orders right now.');
+        if (mounted) setState(() => _isTogglingStatus = false);
         return;
       }
     } else {
@@ -109,8 +115,8 @@ class _SupplierCardState extends State<SupplierCard> {
       await poService.saveSupplier(
         widget.supplier.copyWith(isActive: !widget.supplier.isActive),
       );
-    } catch (e) {
-      _showError('Failed to update status: $e');
+    } catch (_) {
+      _showError('Could not update supplier status right now.');
     } finally {
       if (mounted) setState(() => _isTogglingStatus = false);
     }
@@ -196,7 +202,10 @@ class _SupplierCardState extends State<SupplierCard> {
                   onTap: s.phone.isEmpty
                       ? null
                       : () => _launchUri(
-                          Uri.parse('tel:${s.phone}'), 'Cannot start call'),
+                          Uri.tryParse(
+                            'tel:${s.phone.replaceAll(RegExp(r'[^0-9+]'), '')}',
+                          ),
+                          'Cannot start call'),
                 ),
                 const SizedBox(height: 10),
                 _buildInfoRow(
@@ -471,6 +480,8 @@ class _SupplierCardState extends State<SupplierCard> {
       children: [
         Text(
           label.toUpperCase(),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(
             fontSize: 10,
             color: colors.textMuted,

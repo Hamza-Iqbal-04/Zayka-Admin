@@ -11,13 +11,14 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../Screens/core/LoginScreen.dart';
 import '../main.dart';
-import '../constants.dart';
 import 'AppErrorDialog.dart';
 import 'BranchFilterService.dart';
 import 'FCM_Service.dart'; // ✅ Import FCM Service for token cleanup
 import 'QoreLoadingScreen.dart';
 import 'RestaurantStatusService.dart';
 import 'notification.dart';
+import '../services/core/critical_modal_service.dart';
+import '../services/core/session_expiry_service.dart';
 import '../services/inventory/ck_alert_service.dart';
 import '../services/pos/pos_service.dart';
 
@@ -32,8 +33,20 @@ class AuthService {
   late final Stream<User?> userStream = _auth.authStateChanges();
   User? get currentUser => _auth.currentUser;
   DateTime? _lastActivityWrite;
+  DateTime? _sessionExpiresAt;
+  String? _sessionUid;
+  bool _sessionScheduleBound = false;
   bool _isSigningOut = false;
+  String? _lastLogoutNotice;
   static const Duration _activityWriteInterval = Duration(minutes: 1);
+
+  String? get lastLogoutNotice => _lastLogoutNotice;
+  DateTime? get currentSessionExpiresAt => _sessionExpiresAt;
+  bool get isSessionScheduleBound => _sessionScheduleBound;
+
+  void clearLogoutNotice() {
+    _lastLogoutNotice = null;
+  }
 
   /// Creates a new staff authentication account without signing out the current admin.
   /// Uses a temporary secondary Firebase app instance.
@@ -105,6 +118,11 @@ class AuthService {
 
   // Session management keys
   static const String _lastActivityKey = 'last_activity_timestamp';
+  static const String _sessionUidKey = 'session_uid';
+  static const String _sessionStartedAtKey = 'session_started_at_ms';
+  static const String _sessionExpiresAtKey = 'session_expires_at_ms';
+  static const String _sessionTimezoneKey = 'session_timezone';
+  static const String _sessionScheduleBoundKey = 'session_schedule_bound';
 
   Future<String?> signInWithEmailAndPassword(
       String email, String password) async {
@@ -117,13 +135,19 @@ class AuthService {
         await _auth.setPersistence(
             Persistence.LOCAL); // ✅ Ensure persistence only on web
       }
-      await _auth
+      final cred = await _auth
           .signInWithEmailAndPassword(
               email: normalizedEmail, password: password)
           .timeout(const Duration(seconds: 20));
 
-      // ✅ Record login activity for session timeout
-      await _updateLastActivity();
+      // ✅ Anchor a fresh operating-day session (not a rolling idle timer).
+      final uid = cred.user?.uid ?? _auth.currentUser?.uid ?? '';
+      if (uid.isNotEmpty) {
+        await startNewSession(uid);
+      } else {
+        await _updateLastActivity();
+      }
+      _lastLogoutNotice = null;
 
       return null;
     } on FirebaseException catch (e) {
@@ -175,10 +199,16 @@ class AuthService {
         return 'PIN login did not return a valid session token.';
       }
 
-      await _auth
+      final cred = await _auth
           .signInWithCustomToken(token)
           .timeout(const Duration(seconds: 20));
-      await _updateLastActivity();
+      final uid = cred.user?.uid ?? _auth.currentUser?.uid ?? '';
+      if (uid.isNotEmpty) {
+        await startNewSession(uid);
+      } else {
+        await _updateLastActivity();
+      }
+      _lastLogoutNotice = null;
       return null;
     } on FirebaseFunctionsException catch (e) {
       switch (e.code) {
@@ -237,11 +267,95 @@ class AuthService {
     }
   }
 
-  // ✅ Session Timeout: Update last activity timestamp
+  /// Initializes a fresh operating-day session anchored to [now] (or current UTC time).
+  /// Never kicks staff out at restaurant closing time; uses post-close grace / 04:00 AM fallback.
+  Future<void> startNewSession(
+    String uid, {
+    DateTime? now,
+    Map<String, dynamic>? workingHours,
+    List<dynamic>? holidayClosures,
+    String timeZoneName = 'Asia/Qatar',
+  }) async {
+    try {
+      final loginTime = (now ?? DateTime.now()).toUtc();
+      final hasSchedule = workingHours != null && workingHours.isNotEmpty;
+      final expiresAt = SessionExpiryPolicy.computeNextSessionExpiry(
+        loginTime: loginTime,
+        workingHours: workingHours,
+        holidayClosures: holidayClosures,
+        timeZoneName: timeZoneName,
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_sessionUidKey, uid);
+      await prefs.setInt(_sessionStartedAtKey, loginTime.millisecondsSinceEpoch);
+      await prefs.setInt(_sessionExpiresAtKey, expiresAt.millisecondsSinceEpoch);
+      await prefs.setString(_sessionTimezoneKey, timeZoneName);
+      await prefs.setBool(_sessionScheduleBoundKey, hasSchedule);
+      await prefs.setInt(_lastActivityKey, loginTime.millisecondsSinceEpoch);
+
+      _sessionUid = uid;
+      _sessionExpiresAt = expiresAt;
+      _sessionScheduleBound = hasSchedule;
+      _lastActivityWrite = loginTime;
+      debugPrint(
+        '🔐 Session started for $uid — expires at ${expiresAt.toIso8601String()} (tz: $timeZoneName, scheduleBound: $hasSchedule)',
+      );
+    } catch (e) {
+      debugPrint('⚠️ Error starting operating-day session: $e');
+    }
+  }
+
+  /// Refines the active session's expiry once the branch's real workingHours/holidayClosures
+  /// load after login. Never shrinks a fresh login below SessionExpiryPolicy.minSessionAfterLogin.
+  Future<void> bindBranchScheduleToSession({
+    required String uid,
+    required Map<String, dynamic> workingHours,
+    required List<dynamic> holidayClosures,
+    required String timeZoneName,
+  }) async {
+    if (uid.trim().isEmpty) return;
+    if (workingHours.isEmpty && holidayClosures.isEmpty) return;
+    if (_sessionScheduleBound && _sessionUid == uid) return;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final storedUid = prefs.getString(_sessionUidKey);
+      if (storedUid != null && storedUid != uid) return;
+
+      final startedMs = prefs.getInt(_sessionStartedAtKey);
+      final startedAt = startedMs != null
+          ? DateTime.fromMillisecondsSinceEpoch(startedMs, isUtc: true)
+          : DateTime.now().toUtc();
+
+      final expiresAt = SessionExpiryPolicy.computeNextSessionExpiry(
+        loginTime: startedAt,
+        workingHours: workingHours,
+        holidayClosures: holidayClosures,
+        timeZoneName: timeZoneName,
+      );
+
+      await prefs.setString(_sessionUidKey, uid);
+      await prefs.setInt(_sessionStartedAtKey, startedAt.millisecondsSinceEpoch);
+      await prefs.setInt(_sessionExpiresAtKey, expiresAt.millisecondsSinceEpoch);
+      await prefs.setString(_sessionTimezoneKey, timeZoneName);
+      await prefs.setBool(_sessionScheduleBoundKey, true);
+
+      _sessionUid = uid;
+      _sessionExpiresAt = expiresAt;
+      _sessionScheduleBound = true;
+      debugPrint(
+        '🔐 Session bound to branch schedule ($timeZoneName) — expires at ${expiresAt.toIso8601String()}',
+      );
+    } catch (e) {
+      debugPrint('⚠️ Error binding branch schedule to session: $e');
+    }
+  }
+
+  // ✅ Session Timeout: Update last activity timestamp (diagnostics only — NEVER extends expiry)
   Future<void> _updateLastActivity() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      _lastActivityWrite = DateTime.now();
+      _lastActivityWrite = DateTime.now().toUtc();
       await prefs.setInt(
           _lastActivityKey, _lastActivityWrite!.millisecondsSinceEpoch);
     } catch (e) {
@@ -249,38 +363,68 @@ class AuthService {
     }
   }
 
-  // ✅ Session Timeout: Check if session is still valid
-  Future<bool> isSessionValid() async {
+  /// Detailed operating-day session validation.
+  Future<SessionValidationResult> checkSessionDetailed() async {
     try {
+      final user = _auth.currentUser;
+      if (user == null) {
+        return const SessionValidationResult(
+          isValid: false,
+          reason: SessionExpiryReason.manualLogout,
+        );
+      }
+
       final prefs = await SharedPreferences.getInstance();
+      final storedUid = prefs.getString(_sessionUidKey);
+      final startedMs = prefs.getInt(_sessionStartedAtKey);
+      final expiresMs = prefs.getInt(_sessionExpiresAtKey);
       final lastActivityMs = prefs.getInt(_lastActivityKey);
+      final now = DateTime.now().toUtc();
 
-      if (lastActivityMs == null) {
-        // No recorded activity - consider session valid (first login)
-        await _updateLastActivity();
-        return true;
+      final result = SessionExpiryPolicy.evaluateSession(
+        currentUid: user.uid,
+        storedUid: storedUid,
+        startedAt: startedMs != null
+            ? DateTime.fromMillisecondsSinceEpoch(startedMs, isUtc: true)
+            : null,
+        expiresAt: expiresMs != null
+            ? DateTime.fromMillisecondsSinceEpoch(expiresMs, isUtc: true)
+            : null,
+        lastActivityAt: lastActivityMs != null
+            ? DateTime.fromMillisecondsSinceEpoch(lastActivityMs, isUtc: true)
+            : null,
+        now: now,
+      );
+
+      if (result.isValid && result.needsLegacyMigration) {
+        // One-time migration for accounts that were previously logged in indefinitely.
+        await startNewSession(user.uid, now: now);
+      } else if (result.isValid && expiresMs != null) {
+        _sessionUid = user.uid;
+        _sessionExpiresAt =
+            DateTime.fromMillisecondsSinceEpoch(expiresMs, isUtc: true);
+        _sessionScheduleBound = prefs.getBool(_sessionScheduleBoundKey) ?? false;
       }
 
-      final lastActivity = DateTime.fromMillisecondsSinceEpoch(lastActivityMs);
-      final now = DateTime.now();
-      final sessionAge = now.difference(lastActivity);
-
-      // Check against session timeout from constants (default 24 hours)
-      if (sessionAge > AppConstants.sessionTimeout) {
-        debugPrint('🔒 Session expired: ${sessionAge.inHours} hours old');
-        return false;
+      if (!result.isValid) {
+        debugPrint('🔒 Session expired: ${result.reason.name}');
       }
-
-      return true;
+      return result;
     } catch (e) {
       debugPrint('⚠️ Error checking session validity: $e');
-      return true; // On error, allow session to prevent lockout
+      return SessionValidationResult.valid; // Avoid spurious lockout on storage error
     }
   }
 
-  // ✅ Session Timeout: Update activity on user interaction
+  // ✅ Session Timeout: Backwards-compatible boolean wrapper
+  Future<bool> isSessionValid() async {
+    final res = await checkSessionDetailed();
+    return res.isValid;
+  }
+
+  // ✅ Session Timeout: Record activity for diagnostics (does NOT extend operating-day expiry)
   Future<void> recordActivity() async {
-    final now = DateTime.now();
+    final now = DateTime.now().toUtc();
     if (_lastActivityWrite != null &&
         now.difference(_lastActivityWrite!) < _activityWriteInterval) {
       return;
@@ -288,12 +432,20 @@ class AuthService {
     await _updateLastActivity();
   }
 
-  // ✅ Session Timeout: Clear session on logout
+  // ✅ Session Timeout: Clear all session metadata on logout
   Future<void> _clearSession() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_lastActivityKey);
+      await prefs.remove(_sessionUidKey);
+      await prefs.remove(_sessionStartedAtKey);
+      await prefs.remove(_sessionExpiresAtKey);
+      await prefs.remove(_sessionTimezoneKey);
+      await prefs.remove(_sessionScheduleBoundKey);
       _lastActivityWrite = null;
+      _sessionExpiresAt = null;
+      _sessionUid = null;
+      _sessionScheduleBound = false;
     } catch (e) {
       debugPrint('⚠️ Error clearing session: $e');
     }
@@ -340,13 +492,16 @@ class AuthService {
     }
   }
 
-  // ✅ UPDATED: Sign Out with Token Cleanup & Safety
-  Future<void> signOut() async {
+  // ✅ UPDATED: Sign Out with Token Cleanup, Reason Tracking & Safety
+  Future<void> signOut({
+    SessionExpiryReason reason = SessionExpiryReason.manualLogout,
+  }) async {
     if (_isSigningOut) {
       AppErrorDialog.suppressTransientErrors(reason: 'logout already running');
       return;
     }
     _isSigningOut = true;
+    _lastLogoutNotice = reason.userNotice;
     AppErrorDialog.suppressTransientErrors(reason: 'logout');
 
     // Capture user context BEFORE sign-out for safe async cleanup
@@ -405,7 +560,11 @@ class _AuthWrapperState extends State<AuthWrapper> with WidgetsBindingObserver {
   bool _isCheckingSession = true;
   bool _sessionCheckInFlight = false;
   bool _didResetSignedOutState = false;
+  bool _isDeferringExpiry = false;
   String? _sessionError;
+  Timer? _sessionWatchTimer;
+  VoidCallback? _cancelDeferredLogout;
+  RestaurantStatusService? _statusService;
   // Safari fix: auth stream timeout — if Firebase Auth IndexedDB is throttled
   // on Safari and authStateChanges() never emits, show login after 10 seconds
   // instead of staying on an infinite grey loading screen.
@@ -415,6 +574,13 @@ class _AuthWrapperState extends State<AuthWrapper> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // Periodic check so desktop web / POS terminals kept open overnight
+    // prompt for fresh login on the new operating day even without app resume.
+    _sessionWatchTimer = Timer.periodic(const Duration(seconds: 60), (_) {
+      if (mounted && !_isCheckingSession) {
+        _checkSession(allowDeferral: true);
+      }
+    });
     // Safari/iOS fix: if Firebase Auth stream stays in ConnectionState.waiting
     // for more than 10 seconds (IndexedDB throttled), treat it as signed-out
     // so the user sees the login screen instead of a blank grey screen.
@@ -427,38 +593,96 @@ class _AuthWrapperState extends State<AuthWrapper> with WidgetsBindingObserver {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    try {
+      final service = context.read<RestaurantStatusService>();
+      if (_statusService != service) {
+        _statusService?.removeListener(_onBranchStatusUpdated);
+        _statusService = service;
+        _statusService?.addListener(_onBranchStatusUpdated);
+      }
+    } catch (_) {}
+  }
+
+  void _onBranchStatusUpdated() {
+    if (!mounted) return;
+    final status = _statusService;
+    if (status == null || status.isLoading || status.restaurantId == null) {
+      return;
+    }
+    if (status.workingHours.isEmpty && status.holidayClosures.isEmpty) {
+      return;
+    }
+    final authService = context.read<AuthService>();
+    final user = authService.currentUser;
+    if (user == null) return;
+    if (authService.isSessionScheduleBound) return;
+    unawaited(
+      authService.bindBranchScheduleToSession(
+        uid: user.uid,
+        workingHours: status.workingHours,
+        holidayClosures: status.holidayClosures,
+        timeZoneName: status.timezone,
+      ),
+    );
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _sessionWatchTimer?.cancel();
+    _cancelDeferredLogout?.call();
+    _statusService?.removeListener(_onBranchStatusUpdated);
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      // Check session validity when app resumes from background
-      _checkSession();
+      // Check operating-day session validity when app resumes from background
+      _checkSession(allowDeferral: true);
     }
   }
 
-  Future<void> _checkSession() async {
+  Future<void> _executeExpiredSignOut(SessionExpiryReason reason) async {
+    if (!mounted) return;
+    final authService = context.read<AuthService>();
+    await authService.signOut(reason: reason);
+  }
+
+  Future<void> _checkSession({bool allowDeferral = false}) async {
     if (_sessionCheckInFlight) return;
     _sessionCheckInFlight = true;
     final authService = context.read<AuthService>();
     try {
       if (authService.currentUser != null) {
-        final isValid = await authService.isSessionValid();
-        if (!isValid && mounted) {
-          await authService.signOut();
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Session expired. Please log in again.'),
-                backgroundColor: Colors.orange,
-              ),
-            );
+        final result = await authService.checkSessionDetailed();
+        if (!result.isValid && mounted) {
+          if (allowDeferral) {
+            CriticalModalService? critical;
+            try {
+              critical = context.read<CriticalModalService>();
+            } catch (_) {}
+            if (critical != null && critical.blocksOperationalPopups) {
+              // Do not interrupt an active checkout, payment, or register close modal.
+              if (!_isDeferringExpiry) {
+                _isDeferringExpiry = true;
+                _cancelDeferredLogout?.call();
+                _cancelDeferredLogout = critical.runAfterUnblocked(() {
+                  _isDeferringExpiry = false;
+                  _cancelDeferredLogout = null;
+                  if (!mounted) return;
+                  unawaited(_executeExpiredSignOut(result.reason));
+                });
+              }
+              return;
+            }
           }
-        } else if (isValid) {
+          await _executeExpiredSignOut(result.reason);
+        } else if (result.isValid) {
           await authService.recordActivity();
+          _onBranchStatusUpdated();
         }
       }
       if (mounted) {
@@ -564,16 +788,25 @@ class _AuthWrapperState extends State<AuthWrapper> with WidgetsBindingObserver {
           // This prevents the "Access Denied" glitch and "setState during build" errors.
           if (!_didResetSignedOutState) {
             _didResetSignedOutState = true;
+            _isDeferringExpiry = false;
+            _cancelDeferredLogout?.call();
+            _cancelDeferredLogout = null;
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (!context.mounted) return;
               // ✅ CRITICAL FIX: Reset all services to stop background listeners
               // BEFORE the user is nulled out in the UI tree.
               context.read<UserScopeService>().clearScope();
               context.read<OrderNotificationService>().reset();
+              context.read<RestaurantStatusService>().resetForLogout();
+              context.read<CKAlertService>().stopListening();
+              context.read<BranchFilterService>().reset();
               context.read<PosService>().reset();
             });
           }
-          return _faded(key: 'login', child: const LoginScreen());
+          return _faded(
+            key: 'login',
+            child: LoginScreen(sessionNotice: authService.lastLogoutNotice),
+          );
         }
 
         // ── Signed in ───────────────────────────────────────────────────────

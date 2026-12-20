@@ -5,12 +5,15 @@ import '../../../constants.dart';
 import '../../../services/pos/offline_pos_storage_queue.dart';
 import '../../../services/pos/pos_deduplication_service.dart';
 import '../../../services/pos/pos_firestore_mutation_service.dart';
+import '../../../services/pos/pos_service.dart';
 
 /// Modal dialog for reviewing, recovering, and deduplicating offline orders saved to disk vault
 class OfflineVaultRecoveryDialog extends StatefulWidget {
   final String branchId;
   final String cashierName;
   final String cashierId;
+  final String? userEmail;
+  final String userRole;
   final VoidCallback? onOrdersChanged;
 
   const OfflineVaultRecoveryDialog({
@@ -18,6 +21,8 @@ class OfflineVaultRecoveryDialog extends StatefulWidget {
     required this.branchId,
     required this.cashierName,
     required this.cashierId,
+    this.userEmail,
+    this.userRole = 'staff',
     this.onOrdersChanged,
   }) : super(key: key);
 
@@ -26,15 +31,19 @@ class OfflineVaultRecoveryDialog extends StatefulWidget {
     required String branchId,
     required String cashierName,
     required String cashierId,
+    String? userEmail,
+    String userRole = 'staff',
     VoidCallback? onOrdersChanged,
   }) {
     return showDialog<void>(
       context: context,
-      barrierDismissible: true,
+      barrierDismissible: false,
       builder: (context) => OfflineVaultRecoveryDialog(
         branchId: branchId,
         cashierName: cashierName,
         cashierId: cashierId,
+        userEmail: userEmail,
+        userRole: userRole,
         onOrdersChanged: onOrdersChanged,
       ),
     );
@@ -50,6 +59,7 @@ class _OfflineVaultRecoveryDialogState
   bool _isLoading = true;
   List<PosCollisionCheckResult> _checkedOrders = [];
   String? _processingVaultId;
+  bool _isBatchProcessing = false;
   String? _statusMessage;
 
   @override
@@ -107,13 +117,17 @@ class _OfflineVaultRecoveryDialogState
   Future<void> _forcePushOrder(
     QueuedOfflineOrder order, {
     bool markForce = true,
+    bool reloadAfter = true,
   }) async {
     setState(() => _processingVaultId = order.localVaultId);
     try {
       final actor = PosMutationActor(
         id: widget.cashierId,
         name: widget.cashierName,
-        role: 'staff',
+        uid: widget.cashierId,
+        email: widget.userEmail ?? '',
+        role: widget.userRole,
+        branchIds: [widget.branchId],
       );
 
       await PosDeduplicationService.instance.forcePushOrder(
@@ -131,13 +145,15 @@ class _OfflineVaultRecoveryDialogState
           ),
         );
       }
-      await _loadVaultOrders();
+      if (reloadAfter && mounted) {
+        await _loadVaultOrders();
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             backgroundColor: const Color(0xFFEF4444),
-            content: Text('Failed to submit order: $e'),
+            content: Text('Failed to submit order: ${PosService.displayError(e)}'),
           ),
         );
       }
@@ -149,24 +165,77 @@ class _OfflineVaultRecoveryDialogState
   }
 
   Future<void> _discardAllDuplicates() async {
+    if (_isBatchProcessing || _processingVaultId != null) return;
     final duplicates = _checkedOrders
-        .where((c) => c.collisionType == PosCollisionType.duplicateOnAnotherDevice)
+        .where(
+            (c) => c.collisionType == PosCollisionType.duplicateOnAnotherDevice)
         .toList();
+    if (duplicates.isEmpty) return;
 
-    for (final item in duplicates) {
-      await PosDeduplicationService.instance.discardDuplicate(item.queuedOrder);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Discard All Duplicates?'),
+        content: Text(
+          'This will permanently remove ${duplicates.length} duplicate offline order(s) that already exist on the server. Continue?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFEF4444),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Discard Duplicates'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isBatchProcessing = true);
+    try {
+      for (final item in duplicates) {
+        if (!mounted) break;
+        await PosDeduplicationService.instance.discardDuplicate(item.queuedOrder);
+      }
+      widget.onOrdersChanged?.call();
+      if (mounted) await _loadVaultOrders();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error discarding duplicates: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isBatchProcessing = false);
     }
-    widget.onOrdersChanged?.call();
-    await _loadVaultOrders();
   }
 
   Future<void> _syncAllValidOrders() async {
-    final valid = _checkedOrders
-        .where((c) => c.collisionType != PosCollisionType.duplicateOnAnotherDevice)
-        .toList();
+    if (_isBatchProcessing || _processingVaultId != null) return;
+    setState(() => _isBatchProcessing = true);
+    try {
+      final valid = _checkedOrders
+          .where(
+              (c) => c.collisionType != PosCollisionType.duplicateOnAnotherDevice)
+          .toList();
 
-    for (final item in valid) {
-      await _forcePushOrder(item.queuedOrder, markForce: false);
+      for (final item in valid) {
+        if (!mounted) break;
+        await _forcePushOrder(
+          item.queuedOrder,
+          markForce: false,
+          reloadAfter: false,
+        );
+      }
+      if (mounted) await _loadVaultOrders();
+    } finally {
+      if (mounted) setState(() => _isBatchProcessing = false);
     }
   }
 
@@ -278,12 +347,18 @@ class _OfflineVaultRecoveryDialogState
             key: const Key('offline_vault_refresh_btn'),
             icon: const Icon(Icons.refresh),
             tooltip: 'Re-scan Vault',
-            onPressed: _isLoading ? null : _loadVaultOrders,
+            onPressed: (_isLoading ||
+                    _isBatchProcessing ||
+                    _processingVaultId != null)
+                ? null
+                : _loadVaultOrders,
           ),
           IconButton(
             key: const Key('offline_vault_close_btn'),
             icon: const Icon(Icons.close),
-            onPressed: () => Navigator.of(context).pop(),
+            onPressed: (_isBatchProcessing || _processingVaultId != null)
+                ? null
+                : () => Navigator.of(context).pop(),
           ),
         ],
       ),
@@ -430,10 +505,16 @@ class _OfflineVaultRecoveryDialogState
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 6,
                   children: [
-                    Row(
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
                           queued.orderType.toUpperCase(),
@@ -442,8 +523,7 @@ class _OfflineVaultRecoveryDialogState
                             fontWeight: FontWeight.w700,
                           ),
                         ),
-                        if (queued.tableName != null || queued.tableId != null) ...[
-                          const SizedBox(width: 8),
+                        if (queued.tableName != null || queued.tableId != null)
                           Container(
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 2),
@@ -459,11 +539,10 @@ class _OfflineVaultRecoveryDialogState
                                   fontSize: 12, fontWeight: FontWeight.bold),
                             ),
                           ),
-                        ],
                       ],
                     ),
                     Text(
-                      '${queued.totalAmount.toStringAsFixed(2)} QAR',
+                      '${queued.totalAmount.toStringAsFixed(2)} ${AppConstants.currencySymbol.trim()}',
                       style: const TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w800,
@@ -554,7 +633,10 @@ class _OfflineVaultRecoveryDialogState
                           foregroundColor: const Color(0xFFEF4444),
                           side: const BorderSide(color: Color(0xFFEF4444)),
                         ),
-                        onPressed: () => _discardOrder(queued),
+                        onPressed: (_isBatchProcessing ||
+                                _processingVaultId != null)
+                            ? null
+                            : () => _discardOrder(queued),
                       ),
                       const SizedBox(width: 10),
                       // Force Push / Submit Button
@@ -572,10 +654,13 @@ class _OfflineVaultRecoveryDialogState
                               : const Color(0xFF10B981),
                           foregroundColor: Colors.white,
                         ),
-                        onPressed: () => _forcePushOrder(
-                          queued,
-                          markForce: check.isDuplicate,
-                        ),
+                        onPressed: (_isBatchProcessing ||
+                                _processingVaultId != null)
+                            ? null
+                            : () => _forcePushOrder(
+                                  queued,
+                                  markForce: check.isDuplicate,
+                                ),
                       ),
                     ],
                   ],
@@ -607,8 +692,11 @@ class _OfflineVaultRecoveryDialogState
           ),
         ),
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 10,
         children: [
           Text(
             '${_checkedOrders.length} order(s) stored in persistent vault',
@@ -617,9 +705,12 @@ class _OfflineVaultRecoveryDialogState
               color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
             ),
           ),
-          Row(
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              if (duplicateCount > 0) ...[
+              if (duplicateCount > 0)
                 ElevatedButton.icon(
                   key: const Key('discard_all_duplicates_btn'),
                   icon: const Icon(Icons.cleaning_services_rounded, size: 16),
@@ -628,11 +719,11 @@ class _OfflineVaultRecoveryDialogState
                     backgroundColor: const Color(0xFFEF4444),
                     foregroundColor: Colors.white,
                   ),
-                  onPressed: _discardAllDuplicates,
+                  onPressed: (_isBatchProcessing || _processingVaultId != null)
+                      ? null
+                      : _discardAllDuplicates,
                 ),
-                const SizedBox(width: 10),
-              ],
-              if (validCount > 0) ...[
+              if (validCount > 0)
                 ElevatedButton.icon(
                   key: const Key('sync_all_valid_btn'),
                   icon: const Icon(Icons.cloud_upload_rounded, size: 16),
@@ -641,13 +732,15 @@ class _OfflineVaultRecoveryDialogState
                     backgroundColor: const Color(0xFF10B981),
                     foregroundColor: Colors.white,
                   ),
-                  onPressed: _syncAllValidOrders,
+                  onPressed: (_isBatchProcessing || _processingVaultId != null)
+                      ? null
+                      : _syncAllValidOrders,
                 ),
-                const SizedBox(width: 10),
-              ],
               TextButton(
                 key: const Key('close_vault_dialog_btn'),
-                onPressed: () => Navigator.of(context).pop(),
+                onPressed: (_isBatchProcessing || _processingVaultId != null)
+                    ? null
+                    : () => Navigator.of(context).pop(),
                 child: const Text('Close'),
               ),
             ],

@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../../Models/inventory/purchase_order.dart';
 import '../../../Models/inventory/supplier.dart';
 import '../../../Widgets/AppErrorDialog.dart';
+import '../../../Widgets/qore_shimmer.dart';
 import '../../../main.dart';
 import '../../../services/inventory/purchase_order_email_service.dart';
 import '../../../theme/app_theme_tokens.dart';
@@ -29,6 +30,7 @@ class _PurchaseOrderEmailDialogState extends State<PurchaseOrderEmailDialog> {
   final Set<String> _busyRequestIds = <String>{};
 
   late final PurchaseOrderEmailService _emailService;
+  Stream<List<PurchaseOrderEmailRequest>>? _historyStream;
   bool _initialized = false;
   bool _includePdf = true;
   bool _isSubmitting = false;
@@ -45,6 +47,7 @@ class _PurchaseOrderEmailDialogState extends State<PurchaseOrderEmailDialog> {
     _initialized = true;
     _emailService =
         Provider.of<PurchaseOrderEmailService>(context, listen: false);
+    _historyStream = _emailService.streamEmailsForPo(widget.order.id);
     _loadSupplier();
   }
 
@@ -236,7 +239,9 @@ class _PurchaseOrderEmailDialogState extends State<PurchaseOrderEmailDialog> {
     final canSendDirectly = _emailService.canSendDirectly(_scope);
     final actionLabel = canSendDirectly ? 'Send Email' : 'Submit Email Request';
 
-    return Dialog(
+    return PopScope(
+      canPop: !_isSubmitting,
+      child: Dialog(
       insetPadding: const EdgeInsets.all(20),
       child: ConstrainedBox(
         constraints: BoxConstraints(
@@ -301,6 +306,7 @@ class _PurchaseOrderEmailDialogState extends State<PurchaseOrderEmailDialog> {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -378,7 +384,7 @@ class _PurchaseOrderEmailDialogState extends State<PurchaseOrderEmailDialog> {
   Widget _buildHistory(bool canReview) {
     final colors = context.appColors;
     return StreamBuilder<List<PurchaseOrderEmailRequest>>(
-      stream: _emailService.streamEmailsForPo(widget.order.id),
+      stream: _historyStream ?? _emailService.streamEmailsForPo(widget.order.id),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return _PanelMessage(
@@ -388,7 +394,9 @@ class _PurchaseOrderEmailDialogState extends State<PurchaseOrderEmailDialog> {
           );
         }
         if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
+          return const QoreShimmer(
+            child: QoreSkeletonBox(height: 88, radius: 14),
+          );
         }
         final requests = snapshot.data!;
         if (requests.isEmpty) {
@@ -479,48 +487,59 @@ class _PurchaseOrderEmailDialogState extends State<PurchaseOrderEmailDialog> {
               color: Colors.white,
               borderRadius: BorderRadius.vertical(bottom: Radius.circular(18)),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                    'To: ${recipient.isEmpty ? 'supplier@example.com' : recipient}'),
-                const SizedBox(height: 12),
-                Text('Dear $supplierName,'),
-                const SizedBox(height: 10),
-                const Text(
-                  'Please arrange supply for the purchase order below. The official PDF is attached when included by our procurement team.',
-                ),
-                const SizedBox(height: 16),
-                ...order.lineItems.map((item) => Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              item.ingredientName,
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w700),
+            child: DefaultTextStyle.merge(
+              style: const TextStyle(color: Color(0xFF1F2937)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                      'To: ${recipient.isEmpty ? 'supplier@example.com' : recipient}'),
+                  const SizedBox(height: 12),
+                  Text('Dear $supplierName,'),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Please arrange supply for the purchase order below. The official PDF is attached when included by our procurement team.',
+                  ),
+                  const SizedBox(height: 16),
+                  ...order.lineItems.map((item) => Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                item.ingredientName,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style:
+                                    const TextStyle(fontWeight: FontWeight.w700),
+                              ),
                             ),
-                          ),
-                          Text(
-                            '${_formatQty(item.orderedQty)} ${item.unit}  ${CurrencyFormatter.format(item.lineTotal)}',
-                          ),
-                        ],
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                '${_formatQty(item.orderedQty)} ${item.unit}  ${CurrencyFormatter.format(item.lineTotal)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.end,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )),
+                  const Divider(height: 28, color: Color(0xFFE5E7EB)),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      'Total: ${CurrencyFormatter.format(order.totalAmount)}',
+                      style: const TextStyle(
+                        color: Color(0xFF4527A0),
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
                       ),
-                    )),
-                const Divider(height: 28),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: Text(
-                    'Total: ${CurrencyFormatter.format(order.totalAmount)}',
-                    style: const TextStyle(
-                      color: Color(0xFF4527A0),
-                      fontSize: 18,
-                      fontWeight: FontWeight.w900,
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ],

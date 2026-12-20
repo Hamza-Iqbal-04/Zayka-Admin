@@ -172,6 +172,20 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
     return start; // if it starts today, the next due date is today.
   }
 
+  String _friendlyFormError(Object error) {
+    final text = error.toString().replaceFirst('Exception: ', '').trim();
+    if (text.contains('permission-denied') || text.contains('PERMISSION')) {
+      return 'You do not have permission to save this expense.';
+    }
+    if (text.contains('unavailable') || text.contains('offline')) {
+      return 'Network unavailable. Please check your connection and try again.';
+    }
+    if (text.isEmpty || text.contains('FirebaseException')) {
+      return 'Could not save this expense right now. Please try again.';
+    }
+    return text;
+  }
+
   void _save() async {
     if (_isLoading) return;
     final editPolicy = widget.expenseToEdit == null
@@ -299,12 +313,13 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
             },
           );
           if (shouldProceed != true) {
-            setState(() => _isLoading = false);
+            if (mounted) setState(() => _isLoading = false);
             return;
           }
+          if (!mounted) return;
 
           final ingService = context.read<IngredientService>();
-          await service.addExpenseWithStockUpdate(
+          final stockErrors = await service.addExpenseWithStockUpdate(
             newExpense,
             ingredientService: ingService,
             recordedBy: userScope.userIdentifier,
@@ -314,34 +329,80 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
             recordedByEmail: userScope.userEmail,
             recordedByUid: userScope.userIdentifier,
           );
+          if (stockErrors.isNotEmpty && mounted) {
+            await showDialog<void>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: const Row(
+                  children: [
+                    Icon(Icons.warning_amber_rounded, color: Colors.orange),
+                    SizedBox(width: 8),
+                    Expanded(child: Text('Expense Saved — Stock Warning')),
+                  ],
+                ),
+                content: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'The expense was saved, but some ingredient stock updates failed. Please review inventory manually:',
+                      ),
+                      const SizedBox(height: 10),
+                      ...stockErrors.map((err) => Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Text('• $err',
+                                style: const TextStyle(fontSize: 13)),
+                          )),
+                    ],
+                  ),
+                ),
+                actions: [
+                  ElevatedButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('OK'),
+                  ),
+                ],
+              ),
+            );
+          }
         } else {
           await service.addExpense(newExpense);
         }
       } else {
         // Update
         final oldExpense = widget.expenseToEdit!;
+        final isOneTime = _frequency == ExpenseFrequency.oneTime;
         DateTime? nextDueDate = oldExpense.nextDueDate;
-        if (oldExpense.startDate != _startDate || oldExpense.frequency != _frequency) {
+        bool clearNextDueDate = false;
+        if (isOneTime) {
+          nextDueDate = null;
+          clearNextDueDate = true;
+        } else if (oldExpense.startDate != _startDate ||
+            oldExpense.frequency != _frequency) {
           nextDueDate = _calculateInitialNextDueDate(_startDate, _frequency);
         }
+        final trimmedVendor = _vendorController.text.trim();
+        final trimmedContact = _vendorContactController.text.trim();
+        final trimmedDesc = _descriptionController.text.trim();
         final updated = oldExpense.copyWith(
           title: _titleController.text.trim(),
-          description: _descriptionController.text.trim(),
+          description: trimmedDesc.isEmpty ? null : trimmedDesc,
+          clearDescription: trimmedDesc.isEmpty,
           category: _category,
           frequency: _frequency,
           amount: amount,
           status: _status,
           startDate: _startDate,
           nextDueDate: nextDueDate,
-          vendorName: _vendorController.text.trim().isEmpty
-              ? null
-              : _vendorController.text.trim(),
-          vendorContact: _vendorContactController.text.trim().isEmpty
-              ? null
-              : _vendorContactController.text.trim(),
+          clearNextDueDate: clearNextDueDate,
+          vendorName: trimmedVendor.isEmpty ? null : trimmedVendor,
+          clearVendorName: trimmedVendor.isEmpty,
+          vendorContact: trimmedContact.isEmpty ? null : trimmedContact,
+          clearVendorContact: trimmedContact.isEmpty,
           attachments: _attachments.map((a) => a.toMap()).toList(),
           branchIds: selectedBranchIds,
-          isRecurring: _frequency != ExpenseFrequency.oneTime,
+          isRecurring: !isOneTime,
           purchasedIngredients: _purchasedIngredients,
           extraFields: {
             ...oldExpense.extraFields,
@@ -349,7 +410,16 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
             'taxInvoiceNumber': _taxInvoiceNumberController.text.trim(),
           },
         );
-        await service.updateExpense(oldExpense.id, updated);
+        await service.updateExpense(
+          oldExpense.id,
+          updated,
+          updatedBy: userScope.userIdentifier,
+          updatedByName: userScope.displayName.isNotEmpty
+              ? userScope.displayName
+              : (userScope.userEmail.isNotEmpty
+                  ? userScope.userEmail
+                  : userScope.userIdentifier),
+        );
       }
 
       if (mounted) {
@@ -357,7 +427,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
       }
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Error saving: $e'));
+        showAppErrorDialog(context, Exception(_friendlyFormError(e)));
       }
     } finally {
       if (mounted) {
@@ -396,10 +466,13 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
     BranchFilterService branchFilter,
     {bool enabled = true}
   ) {
-    final branchIds = _normalizeBranchIds({
+    final availableIds = {
       ...userScope.branchIds,
+      if (userScope.isSuperAdmin && userScope.branchIds.isEmpty)
+        ...branchFilter.branchNames.keys,
       ..._selectedBranchIds,
-    });
+    };
+    final branchIds = _normalizeBranchIds(availableIds);
     final selectedValue = _selectedBranchIds.isNotEmpty &&
             branchIds.contains(_selectedBranchIds.first)
         ? _selectedBranchIds.first
@@ -412,6 +485,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
           child: Text(
             branchFilter.getBranchName(branchId),
             style: TextStyle(color: colors.textPrimary),
+            overflow: TextOverflow.ellipsis,
           ),
         ),
       ),
@@ -419,19 +493,22 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
 
     return DropdownButtonFormField<String>(
       value: SafeDropdown.value(selectedValue, branchItems),
+      isExpanded: true,
       dropdownColor: colors.surface,
       decoration: const InputDecoration(labelText: 'Branch *'),
       items: branchItems,
       validator: (value) =>
           value == null || value.isEmpty ? 'Select a branch' : null,
-      onChanged: enabled ? (value) {
-        setState(() {
-          _selectedBranchIds = value == null ? [] : [value];
-        });
-        if (value != null) {
-          _fetchAvailableIngredients([value]);
-        }
-      } : null,
+      onChanged: enabled
+          ? (value) {
+              setState(() {
+                _selectedBranchIds = value == null ? [] : [value];
+              });
+              if (value != null) {
+                _fetchAvailableIngredients([value]);
+              }
+            }
+          : null,
     );
   }
 
@@ -454,7 +531,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                         context: context,
                         storageFolder: 'expenses/${userScope.userIdentifier}',
                       );
-                      if (doc != null) {
+                      if (doc != null && mounted) {
                         setState(() => _attachments.add(doc));
                       }
                     },
@@ -560,7 +637,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
     return PopScope(
         canPop: !_isLoading,
         child: Drawer(
-          width: 500,
+          width: MediaQuery.sizeOf(context).width.clamp(280.0, 520.0).toDouble(),
           backgroundColor: colors.surface,
           shape: const RoundedRectangleBorder(
               borderRadius: BorderRadius.horizontal(left: Radius.circular(20))),
@@ -650,7 +727,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                                 labelText: 'Expense Title*',
                                 hintText: 'e.g. Monthly Rent'),
                             validator: (v) =>
-                                v == null || v.isEmpty ? 'Required' : null,
+                                v == null || v.trim().isEmpty ? 'Required' : null,
                           ),
                           const SizedBox(height: 16),
                           _buildBranchSelector(userScope, branchFilter,
@@ -747,10 +824,14 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                           if (widget.expenseToEdit != null) ...[
                             DropdownButtonFormField<ExpenseStatus>(
                               value: _status,
+                              isExpanded: true,
                               dropdownColor: colors.surface,
                               decoration:
                                   const InputDecoration(labelText: 'Status'),
                               items: ExpenseStatus.values
+                                  .where((s) =>
+                                      s != ExpenseStatus.cancelled ||
+                                      _status == ExpenseStatus.cancelled)
                                   .map((s) => DropdownMenuItem(
                                       value: s,
                                       child: Text(_capitalize(s.name),
@@ -799,6 +880,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                               Expanded(
                                 child: DropdownButtonFormField<String>(
                                   value: _paymentMethod,
+                                  isExpanded: true,
                                   dropdownColor: colors.surface,
                                   decoration: InputDecoration(
                                     labelText: 'Payment Method',

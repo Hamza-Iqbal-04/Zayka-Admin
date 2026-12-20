@@ -1,6 +1,7 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mdd/Screens/pos/PosScreen.dart';
 
 void main() {
   testWidgets('Horizontal scroll pos header layout test on compact screen (800x600)', (tester) async {
@@ -133,5 +134,80 @@ void main() {
     // On wide screen, printer is pushed towards the right edge
     final printerPos = tester.getTopRight(find.byKey(const ValueKey('printer')));
     expect(printerPos.dx, greaterThan(1800));
+  });
+
+  testWidgets('POS header logout, printer settings, and register controls are icon-only and adjacent at 1024x768',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1024, 768));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    int logoutTaps = 0;
+    int printerTaps = 0;
+    int registerTaps = 0;
+    bool registerOpen = true;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              return SizedBox(
+                width: 1024,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    PosLogoutIconButton(onTap: () => logoutTaps++),
+                    const SizedBox(width: 8),
+                    PosPrinterSettingsIconButton(onTap: () => printerTaps++),
+                    const SizedBox(width: 8),
+                    PosRegisterStatusIconButton(
+                      isOpen: registerOpen,
+                      onTap: () => setState(() {
+                        registerTaps++;
+                        registerOpen = !registerOpen;
+                      }),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Close'), findsNothing);
+    expect(find.text('Register Open'), findsNothing);
+    expect(find.text('Open Register'), findsNothing);
+    expect(find.text('Printer Settings'), findsNothing);
+    expect(find.byIcon(Icons.close_rounded), findsNothing);
+    expect(find.byIcon(Icons.logout_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.print_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.lock_open_rounded), findsOneWidget);
+
+    expect(find.byKey(const Key('pos_kiosk_close_or_logout_btn')), findsOneWidget);
+    expect(find.byKey(const Key('pos_header_printer_settings_btn')), findsOneWidget);
+    expect(find.byKey(const Key('pos_header_register_btn')), findsOneWidget);
+
+    final logoutRect = tester.getRect(find.byType(PosLogoutIconButton));
+    final printerRect = tester.getRect(find.byType(PosPrinterSettingsIconButton));
+    final registerRect = tester.getRect(find.byType(PosRegisterStatusIconButton));
+
+    expect(logoutRect.size, const Size(38, 38));
+    expect(printerRect.size, const Size(38, 38));
+    expect(registerRect.size, const Size(38, 38));
+    expect(printerRect.left - logoutRect.right, closeTo(8.0, 0.1));
+    expect(registerRect.left - printerRect.right, closeTo(8.0, 0.1));
+
+    await tester.tap(find.byKey(const Key('pos_kiosk_close_or_logout_btn')));
+    await tester.tap(find.byKey(const Key('pos_header_printer_settings_btn')));
+    await tester.tap(find.byKey(const Key('pos_header_register_btn')));
+    await tester.pump();
+
+    expect(logoutTaps, 1);
+    expect(printerTaps, 1);
+    expect(registerTaps, 1);
+    expect(find.byIcon(Icons.lock_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.lock_open_rounded), findsNothing);
   });
 }

@@ -3,6 +3,8 @@
 // Allows: Pay individual order, Pay All, Add more items, Transfer table,
 //         Cancel order, Remove item, Complete table.
 
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -13,10 +15,14 @@ import '../../../../services/pos/pos_models.dart';
 import '../../../../services/pos/pos_order_query_service.dart';
 import '../../../../services/pos/pos_order_lifecycle.dart';
 import '../../../../Widgets/PrintingService.dart';
+import '../../../../services/print/printer_config_service.dart';
 import '../../../../Widgets/CancellationDialog.dart';
+import '../../Widgets/BranchFilterService.dart';
+import '../../services/core/app_feature_service.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../services/pos/reservation_service.dart';
 import '../../services/pos/pos_firestore_mutation_service.dart';
+import '../../services/wallet/wallet_pos_payment_settlement.dart';
 import 'force_clear_pin_dialog.dart';
 import 'pos_payment_dialog.dart';
 
@@ -56,6 +62,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
   // ── Global busy state ──────────────────────────────────────────
   // Prevents double-taps on ANY action while a network call is in-flight.
   bool _isBusy = false;
+  bool _isPromptingAction = false;
   String? _busyAction; // e.g. 'pay_all', 'transfer', 'complete', 'cancel_<id>'
 
   // Bug 5 fix: changed stream type to List<QueryDocumentSnapshot> to allow
@@ -193,7 +200,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         side: BorderSide(color: colors.border),
       ),
       child: Container(
-        width: (MediaQuery.sizeOf(context).width - 32).clamp(320.0, 580.0),
+        width: (MediaQuery.sizeOf(context).width - 32).clamp(320.0, 720.0),
         constraints: BoxConstraints(
           maxHeight:
               (MediaQuery.sizeOf(context).height * 0.9).clamp(400.0, 640.0),
@@ -228,6 +235,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         border: Border(bottom: BorderSide(color: colors.border)),
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Container(
             padding: const EdgeInsets.all(10),
@@ -287,77 +295,85 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
             ),
           ),
           const SizedBox(width: 8),
-          // Transfer
-          Tooltip(
-            message: 'Transfer Table',
-            child: OutlinedButton.icon(
-              onPressed: _isBusy ? null : () => _handleShiftTable(context),
-              icon: _busyAction == 'shift_table'
-                  ? const _MiniSpinner()
-                  : const Icon(Icons.swap_horiz, size: 18, color: Colors.blueGrey),
-              label: const Text('Transfer / Shift',
-                  style: TextStyle(
-                      color: Colors.blueGrey,
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold)),
-              style: OutlinedButton.styleFrom(
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10)),
-                side: BorderSide(color: Colors.blueGrey.shade200),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
+          Flexible(
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                // Transfer
+                Tooltip(
+                  message: 'Transfer Table',
+                  child: OutlinedButton.icon(
+                    onPressed: _isBusy ? null : () => _handleShiftTable(context),
+                    icon: _busyAction == 'shift_table'
+                        ? const _MiniSpinner()
+                        : const Icon(Icons.swap_horiz,
+                            size: 18, color: Colors.blueGrey),
+                    label: const Text('Transfer / Shift',
+                        style: TextStyle(
+                            color: Colors.blueGrey,
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold)),
+                    style: OutlinedButton.styleFrom(
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10)),
+                      side: BorderSide(color: Colors.blueGrey.shade200),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                  ),
+                ),
+                // Add Items
+                Tooltip(
+                  message: 'Add Items to table',
+                  child: ElevatedButton.icon(
+                    onPressed: _isBusy
+                        ? null
+                        : () {
+                            Navigator.pop(context);
+                            widget.onAddItems();
+                          },
+                    icon: const Icon(Icons.add_circle_outline, size: 18),
+                    label: const Text('Add Items',
+                        style: TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.bold)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: colors.primary,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10)),
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 10),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                  ),
+                ),
+                // Force Clear
+                Tooltip(
+                  message: 'Force clear table',
+                  child: IconButton(
+                    onPressed: _isBusy ? null : () => _handleForceClear(context),
+                    icon: Icon(Icons.delete_sweep_rounded,
+                        color: _isBusy ? Colors.grey : Colors.red, size: 20),
+                    padding: const EdgeInsets.all(4),
+                    constraints: const BoxConstraints(),
+                  ),
+                ),
+                // Close
+                IconButton(
+                  onPressed: _isBusy ? null : () => Navigator.pop(context),
+                  icon: const Icon(Icons.close, color: Colors.grey, size: 20),
+                  padding: const EdgeInsets.all(4),
+                  constraints: const BoxConstraints(),
+                ),
+              ],
             ),
-          ),
-          const SizedBox(width: 12),
-          // Add Items
-          Tooltip(
-            message: 'Add Items to table',
-            child: ElevatedButton.icon(
-              onPressed: _isBusy
-                  ? null
-                  : () {
-                      Navigator.pop(context);
-                      widget.onAddItems();
-                    },
-              icon: const Icon(Icons.add_circle_outline, size: 18),
-              label: const Text('Add Items',
-                style:
-                      TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: colors.primary,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10)),
-                elevation: 0,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-            ),
-          ),
-          const SizedBox(width: 4),
-          // Force Clear
-          Tooltip(
-            message: 'Force clear table',
-            child: IconButton(
-              onPressed: _isBusy ? null : () => _handleForceClear(context),
-              icon: Icon(Icons.delete_sweep_rounded,
-                  color: _isBusy ? Colors.grey : Colors.red, size: 20),
-              padding: const EdgeInsets.all(4),
-              constraints: const BoxConstraints(),
-            ),
-          ),
-          const SizedBox(width: 4),
-          // Close
-          IconButton(
-            onPressed: _isBusy ? null : () => Navigator.pop(context),
-            icon: const Icon(Icons.close, color: Colors.grey, size: 20),
-            padding: const EdgeInsets.all(4),
-            constraints: const BoxConstraints(),
           ),
         ],
       ),
@@ -526,14 +542,17 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         border: Border(top: BorderSide(color: colors.border)),
         borderRadius: const BorderRadius.vertical(bottom: Radius.circular(20)),
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          SizedBox(
-            width: 140,
-            child: Column(
+      child: SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 10,
+          children: [
+            Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
                   '${orders.length} order${orders.length == 1 ? '' : 's'}',
@@ -555,97 +574,110 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
                 ),
               ],
             ),
-          ),
-          const Spacer(),
-          // Print
-          if (orders.isNotEmpty)
-            SizedBox(
-              height: 46,
-              child: OutlinedButton.icon(
-                onPressed: _isBusy
-                    ? null
-                    : () async {
-                        if (orders.length == 1) {
-                          await PrintingService.printReceipt(
-                              context, orders.first);
-                        } else {
-                          final toPrint = orders
-                              .where((d) =>
-                                  !PosOrderLifecycle.isCancelled(d.data()))
-                              .toList();
-                          for (final doc
-                              in (toPrint.isNotEmpty ? toPrint : orders)) {
-                            await PrintingService.printReceipt(context, doc);
-                          }
-                        }
-                      },
-                icon: const Icon(Icons.print, size: 20),
-                label: Text(
-                  orders.length > 1
-                      ? 'Print All (${orders.length})'
-                      : 'Print',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                // Print
+                if (orders.isNotEmpty)
+                  SizedBox(
+                    height: 46,
+                    child: OutlinedButton.icon(
+                      onPressed: _isBusy
+                          ? null
+                          : () async {
+                              if (orders.length == 1) {
+                                await PrintingService.printReceipt(
+                                    context, orders.first);
+                              } else {
+                                final toPrint = orders
+                                    .where((d) =>
+                                        !PosOrderLifecycle.isCancelled(
+                                            d.data()))
+                                    .toList();
+                                for (final doc
+                                    in (toPrint.isNotEmpty ? toPrint : orders)) {
+                                  if (!context.mounted) break;
+                                  await PrintingService.printReceipt(
+                                      context, doc);
+                                }
+                              }
+                            },
+                      icon: const Icon(Icons.print, size: 20),
+                      label: Text(
+                        orders.length > 1
+                            ? 'Print All (${orders.length})'
+                            : 'Print',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: colors.primary,
+                        side: BorderSide(color: colors.primary),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14)),
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                      ),
+                    ),
+                  ),
+                // Pay
+                if (payableOrders.isNotEmpty)
+                  SizedBox(
+                    height: 46,
+                    child: ElevatedButton.icon(
+                      onPressed: _isBusy
+                          ? null
+                          : () => _handlePayAll(
+                              context, payableOrders, outstandingTotal),
+                      icon: _busyAction == 'pay_all'
+                          ? const _MiniSpinner(color: Colors.white)
+                          : const Icon(Icons.payments, size: 20),
+                      label: const Text(
+                        'Collect Payment',
+                        style: TextStyle(
+                            fontSize: 14, fontWeight: FontWeight.bold),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.green[600],
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14)),
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                      ),
+                    ),
+                  ),
+                // Complete Table
+                SizedBox(
+                  height: 46,
+                  child: ElevatedButton.icon(
+                    onPressed: (!allServedAndPaid || _isBusy)
+                        ? null
+                        : () => _handleCompleteTable(context),
+                    icon: _busyAction == 'complete'
+                        ? const _MiniSpinner(color: Colors.white)
+                        : const Icon(Icons.check_circle, size: 20),
+                    label: Text(
+                      _busyAction == 'complete'
+                          ? 'Completing...'
+                          : 'Complete Table',
+                      style: const TextStyle(
+                          fontSize: 14, fontWeight: FontWeight.bold),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: colors.primary,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14)),
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                    ),
+                  ),
                 ),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: colors.primary,
-                  side: BorderSide(color: colors.primary),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                ),
-              ),
+              ],
             ),
-          // Pay
-          if (payableOrders.isNotEmpty)
-            SizedBox(
-              height: 46,
-              child: ElevatedButton.icon(
-                onPressed: _isBusy
-                    ? null
-                    : () => _handlePayAll(
-                        context, payableOrders, outstandingTotal),
-                icon: _busyAction == 'pay_all'
-                    ? const _MiniSpinner(color: Colors.white)
-                    : const Icon(Icons.payments, size: 20),
-                label: const Text(
-                  'Collect Payment',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.green[600],
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                ),
-              ),
-            ),
-          // Complete Table
-          SizedBox(
-            height: 46,
-            child: ElevatedButton.icon(
-              onPressed: (!allServedAndPaid || _isBusy)
-                  ? null
-                  : () => _handleCompleteTable(context),
-              icon: _busyAction == 'complete'
-                  ? const _MiniSpinner(color: Colors.white)
-                  : const Icon(Icons.check_circle, size: 20),
-              label: Text(
-                _busyAction == 'complete' ? 'Completing...' : 'Complete Table',
-                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: colors.primary,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14)),
-                elevation: 0,
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-              ),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -661,6 +693,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     List<QueryDocumentSnapshot<Map<String, dynamic>>> orders,
     double grandTotal,
   ) async {
+    if (_isBusy || _isPromptingAction) return;
     final posService = context.read<PosService>();
     final userScope = context.read<UserScopeService>();
 
@@ -670,36 +703,76 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
       return;
     }
 
-    // Open payment dialog (NOT guarded — dialog is user-interactive)
-    final result = await showDialog<PosPayment>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => MultiProvider(
-        providers: [
-          ChangeNotifierProvider.value(value: posService),
-          ChangeNotifierProvider.value(value: userScope),
-        ],
-        child: PosPaymentDialog(
-          totalAmount: 0.0,
-          existingTableTotal: grandTotal,
-          existingOrders: orders,
-          branchIds: widget.branchIds,
-          onPaymentComplete: (_) {},
-          returnPaymentOnly: true,
+    PosPayment? result;
+    _isPromptingAction = true;
+    try {
+      // Open payment dialog (NOT guarded — dialog is user-interactive)
+      result = await showDialog<PosPayment>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: posService),
+            ChangeNotifierProvider.value(value: userScope),
+            ChangeNotifierProvider.value(
+              value: context.read<AppFeatureService>(),
+            ),
+            ChangeNotifierProvider.value(
+              value: context.read<BranchFilterService>(),
+            ),
+          ],
+          child: PosPaymentDialog(
+            totalAmount: 0.0,
+            existingTableTotal: grandTotal,
+            existingOrders: orders,
+            branchIds: widget.branchIds,
+            useExplicitOrdersOnly: true,
+            onPaymentComplete: (_) {},
+            returnPaymentOnly: true,
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      _isPromptingAction = false;
+    }
 
     if (result == null || !mounted) return;
+    final settledPayment = result;
+    final branchId = widget.branchIds.isNotEmpty ? widget.branchIds.first : '';
 
-    // Now submit payment — guarded
+    if (!mounted) return;
+    final rootNavContext = Navigator.of(context, rootNavigator: true).context;
     await _runGuarded('pay_all', () async {
-      await posService.submitOrderWithPayment(
-        userScope: userScope,
-        branchIds: widget.branchIds,
-        payment: result,
-        existingOrders: orders,
-      );
+      bool paymentPersisted = false;
+      String completedOrderId = '';
+      try {
+        completedOrderId = await posService.submitOrderWithPayment(
+          userScope: userScope,
+          branchIds: widget.branchIds,
+          payment: settledPayment,
+          existingOrders: orders,
+          useExplicitOrdersOnly: true,
+        );
+        paymentPersisted = true;
+        if (settledPayment.walletHoldIds.isNotEmpty && orders.isNotEmpty) {
+          WalletPosPaymentSettlement().capturePaymentEventually(
+            payment: settledPayment,
+            branchId: branchId,
+            orderId:
+                completedOrderId.isNotEmpty ? completedOrderId : orders.first.id,
+            source: 'pos_table_orders',
+          );
+        }
+      } catch (e) {
+        if (!paymentPersisted && settledPayment.walletHoldIds.isNotEmpty) {
+          WalletPosPaymentSettlement().releasePaymentEventually(
+            payment: settledPayment,
+            branchId: branchId,
+            reason: 'pos_table_orders_payment_failed',
+          );
+        }
+        rethrow;
+      }
 
       // Best-effort table cleanup
       try {
@@ -709,11 +782,50 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         );
       } catch (_) {}
 
+      final receiptOrderId = completedOrderId.isNotEmpty
+          ? completedOrderId
+          : (orders.isNotEmpty ? orders.first.id : '');
+      if (receiptOrderId.isNotEmpty && rootNavContext.mounted) {
+        unawaited(PrintingService.autoPrintReceiptAfterPayment(
+          rootNavContext,
+          orderId: receiptOrderId,
+          showFeedback: false,
+        ));
+      }
+
       if (context.mounted) {
         _showSuccess('Payment collected successfully.');
         Navigator.pop(context);
       }
     });
+  }
+
+  Future<void> _recordPosAuditEvent({
+    required String action,
+    required String operationPrefix,
+    required String branchId,
+    required String authorizedBy,
+    List<String> orderIds = const <String>[],
+    Map<String, dynamic> extra = const <String, dynamic>{},
+  }) async {
+    try {
+      final cleanBranch = branchId.trim();
+      final opId =
+          '${operationPrefix}_${DateTime.now().microsecondsSinceEpoch}';
+      await FirebaseFirestore.instance.collection('pos_audit_events').add({
+        'operationId': opId,
+        'action': action,
+        if (orderIds.isNotEmpty) 'orderIds': orderIds,
+        if (orderIds.length == 1) 'orderId': orderIds.first,
+        if (cleanBranch.isNotEmpty) 'branchId': cleanBranch,
+        'branchIds': cleanBranch.isNotEmpty ? [cleanBranch] : <String>[],
+        'authorizedBy': authorizedBy,
+        'timestamp': FieldValue.serverTimestamp(),
+        ...extra,
+      });
+    } catch (e) {
+      debugPrint('⚠️ Failed to write POS audit event ($action): $e');
+    }
   }
 
   // ── Complete Table ─────────────────────────────────────────────
@@ -768,95 +880,128 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     final isAdvancedStage = status == AppConstants.statusPrepared ||
         status == AppConstants.statusServed;
 
-    // If order is already prepared or served, warn and require Manager Force Cancel
-    if (isAdvancedStage) {
-      final confirmForce = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: Colors.red.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child:
-                    const Icon(Icons.warning_amber_rounded, color: Colors.red),
-              ),
-              const SizedBox(width: 12),
-              const Text('Force Cancel Order?'),
-            ],
-          ),
-          content: Text(
-            'This order is already ${status.toUpperCase()}.\n\n'
-            'Cancelling will write off prepared items and cancel the table ticket.\n'
-            'Manager authorization is strictly required.',
-            style: const TextStyle(fontSize: 14, height: 1.4),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Keep Order'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.red,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10)),
-              ),
-              child: const Text('Force Cancel'),
-            ),
-          ],
-        ),
-      );
-      if (confirmForce != true || !mounted) return;
-    }
-
+    if (_isBusy || _isPromptingAction) return;
+    _isPromptingAction = true;
+    bool? confirmForce;
+    String? reason;
+    String? verifiedPin;
     final posService = context.read<PosService>();
     final userScope = context.read<UserScopeService>();
+    try {
+      // If order is already prepared or served, warn and require Manager Force Cancel
+      if (isAdvancedStage) {
+        confirmForce = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.red.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.warning_amber_rounded,
+                      color: Colors.red),
+                ),
+                const SizedBox(width: 12),
+                const Expanded(child: Text('Force Cancel Order?')),
+              ],
+            ),
+            content: Text(
+              'This order is already ${status.toUpperCase()}.\n\n'
+              'Cancelling will write off prepared items and cancel the table ticket.\n'
+              'Manager authorization is strictly required.',
+              style: const TextStyle(fontSize: 14, height: 1.4),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Keep Order'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.red,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                ),
+                child: const Text('Force Cancel'),
+              ),
+            ],
+          ),
+        );
+        if (confirmForce != true || !mounted) return;
+      }
 
-    final reason = await showDialog<String>(
-      context: context,
-      builder: (ctx) => CancellationReasonDialog(
-        title: isAdvancedStage ? 'Force Cancel Reason' : 'Cancel Order?',
-        confirmText: isAdvancedStage ? 'Force Cancel' : 'Yes, Cancel',
-        cancelText: 'Keep Order',
-        reasons: isAdvancedStage
-            ? const [
-                'Food Quality / Spillage Issue',
-                'Customer Walked Out',
-                'Wrong Order Punched',
-                'Customer Dispute',
-                'Kitchen Waste Write-off',
-                'Other',
-              ]
-            : CancellationReasons.orderReasons,
-      ),
-    );
-
-    if (reason == null || reason.trim().isEmpty || !mounted) return;
-
-    // Anti-Theft Guard: Manager PIN authorization if not superadmin
-    if (!userScope.isSuperAdmin) {
-      final pin = await showForceClearPinDialog(
-        context,
-        tableName: widget.tableName,
-        message: isAdvancedStage
-            ? 'Manager authorization is strictly required to force cancel a ${status.toUpperCase()} order.'
-            : 'Manager authorization is required to cancel this active table order.',
+      reason = await showDialog<String>(
+        context: context,
+        builder: (ctx) => CancellationReasonDialog(
+          title: isAdvancedStage ? 'Force Cancel Reason' : 'Cancel Order?',
+          confirmText: isAdvancedStage ? 'Force Cancel' : 'Yes, Cancel',
+          cancelText: 'Keep Order',
+          reasons: isAdvancedStage
+              ? const [
+                  'Food Quality / Spillage Issue',
+                  'Customer Walked Out',
+                  'Wrong Order Punched',
+                  'Customer Dispute',
+                  'Kitchen Waste Write-off',
+                  'Other',
+                ]
+              : CancellationReasons.orderReasons,
+        ),
       );
-      if (pin == null || !mounted) return;
+
+      if (reason == null || reason.trim().isEmpty || !mounted) return;
+
+      // Anti-Theft Guard: Manager PIN authorization if not superadmin
+      if (!userScope.isSuperAdmin) {
+        final pin = await showForceClearPinDialog(
+          context,
+          tableName: widget.tableName,
+          message: isAdvancedStage
+              ? 'Manager authorization is strictly required to force cancel a ${status.toUpperCase()} order.'
+              : 'Manager authorization is required to cancel this active table order.',
+        );
+        if (pin == null || !mounted) return;
+        final branchId =
+            widget.branchIds.isNotEmpty ? widget.branchIds.first : '';
+        if (branchId.isEmpty) {
+          _showError('Branch information is missing. Cannot verify PIN.');
+          return;
+        }
+        try {
+          await posService.verifyManagerPin(
+            branchId: branchId,
+            tableId: widget.tableId,
+            userScope: userScope,
+            managerPin: pin,
+          );
+          verifiedPin = pin;
+        } catch (e) {
+          if (mounted) {
+            _showError(PosService.displayTableActionError(e));
+          }
+          return;
+        }
+        if (!mounted) return;
+      }
+    } finally {
+      _isPromptingAction = false;
     }
+
+    if (!mounted) return;
+    final finalReason = reason;
+    final rootNavContext = Navigator.of(context, rootNavigator: true).context;
 
     await _runGuarded('cancel_$orderId', () async {
       final effectiveReason = isAdvancedStage
-          ? '[FORCE CANCEL] ${reason.trim()}'
-          : reason.trim();
+          ? '[FORCE CANCEL] ${finalReason.trim()}'
+          : finalReason.trim();
 
       await posService.cancelOrder(
         orderId: orderId,
@@ -865,37 +1010,72 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         branchIds: widget.branchIds,
         reason: effectiveReason,
         isManagerAuthorized: true,
+        managerPin: verifiedPin,
       );
 
+      final printConfig = PrinterConfigService.instance;
+      if (printConfig.resolveKotTargetSlots().isNotEmpty &&
+          (printConfig.autoPrintKotOnAccept ||
+              printConfig.autoPrintKotOnPosSubmit)) {
+        try {
+          final cancelledDoc = await FirebaseFirestore.instance
+              .collection(AppConstants.collectionOrders)
+              .doc(orderId)
+              .get();
+          if (cancelledDoc.exists && rootNavContext.mounted) {
+            unawaited(PrintingService.printKOT(
+              rootNavContext,
+              cancelledDoc,
+              ticketType: KotTicketType.cancel,
+              changeReason: effectiveReason,
+              forceReprint: true,
+            ));
+          }
+        } catch (_) {}
+      }
+
       // Audit Trail Logging
-      try {
-        await FirebaseFirestore.instance.collection('order_audit_logs').add({
-          'orderId': orderId,
-          'action': isAdvancedStage ? 'order_force_cancelled' : 'order_cancelled',
+      final auditBranchId =
+          widget.branchIds.isNotEmpty ? widget.branchIds.first : '';
+      await _recordPosAuditEvent(
+        action: isAdvancedStage ? 'order_force_cancelled' : 'order_cancelled',
+        operationPrefix: 'audit_$orderId',
+        branchId: auditBranchId,
+        authorizedBy: userScope.userEmail.isNotEmpty
+            ? userScope.userEmail
+            : userScope.userIdentifier,
+        orderIds: [orderId],
+        extra: {
           'tableId': widget.tableId,
           'tableName': widget.tableName,
-          'branchId': widget.branchIds.isNotEmpty ? widget.branchIds.first : '',
           'reason': effectiveReason,
-          'authorizedBy': userScope.userEmail,
-          'timestamp': FieldValue.serverTimestamp(),
-        });
-      } catch (e) {
-        debugPrint('⚠️ Failed to write audit log: $e');
-      }
+        },
+      );
 
       if (mounted) {
         _showSuccess(isAdvancedStage ? 'Order force-cancelled.' : 'Order cancelled.');
         // If this table has no remaining active orders, automatically dismiss the dialog
         try {
-          final branchId = widget.branchIds.isNotEmpty ? widget.branchIds.first : '';
-          final remaining = await FirebaseFirestore.instance
-              .collection(AppConstants.collectionOrders)
-              .where('tableId', isEqualTo: widget.tableId)
-              .where('branchIds', arrayContains: branchId)
-              .where('status', whereIn: PosOrderQueryService.activeOperationalStatuses.take(10).toList())
-              .get();
-          final otherActive = remaining.docs.where((d) =>
-              d.id != orderId && !PosOrderLifecycle.isCancelled(d.data()));
+          final branchId =
+              widget.branchIds.isNotEmpty ? widget.branchIds.first : '';
+          final chunks = PosOrderQueryService.chunks(
+            PosOrderQueryService.activeOperationalStatuses,
+            10,
+          );
+          final snapshots = await Future.wait(
+            chunks.map(
+              (chunk) => FirebaseFirestore.instance
+                  .collection(AppConstants.collectionOrders)
+                  .where('tableId', isEqualTo: widget.tableId)
+                  .where('branchIds', arrayContains: branchId)
+                  .where('status', whereIn: chunk)
+                  .get(),
+            ),
+          );
+          final otherActive = snapshots
+              .expand((s) => s.docs)
+              .where((d) =>
+                  d.id != orderId && !PosOrderLifecycle.isCancelled(d.data()));
           if (!mounted) return;
           if (otherActive.isEmpty) {
             Navigator.of(context).pop();
@@ -920,7 +1100,11 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         data['status']?.toString() ?? AppConstants.statusPending);
 
     if (status == AppConstants.statusPrepared ||
-        status == AppConstants.statusServed) {
+        status == AppConstants.statusServed ||
+        status == AppConstants.statusPaid ||
+        status == 'completed' ||
+        status == AppConstants.statusDelivered ||
+        status == AppConstants.statusCancelled) {
       _showBlockedAction(
         context,
         'Cannot remove items from an order that is already ${status.toUpperCase()}.',
@@ -957,38 +1141,69 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
       return;
     }
 
+    if (_isBusy || _isPromptingAction) return;
+    _isPromptingAction = true;
+    String? reason;
     final posService = context.read<PosService>();
     final userScope = context.read<UserScopeService>();
-
-    // 1. Anti-Theft Guard: Mandatory Void Reason
-    final reason = await showDialog<String>(
-      context: context,
-      builder: (ctx) => const CancellationReasonDialog(
-        title: 'Void Item Reason',
-        confirmText: 'Confirm Void',
-        cancelText: 'Keep Item',
-        reasons: [
-          'Customer Changed Mind',
-          'Kitchen Spillage / Quality Issue',
-          'Incorrect Item Punched',
-          'Item Unavailable',
-          'Order Delayed',
-          'Other',
-        ],
-      ),
-    );
-
-    if (reason == null || reason.trim().isEmpty || !mounted) return;
-
-    // 2. Anti-Theft Guard: Manager PIN authorization if not superadmin
-    if (!userScope.isSuperAdmin) {
-      final pin = await showForceClearPinDialog(
-        context,
-        tableName: widget.tableName,
-        message: 'Manager PIN is required to void items from an ongoing table order.',
+    try {
+      // 1. Anti-Theft Guard: Mandatory Void Reason
+      reason = await showDialog<String>(
+        context: context,
+        builder: (ctx) => const CancellationReasonDialog(
+          title: 'Void Item Reason',
+          confirmText: 'Confirm Void',
+          cancelText: 'Keep Item',
+          reasons: [
+            'Customer Changed Mind',
+            'Kitchen Spillage / Quality Issue',
+            'Incorrect Item Punched',
+            'Item Unavailable',
+            'Order Delayed',
+            'Other',
+          ],
+        ),
       );
-      if (pin == null || !mounted) return;
+
+      if (reason == null || reason.trim().isEmpty || !mounted) return;
+
+      // 2. Anti-Theft Guard: Manager PIN authorization if not superadmin
+      if (!userScope.isSuperAdmin) {
+        final pin = await showForceClearPinDialog(
+          context,
+          tableName: widget.tableName,
+          message:
+              'Manager PIN is required to void items from an ongoing table order.',
+        );
+        if (pin == null || !mounted) return;
+        final branchId =
+            widget.branchIds.isNotEmpty ? widget.branchIds.first : '';
+        if (branchId.isEmpty) {
+          _showError('Branch information is missing. Cannot verify PIN.');
+          return;
+        }
+        try {
+          await posService.verifyManagerPin(
+            branchId: branchId,
+            tableId: widget.tableId,
+            userScope: userScope,
+            managerPin: pin,
+          );
+        } catch (e) {
+          if (mounted) {
+            _showError(PosService.displayTableActionError(e));
+          }
+          return;
+        }
+        if (!mounted) return;
+      }
+    } finally {
+      _isPromptingAction = false;
     }
+
+    if (!mounted) return;
+    final finalReason = reason.trim();
+    final rootNavContext = Navigator.of(context, rootNavigator: true).context;
 
     await _runGuarded('remove_${orderId}_$itemIndex', () async {
       final itemToVoid = items[itemIndex];
@@ -997,24 +1212,49 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         itemIndex: itemIndex,
         userScope: userScope,
         branchIds: widget.branchIds,
+        reason: finalReason,
       );
 
+      final printConfig = PrinterConfigService.instance;
+      if (printConfig.resolveKotTargetSlots().isNotEmpty &&
+          (printConfig.autoPrintKotOnAccept ||
+              printConfig.autoPrintKotOnPosSubmit)) {
+        try {
+          final updatedDoc = await FirebaseFirestore.instance
+              .collection(AppConstants.collectionOrders)
+              .doc(orderId)
+              .get();
+          if (updatedDoc.exists && rootNavContext.mounted) {
+            unawaited(PrintingService.printKOT(
+              rootNavContext,
+              updatedDoc,
+              ticketType: KotTicketType.cancel,
+              changeItems: [Map<String, dynamic>.from(itemToVoid)],
+              changeReason: finalReason,
+              forceReprint: true,
+            ));
+          }
+        } catch (_) {}
+      }
+
       // Audit Trail Logging
-      try {
-        await FirebaseFirestore.instance.collection('order_audit_logs').add({
-          'orderId': orderId,
-          'action': 'item_voided',
+      final auditBranchId =
+          widget.branchIds.isNotEmpty ? widget.branchIds.first : '';
+      await _recordPosAuditEvent(
+        action: 'item_voided',
+        operationPrefix: 'audit_$orderId',
+        branchId: auditBranchId,
+        authorizedBy: userScope.userEmail.isNotEmpty
+            ? userScope.userEmail
+            : userScope.userIdentifier,
+        orderIds: [orderId],
+        extra: {
           'tableId': widget.tableId,
           'tableName': widget.tableName,
-          'branchId': widget.branchIds.isNotEmpty ? widget.branchIds.first : '',
           'item': itemToVoid,
-          'reason': reason.trim(),
-          'authorizedBy': userScope.userEmail,
-          'timestamp': FieldValue.serverTimestamp(),
-        });
-      } catch (e) {
-        debugPrint('⚠️ Failed to write audit log: $e');
-      }
+          'reason': finalReason,
+        },
+      );
 
       if (mounted) _showSuccess('Item voided.');
     });
@@ -1053,6 +1293,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
       final tName =
           tData['name']?.toString() ?? tData['tableName']?.toString() ?? entry.key;
       final tStatus = (tData['status'] ?? 'available').toString().toLowerCase();
+      if (tStatus != 'available') continue;
       candidateTables.add({
         'id': entry.key,
         'name': tName,
@@ -1196,34 +1437,42 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         fromTableId: widget.tableId,
         toTableId: targetId,
         toTableName: targetName,
-        actor: PosMutationActor(
-          id: userScope.userEmail,
-          role: userScope.isSuperAdmin ? 'super_admin' : 'cashier',
+        actor: PosMutationActor.current(
+          fallbackId: userScope.userIdentifier,
+          role: userScope.role,
+          branchIds: widget.branchIds.isNotEmpty
+              ? widget.branchIds
+              : userScope.branchIds,
+          isManager: PosService.canApproveCancellation(userScope),
+          isSuperAdmin: userScope.isSuperAdmin || userScope.isDevAdmin,
         ),
       );
 
-      try {
-        await FirebaseFirestore.instance.collection('order_audit_logs').add({
-          'action': 'table_shifted',
+      await _recordPosAuditEvent(
+        action: 'table_shifted',
+        operationPrefix: 'audit_shift_${widget.tableId}',
+        branchId: branchId,
+        authorizedBy: userScope.userEmail.isNotEmpty
+            ? userScope.userEmail
+            : userScope.userIdentifier,
+        orderIds: shifted,
+        extra: {
           'fromTableId': widget.tableId,
           'fromTableName': widget.tableName,
           'toTableId': targetId,
           'toTableName': targetName,
-          'branchId': branchId,
           'shiftedOrderCount': shifted.length,
           'shiftedOrderIds': shifted,
-          'authorizedBy': userScope.userEmail,
-          'timestamp': FieldValue.serverTimestamp(),
-        });
-      } catch (e) {
-        debugPrint('⚠️ Failed to log table shift audit: $e');
-      }
+        },
+      );
 
       if (mounted) {
         _showSuccess('Successfully moved ${shifted.length} order(s) to $targetName.');
         final pos = context.read<PosService>();
-        pos.selectTable(targetId, targetName);
-        Navigator.pop(context);
+        await pos.loadTableContext(targetId, targetName, branchIds: [branchId]);
+        if (mounted) {
+          Navigator.pop(context);
+        }
       }
     });
   }
@@ -1241,27 +1490,20 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     final posService = context.read<PosService>();
     final userScope = context.read<UserScopeService>();
 
-    final managerPin = await showForceClearPinDialog(
-      context,
-      tableName: widget.tableName,
-      message:
-          'This will forcefully reset the table status to available and unbind any stuck orders or QR sessions. Only use it if the table is stuck after payment.',
-    );
-    if (managerPin == null || !mounted) return;
-
     await _runGuarded('force_clear', () async {
-      final result = await posService.forceClearTable(
+      final result = await executeForceClearWithPrompts(
+        context,
+        posService: posService,
+        userScope: userScope,
         branchId: widget.branchIds.first,
         tableId: widget.tableId,
         tableName: widget.tableName,
-        userScope: userScope,
-        managerPin: managerPin,
       );
+      if (result == null) return;
 
       if (context.mounted) {
         _showSuccess(
-          'Table cleared. Closed ${result.ordersClosed} order(s), '
-          '${result.qrSessionsClosed} QR session(s).',
+          formatForceClearSummary(result, tableName: widget.tableName),
         );
         Navigator.pop(context);
       }
@@ -1341,7 +1583,7 @@ class _OrderCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final orderNumber = OrderNumberHelper.getDisplayNumber(
+    final orderNumber = OrderNumberHelper.formatShortFromOrder(
       data,
       orderId: orderId,
     );
@@ -1349,7 +1591,7 @@ class _OrderCard extends StatelessWidget {
     final items = rawItems is List ? rawItems : [];
     final rawTotal = data['totalAmount'];
     final totalAmount = rawTotal is num ? rawTotal.toDouble() : (double.tryParse(rawTotal?.toString() ?? '') ?? 0.0);
-    final timestamp = data['timestamp'];
+    final timestamp = data['timestamp'] ?? data['createdAt'];
 
     return Stack(
       children: [
@@ -1461,7 +1703,8 @@ class _OrderCard extends StatelessWidget {
             constraints: const BoxConstraints(),
             padding: EdgeInsets.zero,
           ),
-          if (timestamp != null) ...[
+          if (timestamp != null ||
+              PosOrderLifecycle.lastActivityAt(data) != null) ...[
             const SizedBox(width: 8),
             _buildTimeBadge(timestamp),
           ],
@@ -1471,38 +1714,65 @@ class _OrderCard extends StatelessWidget {
   }
 
   Widget _buildTimeBadge(dynamic timestamp) {
-    try {
-      final orderTime = (timestamp as Timestamp).toDate();
-      final elapsed = DateTime.now().difference(orderTime);
-      final minutes = elapsed.inMinutes;
-      final color = minutes < 10
-          ? Colors.green
-          : minutes < 30
-              ? Colors.orange
-              : Colors.red;
+    final orderTime = PosOrderLifecycle.lastActivityAt(data) ??
+        PosOrderLifecycle.parseTimestamp(timestamp);
+    if (orderTime == null) return const SizedBox.shrink();
+    final elapsed = DateTime.now().difference(orderTime);
+    final minutes = elapsed.inMinutes < 0 ? 0 : elapsed.inMinutes;
+    final isStale = PosOrderLifecycle.isStaleOrder(data);
+    final color = isStale
+        ? Colors.deepOrange
+        : minutes < 10
+            ? Colors.green
+            : minutes < 30
+                ? Colors.orange
+                : Colors.red;
 
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(6),
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.timer_outlined, size: 11, color: color),
+              const SizedBox(width: 3),
+              Text(
+                '${minutes}m',
+                style: TextStyle(
+                    fontSize: 10, fontWeight: FontWeight.w700, color: color),
+              ),
+            ],
+          ),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.timer_outlined, size: 11, color: color),
-            const SizedBox(width: 3),
-            Text(
-              '${minutes}m',
-              style: TextStyle(
-                  fontSize: 10, fontWeight: FontWeight.w700, color: color),
+        if (isStale) ...[
+          const SizedBox(width: 4),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+            decoration: BoxDecoration(
+              color: Colors.deepOrange.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(6),
+              border:
+                  Border.all(color: Colors.deepOrange.withValues(alpha: 0.4)),
             ),
-          ],
-        ),
-      );
-    } catch (_) {
-      return const SizedBox.shrink();
-    }
+            child: const Text(
+              'STALE',
+              style: TextStyle(
+                fontSize: 9,
+                fontWeight: FontWeight.w800,
+                color: Colors.deepOrange,
+                letterSpacing: 0.4,
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
   }
 
   Widget _buildItems(BuildContext context, List<dynamic> items) {
@@ -1519,7 +1789,7 @@ class _OrderCard extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: items.asMap().entries.take(6).map((entry) {
+        children: items.asMap().entries.map((entry) {
           final index = entry.key;
           final item = entry.value;
           final itemMap = item is Map ? Map<String, dynamic>.from(item) : <String, dynamic>{};

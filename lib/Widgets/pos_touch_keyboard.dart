@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../theme/app_theme_tokens.dart';
 
@@ -291,6 +292,8 @@ class TouchKeyboardController extends ChangeNotifier {
   bool _visible = false;
   bool _shift = false;
   bool _symbolsMode = false;
+  List<TextInputFormatter>? _inputFormatters;
+  int? _maxLength;
 
   bool get isVisible => _visible && _activeController != null;
   bool get isShift => _shift;
@@ -304,12 +307,16 @@ class TouchKeyboardController extends ChangeNotifier {
     ValueChanged<String>? onChanged,
     VoidCallback? onSubmitted,
     bool initialSymbols = false,
+    List<TextInputFormatter>? inputFormatters,
+    int? maxLength,
   }) {
     _activeController = controller;
     _fieldLabel = label;
     _onChanged = onChanged;
     _onSubmitted = onSubmitted;
     _symbolsMode = initialSymbols;
+    _inputFormatters = inputFormatters;
+    _maxLength = maxLength;
     _visible = true;
     notifyListeners();
   }
@@ -353,15 +360,33 @@ class TouchKeyboardController extends ChangeNotifier {
         ? input.toUpperCase()
         : input;
     final next = text.replaceRange(start, end, toInsert);
-    ctrl.value = TextEditingValue(
+    var candidate = TextEditingValue(
       text: next,
       selection: TextSelection.collapsed(offset: start + toInsert.length),
     );
+    final formatters = _inputFormatters;
+    if (formatters != null && formatters.isNotEmpty) {
+      final oldValue = ctrl.value;
+      for (final formatter in formatters) {
+        candidate = formatter.formatEditUpdate(oldValue, candidate);
+      }
+    }
+    final limit = _maxLength;
+    if (limit != null && limit > 0 && candidate.text.length > limit) {
+      final truncated = candidate.text.substring(0, limit);
+      candidate = TextEditingValue(
+        text: truncated,
+        selection: TextSelection.collapsed(
+          offset: candidate.selection.baseOffset.clamp(0, truncated.length),
+        ),
+      );
+    }
+    ctrl.value = candidate;
     if (_shift && input.length == 1) {
       _shift = false;
       notifyListeners();
     }
-    _onChanged?.call(next);
+    _onChanged?.call(candidate.text);
   }
 
   void backspace() {
@@ -437,6 +462,8 @@ class TouchKeyboardScope extends InheritedNotifier<TouchKeyboardController> {
     ValueChanged<String>? onChanged,
     VoidCallback? onSubmitted,
     bool initialSymbols = false,
+    List<TextInputFormatter>? inputFormatters,
+    int? maxLength,
   }) {
     final scope = context
         .getInheritedWidgetOfExactType<TouchKeyboardScope>()
@@ -447,7 +474,16 @@ class TouchKeyboardScope extends InheritedNotifier<TouchKeyboardController> {
       onChanged: onChanged,
       onSubmitted: onSubmitted,
       initialSymbols: initialSymbols,
+      inputFormatters: inputFormatters,
+      maxLength: maxLength,
     );
+  }
+
+  /// Looks up the nearest [TouchKeyboardController] without registering a rebuild dependency.
+  static TouchKeyboardController? controllerOf(BuildContext context) {
+    return context
+        .getInheritedWidgetOfExactType<TouchKeyboardScope>()
+        ?.notifier;
   }
 }
 
@@ -745,6 +781,9 @@ class TouchKeyboardSuffixButton extends StatelessWidget {
   final String? label;
   final ValueChanged<String>? onChanged;
   final VoidCallback? onSubmitted;
+  final bool initialSymbols;
+  final List<TextInputFormatter>? inputFormatters;
+  final int? maxLength;
 
   const TouchKeyboardSuffixButton({
     super.key,
@@ -752,6 +791,9 @@ class TouchKeyboardSuffixButton extends StatelessWidget {
     this.label,
     this.onChanged,
     this.onSubmitted,
+    this.initialSymbols = false,
+    this.inputFormatters,
+    this.maxLength,
   });
 
   @override
@@ -770,6 +812,9 @@ class TouchKeyboardSuffixButton extends StatelessWidget {
           label: label,
           onChanged: onChanged,
           onSubmitted: onSubmitted,
+          initialSymbols: initialSymbols,
+          inputFormatters: inputFormatters,
+          maxLength: maxLength,
         );
       },
     );

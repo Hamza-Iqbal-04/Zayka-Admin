@@ -134,14 +134,17 @@ class Supplier {
   }
 
   String get initials {
-    if (companyName.isEmpty) return 'S';
-    final parts = companyName.split(' ');
+    final clean = companyName.trim();
+    if (clean.isEmpty) return 'S';
+    final parts = clean
+        .split(RegExp(r'\s+'))
+        .where((part) => part.isNotEmpty)
+        .toList();
     if (parts.length > 1) {
       return (parts[0][0] + parts[1][0]).toUpperCase();
     }
-    return companyName
-        .substring(0, companyName.length > 1 ? 2 : 1)
-        .toUpperCase();
+    final first = parts.first;
+    return first.substring(0, first.length > 1 ? 2 : 1).toUpperCase();
   }
 
   double get effectiveRating => hasReceiptRatings ? ratingAvg : 0;

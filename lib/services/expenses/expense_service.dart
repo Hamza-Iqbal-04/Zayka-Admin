@@ -8,6 +8,9 @@ import '../ingredients/ingredient_service.dart';
 class ExpenseService extends ChangeNotifier {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
+  bool _lastFetchTruncated = false;
+  bool get lastFetchTruncated => _lastFetchTruncated;
+
   // ─── Budget Tracking ──────────────────────────────────────────────────────
   Map<String, double> _categoryBudgets = {};
   Map<String, double> get categoryBudgets => _categoryBudgets;
@@ -103,7 +106,10 @@ class ExpenseService extends ChangeNotifier {
     }
   }
 
-  Future<void> addExpenseWithStockUpdate(
+  /// Adds an expense and adjusts inventory stock for any purchased ingredients.
+  /// Returns a list of error descriptions for ingredients whose stock update failed
+  /// (empty list means all stock updates succeeded).
+  Future<List<String>> addExpenseWithStockUpdate(
     ExpenseModel expense, {
     required IngredientService ingredientService,
     required String recordedBy,
@@ -130,9 +136,9 @@ class ExpenseService extends ChangeNotifier {
           expense.copyWith(id: docRef.id, branchIds: normalizedBranchIds);
       await docRef.set(newExpense.toFirestore());
 
+      final stockErrors = <String>[];
       if (newExpense.purchasedIngredients.isNotEmpty) {
         final targetBranch = normalizedBranchIds.first;
-        final errors = <String>[];
         await Future.wait(
           newExpense.purchasedIngredients.map((item) async {
             try {
@@ -151,16 +157,18 @@ class ExpenseService extends ChangeNotifier {
                 expiryDate: item.expiryDate,
               );
             } catch (e) {
-              errors.add('${item.ingredientName}: $e');
+              stockErrors.add('${item.ingredientName}: $e');
             }
           }),
         );
-        if (errors.isNotEmpty) {
-          debugPrint('Some ingredient stock updates failed: ${errors.join(', ')}');
+        if (stockErrors.isNotEmpty) {
+          debugPrint(
+              'Some ingredient stock updates failed: ${stockErrors.join(', ')}');
         }
       }
 
       notifyListeners();
+      return stockErrors;
     } catch (e) {
       debugPrint('Error adding expense with stock update: $e');
       rethrow;
@@ -168,7 +176,12 @@ class ExpenseService extends ChangeNotifier {
   }
 
 
-  Future<void> updateExpense(String id, ExpenseModel expense) async {
+  Future<void> updateExpense(
+    String id,
+    ExpenseModel expense, {
+    String? updatedBy,
+    String? updatedByName,
+  }) async {
     await ConnectionUtils.requireOnline(action: 'update expenses');
     try {
       final normalizedBranchIds = normalizeBranchIds(expense.branchIds);
@@ -187,7 +200,7 @@ class ExpenseService extends ChangeNotifier {
           throw Exception(
               'This expense is cancelled or voided and can no longer be edited.');
         }
-        
+
         final safeExpense = oldPolicy.isSourceLinked
             ? _sourceSafeExpenseUpdate(oldExpense, expense)
             : expense;
@@ -196,56 +209,136 @@ class ExpenseService extends ChangeNotifier {
             : normalizedBranchIds;
         final oldBranchIds = normalizeBranchIds(oldExpense.branchIds);
         final newBranchIds = safeBranchIds;
-        
+
+        if (!oldPolicy.isSourceLinked &&
+            (safeExpense.amount.isNaN ||
+                safeExpense.amount.isInfinite ||
+                safeExpense.amount <= 0)) {
+          throw Exception('Expense amount must be greater than zero.');
+        }
+
+        final paidTotal = _paidAmount(oldExpense);
+        final isBalanceTracked = _isPayableExpense(oldExpense) ||
+            safeExpense.frequency == ExpenseFrequency.oneTime;
+        if (!oldPolicy.isSourceLinked &&
+            isBalanceTracked &&
+            paidTotal > 0.01 &&
+            safeExpense.amount + 0.01 < paidTotal) {
+          throw Exception(
+              'Expense amount cannot be less than the already paid total of ${paidTotal.toStringAsFixed(2)}.');
+        }
+
         final branchListChanged = oldBranchIds.length != newBranchIds.length ||
             !oldBranchIds.every(newBranchIds.contains);
-        
-        if (branchListChanged) {
-          // 1. Decrement old branches summaries
-          final int oldBranchCount = oldBranchIds.length;
+
+        // Firestore requires ALL transaction.get() reads BEFORE any writes.
+        final summaryRefs = <String, DocumentReference<Map<String, dynamic>>>{};
+        final summaryDocs = <String, DocumentSnapshot<Map<String, dynamic>>>{};
+        if (branchListChanged && oldExpense.paymentHistory.isNotEmpty) {
+          final allSummaryKeys = <String, DocumentReference<Map<String, dynamic>>>{};
           for (final payment in oldExpense.paymentHistory) {
-            final double oldProrated = oldBranchCount > 0 
+            final monthStr =
+                '${payment.paidAt.year}-${payment.paidAt.month.toString().padLeft(2, '0')}';
+            for (final branchId in {...oldBranchIds, ...newBranchIds}) {
+              final docKey = '${branchId}_$monthStr';
+              allSummaryKeys.putIfAbsent(
+                docKey,
+                () => _expenseSummaryRef(branchId, payment.paidAt),
+              );
+            }
+          }
+          for (final entry in allSummaryKeys.entries) {
+            summaryRefs[entry.key] = entry.value;
+            summaryDocs[entry.key] = await transaction.get(entry.value);
+          }
+        }
+
+        // Accumulate net deltas per summary doc so each doc is written once.
+        if (branchListChanged && oldExpense.paymentHistory.isNotEmpty) {
+          final deltas = <String, _SummaryDelta>{};
+          final int oldBranchCount = oldBranchIds.length;
+          final int newBranchCount = newBranchIds.length;
+
+          for (final payment in oldExpense.paymentHistory) {
+            final monthStr =
+                '${payment.paidAt.year}-${payment.paidAt.month.toString().padLeft(2, '0')}';
+            final double oldProrated = oldBranchCount > 0
                 ? _sanitizeMoney(payment.amount / oldBranchCount)
                 : payment.amount;
             for (final branchId in oldBranchIds) {
-              final ref = _expenseSummaryRef(branchId, payment.paidAt);
-              final summaryDoc = await transaction.get(ref);
-              if (summaryDoc.exists) {
-                transaction.update(ref, {
-                  'totalExpenses': FieldValue.increment(-oldProrated),
-                  'totalPaidExpenses': FieldValue.increment(-oldProrated),
-                  'expenseCount': FieldValue.increment(-1),
-                  'updatedAt': FieldValue.serverTimestamp(),
-                });
-              }
+              final key = '${branchId}_$monthStr';
+              final existing = deltas[key] ??
+                  _SummaryDelta(branchId: branchId, date: payment.paidAt);
+              existing.amountDelta -= oldProrated;
+              existing.countDelta -= 1;
+              deltas[key] = existing;
             }
-          }
-          
-          // 2. Increment new branches summaries
-          final int newBranchCount = newBranchIds.length;
-          for (final payment in oldExpense.paymentHistory) {
+
             final double newProrated = newBranchCount > 0
                 ? _sanitizeMoney(payment.amount / newBranchCount)
                 : payment.amount;
             for (final branchId in newBranchIds) {
-              final ref = _expenseSummaryRef(branchId, payment.paidAt);
-              final summaryDoc = await transaction.get(ref);
-              _writeExpenseSummary(
-                transaction: transaction,
-                ref: ref,
-                existingDoc: summaryDoc,
-                branchId: branchId,
-                date: payment.paidAt,
-                incrementAmount: newProrated,
-              );
+              final key = '${branchId}_$monthStr';
+              final existing = deltas[key] ??
+                  _SummaryDelta(branchId: branchId, date: payment.paidAt);
+              existing.amountDelta += newProrated;
+              existing.countDelta += 1;
+              if (payment.paidAt.isAfter(existing.date)) {
+                existing.date = payment.paidAt;
+              }
+              deltas[key] = existing;
+            }
+          }
+
+          for (final entry in deltas.entries) {
+            final delta = entry.value;
+            if (delta.amountDelta.abs() < 0.001 && delta.countDelta == 0) {
+              continue;
+            }
+            final ref = summaryRefs[entry.key]!;
+            final existingDoc = summaryDocs[entry.key];
+            if (existingDoc?.exists ?? false) {
+              transaction.update(ref, {
+                'totalExpenses': FieldValue.increment(delta.amountDelta),
+                'totalPaidExpenses': FieldValue.increment(delta.amountDelta),
+                'expenseCount': FieldValue.increment(delta.countDelta),
+                'updatedAt': FieldValue.serverTimestamp(),
+              });
+            } else if (delta.amountDelta > 0 || delta.countDelta > 0) {
+              final monthStr =
+                  '${delta.date.year}-${delta.date.month.toString().padLeft(2, '0')}';
+              transaction.set(ref, {
+                'branchIds': [delta.branchId],
+                'yearMonth': monthStr,
+                'totalExpenses': delta.amountDelta < 0 ? 0.0 : delta.amountDelta,
+                'totalPaidExpenses':
+                    delta.amountDelta < 0 ? 0.0 : delta.amountDelta,
+                'expenseCount': delta.countDelta < 0 ? 0 : delta.countDelta,
+                'lastPaymentAt': Timestamp.fromDate(delta.date),
+                'updatedAt': FieldValue.serverTimestamp(),
+              });
             }
           }
         }
-        
-        transaction.update(docRef, safeExpense.copyWith(
-          branchIds: safeBranchIds,
-          updatedAt: DateTime.now(),
-        ).toFirestore());
+
+        final updatePayload = safeExpense
+            .copyWith(
+              branchIds: safeBranchIds,
+              updatedAt: DateTime.now(),
+            )
+            .toFirestore();
+        if (!oldPolicy.isSourceLinked && isBalanceTracked) {
+          final balanceDue = _sanitizeMoney((safeExpense.amount - paidTotal)
+              .clamp(0.0, double.infinity)
+              .toDouble());
+          updatePayload['paidAmount'] = paidTotal;
+          updatePayload['balanceDue'] = balanceDue;
+          updatePayload['payableStatus'] = balanceDue <= 0.01 && paidTotal > 0
+              ? 'paid'
+              : (paidTotal > 0 ? 'partial' : 'payable');
+        }
+
+        transaction.update(docRef, updatePayload);
         _writeAuditEvent(
           transaction,
           action: oldPolicy.isSourceLinked
@@ -253,11 +346,13 @@ class ExpenseService extends ChangeNotifier {
               : 'expense_updated',
           expenseId: id,
           expense: oldExpense,
+          existingData: doc.data(),
           status: 'success',
-          actorId: '',
-          actorName: '',
+          actorId: updatedBy ?? '',
+          actorName: updatedByName ?? '',
           metadata: {
             if (oldPolicy.isSourceLinked) 'lockedCoreFields': true,
+            if (branchListChanged) 'branchListChanged': true,
           },
         );
       });
@@ -273,6 +368,7 @@ class ExpenseService extends ChangeNotifier {
     String? deletedByName,
   }) async {
     await ConnectionUtils.requireOnline(action: 'delete expenses');
+    _BlockedAuditRecord? blockedAudit;
     try {
       final docRef = _db.collection(AppConstants.collectionExpenses).doc(id);
       await _db.runTransaction((transaction) async {
@@ -281,12 +377,11 @@ class ExpenseService extends ChangeNotifier {
         final expense = ExpenseModel.fromFirestore(doc);
         final policy = ExpenseMutationPolicy.fromExpense(expense);
         if (!policy.canHardDelete) {
-          _writeAuditEvent(
-            transaction,
+          blockedAudit = _BlockedAuditRecord(
             action: 'expense_delete_blocked',
             expenseId: id,
             expense: expense,
-            status: 'blocked',
+            existingData: doc.data(),
             actorId: deletedBy ?? '',
             actorName: deletedByName ?? '',
             metadata: {
@@ -299,19 +394,13 @@ class ExpenseService extends ChangeNotifier {
         }
         
         await _reversePaymentSummaries(transaction, expense);
-        _writeAuditEvent(
-          transaction,
-          action: 'expense_deleted',
-          expenseId: id,
-          expense: expense,
-          status: 'success',
-          actorId: deletedBy ?? '',
-          actorName: deletedByName ?? '',
-        );
         transaction.delete(docRef);
       });
       notifyListeners();
     } catch (e) {
+      if (blockedAudit != null) {
+        await _writeBlockedAuditEvent(blockedAudit!);
+      }
       debugPrint('Error deleting expense: $e');
       rethrow;
     }
@@ -326,6 +415,7 @@ class ExpenseService extends ChangeNotifier {
   }) async {
     await ConnectionUtils.requireOnline(action: 'void expenses');
     final cleanReason = reason.trim().isEmpty ? 'No reason provided' : reason.trim();
+    _BlockedAuditRecord? blockedAudit;
     try {
       final docRef = _db.collection(AppConstants.collectionExpenses).doc(id);
       await _db.runTransaction((transaction) async {
@@ -335,12 +425,11 @@ class ExpenseService extends ChangeNotifier {
         final policy = ExpenseMutationPolicy.fromExpense(expense);
         if (policy.isCancelledOrVoided) return;
         if (policy.isSourceLinked && !allowSourceLinked) {
-          _writeAuditEvent(
-            transaction,
+          blockedAudit = _BlockedAuditRecord(
             action: 'expense_void_blocked',
             expenseId: id,
             expense: expense,
-            status: 'blocked',
+            existingData: doc.data(),
             actorId: voidedBy,
             actorName: voidedByName,
             metadata: {
@@ -373,6 +462,7 @@ class ExpenseService extends ChangeNotifier {
             action: 'expense_source_cancel_review_required',
             expenseId: id,
             expense: expense,
+            existingData: doc.data(),
             status: 'manager_review_required',
             actorId: voidedBy,
             actorName: voidedByName,
@@ -405,6 +495,7 @@ class ExpenseService extends ChangeNotifier {
           action: policy.isSourceLinked ? 'expense_source_cancelled' : 'expense_voided',
           expenseId: id,
           expense: expense,
+          existingData: doc.data(),
           status: 'success',
           actorId: voidedBy,
           actorName: voidedByName,
@@ -417,6 +508,9 @@ class ExpenseService extends ChangeNotifier {
       });
       notifyListeners();
     } catch (e) {
+      if (blockedAudit != null) {
+        await _writeBlockedAuditEvent(blockedAudit!);
+      }
       debugPrint('Error voiding expense: $e');
       rethrow;
     }
@@ -552,6 +646,7 @@ class ExpenseService extends ChangeNotifier {
           action: 'expense_payment_recorded',
           expenseId: expenseId,
           expense: expense,
+          existingData: doc.data(),
           status: 'success',
           actorId: safePayment.paidBy,
           actorName: safePayment.paidByName,
@@ -559,6 +654,8 @@ class ExpenseService extends ChangeNotifier {
             'paymentId': safePayment.id,
             'amount': safePayment.amount,
             'paidAt': Timestamp.fromDate(safePayment.paidAt),
+            if (safePayment.paymentMethod != null)
+              'paymentMethod': safePayment.paymentMethod,
           },
         );
       });
@@ -606,13 +703,25 @@ class ExpenseService extends ChangeNotifier {
   }
 
   // ─── Queries ──────────────────────────────────────────────────────────────
-  Future<List<ExpenseModel>> fetchExpenses(List<String> branchIds) async {
+  Future<List<ExpenseModel>> fetchExpenses(
+    List<String> branchIds, {
+    int limit = 1000,
+    bool throwOnError = true,
+  }) async {
     final normalizedBranchIds = normalizeBranchIds(branchIds);
-    if (normalizedBranchIds.isEmpty) return [];
+    if (normalizedBranchIds.isEmpty) {
+      _lastFetchTruncated = false;
+      return [];
+    }
 
     try {
-      final docs = await _fetchExpenseDocsForBranches(normalizedBranchIds);
-      final expenses = docs
+      final result = await _fetchExpenseDocsForBranches(
+        normalizedBranchIds,
+        limit: limit,
+        throwOnError: throwOnError,
+      );
+      _lastFetchTruncated = result.truncated;
+      final expenses = result.docs
           .map((doc) => ExpenseModel.fromFirestore(doc))
           .toList()
         ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
@@ -622,6 +731,7 @@ class ExpenseService extends ChangeNotifier {
           .toList();
     } catch (e) {
       debugPrint('Error fetching expenses for branches: $e');
+      if (throwOnError) rethrow;
       return [];
     }
   }
@@ -632,10 +742,14 @@ class ExpenseService extends ChangeNotifier {
     if (normalizedBranchIds.isEmpty) return [];
 
     try {
-      final docs = await _fetchExpenseDocsForBranches(normalizedBranchIds);
+      final result = await _fetchExpenseDocsForBranches(
+        normalizedBranchIds,
+        limit: 1000,
+        throwOnError: false,
+      );
 
       final expenses =
-          docs.map((doc) => ExpenseModel.fromFirestore(doc)).toList();
+          result.docs.map((doc) => ExpenseModel.fromFirestore(doc)).toList();
       return expenses.where((expense) {
         if (isCancelledOrVoided(expense)) return false;
         // 1. Any actual payments in the range
@@ -922,15 +1036,30 @@ class ExpenseService extends ChangeNotifier {
     return (paidInRange + unpaidDueInRange) * proration;
   }
 
-  Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
-      _fetchExpenseDocsForBranches(List<String> branchIds) async {
+  Future<_ExpenseDocsResult> _fetchExpenseDocsForBranches(
+    List<String> branchIds, {
+    int limit = 1000,
+    bool throwOnError = false,
+  }) async {
     final normalizedBranchIds = normalizeBranchIds(branchIds);
-    if (normalizedBranchIds.isEmpty) return [];
+    if (normalizedBranchIds.isEmpty) {
+      return const _ExpenseDocsResult(docs: [], truncated: false);
+    }
 
     final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+    bool truncated = false;
     if (normalizedBranchIds.length <= 10) {
-      await _addExpenseDocsForChunk(docsById, normalizedBranchIds);
-      return docsById.values.toList();
+      final chunkTruncated = await _addExpenseDocsForChunk(
+        docsById,
+        normalizedBranchIds,
+        limit: limit,
+        throwOnError: throwOnError,
+      );
+      truncated = truncated || chunkTruncated;
+      return _ExpenseDocsResult(
+        docs: docsById.values.toList(),
+        truncated: truncated,
+      );
     }
 
     for (var i = 0; i < normalizedBranchIds.length; i += 10) {
@@ -938,33 +1067,43 @@ class ExpenseService extends ChangeNotifier {
         i,
         (i + 10).clamp(0, normalizedBranchIds.length),
       );
-      await _addExpenseDocsForChunk(docsById, chunk);
+      final chunkTruncated = await _addExpenseDocsForChunk(
+        docsById,
+        chunk,
+        limit: limit,
+        throwOnError: throwOnError,
+      );
+      truncated = truncated || chunkTruncated;
     }
-    return docsById.values.toList();
+    return _ExpenseDocsResult(
+      docs: docsById.values.toList(),
+      truncated: truncated,
+    );
   }
 
-  Future<void> _addExpenseDocsForChunk(
+  Future<bool> _addExpenseDocsForChunk(
     Map<String, QueryDocumentSnapshot<Map<String, dynamic>>> docsById,
-    List<String> chunk,
-  ) async {
+    List<String> chunk, {
+    int limit = 1000,
+    bool throwOnError = false,
+  }) async {
     final collection = _db.collection(AppConstants.collectionExpenses);
-    final queries = <Future<QuerySnapshot<Map<String, dynamic>>>>[
-      collection.where('branchIds', arrayContainsAny: chunk).get(),
-    ];
+    Query<Map<String, dynamic>> query =
+        collection.where('branchIds', arrayContainsAny: chunk);
+    if (limit > 0) {
+      query = query.limit(limit);
+    }
 
-    final snapshots = await Future.wait(queries.map((future) async {
-      try {
-        return await future;
-      } catch (_) {
-        return null;
-      }
-    }));
-
-    for (final snapshot
-        in snapshots.whereType<QuerySnapshot<Map<String, dynamic>>>()) {
+    try {
+      final snapshot = await query.get();
       for (final doc in snapshot.docs) {
         docsById[doc.id] = doc;
       }
+      return limit > 0 && snapshot.docs.length >= limit;
+    } catch (e) {
+      debugPrint('Error querying expenses chunk: $e');
+      if (throwOnError) rethrow;
+      return false;
     }
   }
 
@@ -1048,8 +1187,9 @@ class ExpenseService extends ChangeNotifier {
     }
   }
 
-  void _writeAuditEvent(
-    Transaction transaction, {
+  static const int _maxAuditTrailEntries = 50;
+
+  Map<String, dynamic> _buildAuditEventPayload({
     required String action,
     required String expenseId,
     required ExpenseModel expense,
@@ -1058,9 +1198,8 @@ class ExpenseService extends ChangeNotifier {
     required String actorName,
     Map<String, dynamic> metadata = const {},
   }) {
-    if (action == 'expense_deleted') return;
     final policy = ExpenseMutationPolicy.fromExpense(expense);
-    final event = {
+    return {
       'action': action,
       'expenseId': expenseId,
       'expenseTitle': expense.title,
@@ -1076,15 +1215,78 @@ class ExpenseService extends ChangeNotifier {
       'createdAt': Timestamp.fromDate(DateTime.now()),
       if (metadata.isNotEmpty) 'metadata': metadata,
     };
+  }
+
+  List<dynamic> _boundedAuditTrail(
+    Map<String, dynamic>? existingData,
+    Map<String, dynamic> event,
+  ) {
+    final raw = existingData?['auditTrail'];
+    final existing = raw is List ? List<dynamic>.from(raw) : <dynamic>[];
+    existing.add(event);
+    if (existing.length > _maxAuditTrailEntries) {
+      return existing.sublist(existing.length - _maxAuditTrailEntries);
+    }
+    return existing;
+  }
+
+  void _writeAuditEvent(
+    Transaction transaction, {
+    required String action,
+    required String expenseId,
+    required ExpenseModel expense,
+    required String status,
+    required String actorId,
+    required String actorName,
+    Map<String, dynamic>? existingData,
+    Map<String, dynamic> metadata = const {},
+  }) {
+    if (action == 'expense_deleted') return;
+    final event = _buildAuditEventPayload(
+      action: action,
+      expenseId: expenseId,
+      expense: expense,
+      status: status,
+      actorId: actorId,
+      actorName: actorName,
+      metadata: metadata,
+    );
     transaction.set(
       _db.collection(AppConstants.collectionExpenses).doc(expenseId),
       {
         'lastAuditEvent': event,
         'lastAuditAt': FieldValue.serverTimestamp(),
-        'auditTrail': FieldValue.arrayUnion([event]),
+        'auditTrail': _boundedAuditTrail(existingData, event),
       },
       SetOptions(merge: true),
     );
+  }
+
+  Future<void> _writeBlockedAuditEvent(_BlockedAuditRecord record) async {
+    try {
+      final event = _buildAuditEventPayload(
+        action: record.action,
+        expenseId: record.expenseId,
+        expense: record.expense,
+        status: 'blocked',
+        actorId: record.actorId,
+        actorName: record.actorName,
+        metadata: record.metadata,
+      );
+      await _db
+          .collection(AppConstants.collectionExpenses)
+          .doc(record.expenseId)
+          .set(
+        {
+          'lastAuditEvent': event,
+          'lastAuditAt': FieldValue.serverTimestamp(),
+          'auditTrail': _boundedAuditTrail(record.existingData, event),
+        },
+        SetOptions(merge: true),
+      );
+    } catch (e) {
+      debugPrint('Failed to record blocked audit event: $e');
+    }
   }
 
   static double _paidAmount(ExpenseModel expense) {
@@ -1194,4 +1396,40 @@ class ExpenseService extends ChangeNotifier {
     if (value.isNaN || value.isInfinite || value < 0) return 0.0;
     return double.parse(value.toStringAsFixed(2));
   }
+}
+
+class _SummaryDelta {
+  final String branchId;
+  DateTime date;
+  double amountDelta = 0.0;
+  int countDelta = 0;
+
+  _SummaryDelta({required this.branchId, required this.date});
+}
+
+class _ExpenseDocsResult {
+  final List<QueryDocumentSnapshot<Map<String, dynamic>>> docs;
+  final bool truncated;
+
+  const _ExpenseDocsResult({required this.docs, required this.truncated});
+}
+
+class _BlockedAuditRecord {
+  final String action;
+  final String expenseId;
+  final ExpenseModel expense;
+  final Map<String, dynamic>? existingData;
+  final String actorId;
+  final String actorName;
+  final Map<String, dynamic> metadata;
+
+  const _BlockedAuditRecord({
+    required this.action,
+    required this.expenseId,
+    required this.expense,
+    required this.existingData,
+    required this.actorId,
+    required this.actorName,
+    required this.metadata,
+  });
 }

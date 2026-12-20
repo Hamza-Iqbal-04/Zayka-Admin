@@ -5,6 +5,8 @@ import 'package:intl/intl.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/Permissions.dart';
+import '../../Widgets/qore_shimmer.dart';
+import '../../utils/currency_formatter.dart';
 import '../../main.dart';
 import '../../services/inventory/purchase_order_service.dart';
 import '../../services/inventory/purchase_order_email_service.dart';
@@ -40,6 +42,72 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
   PurchaseFilterSelection _filters = const PurchaseFilterSelection.all();
   // bool _isImportingSuppliers = false;
   List<PurchaseOrder> _latestPurchaseOrders = const [];
+  final Set<String> _busyRequestIds = <String>{};
+  bool _isDuplicating = false;
+  bool _isDeleting = false;
+
+  Stream<List<Supplier>>? _suppliersStream;
+  String _suppliersStreamKey = '';
+  Stream<List<PurchaseOrder>>? _requestsStream;
+  String _requestsStreamKey = '';
+  Stream<List<PurchaseOrder>>? _ordersStream;
+  String _ordersStreamKey = '';
+  Stream<List<PurchaseOrderEmailRequest>>? _sentEmailsStream;
+
+  String _branchKey(List<String> branchIds) {
+    final sorted = branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+    return sorted.join('|');
+  }
+
+  Stream<List<Supplier>> _suppliersStreamFor(List<String> branchIds) {
+    final key = _branchKey(branchIds);
+    if (_suppliersStream == null || _suppliersStreamKey != key) {
+      _suppliersStreamKey = key;
+      _suppliersStream = _service.streamSuppliers(branchIds, isActive: true);
+    }
+    return _suppliersStream!;
+  }
+
+  Stream<List<PurchaseOrder>> _requestsStreamFor(List<String> branchIds) {
+    final key = _branchKey(branchIds);
+    if (_requestsStream == null || _requestsStreamKey != key) {
+      _requestsStreamKey = key;
+      _requestsStream = _service.streamPurchaseRequests(branchIds);
+    }
+    return _requestsStream!;
+  }
+
+  Stream<List<PurchaseOrder>> _ordersStreamFor(List<String> branchIds) {
+    final key = _branchKey(branchIds);
+    if (_ordersStream == null || _ordersStreamKey != key) {
+      _ordersStreamKey = key;
+      _ordersStream = _service.streamPurchaseOrders(branchIds);
+    }
+    return _ordersStream!;
+  }
+
+  Stream<List<PurchaseOrderEmailRequest>> _sentEmailsStreamFor() {
+    _sentEmailsStream ??= _emailService.streamEmailRequests(
+      status: PurchaseOrderEmailService.statusSent,
+    );
+    return _sentEmailsStream!;
+  }
+
+  String _friendlyError(Object error, String fallback) {
+    final raw = error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+    if (raw.isEmpty ||
+        raw.contains('cloud_firestore') ||
+        raw.contains('package:') ||
+        raw.contains('permission-denied')) {
+      return fallback;
+    }
+    return raw;
+  }
 
   UserScopeService get userScope =>
       Provider.of<UserScopeService>(context, listen: false);
@@ -55,6 +123,8 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
     final role =
         scope.role.toLowerCase().replaceAll('-', '_').replaceAll(' ', '_');
     return scope.isSuperAdmin ||
+        scope.isDevAdmin ||
+        role == 'admin' ||
         role == 'branch_admin' ||
         role == 'branchadmin';
   }
@@ -110,6 +180,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
             ],
           ),
         ).then((proceed) {
+          if (!mounted) return;
           if (proceed == true) {
             _proceedOpenDrawer(supplier: supplier, editingPo: editingPo, isReadOnly: true);
           }
@@ -138,6 +209,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
             ],
           ),
         ).then((proceed) {
+          if (!mounted) return;
           if (proceed == true) {
             _proceedOpenDrawer(supplier: supplier, editingPo: editingPo, isReadOnly: false);
           }
@@ -209,7 +281,8 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
             _filters.dateRange!.end.day,
             23,
             59,
-            59);
+            59,
+            999);
         if (orderDate.isBefore(start) || orderDate.isAfter(end)) return false;
       }
       return true;
@@ -222,22 +295,31 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
     final colors = context.appColors;
     context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
-    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final scopedBranchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final branchIds = scopedBranchIds.isNotEmpty
+        ? scopedBranchIds
+        : (userScope.isSuperAdmin
+            ? branchFilter.branchNames.keys.toList()
+            : scopedBranchIds);
     final searchService = context.watch<GlobalSearchService>();
     final actionService = context.watch<ScreenActionService>();
     final currentSearchQuery = searchService.query.trim().toLowerCase();
     final screenWidth = MediaQuery.sizeOf(context).width;
     final isPhone = screenWidth < 600;
-    final drawerWidth =
-        screenWidth < 900 ? screenWidth * 0.96 : screenWidth * 0.5;
+    final drawerWidth = screenWidth < 900
+        ? screenWidth * 0.96
+        : (screenWidth * 0.62).clamp(640.0, 900.0);
 
     // Handle AppBar actions
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (actionService.pendingAction == ScreenAction.newPurchaseOrder) {
-        actionService.clearAction();
-        _openPurchaseDrawer();
-      }
-    });
+    if (actionService.pendingAction == ScreenAction.newPurchaseOrder) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (actionService.pendingAction == ScreenAction.newPurchaseOrder) {
+          actionService.clearAction();
+          _openPurchaseDrawer();
+        }
+      });
+    }
 
     return Scaffold(
       key: _scaffoldKey,
@@ -308,12 +390,22 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(title,
+        Expanded(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-                color: theme.textTheme.bodyLarge?.color)),
-        if (trail != null) trail,
+              fontSize: 20,
+              fontWeight: FontWeight.bold,
+              color: theme.textTheme.bodyLarge?.color,
+            ),
+          ),
+        ),
+        if (trail != null) ...[
+          const SizedBox(width: 12),
+          trail,
+        ],
       ],
     );
   }
@@ -352,6 +444,8 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
   }
 
   Future<void> _duplicatePO(PurchaseOrder po) async {
+    if (_isDuplicating) return;
+    _isDuplicating = true;
     try {
       final newId = await _service.duplicateAsDraft(
         po.id,
@@ -360,11 +454,13 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
       );
       _showSnackBar('Purchase Order duplicated as draft', backgroundColor: Colors.green);
       final duplicatedPo = await _service.getPurchaseOrder(newId);
-      if (duplicatedPo != null) {
+      if (mounted && duplicatedPo != null) {
         _openPurchaseDrawer(editingPo: duplicatedPo);
       }
     } catch (e) {
-      _showSnackBar('Failed to duplicate PO: $e');
+      _showSnackBar(_friendlyError(e, 'Could not duplicate purchase order.'));
+    } finally {
+      _isDuplicating = false;
     }
   }
 
@@ -522,13 +618,23 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
   Widget _buildSuppliersGrid(List<String> branchIds, String searchQuery) {
     if (branchIds.isEmpty) return const SizedBox.shrink();
     return StreamBuilder<List<Supplier>>(
-      stream: _service.streamSuppliers(branchIds, isActive: true),
+      stream: _suppliersStreamFor(branchIds),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return _buildNoBranchState('Could not load suppliers right now.');
         }
         if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
+          return const QoreShimmer(
+            child: Row(
+              children: [
+                Expanded(child: QoreSkeletonBox(height: 150, radius: 18)),
+                SizedBox(width: 16),
+                Expanded(child: QoreSkeletonBox(height: 150, radius: 18)),
+                SizedBox(width: 16),
+                Expanded(child: QoreSkeletonBox(height: 150, radius: 18)),
+              ],
+            ),
+          );
         }
         final suppliers = snapshot.data!
             .where((supplier) => _matchesSupplierSearch(supplier, searchQuery))
@@ -563,13 +669,15 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
       return _buildNoBranchState('Please select a branch to view requests.');
     }
     return StreamBuilder<List<PurchaseOrder>>(
-      stream: _service.streamPurchaseRequests(branchIds),
+      stream: _requestsStreamFor(branchIds),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return _buildNoBranchState('Could not load purchase requests.');
         }
         if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
+          return const QoreShimmer(
+            child: QoreSkeletonBox(height: 110, radius: 16),
+          );
         }
         final requests = snapshot.data!
             .where((request) => _matchesRequestSearch(request, searchQuery))
@@ -619,7 +727,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
               children: [
                 _requestSummaryChip(
                   icon: Icons.payments_outlined,
-                  label: 'Est. QAR ${request.totalAmount.toStringAsFixed(2)}',
+                  label: 'Est. ${CurrencyFormatter.format(request.totalAmount)}',
                   color: colors.primary,
                 ),
                 _requestSummaryChip(
@@ -631,7 +739,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                   _requestSummaryChip(
                     icon: Icons.savings_outlined,
                     label:
-                        'Savings QAR ${summary.bestPriceSavings.toStringAsFixed(2)}',
+                        'Savings ${CurrencyFormatter.format(summary.bestPriceSavings)}',
                     color: colors.success,
                   ),
                 if (summary.warningCount > 0)
@@ -846,7 +954,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                           _requestSummaryChip(
                             icon: Icons.payments_outlined,
                             label:
-                                'Est. QAR ${request.totalAmount.toStringAsFixed(2)}',
+                                'Est. ${CurrencyFormatter.format(request.totalAmount)}',
                             color: colors.primary,
                           ),
                           _requestSummaryChip(
@@ -1079,7 +1187,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                 ),
               ),
               Text(
-                'QAR ${line.lineTotal.toStringAsFixed(2)}',
+                CurrencyFormatter.format(line.lineTotal),
                 style: TextStyle(
                   color: colors.textPrimary,
                   fontWeight: FontWeight.w900,
@@ -1094,7 +1202,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
             children: [
               _requestSummaryChip(
                 icon: Icons.sell_outlined,
-                label: 'Unit QAR ${selectedCost.toStringAsFixed(2)}',
+                label: 'Unit ${CurrencyFormatter.format(selectedCost)}',
                 color: colors.primary,
               ),
               _requestSummaryChip(
@@ -1162,7 +1270,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                             color: colors.success, size: 15),
                       ),
                     Text(
-                      'QAR ${price.toStringAsFixed(2)} / $unit',
+                      '${CurrencyFormatter.format(price)} / $unit',
                       style: TextStyle(
                         color: warning.isEmpty
                             ? colors.textSecondary
@@ -1234,29 +1342,46 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
       return _buildNoBranchState('Please select a branch to view orders.');
     }
     return StreamBuilder<List<PurchaseOrder>>(
-      stream: _service.streamPurchaseOrders(branchIds),
+      stream: _ordersStreamFor(branchIds),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return _buildNoBranchState('Could not load procurement orders.');
         }
         if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
+          return const QoreShimmer(
+            child: Column(
+              children: [
+                QoreSkeletonBox(height: 52, radius: 12),
+                SizedBox(height: 10),
+                QoreSkeletonBox(height: 64, radius: 12),
+                SizedBox(height: 10),
+                QoreSkeletonBox(height: 64, radius: 12),
+                SizedBox(height: 10),
+                QoreSkeletonBox(height: 64, radius: 12),
+              ],
+            ),
+          );
         }
-        _latestPurchaseOrders = snapshot.data!;
-        final filtered =
-            _applyOrderFilters(_latestPurchaseOrders, currentSearchQuery);
+        final latestOrders = snapshot.data!;
+        if (!identical(_latestPurchaseOrders, latestOrders)) {
+          _latestPurchaseOrders = latestOrders;
+        }
+        final filtered = _applyOrderFilters(latestOrders, currentSearchQuery);
+        final branchOrderIds = latestOrders.map((o) => o.id).toSet();
         return StreamBuilder<List<PurchaseOrderEmailRequest>>(
-          stream: _emailService.streamEmailRequests(
-            status: PurchaseOrderEmailService.statusSent,
-          ),
+          stream: _sentEmailsStreamFor(),
           builder: (context, emailSnapshot) {
             final emailedIds = (emailSnapshot.data ?? const [])
                 .map((request) => request.poId)
-                .where((poId) => poId.isNotEmpty)
+                .where((poId) => poId.isNotEmpty && branchOrderIds.contains(poId))
                 .toSet();
             return PurchaseOrderTable(
               orders: filtered,
               emailedOrderIds: emailedIds,
+              canEdit: _canCreatePurchaseOrder,
+              canReceive: _canCreatePurchaseOrder,
+              canDuplicate: _canCreatePurchaseOrder,
+              canDelete: _canApproveProcurement,
               onEmail: _openPurchaseOrderEmailDialog,
               onEdit: (o) => _openPurchaseDrawer(editingPo: o),
               onReceive: (po) {
@@ -1270,13 +1395,21 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                 );
               },
               onDuplicate: _duplicatePO,
-              onDownload: (o) => SinglePurchaseOrderPdfService.downloadPoPdf(o.toMap()),
+              onDownload: (o) => _downloadOrderPdf(o),
               onDelete: _confirmDeletePO,
             );
           },
         );
       },
     );
+  }
+
+  Future<void> _downloadOrderPdf(PurchaseOrder order) async {
+    try {
+      await SinglePurchaseOrderPdfService.downloadPoPdf(order.toMap());
+    } catch (e) {
+      _showSnackBar(_friendlyError(e, 'Could not generate purchase order PDF.'));
+    }
   }
 
   Future<void> _openPurchaseOrderEmailDialog(PurchaseOrder order) async {
@@ -1305,6 +1438,8 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
   // --- Actions ---
 
   Future<void> _approveRequest(PurchaseOrder request) async {
+    if (_busyRequestIds.contains(request.id)) return;
+    _busyRequestIds.add(request.id);
     try {
       final generatedPurchaseOrderIds = await _service.approvePurchaseRequest(
         id: request.id,
@@ -1319,11 +1454,14 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
         backgroundColor: Colors.green,
       );
     } catch (e) {
-      _showSnackBar('Approval failed: $e');
+      _showSnackBar(_friendlyError(e, 'Could not approve purchase request.'));
+    } finally {
+      _busyRequestIds.remove(request.id);
     }
   }
 
   Future<void> _rejectRequest(PurchaseOrder request) async {
+    if (_busyRequestIds.contains(request.id)) return;
     final reasonCtrl = TextEditingController();
     final confirmed = await showDialog<bool>(
       context: context,
@@ -1352,26 +1490,27 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
         ],
       ),
     );
-    if (confirmed != true) {
-      reasonCtrl.dispose();
-      return;
-    }
+    final reason = reasonCtrl.text;
+    reasonCtrl.dispose();
+    if (confirmed != true || !mounted) return;
+    _busyRequestIds.add(request.id);
     try {
       await _service.rejectPurchaseRequest(
         id: request.id,
         userId: userScope.userIdentifier,
         userName: userScope.userEmail,
-        reason: reasonCtrl.text,
+        reason: reason,
       );
-      _showSnackBar('Purchase request rejected', backgroundColor: Colors.red);
+      _showSnackBar('Purchase request rejected', backgroundColor: Colors.orange);
     } catch (e) {
-      _showSnackBar('Rejection failed: $e');
+      _showSnackBar(_friendlyError(e, 'Could not reject purchase request.'));
     } finally {
-      reasonCtrl.dispose();
+      _busyRequestIds.remove(request.id);
     }
   }
 
   Future<void> _confirmDeletePO(PurchaseOrder po) async {
+    if (_isDeleting) return;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1380,27 +1519,48 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
             'Delete ${po.poNumber}? This will hide it from active history.'),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
           TextButton(
               onPressed: () => Navigator.pop(ctx, true),
               child: const Text('Delete', style: TextStyle(color: Colors.red))),
         ],
       ),
     );
-    if (confirm == true) {
+    if (confirm != true || !mounted) return;
+    _isDeleting = true;
+    try {
       await _service.deletePurchaseOrder(
           id: po.id,
           userId: userScope.userIdentifier,
           userName: userScope.userEmail);
-      _showSnackBar('Order deleted', backgroundColor: Colors.red);
+      _showSnackBar('Order deleted', backgroundColor: Colors.green);
+    } catch (e) {
+      _showSnackBar(_friendlyError(e, 'Could not delete purchase order.'));
+    } finally {
+      _isDeleting = false;
     }
   }
 
-  void _launchSupplierCall(String phone) {
-    if (phone.isEmpty) {
-      return _showSnackBar('No phone number available.');
+  Future<void> _launchSupplierCall(String phone) async {
+    final sanitized = phone.trim().replaceAll(RegExp(r'[^0-9+]'), '');
+    if (sanitized.isEmpty) {
+      _showSnackBar('No valid phone number available.');
+      return;
     }
-    launchUrl(Uri.parse('tel:$phone'));
+    final uri = Uri.tryParse('tel:$sanitized');
+    if (uri == null) {
+      _showSnackBar('Invalid phone number.');
+      return;
+    }
+    try {
+      final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!launched) {
+        _showSnackBar('Could not open dialer on this device.');
+      }
+    } catch (_) {
+      _showSnackBar('Could not open dialer on this device.');
+    }
   }
 
   List<Map<String, String>> _buildSupplierFilterOptions(

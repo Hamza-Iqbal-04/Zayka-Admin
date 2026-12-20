@@ -1026,8 +1026,11 @@ class _QrBillRequestDialogState extends State<QrBillRequestDialog> {
             ChangeNotifierProvider.value(value: userScope),
           ],
           child: PosPaymentDialog(
-            totalAmount: bill.totalDue,
+            totalAmount: 0.0,
+            existingTableTotal: bill.totalDue,
+            existingOrders: bill.payableOrders,
             branchIds: widget.branchIds,
+            useExplicitOrdersOnly: true,
             onPaymentComplete: (_) {},
             returnPaymentOnly: true,
           ),
@@ -1056,9 +1059,34 @@ class _QrBillRequestDialogState extends State<QrBillRequestDialog> {
         });
         return;
       }
+      if ((freshBill.totalDue - payment.appliedAmount).abs() > 0.01) {
+        _walletSettlement.releasePaymentEventually(
+          payment: payment,
+          branchId: _primaryBranchId,
+          reason: 'qr_bill_total_changed',
+        );
+        paymentForRelease = null;
+        if (!mounted) return;
+        setState(() {
+          _state = _QrBillFlowState.loading;
+          _billFuture = Future.value(freshBill);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Table bill changed while collecting payment. Review the updated amount and try again.',
+            ),
+            backgroundColor: Colors.orange,
+          ),
+        );
+        return;
+      }
 
       _pendingSettlementOrderIds =
           freshBill.payableOrders.map((doc) => doc.id).toList(growable: false);
+      _pendingReceiptOrderId = _pendingSettlementOrderIds.isNotEmpty
+          ? _pendingSettlementOrderIds.first
+          : null;
       _pendingPayment = payment;
       _pendingPaymentAmount = payment.appliedAmount;
       _pendingPaymentOrderCount = freshBill.payableOrders.length;
@@ -1068,6 +1096,7 @@ class _QrBillRequestDialogState extends State<QrBillRequestDialog> {
         branchIds: widget.branchIds,
         payment: payment,
         existingOrders: freshBill.payableOrders,
+        useExplicitOrdersOnly: true,
       );
       paymentWriteAccepted = true;
 
@@ -1149,11 +1178,15 @@ class _QrBillRequestDialogState extends State<QrBillRequestDialog> {
     }
   }
 
+  String? _pendingReceiptOrderId;
+
   Future<void> _finalizeAfterSettledPayment({
     required double amount,
     required int orderCount,
   }) async {
     if (!mounted) return;
+    final receiptOrderId = _pendingReceiptOrderId;
+    final rootNavContext = Navigator.of(context, rootNavigator: true).context;
     setState(() {
       _state = _QrBillFlowState.success;
       _postPaymentCheckBusy = false;
@@ -1164,8 +1197,18 @@ class _QrBillRequestDialogState extends State<QrBillRequestDialog> {
         warning: 'QR customer sync is finishing in the background.',
       );
       _pendingSettlementOrderIds = const [];
+      _pendingReceiptOrderId = null;
       _pendingPayment = null;
     });
+    if (receiptOrderId != null &&
+        receiptOrderId.isNotEmpty &&
+        rootNavContext.mounted) {
+      unawaited(PrintingService.autoPrintReceiptAfterPayment(
+        rootNavContext,
+        orderId: receiptOrderId,
+        showFeedback: false,
+      ));
+    }
     unawaited(_syncQrRequestAndSessionAfterSuccess(
       amount: amount,
       orderCount: orderCount,

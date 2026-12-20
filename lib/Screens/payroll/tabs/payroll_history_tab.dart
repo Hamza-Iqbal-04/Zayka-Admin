@@ -7,7 +7,9 @@ import 'package:uuid/uuid.dart';
 import '../../../Widgets/AppErrorDialog.dart';
 import '../../../Widgets/BranchFilterService.dart';
 import '../../../Widgets/LargeScreenErrorState.dart';
+import '../../../Widgets/qore_shimmer.dart';
 import '../../../main.dart';
+import '../../../utils/currency_formatter.dart';
 import '../../../services/staff/payroll_service.dart';
 import '../../../services/staff/payroll_action_guard.dart';
 import '../../../services/staff/payroll_config_service.dart';
@@ -32,6 +34,7 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
   Stream<QuerySnapshot>? _runsStream;
   StreamSubscription<QuerySnapshot>? _runsSub;
   QuerySnapshot? _lastRunsSnapshot;
+  Object? _runsStreamError;
   List<String>? _lastBranchIds;
   final Map<String, bool> _isDeletingAdj = {};
   String _searchQuery = '';
@@ -66,16 +69,23 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
       // HIGH-6: Reset selected run and search query on branch scope change
       _selectedRunId = null;
       _searchQuery = '';
+      _runsStreamError = null;
       _runsStream = _payrollService!.getPayrollRunsStream(branchIds: branchIds);
       _runsSub = _runsStream!.listen((snap) {
         // HIGH-3: Guard against setState after dispose
         if (mounted && !_disposed) {
           setState(() {
             _lastRunsSnapshot = snap;
+            _runsStreamError = null;
           });
         }
       }, onError: (e) {
         debugPrint('⚠️ [PayrollHistoryTab] stream error: $e');
+        if (mounted && !_disposed) {
+          setState(() {
+            _runsStreamError = e;
+          });
+        }
       });
       _lastBranchIds = List.from(branchIds);
     }
@@ -214,7 +224,7 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
                         size: 12, color: colors.danger),
                     const SizedBox(width: 4),
                     Text(
-                      'Below QAR 1,000 Min Wage',
+                      'Below ${CurrencyFormatter.format(1000, null, 0)} Min Wage',
                       style: TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.bold,
@@ -508,17 +518,32 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting &&
             !snapshot.hasData &&
-            _lastRunsSnapshot == null) {
-          return const Center(child: CircularProgressIndicator());
+            _lastRunsSnapshot == null &&
+            _runsStreamError == null) {
+          return const Padding(
+            padding: EdgeInsets.all(24),
+            child: QoreShimmer(
+              child: Column(
+                children: [
+                  QoreSkeletonBox(height: 82, radius: 14),
+                  SizedBox(height: 12),
+                  QoreSkeletonBox(height: 82, radius: 14),
+                  SizedBox(height: 12),
+                  QoreSkeletonBox(height: 82, radius: 14),
+                ],
+              ),
+            ),
+          );
         }
-        if (snapshot.hasError) {
-          debugPrint('🔥 Firestore Index Error (History): ${snapshot.error}');
+        if (snapshot.hasError || (_runsStreamError != null && !snapshot.hasData)) {
+          final err = snapshot.error ?? _runsStreamError;
+          debugPrint('🔥 Firestore Index Error (History): $err');
           return LargeScreenErrorState(
             title: 'Payroll history could not load',
             message:
                 'Refresh this tab. If payroll history still does not load, contact an admin.',
             source: 'PayrollHistoryTab.runsStream',
-            error: snapshot.error,
+            error: err,
             compact: true,
           );
         }
@@ -2101,7 +2126,9 @@ class _PayrollAdjustmentDialogState extends State<_PayrollAdjustmentDialog> {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    return AlertDialog(
+    return PopScope(
+      canPop: !_isSaving,
+      child: AlertDialog(
       titlePadding: const EdgeInsets.fromLTRB(24, 22, 20, 8),
       contentPadding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
       actionsPadding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
@@ -2379,6 +2406,7 @@ class _PayrollAdjustmentDialogState extends State<_PayrollAdjustmentDialog> {
           },
         ),
       ],
+    ),
     );
   }
 }

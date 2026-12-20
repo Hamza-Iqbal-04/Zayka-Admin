@@ -74,9 +74,46 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
   DateTime _orderDate = DateTime.now();
   DateTime? _expectedDate;
   bool _isSaving = false;
+  bool _isGeneratingPoNumber = false;
   String? _selectedBranchIdForPo;
   Stream<List<SupplierItemPrice>>? _supplierPriceStream;
   String _supplierPriceStreamKey = '';
+  Stream<List<Supplier>>? _suppliersStream;
+  String _suppliersStreamKey = '';
+  Stream<List<dynamic>>? _ingredientsStream;
+  String _ingredientsStreamKey = '';
+
+  String _branchKey(List<String> branchIds) =>
+      (branchIds.toSet().toList()..sort()).join('|');
+
+  Stream<List<Supplier>> _suppliersStreamFor(List<String> branchIds) {
+    final key = _branchKey(branchIds);
+    if (_suppliersStream == null || _suppliersStreamKey != key) {
+      _suppliersStreamKey = key;
+      _suppliersStream = _service.streamSuppliers(branchIds, isActive: true);
+    }
+    return _suppliersStream!;
+  }
+
+  Stream<List<dynamic>> _ingredientsStreamFor(List<String> branchIds) {
+    final key = _branchKey(branchIds);
+    if (_ingredientsStream == null || _ingredientsStreamKey != key) {
+      _ingredientsStreamKey = key;
+      _ingredientsStream = _inventoryService.streamIngredients(branchIds);
+    }
+    return _ingredientsStream!;
+  }
+
+  String _friendlyError(Object error, String fallback) {
+    final raw = error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+    if (raw.isEmpty ||
+        raw.contains('cloud_firestore') ||
+        raw.contains('package:') ||
+        raw.contains('permission-denied')) {
+      return fallback;
+    }
+    return raw;
+  }
 
   UserScopeService get userScope =>
       Provider.of<UserScopeService>(context, listen: false);
@@ -87,6 +124,8 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     final role =
         scope.role.toLowerCase().replaceAll('-', '_').replaceAll(' ', '_');
     return scope.isSuperAdmin ||
+        scope.isDevAdmin ||
+        role == 'admin' ||
         role == 'branch_admin' ||
         role == 'branchadmin' ||
         scope.can(Permissions.canMakePurchaseOrder);
@@ -247,15 +286,24 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
   }
 
   Future<void> _preparePoNumber() async {
+    if (_isGeneratingPoNumber || !mounted) return;
     final userScope = context.read<UserScopeService>();
     final branchFilter = context.read<BranchFilterService>();
     final branchIds = _effectiveBranchIds(userScope, branchFilter);
+    if (branchIds.isEmpty) return;
 
-    final po = _isRequestMode
-        ? await _service.generateRequestNumber(branchIds)
-        : await _service.generatePoNumber(branchIds);
-    if (mounted) {
-      setState(() => _poNumber = po);
+    _isGeneratingPoNumber = true;
+    try {
+      final po = _isRequestMode
+          ? await _service.generateRequestNumber(branchIds)
+          : await _service.generatePoNumber(branchIds);
+      if (mounted) {
+        setState(() => _poNumber = po);
+      }
+    } catch (e) {
+      debugPrint('Failed to generate PO/PR number: $e');
+    } finally {
+      _isGeneratingPoNumber = false;
     }
   }
 
@@ -287,8 +335,10 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
         widget.isDrawer ? colors.surfaceSubtle : theme.scaffoldBackgroundColor;
 
     // ✅ RE-TRIGGER GENERATION IF IT FAILED DURING DIDCHANGEDEPENDENCIES
-    if (_poNumber.isEmpty && branchIds.isNotEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _preparePoNumber());
+    if (_poNumber.isEmpty && branchIds.isNotEmpty && !_isGeneratingPoNumber) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _preparePoNumber();
+      });
     }
 
     final content = Column(
@@ -364,7 +414,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
           child: ColoredBox(
             color: bodyBackground,
             child: StreamBuilder<List<Supplier>>(
-              stream: _service.streamSuppliers(branchIds, isActive: true),
+              stream: _suppliersStreamFor(branchIds),
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
                   return Center(
@@ -643,8 +693,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                         ),
                         const SizedBox(height: 20),
                         StreamBuilder<List<dynamic>>(
-                          stream:
-                              _inventoryService.streamIngredients(branchIds),
+                          stream: _ingredientsStreamFor(branchIds),
                           builder: (context, invSnapshot) {
                             final ingredientsError = invSnapshot.hasError;
                             final ingredients =
@@ -687,8 +736,10 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                             ),
                                           ),
                                           TextButton.icon(
-                                            onPressed: () => setState(
-                                                () => _lines.add(_PoLine())),
+                                            onPressed: widget.isReadOnly
+                                                ? null
+                                                : () => setState(() =>
+                                                    _lines.add(_PoLine())),
                                             icon:
                                                 const Icon(Icons.add, size: 18),
                                             label: const Text('Add Row'),
@@ -894,7 +945,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                                               width: 8),
                                                           Expanded(
                                                             child: Text(
-                                                              '${qty.toStringAsFixed(qty.truncateToDouble() == qty ? 0 : 2)} ${line.unitCtrl.text.trim().isNotEmpty ? line.unitCtrl.text.trim() : 'units'}  ×  QAR ${cost.toStringAsFixed(2)}  =',
+                                                              '${qty.toStringAsFixed(qty.truncateToDouble() == qty ? 0 : 2)} ${line.unitCtrl.text.trim().isNotEmpty ? line.unitCtrl.text.trim() : 'units'}  ×  ${CurrencyFormatter.format(cost)}  =',
                                                               maxLines: 1,
                                                               overflow:
                                                                   TextOverflow
@@ -937,7 +988,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                                                 alignment: Alignment
                                                                     .centerRight,
                                                                 child: Text(
-                                                                  'Total  QAR ${lineTotal.toStringAsFixed(2)}',
+                                                                  'Total  ${CurrencyFormatter.format(lineTotal)}',
                                                                   style: const TextStyle(
                                                                       fontSize:
                                                                           13,
@@ -1129,7 +1180,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                       borderRadius: BorderRadius.circular(12)),
                                 ),
                               ),
-                            if (!_isRequestMode)
+                            if (!_isRequestMode && !widget.isReadOnly)
                               OutlinedButton(
                                 onPressed: _isSaving
                                     ? null
@@ -1150,9 +1201,13 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                   ? null
                                   : () => _save(
                                         branchIds,
-                                        status: _isRequestMode
-                                            ? 'request_pending'
-                                            : 'submitted',
+                                        status: widget.isReadOnly
+                                            ? (widget.editingPo?['status']
+                                                    ?.toString() ??
+                                                'received')
+                                            : (_isRequestMode
+                                                ? 'request_pending'
+                                                : 'submitted'),
                                       ),
                               style: ElevatedButton.styleFrom(
                                 padding: const EdgeInsets.symmetric(
@@ -1170,9 +1225,11 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                       child: CircularProgressIndicator(
                                           color: Colors.white, strokeWidth: 2))
                                   : Text(
-                                      _isRequestMode
-                                          ? 'Submit Request'
-                                          : 'Submit Order',
+                                      widget.isReadOnly
+                                          ? 'Save Notes & Dates'
+                                          : (_isRequestMode
+                                              ? 'Submit Request'
+                                              : 'Submit Order'),
                                       style: const TextStyle(
                                           fontSize: 16,
                                           fontWeight: FontWeight.w600)),
@@ -1191,25 +1248,31 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     );
 
     if (widget.isDrawer) {
-      return Material(
-        color: panelBackground,
-        surfaceTintColor: Colors.transparent,
-        child: SafeArea(
-          bottom: false,
-          child: content,
+      return PopScope(
+        canPop: !_isSaving,
+        child: Material(
+          color: panelBackground,
+          surfaceTintColor: Colors.transparent,
+          child: SafeArea(
+            bottom: false,
+            child: content,
+          ),
         ),
       );
     }
 
-    return Scaffold(
-      backgroundColor: panelBackground,
-      appBar: AppBar(
-        title: Text('Create $_documentLabel'),
-        backgroundColor: colors.surface,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
+    return PopScope(
+      canPop: !_isSaving,
+      child: Scaffold(
+        backgroundColor: panelBackground,
+        appBar: AppBar(
+          title: Text('Create $_documentLabel'),
+          backgroundColor: colors.surface,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+        ),
+        body: content,
       ),
-      body: content,
     );
   }
 
@@ -1340,9 +1403,6 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     final selected = allowedUnits.contains(normalized)
         ? normalized
         : (allowedUnits.isNotEmpty ? allowedUnits.first : 'pieces');
-    if (line.unitCtrl.text != selected) {
-      line.unitCtrl.text = selected;
-    }
     return DropdownButtonFormField<String>(
       value: selected,
       isExpanded: true,
@@ -1414,7 +1474,10 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     );
     line.comparisonOptions = options;
 
-    if (line.supplierPriceListId.isEmpty && options.isNotEmpty) {
+    if (!widget.isReadOnly &&
+        widget.editingPo == null &&
+        line.supplierPriceListId.isEmpty &&
+        options.isNotEmpty) {
       final preferred = _preferredVendorOption(options);
       if (preferred != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1498,15 +1561,21 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                   ),
                 ),
               ),
-              if (line.supplierName.isNotEmpty)
-                Text(
-                  'Selected: ${line.supplierName}',
-                  style: TextStyle(
-                    color: colors.primary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
+              if (line.supplierName.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    'Selected: ${line.supplierName}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: colors.primary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
+              ],
             ],
           ),
           const SizedBox(height: 10),
@@ -1569,7 +1638,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'QAR ${price.toStringAsFixed(2)} / $purchaseUnit • order ${_formatQuantity(suggestedQty)} $purchaseUnit • QAR ${normalized.toStringAsFixed(2)} / ${option['stockUnit']}',
+                          '${CurrencyFormatter.format(price)} / $purchaseUnit • order ${_formatQuantity(suggestedQty)} $purchaseUnit • ${CurrencyFormatter.format(normalized)} / ${option['stockUnit']}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -1580,7 +1649,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                         const SizedBox(height: 3),
                         Text(
                           ratingCount > 0
-                              ? 'Rating ${supplierRatingAvg.toStringAsFixed(3)}/5 • ETA ${etaRatingAvg.toStringAsFixed(3)} • Quality ${qualityRatingAvg.toStringAsFixed(3)} • $ratingCount receipt${ratingCount == 1 ? '' : 's'}'
+                              ? 'Rating ${supplierRatingAvg.toStringAsFixed(1)}/5 • ETA ${etaRatingAvg.toStringAsFixed(1)} • Quality ${qualityRatingAvg.toStringAsFixed(1)} • $ratingCount receipt${ratingCount == 1 ? '' : 's'}'
                               : 'Not rated yet',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -1607,7 +1676,9 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                     ),
                   ),
                   TextButton(
-                    onPressed: () => _applyVendorOption(line, option),
+                    onPressed: widget.isReadOnly
+                        ? null
+                        : () => _applyVendorOption(line, option),
                     child: Text(selected ? 'Selected' : 'Select'),
                   ),
                 ],
@@ -1694,6 +1765,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
   Widget _overrideReasonField(_PoLine line) {
     return TextField(
       controller: line.overrideReasonCtrl,
+      enabled: !widget.isReadOnly,
       minLines: 1,
       maxLines: 2,
       onChanged: (_) => setState(() {}),
@@ -1734,7 +1806,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
           fallback: line.unitCtrl.text,
         );
       }
-      if (suggestedQty > 0) {
+      if (suggestedQty > 0 && line.qtyCtrl.text.trim().isEmpty) {
         line.qtyCtrl.text = _formatQuantity(suggestedQty);
       }
     });
@@ -2154,9 +2226,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                       data: theme.copyWith(
                         colorScheme: theme.colorScheme.copyWith(
                           primary: theme.primaryColor,
-                          surface: theme.brightness == Brightness.dark
-                              ? const Color(0xFF303134)
-                              : Colors.white,
+                          surface: colors.surface,
                           onSurface: theme.textTheme.bodyLarge?.color,
                         ),
                       ),
@@ -2203,9 +2273,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                 data: theme.copyWith(
                   colorScheme: theme.colorScheme.copyWith(
                     primary: theme.primaryColor,
-                    surface: theme.brightness == Brightness.dark
-                        ? const Color(0xFF303134)
-                        : Colors.white,
+                    surface: colors.surface,
                     onSurface: theme.textTheme.bodyLarge?.color,
                   ),
                 ),
@@ -2289,7 +2357,9 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
       selectedId: selected,
       items: terms,
       icon: Icons.payments_outlined,
-      onChanged: (term) => setState(() => _paymentTerms = term.id),
+      onChanged: widget.isReadOnly
+          ? null
+          : (term) => setState(() => _paymentTerms = term.id),
     );
   }
 
@@ -2360,7 +2430,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
       if (mounted) {
         showAppErrorDialog(
           context,
-          Exception('Failed to download PDF: $e'),
+          Exception(_friendlyError(e, 'Could not generate purchase order PDF.')),
         );
       }
     }
@@ -2405,6 +2475,42 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
   }
 
   Future<void> _save(List<String> branchIds, {required String status}) async {
+    if (_isSaving) return;
+    if (widget.isReadOnly && widget.editingPo != null) {
+      setState(() => _isSaving = true);
+      try {
+        await _service.updatePurchaseOrder(
+          id: widget.editingPo!['id'].toString(),
+          updates: {
+            'expectedDeliveryDate': _expectedDate != null
+                ? Timestamp.fromDate(_expectedDate!)
+                : null,
+            'notes': _notesCtrl.text.trim(),
+          },
+          userId: userScope.userIdentifier,
+          userName: userScope.userEmail,
+        );
+        if (mounted) {
+          Navigator.pop(context);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Purchase order $_poNumber notes & dates updated'),
+              backgroundColor: Colors.green,
+            ),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          showAppErrorDialog(
+            context,
+            Exception(_friendlyError(e, 'Could not update purchase order.')),
+          );
+        }
+      } finally {
+        if (mounted) setState(() => _isSaving = false);
+      }
+      return;
+    }
     if (branchIds.isEmpty ||
         (branchIds.length > 1 && widget.editingPo == null)) {
       _showError('Please select a specific branch');
@@ -2600,7 +2706,10 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
       }
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Save failed: $e'));
+        showAppErrorDialog(
+          context,
+          Exception(_friendlyError(e, 'Could not save purchase order.')),
+        );
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);
@@ -2700,9 +2809,7 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
       padding: const EdgeInsets.symmetric(vertical: 20),
       height: MediaQuery.of(context).size.height * 0.7,
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark
-            ? const Color(0xFF303134)
-            : Colors.white,
+        color: context.appColors.surface,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
       ),
       child: Column(

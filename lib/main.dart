@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'core/app_scroll_behavior.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:provider/provider.dart';
@@ -1851,6 +1852,7 @@ class UserScopeService with ChangeNotifier {
         }
         _staffDocumentId = staffSnap.id;
         _staffRef = staffSnap.reference;
+        await _ensureStaffAuthClaims(user, staffSnap);
         await _applyData(data, notify: false);
         if (!_isCurrentScopeLoad(loadGeneration, nextIdentifier)) return false;
         if (!isSuperAdmin && !isDevAdmin && _branchIds.isEmpty) {
@@ -1925,6 +1927,58 @@ class UserScopeService with ChangeNotifier {
         .replaceAll('/', '_')
         .replaceAll(RegExp(r'[^A-Za-z0-9@._-]'), '_');
     return sanitized.isEmpty ? 'unknown' : sanitized;
+  }
+
+  Future<void> _ensureStaffAuthClaims(
+    User user,
+    DocumentSnapshot<Map<String, dynamic>> staffSnap,
+  ) async {
+    final docId = staffSnap.id.trim();
+    if (docId.isEmpty) return;
+
+    try {
+      var tokenResult =
+          await user.getIdTokenResult().timeout(const Duration(seconds: 4));
+      var claimStaffDocId =
+          tokenResult.claims?['staffDocId']?.toString().trim() ?? '';
+      if (claimStaffDocId == docId) return;
+
+      final callable = FirebaseFunctions.instanceFor(region: 'us-central1')
+          .httpsCallable('syncMyStaffClaims');
+      final response = await callable.call().timeout(const Duration(seconds: 8));
+      final responseData = response.data is Map
+          ? Map<String, dynamic>.from(response.data as Map)
+          : const <String, dynamic>{};
+      if (responseData['staffDocId']?.toString().trim() != docId) {
+        throw StateError(
+          'The signed-in account resolved to a different staff profile. Contact an administrator.',
+        );
+      }
+      final refreshed =
+          await user.getIdTokenResult(true).timeout(const Duration(seconds: 8));
+      final refreshedStaffDocId =
+          refreshed.claims?['staffDocId']?.toString().trim() ?? '';
+      if (refreshedStaffDocId != docId) {
+        throw StateError(
+          'Staff permissions are still synchronizing. Refresh the screen and try again.',
+        );
+      }
+    } catch (e) {
+      debugPrint(
+        '⚠️ [UserScopeService] Claim sync skipped for ${staffSnap.reference.path}: $e',
+      );
+      // The claim is required to make Firestore and Storage resolve the same
+      // staff profile that UserScopeService loaded, even for legacy direct keys.
+      try {
+        final latest = await user.getIdTokenResult().timeout(
+              const Duration(seconds: 3),
+            );
+        final latestStaffDocId =
+            latest.claims?['staffDocId']?.toString().trim() ?? '';
+        if (latestStaffDocId == docId) return;
+      } catch (_) {}
+      rethrow;
+    }
   }
 
   Future<DocumentSnapshot<Map<String, dynamic>>?> _findStaffDocument(
@@ -2095,7 +2149,9 @@ class UserScopeService with ChangeNotifier {
   Future<void> _applyData(Map<String, dynamic>? data,
       {bool notify = true}) async {
     if (data == null) return;
-    _role = _normalizeRole(data['role']?.toString());
+    _role = _normalizeRole(
+      (data['role'] ?? data['roleNormalized'] ?? data['staffType'])?.toString(),
+    );
     _permissions = _normalizePermissions(data['permissions']);
     _displayName = (data['name'] ?? '').toString().trim();
     _phone = (data['phone'] ?? '').toString().trim();
@@ -2109,7 +2165,7 @@ class UserScopeService with ChangeNotifier {
     _qid = (data['qid'] ?? '').toString().trim();
     _passportNumber = (data['passportNumber'] ?? '').toString().trim();
     _hasAcceptedTerms = data['hasAcceptedTerms'] == true;
-    _explicitBranchIds = _normalizeStringList(data['branchIds']);
+    _explicitBranchIds = _normalizeStaffBranchIds(data);
     if (_isSuperAdminRole(_role) || _isDevAdminRole(_role)) {
       _startBranchListener();
     } else {
@@ -2154,6 +2210,11 @@ class UserScopeService with ChangeNotifier {
       case 'pos_user':
       case 'pos_operator':
       case 'pos_cashier':
+      case 'pos_staff':
+      case 'cashier_staff':
+      case 'counter':
+      case 'counter_staff':
+      case 'pos':
         return 'cashier';
       case 'chef':
       case 'kitchen':
@@ -2176,6 +2237,19 @@ class UserScopeService with ChangeNotifier {
         .where((value) => value.isNotEmpty)
         .toSet()
         .toList();
+  }
+
+  List<String> _normalizeStaffBranchIds(Map<String, dynamic> data) {
+    final values = <dynamic>[];
+    for (final key in const ['branchIds', 'assignedBranchIds', 'branchId']) {
+      final raw = data[key];
+      if (raw is Iterable && raw is! String) {
+        values.addAll(raw);
+      } else if (raw != null) {
+        values.add(raw);
+      }
+    }
+    return _normalizeStringList(values);
   }
 
   Map<String, bool> _normalizePermissions(dynamic raw) {
@@ -2361,6 +2435,10 @@ class UserScopeService with ChangeNotifier {
   bool can(String permissionKey) {
     if (isDevAdmin) return true;
     if (isSuperAdmin) return true;
+    if (permissionKey == Permissions.canManagePOS &&
+        _normalizeRole(_role) == 'cashier') {
+      return true;
+    }
     if (_permissions[permissionKey] == true) return true;
     return (_permissionAliases[permissionKey] ?? const [])
         .any((alias) => _permissions[alias] == true);

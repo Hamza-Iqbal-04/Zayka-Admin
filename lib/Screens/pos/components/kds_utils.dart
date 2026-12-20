@@ -98,7 +98,10 @@ class KdsData {
   static int elapsedMinutes(dynamic timestamp, {DateTime? now}) {
     final date = dateTime(timestamp);
     if (date == null) return 0;
-    final elapsed = (now ?? TimeUtils.nowQatar()).difference(date).inMinutes;
+    final elapsed = (now ?? TimeUtils.nowQatar())
+        .toUtc()
+        .difference(date.toUtc())
+        .inMinutes;
     return elapsed < 0 ? 0 : elapsed;
   }
 
@@ -114,9 +117,8 @@ class KdsData {
         .toLowerCase()
         .trim();
     final target = station.toLowerCase().trim();
-    if (itemStation.isNotEmpty &&
-        (itemStation == target || itemStation.contains(target))) {
-      return true;
+    if (itemStation.isNotEmpty) {
+      return itemStation == target || itemStation.contains(target);
     }
     final category = (item['category'] ?? item['categoryName'] ?? '')
         .toString()
@@ -126,17 +128,19 @@ class KdsData {
         .toString()
         .toLowerCase()
         .trim();
+    bool containsWord(String text, String pattern) =>
+        RegExp('\\b$pattern\\b').hasMatch(text);
     if (target == 'fryer' || target == 'fry') {
       return category.contains('fry') ||
           category.contains('crispy') ||
-          category.contains('chip') ||
+          containsWord(category, 'chips?') ||
           category.contains('nugget') ||
           category.contains('wing') ||
           category.contains('tempura') ||
           itemName.contains('fries') ||
           itemName.contains(' fry') ||
           itemName.startsWith('fry') ||
-          itemName.contains('chips') ||
+          containsWord(itemName, 'chips?') ||
           itemName.contains('nugget') ||
           itemName.contains('crispy') ||
           itemName.contains('tempura') ||
@@ -147,11 +151,11 @@ class KdsData {
       return category.contains('beverage') ||
           category.contains('drink') ||
           category.contains('juice') ||
-          category.contains('bar') ||
+          containsWord(category, 'bar') ||
           category.contains('cocktail') ||
           category.contains('mocktail') ||
           category.contains('coffee') ||
-          category.contains('tea') ||
+          containsWord(category, 'teas?') ||
           itemName.contains('mojito') ||
           itemName.contains('cocktail') ||
           itemName.contains('mocktail') ||
@@ -159,7 +163,7 @@ class KdsData {
           itemName.contains('shake') ||
           itemName.contains('smoothie') ||
           itemName.contains('coffee') ||
-          itemName.contains('tea') ||
+          containsWord(itemName, 'teas?') ||
           itemName.contains('soda') ||
           itemName.contains('cola') ||
           itemName.contains('drink');
@@ -199,13 +203,19 @@ class KdsData {
           !itemName.contains('cocktail') &&
           !itemName.contains('mocktail');
     }
-    return true;
+    return false;
   }
 
   static bool isOrderForStation(Map<String, dynamic> data, String station) {
     if (station == 'All Stations' || station == 'All') return true;
-    final items = mapList(data['items'] ?? data['orderItems']);
-    if (items.isEmpty) return true;
+    final items = mapList(data['items'] ?? data['orderItems'])
+        .where((item) => !isItemCancelled(item))
+        .toList();
+    if (items.isEmpty) {
+      final cancelled = mapList(data['cancelledItems']);
+      if (cancelled.isEmpty) return false;
+      return cancelled.any((item) => isItemForStation(item, station));
+    }
     return items.any((item) => isItemForStation(item, station));
   }
 }

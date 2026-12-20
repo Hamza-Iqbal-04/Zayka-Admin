@@ -271,6 +271,28 @@ class OrderService {
     return query.where('isAvailable', isEqualTo: true).snapshots();
   }
 
+  /// Resolves the canonical revenue total for a single order document,
+  /// matching server-side `dashboardLedger.js` fallback order.
+  static double orderRevenueAmount(Map<String, dynamic> data) {
+    for (final key in const [
+      'totalAmount',
+      'grandTotal',
+      'finalTotal',
+      'amount',
+      'total',
+    ]) {
+      final raw = data[key];
+      if (raw is num && raw.isFinite) {
+        final v = raw.toDouble();
+        if (v != 0) return v;
+      } else if (raw is String) {
+        final parsed = double.tryParse(raw.trim());
+        if (parsed != null && parsed.isFinite && parsed != 0) return parsed;
+      }
+    }
+    return 0.0;
+  }
+
   static double calculateRevenue(
     List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
   ) {
@@ -278,7 +300,7 @@ class OrderService {
     for (var doc in docs) {
       final data = doc.data();
       if (AppConstants.isRevenueOrder(data)) {
-        totalRevenue += (data['totalAmount'] as num? ?? 0).toDouble();
+        totalRevenue += orderRevenueAmount(data);
       }
     }
     return totalRevenue;

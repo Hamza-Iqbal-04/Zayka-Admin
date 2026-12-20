@@ -11,11 +11,13 @@ import 'package:provider/provider.dart';
 import '../../../../main.dart';
 import '../../../../constants.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/pos_touch_keyboard.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/critical_modal_service.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../../../services/pos/pos_models.dart';
 import '../../../../services/pos/pos_money.dart';
+import '../../../../services/pos/pos_order_lifecycle.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../services/wallet/wallet_service.dart';
 import '../../services/wallet/wallet_pos_payment_settlement.dart';
@@ -68,6 +70,10 @@ class PosPaymentDialog extends StatefulWidget {
   /// Optional items to include in itemized split, e.g., bulk order line items
   final List<Map<String, dynamic>>? additionalItems;
 
+  /// When true, restricts totals, line items, and settlement strictly to
+  /// [existingOrders] instead of reading shared PosService ongoing/cart state.
+  final bool useExplicitOrdersOnly;
+
   const PosPaymentDialog({
     super.key,
     required this.totalAmount,
@@ -77,6 +83,7 @@ class PosPaymentDialog extends StatefulWidget {
     this.existingOrders = const [],
     this.returnPaymentOnly = false,
     this.additionalItems,
+    this.useExplicitOrdersOnly = false,
   });
 
   final List<String> branchIds;
@@ -125,6 +132,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   List<_BillShare> _shares = [];
   int _selectedShareIndex = 0;
   List<TextEditingController> _guestNameControllers = [];
+  TouchKeyboardController? _touchKeyboard;
   final ScrollController _paymentInfoScrollController = ScrollController();
 
   AppThemeColors get _colors => context.appColors;
@@ -168,35 +176,58 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     _recheckLiveTableTotal();
   }
 
-  // EC-PAY-5 FIX: Re-verify table total to avoid stale totals if table had new items added
+  List<DocumentSnapshot> _effectiveExistingOrders(PosService pos) {
+    if (widget.useExplicitOrdersOnly) {
+      return widget.existingOrders;
+    }
+    return pos.ongoingOrders.isNotEmpty
+        ? pos.ongoingOrders
+        : widget.existingOrders;
+  }
+
+  // EC-PAY-5 FIX: Re-verify live outstanding total so table/loaded totals reflect partial payments
   void _recheckLiveTableTotal() {
+    if (widget.useExplicitOrdersOnly && widget.existingOrders.isEmpty) return;
     final pos = context.read<PosService>();
-    if (pos.selectedTableId != null && pos.selectedTableId!.isNotEmpty) {
-      final ongoingTotal = pos.ongoingOrders.fold<double>(0.0, (runningTotal, doc) {
-        final data = doc.data();
-        if (data == null || data is! Map) return runningTotal;
-        final map = Map<String, dynamic>.from(data);
-        final isPaid = map['isPaid'] == true || map['paymentStatus'] == 'paid';
-        if (isPaid) return runningTotal;
-        final total = (map['total'] as num?)?.toDouble() ??
-            (map['grandTotal'] as num?)?.toDouble() ?? 0.0;
-        return runningTotal + total;
-      });
-      if (ongoingTotal > 0 && ongoingTotal != _liveExistingTableTotal) {
-        if (mounted) {
-          setState(() {
-            _liveExistingTableTotal = ongoingTotal;
-            if (_isSplitBill && !_hasCollectedShares) {
-              _initializeSplitShares();
-            }
-          });
-        }
+    final docs = _effectiveExistingOrders(pos);
+    if (docs.isEmpty) return;
+
+    final ongoingTotal = docs.fold<double>(0.0, (runningTotal, doc) {
+      final data = doc.data();
+      if (data == null || data is! Map) return runningTotal;
+      final normalized = PosService.normalizeOrderDataForPos(
+        Map<String, dynamic>.from(data),
+        fallbackOrderId: doc.id,
+      );
+      return runningTotal + PosService.getOutstandingAmount(normalized);
+    });
+    if ((ongoingTotal - _liveExistingTableTotal).abs() > _currencyEpsilon &&
+        ongoingTotal >= 0) {
+      if (mounted) {
+        setState(() {
+          _liveExistingTableTotal = _roundMoney(ongoingTotal);
+          if (_isSplitBill && !_hasCollectedShares) {
+            _initializeSplitShares();
+          } else {
+            _syncInputWithSelection();
+          }
+        });
       }
+    }
+  }
+
+  void _detachGuestNameControllers() {
+    if (_guestNameControllers.isEmpty) return;
+    final kb = _touchKeyboard;
+    if (kb == null) return;
+    for (final c in _guestNameControllers) {
+      kb.detachIfMatching(c);
     }
   }
 
   @override
   void dispose() {
+    _detachGuestNameControllers();
     final lease = _criticalLease;
     _criticalLease = null;
     if (lease != null) {
@@ -263,8 +294,10 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   /// Gather all billable line items from cart + existing unpaid orders.
   List<Map<String, dynamic>> get _allLineItems {
     final items = <Map<String, dynamic>>[];
+    final pos = context.read<PosService>();
+    final docs = _effectiveExistingOrders(pos);
     // Items from existing ongoing orders
-    for (final doc in widget.existingOrders) {
+    for (final doc in docs) {
       final rawData = doc.data();
       if (rawData == null || rawData is! Map) continue;
       final data = Map<String, dynamic>.from(rawData);
@@ -285,10 +318,11 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         }
       }
     }
-    // Items from current cart
-    final pos = context.read<PosService>();
-    for (final cartItem in pos.cartItems) {
-      items.add(cartItem.toOrderItemMap());
+    // Items from current cart (only when not scoped to explicit existing orders)
+    if (!widget.useExplicitOrdersOnly) {
+      for (final cartItem in pos.cartItems) {
+        items.add(cartItem.toOrderItemMap());
+      }
     }
     // Additional items (bulk order etc.)
     if (widget.additionalItems != null) {
@@ -340,6 +374,19 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         final disc = gross * (discPercent / 100);
         return runningTotal + (gross - disc);
       });
+    }
+    if (widget.useExplicitOrdersOnly) {
+      double existingSub = 0.0;
+      for (final doc in widget.existingOrders) {
+        final rawData = doc.data();
+        if (rawData == null || rawData is! Map) continue;
+        final normalized = PosService.normalizeOrderDataForPos(
+          Map<String, dynamic>.from(rawData),
+          fallbackOrderId: doc.id,
+        );
+        existingSub += (normalized['subtotal'] as num?)?.toDouble() ?? 0.0;
+      }
+      return existingSub > 0 ? _roundMoney(existingSub) : _liveExistingTableTotal;
     }
     final pos = context.read<PosService>();
     return pos.subtotal + _liveExistingTableTotal;
@@ -401,8 +448,11 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   bool get _canCollectCurrentShare {
     if (!_isSplitBill) return false;
-    if (_selectedUnpaidShareIndex < 0 || _currentTargetAmount <= 0) {
+    if (_selectedUnpaidShareIndex < 0) {
       return false;
+    }
+    if (_currentTargetAmount <= _currencyEpsilon) {
+      return !_isWalletMethod;
     }
     if (_selectedMethod == 'cash') {
       return _enteredAmount >= (_currentTargetAmount - _currencyEpsilon);
@@ -447,6 +497,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _touchKeyboard = TouchKeyboardScope.maybeOf(context);
     _dialogRoute ??= ModalRoute.of(context);
     _primeWalletCustomerFields();
     _ensureWalletSettingsLoaded();
@@ -532,7 +583,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   int _walletPointsForAmount(double amount) {
-    return ((amount * 100) / _walletPointValueMinor).round();
+    return ((amount * 100) / _walletPointValueMinor).ceil();
   }
 
   double _walletValueForPoints(int points) {
@@ -608,12 +659,14 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   double get _walletCashTendered {
-    final parsed = (double.tryParse(_walletCashTenderController.text) ?? 0)
-        .clamp(0, AppConstants.maxOrderTotal)
-        .toDouble();
+    final raw = _walletCashTenderController.text.trim();
     final remainder = _walletRemainderAmount;
     if (remainder <= _currencyEpsilon) return 0;
-    return parsed <= 0 ? remainder : parsed;
+    if (raw.isEmpty) return remainder;
+    final parsed = (double.tryParse(raw) ?? 0)
+        .clamp(0, AppConstants.maxOrderTotal)
+        .toDouble();
+    return parsed;
   }
 
   double get _walletCashChange {
@@ -656,23 +709,26 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     _walletPrimed = true;
     String phone = '';
     String name = '';
-    try {
-      final pos = context.read<PosService>();
-      phone = pos.customerPhone?.trim() ?? '';
-      name = pos.customerName.trim();
-    } catch (_) {}
+    if (!widget.useExplicitOrdersOnly) {
+      try {
+        final pos = context.read<PosService>();
+        phone = pos.customerPhone?.trim() ?? '';
+        name = pos.customerName.trim();
+      } catch (_) {}
+    }
     for (final order in widget.existingOrders) {
       final raw = order.data();
       if (raw is! Map) continue;
       final data = Map<String, dynamic>.from(raw);
+      final customerMap = data['customer'] is Map ? data['customer'] as Map : null;
       phone = phone.isNotEmpty
           ? phone
-          : (data['customerPhone'] ?? data['customer']?['phone'] ?? '')
+          : (data['customerPhone'] ?? customerMap?['phone'] ?? '')
               .toString()
               .trim();
       name = name.isNotEmpty && name != 'Walk-in Customer'
           ? name
-          : (data['customerName'] ?? data['customer']?['name'] ?? '')
+          : (data['customerName'] ?? customerMap?['name'] ?? '')
               .toString()
               .trim();
     }
@@ -774,11 +830,9 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
     final maxVal = _walletMaxRedeemValueFor(_currentTargetAmount);
     if (numInput > maxVal) {
-      _walletRedeemController.text =
-          maxVal.toStringAsFixed(2);
-      return;
+      _setControllerText(_walletRedeemController, maxVal.toStringAsFixed(2));
     }
-    
+
     setState(() {
       if (_walletRemainderMethod == 'cash' &&
           _walletCashTenderController.text.isNotEmpty) {
@@ -854,16 +908,21 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
             border: Border.all(color: _border),
             boxShadow: _colors.panelShadow(blur: 30, y: 16),
           ),
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(24),
+            child: TouchDialogKeyboardHost(
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
               if (isCompact)
                 Column(
                   children: [
                     Expanded(child: _buildPaymentInfoPanel(isCompact: true)),
                     if (_showNumpad)
-                      SizedBox(
-                        height: math.min(300.0, dialogHeight * 0.42),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: math.min(340.0, dialogHeight * 0.48),
+                        ),
                         child: _buildNumpadPanel(isCompact: true),
                       ),
                   ],
@@ -916,6 +975,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                   ),
                 ),
             ],
+              ),
+            ),
           ),
         ),
       ),
@@ -956,7 +1017,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                     children: [
                       _buildDetailedInvoiceCard(),
                       const SizedBox(height: 20),
-                      if (widget.existingTableTotal > 0) ...[
+                      if (_liveExistingTableTotal > 0 && widget.totalAmount > 0) ...[
                         _buildExistingOrderBreakdown(),
                         const SizedBox(height: 16),
                       ],
@@ -1111,7 +1172,29 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   Widget _buildDetailedInvoiceCard() {
     final items = _allLineItems;
     final pos = context.read<PosService>();
-    final discountAmount = pos.discountAmount;
+    double discountAmount =
+        widget.useExplicitOrdersOnly ? 0.0 : pos.discountAmount;
+    double deliveryFee = widget.useExplicitOrdersOnly
+        ? 0.0
+        : (pos.orderType == PosOrderType.delivery ? pos.deliveryFee : 0.0);
+    double taxAmount =
+        widget.useExplicitOrdersOnly ? 0.0 : pos.totalTaxAmount;
+    if (widget.useExplicitOrdersOnly) {
+      for (final doc in widget.existingOrders) {
+        final rawData = doc.data();
+        if (rawData == null || rawData is! Map) continue;
+        final normalized = PosService.normalizeOrderDataForPos(
+          Map<String, dynamic>.from(rawData),
+          fallbackOrderId: doc.id,
+        );
+        discountAmount += (normalized['discount'] as num?)?.toDouble() ?? 0.0;
+        deliveryFee += (normalized['deliveryFee'] as num?)?.toDouble() ?? 0.0;
+        taxAmount +=
+            (normalized['exclusiveTaxAmount'] as num?)?.toDouble() ??
+                (normalized['taxAmount'] as num?)?.toDouble() ??
+                0.0;
+      }
+    }
 
     if (items.isEmpty) return const SizedBox.shrink();
 
@@ -1188,8 +1271,10 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           _buildInvoiceTotalRow('Subtotal', _calculatedSubtotal),
           if (discountAmount > 0)
             _buildInvoiceTotalRow('Discount', -discountAmount, color: _success),
-          if (pos.orderType == PosOrderType.delivery && pos.deliveryFee > 0)
-            _buildInvoiceTotalRow('Delivery Fee', pos.deliveryFee, color: Colors.blue[700]),
+          if (taxAmount > 0)
+            _buildInvoiceTotalRow('Tax', taxAmount),
+          if (deliveryFee > 0)
+            _buildInvoiceTotalRow('Delivery Fee', deliveryFee, color: Colors.blue[700]),
           const SizedBox(height: 8),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1266,7 +1351,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
             children: [
               Text('Previous Orders', style: TextStyle(color: _textSecondary)),
               Text(
-                '${AppConstants.currencySymbol}${widget.existingTableTotal.toStringAsFixed(2)}',
+                '${AppConstants.currencySymbol}${_liveExistingTableTotal.toStringAsFixed(2)}',
                 style: TextStyle(
                   fontWeight: FontWeight.w600,
                   color: _textPrimary,
@@ -1385,11 +1470,12 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   Widget _buildItemizedSplitButton() {
+    final disabled = _isProcessing || _hasCollectedShares;
     return Expanded(
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: _isProcessing ? null : _openItemizedSplitDialog,
+          onTap: disabled ? null : _openItemizedSplitDialog,
           borderRadius: BorderRadius.circular(16),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
@@ -1467,41 +1553,14 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   Future<void> _openItemizedSplitDialog() async {
+    if (_hasCollectedShares) {
+      _showInfo('Reset split collection before switching checkout mode.');
+      return;
+    }
     // Gather all order items: cart items + existing order items
     final pos = context.read<PosService>();
-    final List<Map<String, dynamic>> allItems = [];
-
-    // Items from existing ongoing orders
-    for (final doc in widget.existingOrders) {
-      final rawData = doc.data();
-      if (rawData == null || rawData is! Map) continue;
-      final data = Map<String, dynamic>.from(rawData);
-      final isPaid = data['isPaid'] == true || data['paymentStatus'] == 'paid';
-      if (isPaid) continue;
-      final rawItems = data['items'] ?? data['orderItems'] ?? [];
-      if (rawItems is Iterable) {
-        for (final item in rawItems) {
-          if (item is Map<String, dynamic>) {
-            allItems.add(Map<String, dynamic>.from(item));
-          } else if (item is Map) {
-            allItems.add(item.map((k, v) => MapEntry(k.toString(), v)));
-          } else if (item != null) {
-            try {
-              allItems.add(Map<String, dynamic>.from(item as dynamic));
-            } catch (_) {}
-          }
-        }
-      }
-    }
-
-    // Items from current cart
-    for (final cartItem in pos.cartItems) {
-      allItems.add(cartItem.toOrderItemMap());
-    }
-
-    if (widget.additionalItems != null) {
-      allItems.addAll(widget.additionalItems!);
-    }
+    final docs = _effectiveExistingOrders(pos);
+    final List<Map<String, dynamic>> allItems = _allLineItems;
 
     if (allItems.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1514,35 +1573,50 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       return;
     }
 
-    // Calculate effective discount and subtotal for existing table orders
-    double effectiveDiscount = pos.discountAmount;
-    double effectiveSubtotal = _calculatedSubtotal;
+    // Calculate effective discount, tax, delivery fee, and subtotal across bill scope
+    double effectiveDiscount =
+        widget.useExplicitOrdersOnly ? 0.0 : pos.discountAmount;
+    double effectiveTaxAmount =
+        widget.useExplicitOrdersOnly ? 0.0 : pos.totalTaxAmount;
+    double effectiveDeliveryFee = widget.useExplicitOrdersOnly
+        ? 0.0
+        : (pos.orderType == PosOrderType.delivery ? pos.deliveryFee : 0.0);
+    double effectiveSubtotal =
+        widget.useExplicitOrdersOnly ? 0.0 : pos.subtotal;
 
-    if (effectiveDiscount <= 0.001 && widget.existingOrders.isNotEmpty) {
-      double orderDiscounts = 0.0;
-      double orderSubtotal = 0.0;
-      for (final doc in widget.existingOrders) {
-        final rawData = doc.data();
-        if (rawData == null || rawData is! Map) continue;
-        final data = Map<String, dynamic>.from(rawData);
-        final isPaid =
-            data['isPaid'] == true || data['paymentStatus'] == 'paid';
-        if (isPaid) continue;
-        orderDiscounts += (data['discount'] as num?)?.toDouble() ??
-            (data['discountAmount'] as num?)?.toDouble() ??
-            0.0;
-        orderSubtotal += (data['subtotal'] as num?)?.toDouble() ??
-            (data['totalAmount'] as num?)?.toDouble() ??
-            0.0;
-      }
-      if (orderDiscounts > 0.001) {
-        effectiveDiscount = orderDiscounts;
-        effectiveSubtotal = pos.subtotal + orderSubtotal;
-      }
+    double orderDiscounts = 0.0;
+    double orderSubtotal = 0.0;
+    double orderTax = 0.0;
+    double orderDeliveryFee = 0.0;
+    for (final doc in docs) {
+      final rawData = doc.data();
+      if (rawData == null || rawData is! Map) continue;
+      final rawMap = Map<String, dynamic>.from(rawData);
+      if (PosOrderLifecycle.isPaymentCaptured(rawMap)) continue;
+      final normalized = PosService.normalizeOrderDataForPos(
+        rawMap,
+        fallbackOrderId: doc.id,
+      );
+      orderDiscounts += (normalized['discount'] as num?)?.toDouble() ??
+          (rawMap['discountAmount'] as num?)?.toDouble() ??
+          0.0;
+      orderSubtotal += (normalized['subtotal'] as num?)?.toDouble() ??
+          (rawMap['totalAmount'] as num?)?.toDouble() ??
+          0.0;
+      orderTax +=
+          (normalized['exclusiveTaxAmount'] as num?)?.toDouble() ??
+              (normalized['taxAmount'] as num?)?.toDouble() ??
+              0.0;
+      orderDeliveryFee +=
+          (normalized['deliveryFee'] as num?)?.toDouble() ?? 0.0;
     }
 
-    if (effectiveSubtotal < _grandTotal + effectiveDiscount) {
-      effectiveSubtotal = _grandTotal + effectiveDiscount;
+    effectiveDiscount += orderDiscounts;
+    effectiveTaxAmount += orderTax;
+    effectiveDeliveryFee += orderDeliveryFee;
+    effectiveSubtotal += orderSubtotal;
+    if (effectiveSubtotal <= 0) {
+      effectiveSubtotal = _calculatedSubtotal;
     }
 
     // Close current dialog and open itemized split
@@ -1559,8 +1633,10 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           totalAmount: _grandTotal,
           subtotal: effectiveSubtotal,
           discountAmount: effectiveDiscount,
+          taxAmount: effectiveTaxAmount,
+          deliveryFee: effectiveDeliveryFee,
           branchIds: widget.branchIds,
-          existingOrders: widget.existingOrders,
+          existingOrders: docs,
           returnPaymentOnly: true, // Always return to show animation in parent
           onPaymentComplete: widget.onPaymentComplete,
         ),
@@ -1877,28 +1953,50 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                       // Editable Guest Name
                       if (!share.isPaid)
                         SizedBox(
-                          height: 32,
-                          child: TextField(
-                            controller: _guestNameControllers[index],
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: _textPrimary,
+                          height: 36,
+                          child: Builder(
+                            builder: (kbCtx) => TextField(
+                              controller: _guestNameControllers[index],
+                              onTap: () => TouchKeyboardScope.openFor(
+                                kbCtx,
+                                _guestNameControllers[index],
+                                label: 'Guest ${index + 1} Name',
+                                onChanged: (val) {
+                                  _shares[index] = _shares[index].copyWith(
+                                      label:
+                                          val.isEmpty ? 'Guest ${index + 1}' : val);
+                                },
+                              ),
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                                color: _textPrimary,
+                              ),
+                              decoration: InputDecoration(
+                                isDense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 0, vertical: 4),
+                                border: InputBorder.none,
+                                hintText: 'Guest Name',
+                                hintStyle: TextStyle(color: _textMuted),
+                                suffixIcon: TouchKeyboardSuffixButton(
+                                  textController: _guestNameControllers[index],
+                                  label: 'Guest ${index + 1} Name',
+                                  onChanged: (val) {
+                                    _shares[index] = _shares[index].copyWith(
+                                        label: val.isEmpty
+                                            ? 'Guest ${index + 1}'
+                                            : val);
+                                  },
+                                ),
+                              ),
+                              onChanged: (val) {
+                                // We update the share label when the text changes
+                                _shares[index] = _shares[index].copyWith(
+                                    label:
+                                        val.isEmpty ? 'Guest ${index + 1}' : val);
+                              },
                             ),
-                            decoration: InputDecoration(
-                              isDense: true,
-                              contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 0, vertical: 4),
-                              border: InputBorder.none,
-                              hintText: 'Guest Name',
-                              hintStyle: TextStyle(color: _textMuted),
-                            ),
-                            onChanged: (val) {
-                              // We update the share label when the text changes
-                              _shares[index] = _shares[index].copyWith(
-                                  label:
-                                      val.isEmpty ? 'Guest ${index + 1}' : val);
-                            },
                           ),
                         )
                       else
@@ -2109,7 +2207,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
               TextButton.icon(
                 onPressed: (_walletLoading || _walletSettingsLoading)
                     ? null
-                    : _loadWalletBalance,
+                    : () => _loadWalletBalance(forceRefresh: true),
                 icon: _walletLoading
                     ? SizedBox(
                         width: 14,
@@ -2137,55 +2235,81 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           Row(
             children: [
               Expanded(
-                child: TextField(
-                  controller: _walletPhoneController,
-                  keyboardType: TextInputType.phone,
-                  inputFormatters: [
-                    FilteringTextInputFormatter.allow(RegExp(r'[0-9+]')),
-                    LengthLimitingTextInputFormatter(16),
-                  ],
-                  decoration: InputDecoration(
-                    labelText: 'Phone',
-                    hintText: '55123456',
-                    suffixText: '+974',
-                    suffixStyle: TextStyle(
-                      color: _textSecondary,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13,
+                child: Builder(
+                  builder: (kbCtx) => TextField(
+                    controller: _walletPhoneController,
+                    keyboardType: TextInputType.phone,
+                    onTap: () => TouchKeyboardScope.openFor(
+                      kbCtx,
+                      _walletPhoneController,
+                      label: 'Wallet Phone',
+                      initialSymbols: true,
+                      onChanged: _handleWalletPhoneChanged,
                     ),
-                    isDense: true,
-                    filled: true,
-                    fillColor: _surface,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(RegExp(r'[0-9+]')),
+                      LengthLimitingTextInputFormatter(16),
+                    ],
+                    decoration: InputDecoration(
+                      labelText: 'Phone',
+                      hintText: '55123456',
+                      suffixText: '+974',
+                      suffixStyle: TextStyle(
+                        color: _textSecondary,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                      suffixIcon: TouchKeyboardSuffixButton(
+                        textController: _walletPhoneController,
+                        label: 'Wallet Phone',
+                        onChanged: _handleWalletPhoneChanged,
+                      ),
+                      isDense: true,
+                      filled: true,
+                      fillColor: _surface,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                     ),
+                    onChanged: _handleWalletPhoneChanged,
                   ),
-                  onChanged: _handleWalletPhoneChanged,
                 ),
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: TextField(
-                  controller: _walletNameController,
-                  readOnly: _walletNameLocked,
-                  decoration: InputDecoration(
-                    labelText: 'Name',
-                    helperText: _walletNameLocked
-                        ? 'Matched from wallet account'
-                        : null,
-                    suffixIcon: _walletNameLocked
-                        ? Icon(
-                            Icons.verified_rounded,
-                            color: _success,
-                            size: 18,
-                          )
-                        : null,
-                    isDense: true,
-                    filled: true,
-                    fillColor:
-                        _walletNameLocked ? _tint(_success, 0.06) : _surface,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
+                child: Builder(
+                  builder: (kbCtx) => TextField(
+                    controller: _walletNameController,
+                    readOnly: _walletNameLocked,
+                    onTap: _walletNameLocked
+                        ? null
+                        : () => TouchKeyboardScope.openFor(
+                              kbCtx,
+                              _walletNameController,
+                              label: 'Customer Name',
+                            ),
+                    decoration: InputDecoration(
+                      labelText: 'Name',
+                      helperText: _walletNameLocked
+                          ? 'Matched from wallet account'
+                          : null,
+                      suffixIcon: _walletNameLocked
+                          ? Icon(
+                              Icons.verified_rounded,
+                              color: _success,
+                              size: 18,
+                            )
+                          : TouchKeyboardSuffixButton(
+                              textController: _walletNameController,
+                              label: 'Customer Name',
+                            ),
+                      isDense: true,
+                      filled: true,
+                      fillColor:
+                          _walletNameLocked ? _tint(_success, 0.06) : _surface,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                     ),
                   ),
                 ),
@@ -2356,28 +2480,42 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           ],
         ),
         const SizedBox(height: 10),
-        TextField(
-          controller: _walletRedeemController,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          inputFormatters: [
-            FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-            LengthLimitingTextInputFormatter(12),
-          ],
-          decoration: InputDecoration(
-            labelText: 'Wallet amount to redeem',
-            prefixText: '${AppConstants.currencySymbol} ',
-            helperText: maxPoints <= 0
-                ? 'No redeemable points available for this bill.'
-                : 'Max $maxPoints pts (${AppConstants.currencySymbol}${maxValue.toStringAsFixed(2)}). Redeeming $redeemPoints pts worth ${AppConstants.currencySymbol}${redeemValue.toStringAsFixed(2)}',
-            errorText: belowMinimum
-                ? 'Minimum redemption is $minRedeem points.'
-                : null,
-            isDense: true,
-            filled: true,
-            fillColor: _surface,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        Builder(
+          builder: (kbCtx) => TextField(
+            controller: _walletRedeemController,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            onTap: () => TouchKeyboardScope.openFor(
+              kbCtx,
+              _walletRedeemController,
+              label: 'Wallet Amount to Redeem',
+              initialSymbols: true,
+              onChanged: _handleWalletRedeemChanged,
+            ),
+            inputFormatters: [
+              FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+              LengthLimitingTextInputFormatter(12),
+            ],
+            decoration: InputDecoration(
+              labelText: 'Wallet amount to redeem',
+              prefixText: '${AppConstants.currencySymbol} ',
+              suffixIcon: TouchKeyboardSuffixButton(
+                textController: _walletRedeemController,
+                label: 'Wallet Amount to Redeem',
+                onChanged: _handleWalletRedeemChanged,
+              ),
+              helperText: maxPoints <= 0
+                  ? 'No redeemable points available for this bill.'
+                  : 'Max $maxPoints pts (${AppConstants.currencySymbol}${maxValue.toStringAsFixed(2)}). Redeeming $redeemPoints pts worth ${AppConstants.currencySymbol}${redeemValue.toStringAsFixed(2)}',
+              errorText: belowMinimum
+                  ? 'Minimum redemption is $minRedeem points.'
+                  : null,
+              isDense: true,
+              filled: true,
+              fillColor: _surface,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            onChanged: _handleWalletRedeemChanged,
           ),
-          onChanged: _handleWalletRedeemChanged,
         ),
         const SizedBox(height: 10),
         _buildWalletRemainderSummary(remainder),
@@ -2440,25 +2578,39 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         ),
         if (_walletRemainderMethod == 'cash') ...[
           const SizedBox(height: 10),
-          TextField(
-            controller: _walletCashTenderController,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            inputFormatters: [
-              FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-              LengthLimitingTextInputFormatter(12),
-            ],
-            decoration: InputDecoration(
-              labelText: 'Cash tendered for remainder',
-              prefixText: '${AppConstants.currencySymbol} ',
-              helperText:
-                  'Change: ${AppConstants.currencySymbol}${_walletCashChange.toStringAsFixed(2)}',
-              isDense: true,
-              filled: true,
-              fillColor: _surface,
-              border:
-                  OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          Builder(
+            builder: (kbCtx) => TextField(
+              controller: _walletCashTenderController,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              onTap: () => TouchKeyboardScope.openFor(
+                kbCtx,
+                _walletCashTenderController,
+                label: 'Cash Tendered for Remainder',
+                initialSymbols: true,
+                onChanged: _handleWalletCashTenderChanged,
+              ),
+              inputFormatters: [
+                FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                LengthLimitingTextInputFormatter(12),
+              ],
+              decoration: InputDecoration(
+                labelText: 'Cash tendered for remainder',
+                prefixText: '${AppConstants.currencySymbol} ',
+                suffixIcon: TouchKeyboardSuffixButton(
+                  textController: _walletCashTenderController,
+                  label: 'Cash Tendered for Remainder',
+                  onChanged: _handleWalletCashTenderChanged,
+                ),
+                helperText:
+                    'Change: ${AppConstants.currencySymbol}${_walletCashChange.toStringAsFixed(2)}',
+                isDense: true,
+                filled: true,
+                fillColor: _surface,
+                border:
+                    OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+              onChanged: _handleWalletCashTenderChanged,
             ),
-            onChanged: _handleWalletCashTenderChanged,
           ),
           Align(
             alignment: Alignment.centerRight,
@@ -2888,7 +3040,9 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           ),
           const SizedBox(height: 16),
           Expanded(
-            child: _buildNumpadGrid(),
+            child: SingleChildScrollView(
+              child: _buildNumpadGrid(isCompact: isCompact),
+            ),
           ),
         ],
       ),
@@ -2900,11 +3054,13 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: () {
-            setState(() {
-              _inputAmount = _roundMoney(amount).toStringAsFixed(2);
-            });
-          },
+          onTap: _isProcessing
+              ? null
+              : () {
+                  setState(() {
+                    _inputAmount = _roundMoney(amount).toStringAsFixed(2);
+                  });
+                },
           borderRadius: BorderRadius.circular(10),
           child: Container(
             padding: const EdgeInsets.symmetric(vertical: 10),
@@ -2931,7 +3087,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     );
   }
 
-  Widget _buildNumpadGrid() {
+  Widget _buildNumpadGrid({bool isCompact = false}) {
     final keys = [
       '1',
       '2',
@@ -2948,12 +3104,13 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     ];
 
     return GridView.builder(
+      shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 3,
         crossAxisSpacing: 10,
         mainAxisSpacing: 10,
-        childAspectRatio: 1.6,
+        childAspectRatio: isCompact ? 2.2 : 1.6,
       ),
       itemCount: keys.length,
       itemBuilder: (context, index) {
@@ -2961,7 +3118,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         return Material(
           color: Colors.transparent,
           child: InkWell(
-            onTap: () => _onNumpadTap(key),
+            onTap: _isProcessing ? null : () => _onNumpadTap(key),
             borderRadius: BorderRadius.circular(14),
             child: Container(
               decoration: BoxDecoration(
@@ -3073,6 +3230,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     );
 
     // Dispose old controllers
+    _detachGuestNameControllers();
     for (final c in _guestNameControllers) {
       c.dispose();
     }
@@ -3159,7 +3317,10 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
       if (_inputAmount.contains('.')) {
         final parts = _inputAmount.split('.');
-        if (parts.length > 1 && parts[1].length >= 2) return;
+        if (parts.length > 1 &&
+            parts[1].length >= math.max(2, PosMoney.globalDecimalPlaces)) {
+          return;
+        }
       }
 
       if (_inputAmount == '0' && key != '.') {
@@ -3179,7 +3340,10 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     return (value / to).ceil() * to.toDouble();
   }
 
-  Future<void> _loadWalletBalance({bool automatic = false}) async {
+  Future<void> _loadWalletBalance({
+    bool automatic = false,
+    bool forceRefresh = false,
+  }) async {
     final phone = _normalizedWalletPhone;
     if (phone.length < 8) {
       if (!automatic) {
@@ -3188,7 +3352,9 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       return;
     }
     if (_walletLoading ||
-        (_walletBalance != null && _walletResolvedPhone == phone)) {
+        (!forceRefresh &&
+            _walletBalance != null &&
+            _walletResolvedPhone == phone)) {
       return;
     }
     setState(() {
@@ -3364,13 +3530,33 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
     final remainder = _roundMoney(
         (roundedAmount - walletAppliedAmount).clamp(0, double.infinity));
-    if (_isSplitBill || remainder <= _currencyEpsilon) {
+    if (_isSplitBill) {
+      if (remainder > 0.01) {
+        await _releaseWalletHoldAsync(hold.holdId, 'split_wallet_shortfall');
+        throw Exception(
+          'Wallet points cover only ${AppConstants.currencySymbol}${walletAppliedAmount.toStringAsFixed(2)} of this share.',
+        );
+      }
       return PosPayment(
         method: 'wallet_points',
         label: label ?? 'Wallet Points',
         amount: roundedAmount,
         change: 0,
         appliedAmount: roundedAmount,
+        walletHoldId: hold.holdId,
+        walletAccountId: hold.walletId,
+        walletPoints: hold.points,
+        walletValueMinor: hold.valueMinor,
+        walletRateVersion: hold.rateVersion,
+      );
+    }
+    if (remainder <= _currencyEpsilon) {
+      return PosPayment(
+        method: 'wallet_points',
+        label: label ?? 'Wallet Points',
+        amount: walletAppliedAmount,
+        change: 0,
+        appliedAmount: walletAppliedAmount,
         walletHoldId: hold.holdId,
         walletAccountId: hold.walletId,
         walletPoints: hold.points,
@@ -3462,9 +3648,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
     final pos = context.read<PosService>();
     final userScope = context.read<UserScopeService>();
-    final liveExistingOrders = pos.ongoingOrders.isNotEmpty
-        ? pos.ongoingOrders
-        : widget.existingOrders;
+    final liveExistingOrders = _effectiveExistingOrders(pos);
 
     final String orderId;
     try {
@@ -3473,6 +3657,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         branchIds: widget.branchIds,
         payment: payment,
         existingOrders: liveExistingOrders,
+        useExplicitOrdersOnly: widget.useExplicitOrdersOnly,
       );
     } catch (_) {
       final holdIds = _walletHoldIdsFromPayment(payment);
@@ -3481,6 +3666,25 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       }
       for (final holdId in holdIds) {
         _releaseWalletHold(holdId, 'pos_write_failed');
+      }
+      if (_isSplitBill && mounted) {
+        final releasedSet = holdIds.toSet();
+        var updatedFirstUnpaid = -1;
+        final updatedShares = List<_BillShare>.from(_shares);
+        for (var i = 0; i < updatedShares.length; i++) {
+          final holdId = updatedShares[i].payment?.walletHoldId;
+          if (holdId != null && releasedSet.contains(holdId)) {
+            updatedShares[i] = updatedShares[i].copyWith(clearPayment: true);
+            if (updatedFirstUnpaid < 0) updatedFirstUnpaid = i;
+          }
+        }
+        if (updatedFirstUnpaid >= 0) {
+          setState(() {
+            _shares = updatedShares;
+            _selectedShareIndex = updatedFirstUnpaid;
+            _syncInputWithSelection();
+          });
+        }
       }
       rethrow;
     }
@@ -3516,33 +3720,29 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   Set<String> _walletHoldIdsFromPayment(PosPayment payment) {
-    final ids = <String>{};
-    final parts = payment.splits.isNotEmpty ? payment.splits : [payment];
-    for (final part in parts) {
-      final holdId = part.walletHoldId?.trim() ?? '';
-      if (holdId.isNotEmpty) ids.add(holdId);
-    }
-    return ids;
+    return payment.walletHoldIds.toSet();
   }
 
-  void _releaseWalletHold(String holdId, String reason) {
+  Future<void> _releaseWalletHoldAsync(String holdId, String reason) async {
     _openWalletHolds.removeWhere((hold) => hold.holdId == holdId);
-    _walletService
-        .releaseRedemptionHold(
-      operationId: _walletReleaseOperationId(holdId, reason),
-      holdId: holdId,
-      branchId: _primaryBranchId,
-      reason: reason,
-    )
-        .catchError((error, stackTrace) {
-      // E2 FIX: Log with AppLogger instead of silently discarding
+    try {
+      await _walletService.releaseRedemptionHold(
+        operationId: _walletReleaseOperationId(holdId, reason),
+        holdId: holdId,
+        branchId: _primaryBranchId,
+        reason: reason,
+      );
+    } catch (error, stackTrace) {
       AppLogger.error(
         'Unable to release wallet hold $holdId: $error',
         error: error,
         stackTrace: stackTrace,
       );
-      return <String, dynamic>{};
-    });
+    }
+  }
+
+  void _releaseWalletHold(String holdId, String reason) {
+    unawaited(_releaseWalletHoldAsync(holdId, reason));
   }
 
   String _walletReleaseOperationId(String holdId, String reason) {

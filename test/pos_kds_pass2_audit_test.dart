@@ -18,7 +18,8 @@ void main() {
 
       expect(PosOrderLifecycle.isPaymentCaptured(orderData), isFalse,
           reason: 'Order has \$40 unpaid balance so it cannot be marked captured');
-      expect(PosOrderLifecycle.paymentStatusFromData(orderData), equals(PosOrderLifecycle.paymentUnpaid));
+      expect(PosOrderLifecycle.paymentStatusFromData(orderData),
+          equals(PosOrderLifecycle.paymentPartial));
       expect(PosOrderLifecycle.outstandingAmount(orderData), equals(40.0),
           reason: 'Outstanding balance must accurately reflect \$40.00');
     });

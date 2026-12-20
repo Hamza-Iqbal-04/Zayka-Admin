@@ -72,7 +72,7 @@ function computeRecipeCost(lines, ingredientDataMap) {
         }
 
         if (qty > 0 && isFinite(qty)) {
-            const rawYield = Number(data.yieldPercent) || 100.0;
+            const rawYield = Number(line.yieldPercent ?? data.yieldPercent) || 100.0;
             const effectiveYield = (rawYield > 0 && rawYield <= 100) ? rawYield / 100.0 : 1.0;
             total += (costPerUnit * qty) / effectiveYield;
         }
@@ -186,6 +186,20 @@ exports.onIngredientUpdated = onDocumentUpdated({
     const now = FieldValue.serverTimestamp();
     let totalUpdated = 0;
 
+    const menuExistsMap = {};
+    const linkedIds = [...new Set(affectedRecipes.map(d => (d.data().linkedMenuItemId || '').trim()).filter(Boolean))];
+    for (let i = 0; i < linkedIds.length; i += chunkSize) {
+        const chunk = linkedIds.slice(i, i + chunkSize);
+        try {
+            const snaps = await Promise.all(chunk.map(id => menuItemsCol.doc(id).get()));
+            for (const snap of snaps) {
+                menuExistsMap[snap.id] = snap.exists;
+            }
+        } catch (err) {
+            logger.error(`[onIngredientUpdated] Failed to check linked menu_items:`, err);
+        }
+    }
+
     for (const recipeDoc of affectedRecipes) {
         const recipe = recipeDoc.data();
         const lines = recipe.ingredients || [];
@@ -203,11 +217,10 @@ exports.onIngredientUpdated = onDocumentUpdated({
         batchCount++;
 
         const linkedMenuItemId = (recipe.linkedMenuItemId || '').trim();
-        if (linkedMenuItemId) {
-            writeBatch.set(
+        if (linkedMenuItemId && menuExistsMap[linkedMenuItemId]) {
+            writeBatch.update(
                 menuItemsCol.doc(linkedMenuItemId),
                 { dishCost: newCostCalc, recipeId: recipeDoc.id },
-                { merge: true }
             );
             batchCount++;
         }

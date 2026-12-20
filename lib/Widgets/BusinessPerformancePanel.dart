@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import '../constants.dart';
 import '../Models/IngredientModel.dart';
+import '../services/inventory/inventory_branch_query_helper.dart';
 import '../utils/currency_formatter.dart';
 import '../theme/app_theme_tokens.dart';
 
@@ -711,17 +712,19 @@ class BusinessPerformancePanel extends StatelessWidget {
 
   Future<Map<String, int>> _fetchOutAndLowStock() async {
     try {
-      final snap = await FirebaseFirestore.instance
-          .collection(AppConstants.collectionIngredients)
-          .get();
+      final effectiveBranchIds = branchIds;
+      final docs = await InventoryBranchQueryHelper.getBranchDocs(
+        baseQuery: FirebaseFirestore.instance
+            .collection(AppConstants.collectionIngredients),
+        branchIds: effectiveBranchIds,
+        isSuperAdmin: effectiveBranchIds.isEmpty,
+      );
 
       int outStock = 0;
       int lowStock = 0;
-      final effectiveBranchIds = branchIds;
 
-      for (var doc in snap.docs) {
-        final ingredient = IngredientModel.fromFirestore(
-            doc as DocumentSnapshot<Map<String, dynamic>>);
+      for (var doc in docs) {
+        final ingredient = IngredientModel.fromFirestore(doc);
 
         if (ingredient.isOutOfStockInAnyBranch(effectiveBranchIds)) {
           outStock++;
@@ -744,26 +747,49 @@ class BusinessPerformancePanel extends StatelessWidget {
       final start = DateTime(now.year, now.month, now.day);
       final end = DateTime(now.year, now.month, now.day, 23, 59, 59);
 
-      // 1. Fetch Today's Waste Loss
+      // 1. Fetch Today's Waste Loss (branch-scoped)
       double wasteLoss = 0.0;
       try {
-        final wasteSnap = await FirebaseFirestore.instance
-            .collection(AppConstants.collectionWasteEntries)
-            .where('wasteDate', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
-            .where('wasteDate', isLessThanOrEqualTo: Timestamp.fromDate(end))
-            .get();
+        final wasteBase = FirebaseFirestore.instance
+            .collection(AppConstants.collectionWasteEntries);
+        List<QueryDocumentSnapshot<Map<String, dynamic>>> wasteDocs;
+        try {
+          wasteDocs = await InventoryBranchQueryHelper.getBranchDocs(
+            baseQuery: wasteBase
+                .where('wasteDate',
+                    isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+                .where('wasteDate', isLessThanOrEqualTo: Timestamp.fromDate(end)),
+            branchIds: branchIds,
+            isSuperAdmin: branchIds.isEmpty,
+          );
+        } catch (_) {
+          wasteDocs = await InventoryBranchQueryHelper.getBranchDocs(
+            baseQuery: wasteBase,
+            branchIds: branchIds,
+            isSuperAdmin: branchIds.isEmpty,
+          );
+        }
 
-        for (final doc in wasteSnap.docs) {
+        for (final doc in wasteDocs) {
           final wData = doc.data();
+          final ts = wData['wasteDate'];
+          if (ts is Timestamp) {
+            final dt = ts.toDate();
+            if (dt.isBefore(start) || dt.isAfter(end)) continue;
+          }
           if (branchIds.isNotEmpty) {
             final wasteBranches = (wData['branchIds'] as List? ?? const [])
                 .map((id) => id.toString().trim())
                 .toSet();
-            if (wasteBranches.isEmpty || !wasteBranches.any(branchIds.contains)) {
+            if (wasteBranches.isEmpty ||
+                !wasteBranches.any(branchIds.contains)) {
               continue;
             }
           }
-          final loss = (wData['estimatedLoss'] ?? wData['totalCost'] ?? wData['lossAmount'] ?? 0.0) as num;
+          final loss = (wData['estimatedLoss'] ??
+              wData['totalCost'] ??
+              wData['lossAmount'] ??
+              0.0) as num;
           wasteLoss += loss.toDouble();
         }
       } catch (_) {}

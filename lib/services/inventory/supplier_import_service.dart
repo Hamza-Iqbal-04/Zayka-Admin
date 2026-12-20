@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:csv/csv.dart';
-import 'package:excel/excel.dart';
 import 'package:file_picker/file_picker.dart';
 
 import '../../constants.dart';
@@ -60,6 +59,9 @@ class SupplierImportService {
     if (bytes == null || bytes.isEmpty) {
       throw const FormatException('Unable to read the selected file.');
     }
+    if (bytes.length > 15 * 1024 * 1024) {
+      throw const FormatException('The selected file is larger than 15 MB.');
+    }
 
     onProgress('Reading ${file.name}');
     final rows = _parseFileRows(file.name, bytes);
@@ -114,7 +116,7 @@ class SupplierImportService {
     ]);
 
     onProgress('Matching existing suppliers');
-    final existingSuppliers = await _fetchExistingSuppliers();
+    final existingSuppliers = await _fetchExistingSuppliers(branchIds);
     final lookup = _SupplierLookup(existingSuppliers);
     final warnings = <String>[];
     var createdCount = 0;
@@ -137,6 +139,14 @@ class SupplierImportService {
         continue;
       }
 
+      final rawActive = _readString(row, activeIndex);
+      final parsedActive = _readBool(row, activeIndex);
+      if (rawActive.isNotEmpty && parsedActive == null) {
+        warnings.add(
+          'Row ${rowIndex + 1}: unrecognized is_active value "$rawActive" — kept default/existing.',
+        );
+      }
+
       final imported = _ImportedSupplier(
         companyName: companyName,
         contactPerson: _readString(row, contactIndex),
@@ -147,7 +157,7 @@ class SupplierImportService {
         notes: _readString(row, notesIndex),
         categories: _readCategories(row, categoriesIndex),
         rating: _readInt(row, ratingIndex),
-        isActive: _readBool(row, activeIndex),
+        isActive: parsedActive,
       );
 
       final now = Timestamp.now();
@@ -222,11 +232,30 @@ class SupplierImportService {
     );
   }
 
-  Future<List<_ExistingSupplier>> _fetchExistingSuppliers() async {
-    final snapshot = await _suppliersCol.limit(5000).get();
-    return snapshot.docs
-        .map((doc) => _ExistingSupplier(id: doc.id, data: doc.data()))
+  Future<List<_ExistingSupplier>> _fetchExistingSuppliers(
+    List<String> branchIds,
+  ) async {
+    final cleanBranches = branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
         .toList();
+    if (cleanBranches.isEmpty) return const [];
+    final results = <String, _ExistingSupplier>{};
+    for (var i = 0; i < cleanBranches.length; i += 10) {
+      final chunk = cleanBranches.sublist(
+        i,
+        i + 10 > cleanBranches.length ? cleanBranches.length : i + 10,
+      );
+      final snapshot = await _suppliersCol
+          .where('branchIds', arrayContainsAny: chunk)
+          .limit(2000)
+          .get();
+      for (final doc in snapshot.docs) {
+        results[doc.id] = _ExistingSupplier(id: doc.id, data: doc.data());
+      }
+    }
+    return results.values.toList();
   }
 
   List<List<dynamic>> _parseFileRows(String fileName, List<int> bytes) {
@@ -476,21 +505,20 @@ class _SupplierLookup {
       }
     }
 
-    final companyPhoneKey = _normalizeKey(
-      '${supplier.companyName}::${supplier.phone}',
-    );
-    if (companyPhoneKey.isNotEmpty) {
+    final cleanPhone = _normalizeKey(supplier.phone);
+    final cleanCompany = _normalizeKey(supplier.companyName);
+    if (cleanCompany.isNotEmpty && cleanPhone.isNotEmpty) {
+      final companyPhoneKey = '$cleanCompany::$cleanPhone';
       final id = _idsByCompanyPhone[companyPhoneKey];
       if (id != null) {
         return _suppliersById[id];
       }
     }
 
-    final companyKey = _normalizeKey(supplier.companyName);
-    if (companyKey.isEmpty) {
+    if (cleanCompany.isEmpty) {
       return null;
     }
-    final id = _idsByCompany[companyKey];
+    final id = _idsByCompany[cleanCompany];
     if (id == null) {
       return null;
     }
@@ -512,11 +540,9 @@ class _SupplierLookup {
       _idsByCompany[companyKey] = id;
     }
 
-    final phoneKey = _normalizeKey(
-      '${(data['companyName'] ?? '').toString()}::${(data['phone'] ?? '').toString()}',
-    );
-    if (phoneKey.isNotEmpty && phoneKey != '::') {
-      _idsByCompanyPhone[phoneKey] = id;
+    final phoneKey = _normalizeKey((data['phone'] ?? '').toString());
+    if (companyKey.isNotEmpty && phoneKey.isNotEmpty) {
+      _idsByCompanyPhone['$companyKey::$phoneKey'] = id;
     }
   }
 

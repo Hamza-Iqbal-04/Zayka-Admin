@@ -97,18 +97,14 @@ class _BulkUploadStudioDialogState extends State<_BulkUploadStudioDialog> {
         });
       } else {
         setState(() {
-          _branchIds.add('main_branch');
-          _branchNames['main_branch'] = 'Main Branch';
-          _selectedBranchIds.add('main_branch');
+          _error = 'No branches found. Please create or assign a branch before importing.';
         });
       }
     } catch (e) {
       debugPrint('Could not fetch branches for bulk upload: $e');
       if (mounted && _branchIds.isEmpty) {
         setState(() {
-          _branchIds.add('main_branch');
-          _branchNames['main_branch'] = 'Main Branch';
-          _selectedBranchIds.add('main_branch');
+          _error = 'Could not load branches. Check your connection and permissions, then retry.';
         });
       }
     }
@@ -119,7 +115,7 @@ class _BulkUploadStudioDialogState extends State<_BulkUploadStudioDialog> {
     try {
       final bytes = await BulkUploadSampleBuilder.buildSampleWorkbookBytes();
       await FileSaver.instance.saveFile(
-        name: 'zayka_bulk_upload_template',
+        name: 'qore_bulk_upload_template',
         bytes: bytes,
         fileExtension: 'xlsx',
         mimeType: MimeType.microsoftExcel,
@@ -137,7 +133,7 @@ class _BulkUploadStudioDialogState extends State<_BulkUploadStudioDialog> {
     try {
       final bytes = await BulkUploadSampleBuilder.buildRecipeSampleWorkbookBytes();
       await FileSaver.instance.saveFile(
-        name: 'zayka_recipe_upload_template',
+        name: 'qore_recipe_upload_template',
         bytes: bytes,
         fileExtension: 'xlsx',
         mimeType: MimeType.microsoftExcel,

@@ -150,6 +150,7 @@ class _PayrollScreenState extends State<PayrollScreen>
   }
 
   Widget _buildAllBranchesAlert(BuildContext context) {
+    final colors = context.appColors;
     final screenWidth = ResponsiveHelper.viewportSizeOf(context).width;
     final isCompact = screenWidth < 1100;
     final horizontalPadding = isCompact ? 16.0 : 32.0;
@@ -158,19 +159,19 @@ class _PayrollScreenState extends State<PayrollScreen>
       margin: EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 8),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: BoxDecoration(
-        color: const Color(0xFFF59E0B).withValues(alpha: 0.08),
+        color: colors.warning.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.3)),
+        border: Border.all(color: colors.warning.withValues(alpha: 0.35)),
       ),
-      child: const Row(
+      child: Row(
         children: [
-          Icon(Icons.warning_amber_rounded, color: Color(0xFFD97706), size: 18),
-          SizedBox(width: 10),
+          Icon(Icons.warning_amber_rounded, color: colors.warning, size: 18),
+          const SizedBox(width: 10),
           Expanded(
             child: Text(
               'All Branches Selected. Operations and modifications are restricted; select a specific branch to make changes.',
               style: TextStyle(
-                color: Color(0xFFB45309),
+                color: colors.textPrimary,
                 fontWeight: FontWeight.w700,
                 fontSize: 12,
               ),

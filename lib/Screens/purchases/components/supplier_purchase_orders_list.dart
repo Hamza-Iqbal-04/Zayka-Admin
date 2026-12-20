@@ -3,10 +3,12 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../../Widgets/BranchFilterService.dart';
 import '../../../Widgets/LargeScreenErrorState.dart';
+import '../../../Widgets/qore_shimmer.dart';
 import '../../../services/inventory/purchase_order_service.dart';
 import '../../../Models/inventory/purchase_order.dart';
 import '../../../main.dart';
 import '../../../theme/app_theme_tokens.dart';
+import '../../../utils/currency_formatter.dart';
 
 class SupplierPurchaseOrdersList extends StatefulWidget {
   final String supplierId;
@@ -71,10 +73,16 @@ class _SupplierPurchaseOrdersListState
       stream: _getOrdersStream(poService),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(
-            child: Padding(
-              padding: EdgeInsets.all(24.0),
-              child: CircularProgressIndicator(strokeWidth: 2),
+          return const Padding(
+            padding: EdgeInsets.all(14.0),
+            child: QoreShimmer(
+              child: Column(
+                children: [
+                  QoreSkeletonBox(height: 44, radius: 10),
+                  SizedBox(height: 8),
+                  QoreSkeletonBox(height: 44, radius: 10),
+                ],
+              ),
             ),
           );
         }
@@ -187,7 +195,7 @@ class _SupplierPurchaseOrdersListState
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Text(
-                        'QAR ${amount.toStringAsFixed(2)}',
+                        CurrencyFormatter.format(amount),
                         style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 13,

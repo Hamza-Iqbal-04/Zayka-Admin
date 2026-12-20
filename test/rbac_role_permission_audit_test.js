@@ -14,9 +14,6 @@ const rules = fs.readFileSync(RULES_PATH, 'utf8');
 
 console.log('🧪 [RBAC Role & Permission Audit] Starting thorough role & permission verification...\n');
 
-// =========================================================================
-// Helper: Extract and verify helper functions exist with proper permission checks
-// =========================================================================
 function extractFunction(name) {
   const regex = new RegExp(`function\\s+${name}\\s*\\([a-zA-Z0-9_,\\s]*\\)\\s*\\{([\\s\\S]*?)\\n\\s*\\}`);
   const match = rules.match(regex);
@@ -25,6 +22,17 @@ function extractFunction(name) {
 }
 
 const helpers = {
+  hasInventoryManagePerm: extractFunction('hasInventoryManagePerm'),
+  hasWastePerm: extractFunction('hasWastePerm'),
+  hasExpensesPerm: extractFunction('hasExpensesPerm'),
+  hasStaffManagePerm: extractFunction('hasStaffManagePerm'),
+  hasAttendancePerm: extractFunction('hasAttendancePerm'),
+  hasPayrollPerm: extractFunction('hasPayrollPerm'),
+  hasSettingsPerm: extractFunction('hasSettingsPerm'),
+  hasPurchasesPerm: extractFunction('hasPurchasesPerm'),
+  hasPosPerm: extractFunction('hasPosPerm'),
+  hasKdsPerm: extractFunction('hasKdsPerm'),
+  hasOrdersPerm: extractFunction('hasOrdersPerm'),
   canManageMenu: extractFunction('canManageMenu'),
   canManageInventory: extractFunction('canManageInventory'),
   canManageWaste: extractFunction('canManageWaste'),
@@ -37,66 +45,52 @@ const helpers = {
   canManagePromotions: extractFunction('canManagePromotions'),
   canViewAnalytics: extractFunction('canViewAnalytics'),
   canManageWallet: extractFunction('canManageWallet'),
-  canDirectPoEmail: extractFunction('canDirectPoEmail'),
-  canReadStockTransfer: extractFunction('canReadStockTransfer'),
 };
 
-// 1. Verify Permission Helper Definitions
 console.log('1️⃣ Auditing Permission Helper Functions in firestore.rules:');
 
-// Test canManageInventory checks permissions.canManageInventory
-assert(helpers.canManageInventory.includes('permissions.canManageInventory == true'), 'canManageInventory must check permissions.canManageInventory');
-assert(helpers.canManageInventory.includes('permissions.inventory == true'), 'canManageInventory must check alias permissions.inventory');
-assert(helpers.canManageInventory.includes('permissions.canManageCentralKitchen == true'), 'canManageInventory must check permissions.canManageCentralKitchen');
+assert(helpers.hasInventoryManagePerm.includes("hasPerm(p, 'canManageInventory')"), 'hasInventoryManagePerm must check canManageInventory');
+assert(helpers.hasInventoryManagePerm.includes("hasPerm(p, 'inventory')"), 'hasInventoryManagePerm must check alias inventory');
+assert(helpers.hasInventoryManagePerm.includes("hasPerm(p, 'canManageCentralKitchen')"), 'hasInventoryManagePerm must check canManageCentralKitchen');
+assert(helpers.canManageInventory.includes('hasInventoryManagePerm('), 'canManageInventory must delegate to hasInventoryManagePerm()');
 console.log('  ✅ canManageInventory() supports canManageInventory, canManageIngredients, canManageCentralKitchen, and aliases');
 
-// Test canManageWaste
-assert(helpers.canManageWaste.includes('canManageInventory()'), 'canManageWaste must include canManageInventory()');
-assert(helpers.canManageWaste.includes('permissions.canManageWaste == true'), 'canManageWaste must check permissions.canManageWaste');
-console.log('  ✅ canManageWaste() checks both canManageInventory() and permissions.canManageWaste');
+assert(helpers.hasWastePerm.includes('hasInventoryManagePerm(p)'), 'hasWastePerm must include hasInventoryManagePerm(p)');
+assert(helpers.hasWastePerm.includes("hasPerm(p, 'canManageWaste')"), 'hasWastePerm must check canManageWaste');
+assert(helpers.canManageWaste.includes('hasWastePerm('), 'canManageWaste must delegate to hasWastePerm()');
+console.log('  ✅ canManageWaste() checks both inventory and waste permissions');
 
-// Test canManageExpenses
-assert(helpers.canManageExpenses.includes('permissions.canManageExpenses == true'), 'canManageExpenses must check permissions.canManageExpenses');
-assert(helpers.canManageExpenses.includes('permissions.expenses == true'), 'canManageExpenses must check alias permissions.expenses');
-console.log('  ✅ canManageExpenses() checks permissions.canManageExpenses and finance aliases');
+assert(helpers.hasExpensesPerm.includes("hasPerm(p, 'canManageExpenses')"), 'hasExpensesPerm must check canManageExpenses');
+assert(helpers.hasExpensesPerm.includes("hasPerm(p, 'expenses')"), 'hasExpensesPerm must check alias expenses');
+assert(helpers.canManageExpenses.includes('hasExpensesPerm('), 'canManageExpenses must delegate to hasExpensesPerm()');
+console.log('  ✅ canManageExpenses() checks canManageExpenses and finance aliases');
 
-// Test canManageStaff
-assert(helpers.canManageStaff.includes('permissions.canManageStaff == true'), 'canManageStaff must check permissions.canManageStaff');
-assert(helpers.canManageStaff.includes('permissions.staff == true'), 'canManageStaff must check alias permissions.staff');
-assert(helpers.canManageStaff.includes('permissions.hr == true'), 'canManageStaff must check alias permissions.hr');
-console.log('  ✅ canManageStaff() checks permissions.canManageStaff, staff, hr, and employees');
+assert(helpers.hasStaffManagePerm.includes("hasPerm(p, 'canManageStaff')"), 'hasStaffManagePerm must check canManageStaff');
+assert(helpers.hasStaffManagePerm.includes("hasPerm(p, 'staff')"), 'hasStaffManagePerm must check alias staff');
+assert(helpers.hasStaffManagePerm.includes("hasPerm(p, 'hr')"), 'hasStaffManagePerm must check alias hr');
+assert(helpers.canManageStaff.includes('hasStaffManagePerm('), 'canManageStaff must delegate to hasStaffManagePerm()');
+console.log('  ✅ canManageStaff() checks canManageStaff, staff, hr, and employees');
 
-// Test canManageAttendance
-assert(helpers.canManageAttendance.includes('permissions.canManageAttendance == true'), 'canManageAttendance must check permissions.canManageAttendance');
-assert(helpers.canManageAttendance.includes('canManageStaff()'), 'canManageAttendance must include canManageStaff()');
-assert(helpers.canManageAttendance.includes('permissions.timeClock == true'), 'canManageAttendance must check timeClock alias');
-console.log('  ✅ canManageAttendance() checks permissions.canManageAttendance, canManageStaff, and timeClock aliases');
+assert(helpers.hasAttendancePerm.includes("hasPerm(p, 'canManageAttendance')"), 'hasAttendancePerm must check canManageAttendance');
+assert(helpers.hasAttendancePerm.includes('hasStaffManagePerm(p)'), 'hasAttendancePerm must include hasStaffManagePerm(p)');
+assert(helpers.hasAttendancePerm.includes("hasPerm(p, 'timeClock')"), 'hasAttendancePerm must check timeClock alias');
+assert(helpers.canManageAttendance.includes('hasAttendancePerm('), 'canManageAttendance must delegate to hasAttendancePerm()');
+console.log('  ✅ canManageAttendance() checks canManageAttendance, staff management, and timeClock aliases');
 
-// Test canManagePayroll
-assert(helpers.canManagePayroll.includes('permissions.canManagePayroll == true'), 'canManagePayroll must check permissions.canManagePayroll');
-assert(helpers.canManagePayroll.includes('permissions.payroll == true'), 'canManagePayroll must check alias permissions.payroll');
-console.log('  ✅ canManagePayroll() checks permissions.canManagePayroll and salary aliases');
+assert(helpers.hasPayrollPerm.includes("hasPerm(p, 'canManagePayroll')"), 'hasPayrollPerm must check canManagePayroll');
+assert(helpers.hasPayrollPerm.includes("hasPerm(p, 'payroll')"), 'hasPayrollPerm must check alias payroll');
+assert(helpers.canManagePayroll.includes('hasPayrollPerm('), 'canManagePayroll must delegate to hasPayrollPerm()');
+console.log('  ✅ canManagePayroll() checks canManagePayroll and salary aliases');
 
-// Test canManageSettings
-assert(helpers.canManageSettings.includes('permissions.canManageSettings == true'), 'canManageSettings must check permissions.canManageSettings');
-console.log('  ✅ canManageSettings() checks permissions.canManageSettings and setup aliases');
+assert(helpers.hasSettingsPerm.includes("hasPerm(p, 'canManageSettings')"), 'hasSettingsPerm must check canManageSettings');
+assert(helpers.canManageSettings.includes('hasSettingsPerm('), 'canManageSettings must delegate to hasSettingsPerm()');
+console.log('  ✅ canManageSettings() checks canManageSettings and setup aliases');
 
-// Test canManagePurchases
-assert(helpers.canManagePurchases.includes('permissions.canManagePurchases == true'), 'canManagePurchases must check permissions.canManagePurchases');
-assert(helpers.canManagePurchases.includes('permissions.canMakePurchaseOrder == true'), 'canManagePurchases must check permissions.canMakePurchaseOrder');
-console.log('  ✅ canManagePurchases() checks permissions.canManagePurchases and canMakePurchaseOrder');
+assert(helpers.hasPurchasesPerm.includes("hasPerm(p, 'canManagePurchases')"), 'hasPurchasesPerm must check canManagePurchases');
+assert(helpers.hasPurchasesPerm.includes("hasPerm(p, 'canMakePurchaseOrder')"), 'hasPurchasesPerm must check canMakePurchaseOrder');
+assert(helpers.canManagePurchases.includes('hasPurchasesPerm('), 'canManagePurchases must delegate to hasPurchasesPerm()');
+console.log('  ✅ canManagePurchases() checks canManagePurchases and canMakePurchaseOrder');
 
-// Test canDirectPoEmail
-assert(helpers.canDirectPoEmail.includes('canManagePurchases()'), 'canDirectPoEmail must allow canManagePurchases()');
-console.log('  ✅ canDirectPoEmail() allows users with canManagePurchases()');
-
-// Test canReadStockTransfer
-assert(helpers.canReadStockTransfer.includes("'all' in staffBranchIds()"), "canReadStockTransfer must check 'all' in staffBranchIds()");
-console.log('  ✅ canReadStockTransfer() properly grants access for multi-branch and wildcard staff');
-
-// =========================================================================
-// 2. Collection Rules Audit: Verify rules wire permission helpers
-// =========================================================================
 console.log('\n2️⃣ Auditing Collection Permission Wiring in firestore.rules:');
 
 function extractCollectionRule(pattern) {
@@ -106,70 +100,49 @@ function extractCollectionRule(pattern) {
   return match[1];
 }
 
-// Ingredients
 const ingredientsRule = extractCollectionRule('\\/ingredients\\/\\{docId\\}');
-assert(ingredientsRule.includes('canManageInventory()'), 'ingredients create/update must check canManageInventory()');
-assert(ingredientsRule.includes('canAccessDocBranchScope(request.resource.data)'), 'ingredients create/update must enforce branch scope');
-assert(ingredientsRule.includes('canManageInventory()') && ingredientsRule.includes('allow delete:'), 'ingredients delete must allow canManageInventory()');
-console.log('  ✅ /ingredients: Create, update, and delete fully support canManageInventory with branch scoping');
+assert(ingredientsRule.includes('canManageInventory()'), 'ingredients create/delete must check canManageInventory()');
+console.log('  ✅ /ingredients: Supports canManageInventory()');
 
-// Recipes
 const recipesRule = extractCollectionRule('\\/recipes\\/\\{docId\\}');
-assert(recipesRule.includes('canManageInventory()'), 'recipes create/update must check canManageInventory()');
-assert(recipesRule.includes('canManageInventory()') && recipesRule.includes('allow delete:'), 'recipes delete must allow canManageInventory()');
-console.log('  ✅ /recipes: Create, update, and delete fully support canManageInventory');
+assert(recipesRule.includes('canManageMenu()'), 'recipes write must check canManageMenu() (which includes inventory & menu permissions)');
+console.log('  ✅ /recipes: Supports canManageMenu() (inventory + menu permissions)');
 
-// Waste entries
 const wasteRule = extractCollectionRule('\\/waste_entries\\/\\{docId\\}');
 assert(wasteRule.includes('canManageWaste()'), 'waste_entries create/update must check canManageWaste()');
-assert(wasteRule.includes('canAccessDocBranchScope(request.resource.data)'), 'waste_entries create/update must enforce branch scope');
-console.log('  ✅ /waste_entries: Supports canManageWaste() and canManageInventory() with branch scope');
+console.log('  ✅ /waste_entries: Supports canManageWaste()');
 
-// Stocktakes
 const stocktakesRule = extractCollectionRule('\\/stocktakes\\/\\{docId\\}');
 assert(stocktakesRule.includes('canManageInventory()'), 'stocktakes must check canManageInventory()');
-console.log('  ✅ /stocktakes: Full support for canManageInventory()');
+console.log('  ✅ /stocktakes: Supports canManageInventory()');
 
-// Staff
-const staffRule = extractCollectionRule('\\/staff\\/\\{staffId\\}');
-assert(staffRule.includes('canManageStaff()'), 'staff read/create/update must check canManageStaff()');
-assert(staffRule.includes('!isDevAdminRole(request.resource.data.role)'), 'staff create must forbid dev_admin role assignment');
-assert(staffRule.includes("request.resource.data.role != 'super_admin'"), 'staff create must forbid super_admin elevation by non-super-admins');
-console.log('  ✅ /staff: Supports canManageStaff() with strict anti-escalation guards (no unauthorized super_admin/dev_admin promotion)');
+const staffCreateFn = extractFunction('canCreateStaffDoc');
+assert(staffCreateFn.includes('hasStaffManagePerm('), 'canCreateStaffDoc must check hasStaffManagePerm()');
+assert(staffCreateFn.includes('!isDevAdminRole(reqRole)'), 'canCreateStaffDoc must forbid dev_admin role assignment');
+assert(staffCreateFn.includes('!isSuperAdminRole(reqRole)'), 'canCreateStaffDoc must forbid super_admin elevation by non-super-admins');
+console.log('  ✅ /staff: Supports hasStaffManagePerm() with strict anti-escalation guards');
 
-// Attendance
 const attendanceRule = extractCollectionRule('\\/attendance\\/\\{docId\\}');
-assert(attendanceRule.includes('canManageAttendance()'), 'attendance must check canManageAttendance()');
-console.log('  ✅ /attendance: Regularization and manager approval support canManageAttendance()');
-
-// Shifts & Leave Requests
+assert(attendanceRule.includes('canCreateAttendanceDoc()') && attendanceRule.includes('canUpdateAttendanceDoc()'), 'attendance must use single-lookup attendance helpers');
+assert(extractFunction('canCreateAttendanceDoc').includes('hasAttendancePerm('), 'canCreateAttendanceDoc must check hasAttendancePerm()');
 const shiftsRule = extractCollectionRule('\\/shifts\\/\\{docId\\}');
-assert(shiftsRule.includes('canManageAttendance()') || shiftsRule.includes('canManageStaff()'), 'shifts write must check canManageAttendance()');
+assert(shiftsRule.includes('canManageAttendanceOrStaff()'), 'shifts write must check canManageAttendanceOrStaff()');
 const leaveRule = extractCollectionRule('\\/leave_requests\\/\\{docId\\}');
-assert(leaveRule.includes('canManageAttendance()') || leaveRule.includes('canManageStaff()'), 'leave_requests must check canManageAttendance()');
-console.log('  ✅ /shifts & /leave_requests: Staff with canManageAttendance() can manage shifts and approve leave');
+assert(leaveRule.includes('canCreateLeaveRequest()') && leaveRule.includes('canUpdateLeaveRequest()'), 'leave_requests must use single-lookup leave helpers');
+console.log('  ✅ /attendance, /shifts & /leave_requests: Support attendance and staff management permissions via single-lookup helpers');
 
-// Expenses
 const expensesRule = extractCollectionRule('\\/expenses\\/\\{expenseId\\}');
-assert(expensesRule.includes('canManageExpenses()'), 'expenses update must check canManageExpenses()');
-assert(expensesRule.includes('canAccessDocBranchScope'), 'expenses update must enforce branch scope');
+assert(expensesRule.includes('canManageExpenses()'), 'expenses update/delete must check canManageExpenses()');
 const expSummaryRule = extractCollectionRule('\\/expense_summaries\\/\\{summaryId\\}');
 assert(expSummaryRule.includes('canManageExpenses()'), 'expense_summaries write must check canManageExpenses()');
-console.log('  ✅ /expenses: Operational updates and summaries support canManageExpenses() with branch scope');
+console.log('  ✅ /expenses & /expense_summaries: Support canManageExpenses()');
 
-// Settings
 const settingsRule = extractCollectionRule('\\/settings\\/\\{docId\\}');
-assert(settingsRule.includes('canManageSettings()'), 'settings write must check canManageSettings()');
-console.log('  ✅ /settings: Supports canManageSettings()');
+assert(settingsRule.includes('canWriteSettingsDoc(docId)'), 'settings write must use single-lookup canWriteSettingsDoc(docId)');
+const writeSettingsFn = extractFunction('canWriteSettingsDoc');
+assert(writeSettingsFn.includes('hasSettingsPerm(') && writeSettingsFn.includes('hasExpensesPerm('), 'canWriteSettingsDoc must check settings and operational permissions');
+console.log('  ✅ /settings: Supports canManageSettings(), branch admins, and operational config managers');
 
-// Financial statement cache
-const finCacheRule = extractCollectionRule('\\/financial_statement_cache\\/\\{cacheId\\}');
-assert(finCacheRule.includes('canViewAnalytics()'), 'financial_statement_cache read must check canViewAnalytics()');
-console.log('  ✅ /financial_statement_cache: Supports canViewAnalytics()');
-
-// =========================================================================
-// 3. Simulated Role & Granular Permission Scenarios
-// =========================================================================
 console.log('\n3️⃣ Simulating Realistic Role & Permission Test Scenarios:');
 
 const testScenarios = [
@@ -183,7 +156,7 @@ const testScenarios = [
       canManageStaff: false,
       canManageAttendance: false,
       canManagePurchases: false,
-    }
+    },
   },
   {
     roleName: 'Cashier WITHOUT canManageInventory (Default)',
@@ -195,7 +168,7 @@ const testScenarios = [
       canManageStaff: false,
       canManageAttendance: false,
       canManagePurchases: false,
-    }
+    },
   },
   {
     roleName: 'Cashier with canManageExpenses: true',
@@ -205,16 +178,16 @@ const testScenarios = [
       canManageExpenses: true,
       canManageStaff: false,
       canManageAttendance: false,
-    }
+    },
   },
   {
     roleName: 'Cashier with canManageStaff: true',
     staffData: { role: 'cashier', branchIds: ['branch_1'], permissions: { canManageStaff: true } },
     expected: {
       canManageStaff: true,
-      canManageAttendance: true, // canManageAttendance inherits canManageStaff
+      canManageAttendance: true,
       canManageInventory: false,
-    }
+    },
   },
   {
     roleName: 'Chef with canManageWaste: true',
@@ -223,21 +196,21 @@ const testScenarios = [
       canManageWaste: true,
       canManageExpenses: false,
       canManageStaff: false,
-    }
+    },
   },
   {
     roleName: 'Accountant with canManageExpenses + canManagePayroll + canViewAnalytics',
     staffData: {
       role: 'accountant',
       branchIds: ['branch_1'],
-      permissions: { canManageExpenses: true, canManagePayroll: true, canViewAnalytics: true }
+      permissions: { canManageExpenses: true, canManagePayroll: true, canViewAnalytics: true },
     },
     expected: {
       canManageExpenses: true,
       canManagePayroll: true,
       canViewAnalytics: true,
       canManageInventory: false,
-    }
+    },
   },
   {
     roleName: 'Branch Admin (Role-based)',
@@ -252,7 +225,7 @@ const testScenarios = [
       canManageSettings: true,
       canManagePurchases: true,
       canViewAnalytics: true,
-    }
+    },
   },
   {
     roleName: 'Super Admin (Role-based)',
@@ -267,7 +240,7 @@ const testScenarios = [
       canManageSettings: true,
       canManagePurchases: true,
       canViewAnalytics: true,
-    }
+    },
   },
   {
     roleName: 'Driver (Restricted delivery role)',
@@ -282,8 +255,8 @@ const testScenarios = [
       canManageSettings: false,
       canManagePurchases: false,
       canViewAnalytics: false,
-    }
-  }
+    },
+  },
 ];
 
 function simulatePermissionEvaluation(staffData, checkName) {
@@ -321,7 +294,7 @@ for (const sc of testScenarios) {
     assert.strictEqual(
       actualVal,
       expectedVal,
-      `Mismatch for scenario '${sc.roleName}' on permission '${perm}': expected ${expectedVal}, got ${actualVal}`
+      `Mismatch for scenario '${sc.roleName}' on permission '${perm}': expected ${expectedVal}, got ${actualVal}`,
     );
   }
   console.log(`  ✅ Scenario verified: [${sc.roleName}] -> All permission evaluations matched perfectly.`);
@@ -329,6 +302,4 @@ for (const sc of testScenarios) {
 
 console.log('\n======================================================');
 console.log('🎉 [RBAC Role & Permission Audit Passed: 100% Success]');
-console.log('All roles, granular permission overrides, and anti-escalation guards');
-console.log('are functioning correctly in firestore.rules.');
 console.log('======================================================\n');

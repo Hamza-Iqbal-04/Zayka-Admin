@@ -5,108 +5,128 @@ service firebase.storage {
       return request.auth != null;
     }
 
-    function staffPathByUid() {
-      return /databases/(default)/documents/staff/$(request.auth.uid);
-    }
-
-    function staffPathByEmail() {
-      return /databases/(default)/documents/staff/$(request.auth.token.email);
-    }
-
-    function upperStaffPathByUid() {
-      return /databases/(default)/documents/Staff/$(request.auth.uid);
-    }
-
-    function upperStaffPathByEmail() {
-      return /databases/(default)/documents/Staff/$(request.auth.token.email);
+    function staffPathByClaim() {
+      let token = request.auth != null && request.auth.token != null
+        ? request.auth.token
+        : {};
+      let collectionName = token.get('staffCollection', 'staff');
+      let staffDocId = token.get('staffDocId', '');
+      return collectionName in ['staff', 'Staff'] && staffDocId is string && staffDocId != ''
+        ? /databases/(default)/documents/$(collectionName)/$(staffDocId)
+        : /databases/(default)/documents/staff/__missing_staff_claim__;
     }
 
     function getStaffData() {
-      return firestore.exists(staffPathByUid()) ? firestore.get(staffPathByUid()).data :
-        firestore.exists(upperStaffPathByUid()) ? firestore.get(upperStaffPathByUid()).data :
-        (request.auth.token.email != null && firestore.exists(staffPathByEmail())) ? firestore.get(staffPathByEmail()).data :
-        (request.auth.token.email != null && firestore.exists(upperStaffPathByEmail())) ? firestore.get(upperStaffPathByEmail()).data : {};
-    }
-
-    function isActiveStaffDoc(path) {
-      return firestore.exists(path) &&
-        firestore.get(path).data.isActive != false;
+      let path = staffPathByClaim();
+      return isSignedIn() && firestore.exists(path)
+        ? firestore.get(path).data
+        : {};
     }
 
     function isActiveStaff() {
-      return isSignedIn() && (
-        isActiveStaffDoc(staffPathByUid()) ||
-        isActiveStaffDoc(upperStaffPathByUid()) ||
-        (request.auth.token.email != null && (
-          isActiveStaffDoc(staffPathByEmail()) ||
-          isActiveStaffDoc(upperStaffPathByEmail())
-        ))
-      );
+      let data = getStaffData();
+      return isSignedIn() && data.size() > 0 && data.get('isActive', false) == true;
+    }
+
+    function staffRole(data) {
+      let raw = data.get('role', data.get('roleNormalized', data.get('staffType', '')));
+      return raw is string ? raw.lower().replace(' ', '_').replace('-', '_') : '';
+    }
+
+    function hasPermission(permissions, key) {
+      let value = permissions is map ? permissions.get(key, false) : false;
+      return value == true ||
+        (value is number && value != 0) ||
+        (value is string && value.lower().matches('\\s*(true|yes|1)\\s*'));
     }
 
     function isManagerOrAdmin() {
       let data = getStaffData();
-      let role = 'role' in data ? data.role : ('roleNormalized' in data ? data.roleNormalized : '');
-      return isActiveStaff() && (
-        role in [
-          'super_admin', 'Super Admin', 'superadmin', 'Superadmin',
-          'dev_admin', 'devadmin', 'admin', 'Admin',
-          'branch_admin', 'Branch Admin', 'branchadmin', 'Branchadmin',
-          'branch_manager', 'Branch Manager', 'branchmanager', 'manager', 'Manager'
-        ]
-      );
+      let role = staffRole(data);
+      return isActiveStaff() && role in [
+        'super_admin', 'superadmin', 'dev_admin', 'devadmin', 'admin',
+        'branch_admin', 'branchadmin', 'branch_manager', 'branchmanager', 'manager'
+      ];
     }
 
     function canManageMenuDoc() {
       let data = getStaffData();
-      let permissions = 'permissions' in data && data.permissions is map ? data.permissions : {};
-      return isManagerOrAdmin() ||
-        permissions.canManageMenu == true ||
-        permissions.canManageInventory == true ||
-        permissions.menu == true ||
-        permissions.inventory == true;
+      let permissions = data.get('permissions', {});
+      return isActiveStaff() && (
+        isManagerOrAdmin() ||
+        hasPermission(permissions, 'canManageMenu') ||
+        hasPermission(permissions, 'menu') ||
+        hasPermission(permissions, 'canManageInventory') ||
+        hasPermission(permissions, 'inventory') ||
+        hasPermission(permissions, 'stock') ||
+        hasPermission(permissions, 'canManageIngredients') ||
+        hasPermission(permissions, 'ingredients') ||
+        hasPermission(permissions, 'recipes') ||
+        hasPermission(permissions, 'canManageCentralKitchen') ||
+        hasPermission(permissions, 'centralKitchen')
+      );
     }
 
     function canManagePurchasesDoc() {
       let data = getStaffData();
-      let permissions = 'permissions' in data && data.permissions is map ? data.permissions : {};
-      return isManagerOrAdmin() ||
-        permissions.canManagePurchases == true ||
-        permissions.purchases == true ||
-        permissions.procurement == true;
+      let permissions = data.get('permissions', {});
+      return isActiveStaff() && (
+        isManagerOrAdmin() ||
+        hasPermission(permissions, 'canManagePurchases') ||
+        hasPermission(permissions, 'canMakePurchaseOrder') ||
+        hasPermission(permissions, 'canMakePurchase') ||
+        hasPermission(permissions, 'canCreatePurchaseOrder') ||
+        hasPermission(permissions, 'purchases') ||
+        hasPermission(permissions, 'purchase') ||
+        hasPermission(permissions, 'procurement') ||
+        hasPermission(permissions, 'suppliers') ||
+        hasPermission(permissions, 'purchaseOrder')
+      );
     }
 
     function canManageExpensesDoc() {
       let data = getStaffData();
-      let permissions = 'permissions' in data && data.permissions is map ? data.permissions : {};
-      return isManagerOrAdmin() ||
-        permissions.canManageExpenses == true ||
-        permissions.expenses == true ||
-        permissions.finance == true;
+      let permissions = data.get('permissions', {});
+      return isActiveStaff() && (
+        isManagerOrAdmin() ||
+        hasPermission(permissions, 'canManageExpenses') ||
+        hasPermission(permissions, 'expenses') ||
+        hasPermission(permissions, 'expense') ||
+        hasPermission(permissions, 'finance')
+      );
     }
 
     function canManagePromotionsDoc() {
       let data = getStaffData();
-      let permissions = 'permissions' in data && data.permissions is map ? data.permissions : {};
-      return isManagerOrAdmin() ||
-        permissions.canManagePromotions == true ||
-        permissions.promotions == true ||
-        permissions.marketing == true;
+      let permissions = data.get('permissions', {});
+      return isActiveStaff() && (
+        isManagerOrAdmin() ||
+        hasPermission(permissions, 'canManagePromotions') ||
+        hasPermission(permissions, 'canManageCoupons') ||
+        hasPermission(permissions, 'canManageCustomerOutreach') ||
+        hasPermission(permissions, 'promotions') ||
+        hasPermission(permissions, 'coupons') ||
+        hasPermission(permissions, 'offers') ||
+        hasPermission(permissions, 'marketing')
+      );
     }
 
     function canManagePayrollDoc() {
       let data = getStaffData();
-      let permissions = 'permissions' in data && data.permissions is map ? data.permissions : {};
-      return isManagerOrAdmin() ||
-        permissions.canManagePayroll == true ||
-        permissions.payroll == true ||
-        permissions.salary == true;
+      let permissions = data.get('permissions', {});
+      return isActiveStaff() && (
+        isManagerOrAdmin() ||
+        hasPermission(permissions, 'canManagePayroll') ||
+        hasPermission(permissions, 'payroll') ||
+        hasPermission(permissions, 'salary')
+      );
     }
 
     function isOwnStaffPath(staffId) {
       return isSignedIn() && (
         request.auth.uid == staffId ||
-        (request.auth.token.email != null && request.auth.token.email == staffId)
+        (request.auth.token.email != null && request.auth.token.email == staffId) ||
+        request.auth.token.get('staffDocId', '') == staffId
       );
     }
 

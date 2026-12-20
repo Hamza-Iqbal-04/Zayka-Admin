@@ -150,27 +150,49 @@ class CustomerAddressLookupService {
     try {
       CustomerProfileResult? finalResult;
       
-      // 1. Try 'users' and 'Users' collections in parallel
+      // 1. Try 'users' and 'Users' collections
+      bool hadAnyError = false;
       final collectionsToTry = ['users', 'Users'];
       for (final colName in collectionsToTry) {
-        final profile = await _searchCollectionForCustomer(colName, phone, digits);
-        if (profile != null) {
-          finalResult = profile;
-          break;
+        try {
+          final profile =
+              await _searchCollectionForCustomer(colName, phone, digits);
+          if (profile != null) {
+            finalResult = profile;
+            break;
+          }
+        } catch (e) {
+          hadAnyError = true;
+          debugPrint('⚠️ [CustomerAddressLookupService] $colName search failed: $e');
         }
       }
 
       // 2. Fallback: Search historical orders for this phone number
-      finalResult ??= await _searchHistoricalOrdersForAddresses(phone, digits);
-      
+      if (finalResult == null) {
+        try {
+          finalResult =
+              await _searchHistoricalOrdersForAddresses(phone, digits);
+        } catch (e) {
+          hadAnyError = true;
+          debugPrint('⚠️ [CustomerAddressLookupService] Orders fallback failed: $e');
+        }
+      }
+
+      // Avoid poisoning the cache with null when all lookups errored out.
+      if (finalResult == null && hadAnyError) {
+        return null;
+      }
+
       // Update cache
       if (_cache.length >= _maxCacheEntries) {
         // Remove oldest entry
-        final oldestKey = _cache.entries.reduce((a, b) => a.value.fetchedAt.isBefore(b.value.fetchedAt) ? a : b).key;
+        final oldestKey = _cache.entries
+            .reduce((a, b) => a.value.fetchedAt.isBefore(b.value.fetchedAt) ? a : b)
+            .key;
         _cache.remove(oldestKey);
       }
       _cache[phone] = _CachedProfile(finalResult);
-      
+
       return finalResult;
     } catch (e) {
       debugPrint('⚠️ [CustomerAddressLookupService] Search error: $e');
@@ -202,7 +224,7 @@ class CustomerAddressLookupService {
       }
 
       final snapshots = await Future.wait(
-        queries.map((q) => q.get().catchError((_) => _db.collection(colName).limit(0).get())),
+        queries.map((q) => q.get()),
       );
 
       DocumentSnapshot<Map<String, dynamic>>? matchDoc;
@@ -303,8 +325,7 @@ class CustomerAddressLookupService {
           .where('customerPhone', isEqualTo: phone)
           .orderBy('createdAt', descending: true)
           .limit(15)
-          .get()
-          .catchError((_) => _db.collection(AppConstants.collectionOrders).limit(0).get());
+          .get();
 
       if (snap.docs.isEmpty) return null;
 

@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import '../inventory/variance_analysis_service.dart';
+import '../inventory/inventory_branch_query_helper.dart';
 import 'ai_data_fetcher.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
@@ -331,15 +332,17 @@ class QoreExecutiveFetcher {
   Future<Map<String, dynamic>> fetchComboSimulatorAndSurplus(
       List<String> branchIds) async {
     try {
-      // Find surplus or high stock ingredients
-      final ingSnap = await _db
-          .collection(AppConstants.collectionIngredients)
-          .where('isActive', isEqualTo: true)
-          .get();
+      // Find surplus or high stock ingredients (branch-scoped for SEC-01)
+      final ingredientDocs = await InventoryBranchQueryHelper.getBranchDocs(
+        baseQuery: _db.collection(AppConstants.collectionIngredients),
+        branchIds: branchIds,
+        isSuperAdmin: branchIds.isEmpty,
+      );
 
       List<Map<String, dynamic>> surplusItems = [];
-      for (var doc in ingSnap.docs) {
+      for (var doc in ingredientDocs) {
         final data = doc.data();
+        if (data['isActive'] == false) continue;
         final name = (data['name'] ?? '').toString();
         final unit = (data['unit'] ?? 'kg').toString();
         final cost = (data['costPerUnit'] as num?)?.toDouble() ?? 15.0;

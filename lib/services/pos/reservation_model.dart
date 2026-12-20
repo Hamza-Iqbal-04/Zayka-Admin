@@ -149,6 +149,11 @@ class TableReservation {
   final DateTime? guestArrivedAt;
   final bool completedOverride;
   final String? completionReason;
+  final String? bookingId;
+  final String? eventName;
+  final String? bookingType;
+  final DateTime? eventStartTime;
+  final int setupBufferMinutes;
 
   const TableReservation({
     required this.id,
@@ -178,6 +183,11 @@ class TableReservation {
     this.completionReason,
     this.tableIds = const [],
     this.tableNames = const [],
+    this.bookingId,
+    this.eventName,
+    this.bookingType,
+    this.eventStartTime,
+    this.setupBufferMinutes = 0,
   });
 
   List<String> get effectiveTableIds =>
@@ -196,7 +206,21 @@ class TableReservation {
   bool get isMultiTable => effectiveTableIds.length > 1;
   String get tableDisplayLabel =>
       isMultiTable ? 'Tables ${effectiveTableNames.join(' + ')}' : tableName;
+
+  /// Formats a raw table name/label without duplicating the "Table" prefix.
+  static String formatTableHeading(String rawName) {
+    final clean = rawName.trim();
+    if (clean.isEmpty) return 'Table';
+    if (clean.toLowerCase().startsWith('table')) return clean;
+    return 'Table $clean';
+  }
+
   DateTime get endTime => dateTime.add(Duration(minutes: durationMinutes));
+  DateTime get displayStartTime =>
+      TimeUtils.getRestaurantTime(eventStartTime ?? dateTime);
+  String get setupStartDisplay => ReservationTimeSlots.formatSlot(
+        TimeUtils.getRestaurantTime(dateTime),
+      );
   int get startAtMs => dateTime.millisecondsSinceEpoch;
   int get endAtMs => endTime.millisecondsSinceEpoch;
 
@@ -251,12 +275,10 @@ class TableReservation {
           : (tableName.isNotEmpty ? [tableName] : const []),
       customerName: data['customerName']?.toString() ?? 'Guest',
       customerPhone: data['customerPhone']?.toString(),
-      partySize:
-          ((data['partySize'] as num?)?.toInt() ?? 1).clamp(1, 500).toInt(),
+      partySize: (_readInt(data['partySize']) ?? 1).clamp(1, 500).toInt(),
       dateTime: dateTime,
-      durationMinutes: ((data['durationMinutes'] as num?)?.toInt() ?? 90)
-          .clamp(15, 1440)
-          .toInt(),
+      durationMinutes:
+          (_readInt(data['durationMinutes']) ?? 90).clamp(15, 1440).toInt(),
       notes: data['notes']?.toString(),
       status: ReservationStatusExtension.fromString(data['status']?.toString()),
       createdBy: data['createdBy']?.toString() ?? 'Staff',
@@ -273,6 +295,11 @@ class TableReservation {
       guestArrivedAt: _readDate(data['guestArrivedAt']),
       completedOverride: data['completedOverride'] == true,
       completionReason: data['completionReason']?.toString(),
+      bookingId: data['bookingId']?.toString(),
+      eventName: data['eventName']?.toString(),
+      bookingType: data['bookingType']?.toString(),
+      eventStartTime: _readDate(data['eventStartTime']),
+      setupBufferMinutes: (_readInt(data['setupBufferMinutes']) ?? 0).clamp(0, 360),
     );
   }
 
@@ -316,6 +343,13 @@ class TableReservation {
       if (completedOverride) 'completedOverride': true,
       if (completionReason != null && completionReason!.isNotEmpty)
         'completionReason': completionReason,
+      if (bookingId != null && bookingId!.isNotEmpty) 'bookingId': bookingId,
+      if (eventName != null && eventName!.isNotEmpty) 'eventName': eventName,
+      if (bookingType != null && bookingType!.isNotEmpty)
+        'bookingType': bookingType,
+      if (eventStartTime != null)
+        'eventStartTime': Timestamp.fromDate(eventStartTime!),
+      if (setupBufferMinutes > 0) 'setupBufferMinutes': setupBufferMinutes,
       'auditTrail': [
         {
           'action': 'created',
@@ -373,13 +407,19 @@ class TableReservation {
       guestArrivedAt: guestArrivedAt ?? this.guestArrivedAt,
       completedOverride: completedOverride ?? this.completedOverride,
       completionReason: completionReason ?? this.completionReason,
+      bookingId: bookingId,
+      eventName: eventName,
+      bookingType: bookingType,
+      eventStartTime: eventStartTime,
+      setupBufferMinutes: setupBufferMinutes,
     );
   }
 
   /// Display-friendly time string (e.g. "7:30 PM")
   String get timeDisplay {
-    final hour = dateTime.hour;
-    final minute = dateTime.minute.toString().padLeft(2, '0');
+    final local = displayStartTime;
+    final hour = local.hour;
+    final minute = local.minute.toString().padLeft(2, '0');
     final period = hour < 12 ? 'AM' : 'PM';
     final displayHour = hour == 0
         ? 12
@@ -389,11 +429,27 @@ class TableReservation {
     return '$displayHour:$minute $period';
   }
 
+  /// Display-friendly window string (e.g. "7:30 PM – 10:30 PM")
+  String get windowDisplay {
+    final startStr = timeDisplay;
+    final endLocal = TimeUtils.getRestaurantTime(endTime);
+    final hour = endLocal.hour;
+    final minute = endLocal.minute.toString().padLeft(2, '0');
+    final period = hour < 12 ? 'AM' : 'PM';
+    final displayHour = hour == 0
+        ? 12
+        : hour > 12
+            ? hour - 12
+            : hour;
+    return '$startStr – $displayHour:$minute $period';
+  }
+
   /// Display-friendly date string (e.g. "Today, Apr 19" or "Apr 20")
   String get dateDisplay {
     final now = TimeUtils.nowQatar();
     final today = DateTime(now.year, now.month, now.day);
-    final resDate = DateTime(dateTime.year, dateTime.month, dateTime.day);
+    final local = displayStartTime;
+    final resDate = DateTime(local.year, local.month, local.day);
     if (resDate == today) return 'Today';
     if (resDate == today.add(const Duration(days: 1))) return 'Tomorrow';
     const months = [
@@ -411,7 +467,14 @@ class TableReservation {
       'Nov',
       'Dec'
     ];
-    return '${months[dateTime.month]} ${dateTime.day}';
+    return '${months[local.month]} ${local.day}';
+  }
+
+  static int? _readInt(dynamic raw) {
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    if (raw is String) return int.tryParse(raw.trim());
+    return null;
   }
 
   static DateTime? _readDate(dynamic value) {
@@ -443,10 +506,16 @@ class TableReservation {
 class ReservationTimeSlots {
   static List<DateTime> getSlotsForDate(DateTime date) {
     final slots = <DateTime>[];
-    final base = DateTime(date.year, date.month, date.day, 11, 0); // 11:00 AM
     for (int i = 0; i < 25; i++) {
-      // 11:00 AM to 11:00 PM = 24 half-hours
-      slots.add(base.add(Duration(minutes: i * 30)));
+      // 11:00 AM to 11:00 PM = 24 half-hours in configured restaurant timezone
+      final totalMinutes = 11 * 60 + i * 30;
+      slots.add(TimeUtils.restaurantDateTime(
+        date.year,
+        date.month,
+        date.day,
+        totalMinutes ~/ 60,
+        totalMinutes % 60,
+      ));
     }
     return slots;
   }

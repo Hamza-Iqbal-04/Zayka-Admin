@@ -541,8 +541,10 @@ class DishStockService {
             // Clean up the bulk_order pool reservation WITHOUT returning portions to pos_sale.
             updates['branchPortionStocks.$branchId.$purposeBulkOrder.$orderId'] =
                 FieldValue.delete();
-          } else if (!isActive) {
-            // Truly cancelled or orphaned order: return unconsumed portions to pos_sale.
+          } else if ((activeBulkOrderIds != null && !isActive) ||
+              (activeBulkOrderIds == null && fulfilledBulkOrderIds == null)) {
+            // Cancelled/orphaned (when activeBulkOrderIds is provided) or full force reset
+            // (when both filters are null): return unconsumed portions to pos_sale.
             if (qty > 0) {
               totalPortionsToReturn += qty;
             }

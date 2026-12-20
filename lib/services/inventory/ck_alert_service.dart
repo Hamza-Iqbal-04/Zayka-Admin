@@ -86,17 +86,27 @@ class CKAlertService extends ChangeNotifier {
       final sub1 = _db
           .collection(AppConstants.collectionStockTransfers)
           .where('status', isEqualTo: AppConstants.transferStatusPending)
+          .limit(50)
           .snapshots()
-          .listen((snap) =>
-              _handleSnapshot(snap, CKAlertType.inboundRequest, pendingKey));
+          .listen(
+            (snap) =>
+                _handleSnapshot(snap, CKAlertType.inboundRequest, pendingKey),
+            onError: (Object error) =>
+                debugPrint('CKAlertService pending stream error: $error'),
+          );
 
       final inTransitKey = '__all__:${CKAlertType.inTransit.name}';
       final sub2 = _db
           .collection(AppConstants.collectionStockTransfers)
           .where('status', isEqualTo: AppConstants.transferStatusInTransit)
+          .limit(50)
           .snapshots()
-          .listen((snap) =>
-              _handleSnapshot(snap, CKAlertType.inTransit, inTransitKey));
+          .listen(
+            (snap) =>
+                _handleSnapshot(snap, CKAlertType.inTransit, inTransitKey),
+            onError: (Object error) =>
+                debugPrint('CKAlertService in-transit stream error: $error'),
+          );
 
       _subscriptions.addAll([sub1, sub2]);
       return;
@@ -109,9 +119,15 @@ class CKAlertService extends ChangeNotifier {
       final sub1 = _db
           .collection(AppConstants.collectionStockTransfers)
           .where('sourceBranchId', isEqualTo: branchId)
+          .where('status', isEqualTo: AppConstants.transferStatusPending)
+          .limit(50)
           .snapshots()
-          .listen((snap) =>
-              _handleSnapshot(snap, CKAlertType.inboundRequest, inboundKey));
+          .listen(
+            (snap) =>
+                _handleSnapshot(snap, CKAlertType.inboundRequest, inboundKey),
+            onError: (Object error) => debugPrint(
+                'CKAlertService inbound ($branchId) stream error: $error'),
+          );
 
       // Alert 2: A transfer is incoming to this branch (this branch is dest).
       // The receiving branch staff needs to know it's coming.
@@ -119,9 +135,15 @@ class CKAlertService extends ChangeNotifier {
       final sub2 = _db
           .collection(AppConstants.collectionStockTransfers)
           .where('destinationBranchId', isEqualTo: branchId)
+          .where('status', isEqualTo: AppConstants.transferStatusInTransit)
+          .limit(50)
           .snapshots()
-          .listen((snap) =>
-              _handleSnapshot(snap, CKAlertType.inTransit, inTransitKey));
+          .listen(
+            (snap) =>
+                _handleSnapshot(snap, CKAlertType.inTransit, inTransitKey),
+            onError: (Object error) => debugPrint(
+                'CKAlertService transit ($branchId) stream error: $error'),
+          );
 
       _subscriptions.addAll([sub1, sub2]);
     }
@@ -177,16 +199,19 @@ class CKAlertService extends ChangeNotifier {
 
       final items = _safeItems(data['items']);
 
-      // Build a summary string: "3x Pizza, 2x Burger"
+      // Build a summary string: "3x Pizza, 0.5x Flour" (preserve decimals)
       final summary = items.take(3).map((item) {
-        final qty = (item['quantity'] as num?)?.toInt() ?? 0;
+        final rawQty = (item['quantity'] as num?)?.toDouble() ?? 0.0;
+        final qtyStr = rawQty == rawQty.roundToDouble()
+            ? rawQty.toInt().toString()
+            : rawQty.toStringAsFixed(rawQty * 10 == (rawQty * 10).roundToDouble() ? 1 : 2);
         final itemType =
             (item['itemType'] ?? AppConstants.transferItemTypeIngredient)
                 .toString();
         final name = itemType == AppConstants.transferItemTypeDish
             ? (item['itemName'] ?? 'Dish').toString()
             : (item['ingredientName'] ?? 'Item').toString();
-        return '${qty}x $name';
+        return '${qtyStr}x $name';
       }).join(', ');
       final extraCount = items.length > 3 ? ' +${items.length - 3} more' : '';
 

@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
+import '../../../Widgets/qore_shimmer.dart';
 import '../../../services/staff/attendance_action_guard.dart';
 import '../../../services/staff/leave_management_service.dart';
 import '../helpers/attendance_helpers.dart';
@@ -66,7 +67,20 @@ class _LeaveRequestListState extends State<LeaveRequestList> {
       stream: widget.stream,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(child: CircularProgressIndicator());
+          return Padding(
+            padding: EdgeInsets.symmetric(horizontal: pad, vertical: 12),
+            child: const QoreShimmer(
+              child: Column(
+                children: [
+                  QoreSkeletonBox(height: 84, radius: 14),
+                  SizedBox(height: 12),
+                  QoreSkeletonBox(height: 84, radius: 14),
+                  SizedBox(height: 12),
+                  QoreSkeletonBox(height: 84, radius: 14),
+                ],
+              ),
+            ),
+          );
         }
         if (snapshot.hasError) {
           debugPrint('Leave request stream failed: ${snapshot.error}');

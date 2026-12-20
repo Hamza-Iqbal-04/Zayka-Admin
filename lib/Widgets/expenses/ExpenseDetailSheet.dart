@@ -14,12 +14,20 @@ import '../../services/core/dashboard_theme_service.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../services/expenses/expense_export_service.dart';
 import '../../services/expenses/expense_service.dart';
+import '../../theme/app_theme_tokens.dart';
 import '../../utils/currency_formatter.dart';
 
 class ExpenseDetailSheet extends StatefulWidget {
   final ExpenseModel expense;
+  final VoidCallback? onEdit;
+  final VoidCallback? onRecordPayment;
 
-  const ExpenseDetailSheet({super.key, required this.expense});
+  const ExpenseDetailSheet({
+    super.key,
+    required this.expense,
+    this.onEdit,
+    this.onRecordPayment,
+  });
 
   @override
   State<ExpenseDetailSheet> createState() => _ExpenseDetailSheetState();
@@ -42,9 +50,64 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
     return text;
   }
 
+  bool _canManageExpense(UserScopeService scope) {
+    final role =
+        scope.role.trim().toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '_');
+    return scope.isSuperAdmin ||
+        scope.isDevAdmin ||
+        role == 'admin' ||
+        role == 'branch_admin' ||
+        role == 'branch_manager' ||
+        role == 'branchadmin' ||
+        role == 'branchmanager' ||
+        role == 'manager';
+  }
+
+  Future<void> _launchSafeUrl(
+    String raw, {
+    required Set<String> allowedSchemes,
+  }) async {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !allowedSchemes.contains(uri.scheme.toLowerCase())) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Invalid link format.')),
+        );
+      }
+      return;
+    }
+    try {
+      final launched = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!launched && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open this link.')),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open this link.')),
+        );
+      }
+    }
+  }
+
   Future<void> _confirmDelete(BuildContext context) async {
     final isDark = context.read<DashboardThemeService>().isDarkMode;
     final userScope = context.read<UserScopeService>();
+    if (!_canManageExpense(userScope)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('You do not have permission to delete expenses.'),
+        ),
+      );
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -125,7 +188,13 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
               children: [
                 const Icon(Icons.check_circle, color: Colors.white, size: 18),
                 const SizedBox(width: 10),
-                Text('"${widget.expense.title}" deleted.'),
+                Expanded(
+                  child: Text(
+                    '"${widget.expense.title}" deleted.',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
             ),
             backgroundColor: Colors.red.shade700,
@@ -144,59 +213,21 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
   }
 
   Future<void> _confirmVoid(BuildContext context) async {
-    final reasonController = TextEditingController();
     final userScope = context.read<UserScopeService>();
-    final confirmed = await showDialog<bool>(
+    if (!_canManageExpense(userScope)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('You do not have permission to void expenses.'),
+        ),
+      );
+      return;
+    }
+    final reason = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Row(
-          children: [
-            Icon(Icons.block, color: Colors.orange, size: 22),
-            SizedBox(width: 10),
-            Text('Void Expense'),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'This preserves payment history and removes the expense from active reports.',
-              style: TextStyle(color: Theme.of(ctx).hintColor),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: reasonController,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'Reason',
-                hintText: 'e.g. Duplicate entry, supplier credit, correction',
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton.icon(
-            onPressed: () => Navigator.pop(ctx, true),
-            icon: const Icon(Icons.block, size: 18),
-            label: const Text('Void'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.orange,
-              foregroundColor: Colors.white,
-            ),
-          ),
-        ],
-      ),
+      builder: (_) => const _VoidExpenseReasonDialog(),
     );
-    final reason = reasonController.text;
-    reasonController.dispose();
 
-    if (confirmed != true || !context.mounted) return;
+    if (reason == null || !context.mounted) return;
     setState(() => _isDeleting = true);
     try {
       await context.read<ExpenseService>().voidExpense(
@@ -211,7 +242,11 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
         Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('"${widget.expense.title}" voided.'),
+            content: Text(
+              '"${widget.expense.title}" voided.',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
             backgroundColor: Colors.orange.shade700,
             behavior: SnackBarBehavior.floating,
           ),
@@ -233,11 +268,11 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
         expense: widget.expense,
         payment: payment,
       );
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
         showAppErrorDialog(
           context,
-          Exception('Could not export payment invoice: $e'),
+          Exception('Could not export payment receipt PDF. Please try again.'),
         );
       }
     } finally {
@@ -254,11 +289,11 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
         expense: widget.expense,
         linkedPurchaseOrder: linkedPo,
       );
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
         showAppErrorDialog(
           context,
-          Exception('Could not print invoice: $e'),
+          Exception('Could not prepare the invoice PDF. Please try again.'),
         );
       }
     } finally {
@@ -304,6 +339,9 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
     final themeService = context.watch<DashboardThemeService>();
     final isDark = themeService.isDarkMode;
     final theme = Theme.of(context);
+    final colors = context.appColors;
+    final userScope = context.watch<UserScopeService>();
+    final canManage = _canManageExpense(userScope);
     final policy = ExpenseMutationPolicy.fromExpense(expense);
     final features = context.watch<AppFeatureService>();
     final canOpenPoSource = FeatureAccessMatrix.forTab(AppTab.purchases)
@@ -314,10 +352,10 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
     return PopScope(
         canPop: !_isDeleting,
         child: Drawer(
-          width: isDesktop ? 600 : MediaQuery.of(context).size.width,
-          backgroundColor: Theme.of(context).brightness == Brightness.dark
-              ? const Color(0xFF303134)
-              : Colors.white,
+          width: isDesktop
+              ? 600.0
+              : MediaQuery.sizeOf(context).width.clamp(280.0, 600.0).toDouble(),
+          backgroundColor: colors.surface,
           shape: const RoundedRectangleBorder(
               borderRadius: BorderRadius.horizontal(left: Radius.circular(20))),
           child: SafeArea(
@@ -331,12 +369,10 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                       Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                            color: isDark
-                                ? const Color(0xFF8AB4F8).withOpacity(0.1)
-                                : Colors.deepPurple.shade50,
+                            color: colors.primary.withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(12)),
-                        child: const Icon(Icons.receipt_long,
-                            color: Color(0xFF8AB4F8), size: 28),
+                        child: Icon(Icons.receipt_long,
+                            color: colors.primary, size: 28),
                       ),
                       const SizedBox(width: 16),
                       Expanded(
@@ -344,10 +380,10 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(expense.title,
-                                style: const TextStyle(
+                                style: TextStyle(
                                     fontSize: 22,
                                     fontWeight: FontWeight.bold,
-                                    color: Color(0xFF8AB4F8)),
+                                    color: colors.primary),
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis),
                             const SizedBox(height: 4),
@@ -461,8 +497,10 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                                                   fontWeight: FontWeight.w500)),
                                           const SizedBox(height: 4),
                                           InkWell(
-                                            onTap: () => launchUrl(Uri.parse(
-                                                'tel:${expense.vendorContact}')),
+                                            onTap: () => _launchSafeUrl(
+                                              'tel:${expense.vendorContact}',
+                                              allowedSchemes: const {'tel'},
+                                            ),
                                             borderRadius:
                                                 BorderRadius.circular(6),
                                             child: Row(
@@ -470,20 +508,24 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                                               children: [
                                                 Icon(Icons.phone_outlined,
                                                     size: 14,
-                                                    color: Colors
-                                                        .deepPurple.shade400),
+                                                    color: colors.primary),
                                                 const SizedBox(width: 5),
-                                                Text(
-                                                  expense.vendorContact!,
-                                                  style: TextStyle(
-                                                    fontSize: 14,
-                                                    fontWeight: FontWeight.w600,
-                                                    color: Colors
-                                                        .deepPurple.shade400,
-                                                    decoration: TextDecoration
-                                                        .underline,
-                                                    decorationColor: Colors
-                                                        .deepPurple.shade400,
+                                                Flexible(
+                                                  child: Text(
+                                                    expense.vendorContact!,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 14,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                      color: colors.primary,
+                                                      decoration: TextDecoration
+                                                          .underline,
+                                                      decorationColor:
+                                                          colors.primary,
+                                                    ),
                                                   ),
                                                 ),
                                               ],
@@ -654,11 +696,12 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                                             style: const TextStyle(
                                                 fontWeight: FontWeight.bold)),
                                         const SizedBox(height: 4),
-                                        Text('Paid by ${p.paidByName}',
+                                        Text(
+                                            paymentMethodLabel(p),
                                             style: TextStyle(
                                                 color: theme
                                                     .textTheme.bodyMedium?.color
-                                                    ?.withOpacity(0.6),
+                                                    ?.withValues(alpha: 0.6),
                                                 fontSize: 12)),
                                         if (p.notes != null &&
                                             p.notes!.isNotEmpty) ...[
@@ -718,34 +761,59 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                 Padding(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-                  child: Row(
+                  child: Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          onPressed: _isDeleting || _isExportingInvoice
-                              ? null
-                              : _exportExpenseInvoice,
-                          icon: _isExportingInvoice
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Icon(Icons.print_rounded, size: 18),
-                          label: Text(_isExportingInvoice
-                              ? 'Preparing...'
-                              : 'Print Invoice'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF8AB4F8),
-                            foregroundColor: Colors.white,
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        children: [
+                          ElevatedButton.icon(
+                            onPressed: _isDeleting || _isExportingInvoice
+                                ? null
+                                : _exportExpenseInvoice,
+                            icon: _isExportingInvoice
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.print_rounded, size: 18),
+                            label: Text(_isExportingInvoice
+                                ? 'Preparing...'
+                                : 'Print Invoice'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: colors.primary,
+                              foregroundColor: colors.onPrimary,
+                            ),
                           ),
-                        ),
+                          if (widget.onRecordPayment != null &&
+                              ExpenseService.canRecordPayment(expense))
+                            OutlinedButton.icon(
+                              onPressed: _isDeleting
+                                  ? null
+                                  : widget.onRecordPayment,
+                              icon: const Icon(Icons.payment_outlined, size: 18),
+                              label: const Text('Record Payment'),
+                            ),
+                          if (widget.onEdit != null &&
+                              canManage &&
+                              policy.canEditNotesAndAttachments)
+                            OutlinedButton.icon(
+                              onPressed: _isDeleting ? null : widget.onEdit,
+                              icon: const Icon(Icons.edit_outlined, size: 18),
+                              label: const Text('Edit'),
+                            ),
+                        ],
                       ),
-                      const SizedBox(width: 12),
-                      _buildDestructiveAction(context, policy),
+                      _buildDestructiveAction(context, policy,
+                          canManage: canManage),
                     ],
                   ),
                 ),
@@ -824,10 +892,28 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
     );
   }
 
+  String paymentMethodLabel(ExpensePayment p) {
+    final method = p.paymentMethod?.trim() ?? '';
+    return method.isNotEmpty
+        ? 'Paid by ${p.paidByName} • $method'
+        : 'Paid by ${p.paidByName}';
+  }
+
   Widget _buildDestructiveAction(
     BuildContext context,
-    ExpenseMutationPolicy policy,
-  ) {
+    ExpenseMutationPolicy policy, {
+    required bool canManage,
+  }) {
+    if (!canManage) {
+      return Tooltip(
+        message: 'Manager or Admin role is required to delete or void expenses.',
+        child: OutlinedButton.icon(
+          onPressed: null,
+          icon: const Icon(Icons.lock_outline, size: 18),
+          label: const Text('Protected'),
+        ),
+      );
+    }
     if (policy.canHardDelete) {
       return OutlinedButton.icon(
         onPressed: _isDeleting ? null : () => _confirmDelete(context),
@@ -897,55 +983,130 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
   Widget _buildAttachmentChip(
       BuildContext context, Map<String, dynamic> attachment,
       {bool isSmall = false}) {
-    final isDark = context.watch<DashboardThemeService>().isDarkMode;
-    final name = attachment['name'] ?? 'File';
-    final url = attachment['url'] ?? '';
+    final colors = context.appColors;
+    final name = (attachment['name'] ?? 'File').toString();
+    final url = (attachment['url'] ?? '').toString();
     final ext = (attachment['ext'] ?? '').toString().toLowerCase();
     final isImage = ['jpg', 'jpeg', 'png'].contains(ext);
 
     return InkWell(
-      onTap: url.isNotEmpty ? () => launchUrl(Uri.parse(url)) : null,
-      child: Container(
-        padding: EdgeInsets.symmetric(
-            horizontal: isSmall ? 8 : 12, vertical: isSmall ? 4 : 8),
-        decoration: BoxDecoration(
-          color: isDark
-              ? const Color(0xFF8AB4F8).withOpacity(0.1)
-              : Colors.deepPurple.shade50,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-              color: isDark
-                  ? const Color(0xFF8AB4F8).withOpacity(0.2)
-                  : Colors.deepPurple.shade100),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              isImage
-                  ? Icons.image
-                  : (ext == 'pdf'
-                      ? Icons.picture_as_pdf
-                      : Icons.insert_drive_file),
-              size: isSmall ? 14 : 18,
-              color: const Color(0xFF8AB4F8),
+      onTap: url.isNotEmpty
+          ? () => _launchSafeUrl(url, allowedSchemes: const {'http', 'https'})
+          : null,
+      borderRadius: BorderRadius.circular(8),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 260),
+        child: Container(
+          padding: EdgeInsets.symmetric(
+              horizontal: isSmall ? 8 : 12, vertical: isSmall ? 4 : 8),
+          decoration: BoxDecoration(
+            color: colors.primary.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: colors.primary.withValues(alpha: 0.24),
             ),
-            const SizedBox(width: 8),
-            Text(
-              name,
-              style: TextStyle(
-                fontSize: isSmall ? 11 : 13,
-                color: isDark
-                    ? Colors.deepPurple[200]
-                    : Colors.deepPurple.shade700,
-                fontWeight: FontWeight.w500,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                isImage
+                    ? Icons.image
+                    : (ext == 'pdf'
+                        ? Icons.picture_as_pdf
+                        : Icons.insert_drive_file),
+                size: isSmall ? 14 : 18,
+                color: colors.primary,
               ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  name,
+                  style: TextStyle(
+                    fontSize: isSmall ? 11 : 13,
+                    color: colors.textPrimary,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
+    );
+  }
+}
+
+class _VoidExpenseReasonDialog extends StatefulWidget {
+  const _VoidExpenseReasonDialog();
+
+  @override
+  State<_VoidExpenseReasonDialog> createState() =>
+      _VoidExpenseReasonDialogState();
+}
+
+class _VoidExpenseReasonDialogState extends State<_VoidExpenseReasonDialog> {
+  late final TextEditingController _reasonController;
+
+  @override
+  void initState() {
+    super.initState();
+    _reasonController = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _reasonController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      title: const Row(
+        children: [
+          Icon(Icons.block, color: Colors.orange, size: 22),
+          SizedBox(width: 10),
+          Text('Void Expense'),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'This preserves payment history and removes the expense from active reports.',
+            style: TextStyle(color: Theme.of(context).hintColor),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _reasonController,
+            maxLines: 3,
+            decoration: const InputDecoration(
+              labelText: 'Reason',
+              hintText: 'e.g. Duplicate entry, supplier credit, correction',
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton.icon(
+          onPressed: () => Navigator.pop(context, _reasonController.text),
+          icon: const Icon(Icons.block, size: 18),
+          label: const Text('Void'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: Colors.orange,
+            foregroundColor: Colors.white,
+          ),
+        ),
+      ],
     );
   }
 }

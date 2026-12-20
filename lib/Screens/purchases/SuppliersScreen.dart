@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/qore_shimmer.dart';
 import '../../main.dart';
 import '../../services/inventory/purchase_order_service.dart';
 import '../../services/inventory/supplier_import_service.dart';
@@ -63,6 +64,22 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     'Other'
   ];
 
+  bool _isTogglingStatus = false;
+  bool _hasUpdatedGlobalSearch = false;
+  List<IngredientModel> _ingredientListCache = const [];
+  final Set<String> _togglingSupplierIds = <String>{};
+
+  String _friendlyError(Object error, String fallback) {
+    final raw = error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+    if (raw.isEmpty ||
+        raw.contains('cloud_firestore') ||
+        raw.contains('package:') ||
+        raw.contains('permission-denied')) {
+      return fallback;
+    }
+    return raw;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -70,38 +87,22 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     final initialQuery = widget.initialSearchQuery.trim();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (initialQuery.isNotEmpty && mounted) {
+        _hasUpdatedGlobalSearch = true;
         context
             .read<GlobalSearchService>()
             .updateQuery(initialQuery.toLowerCase());
       }
-      _loadIngredients();
+      if (mounted) _loadIngredients();
     });
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    
-    final userScope = context.watch<UserScopeService>();
-    final branchFilter = context.watch<BranchFilterService>();
+    final userScope = Provider.of<UserScopeService>(context, listen: false);
+    final branchFilter = Provider.of<BranchFilterService>(context, listen: false);
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
-    
     _loadIngredients(branchIds);
-    
-    final actionService = context.watch<ScreenActionService>();
-    if (actionService.pendingAction == ScreenAction.importSuppliers) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        actionService.clearAction();
-        _handleSupplierImport(branchIds);
-      });
-    } else if (actionService.pendingAction == ScreenAction.addSupplier) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        actionService.clearAction();
-        _openSupplierForm(branchIds);
-      });
-    }
   }
 
   void _loadIngredients([List<String>? branchIds]) {
@@ -157,6 +158,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
 
     _ingredientsById = byId;
     _ingredientsBySupplierId = bySupplierId;
+    _ingredientListCache = byId.values.toList(growable: false);
   }
 
   String _branchScopeKey(List<String> branchIds) {
@@ -186,6 +188,11 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   @override
   void dispose() {
     _ingredientSub?.cancel();
+    if (_hasUpdatedGlobalSearch) {
+      try {
+        context.read<GlobalSearchService>().updateQuery('');
+      } catch (_) {}
+    }
     super.dispose();
   }
 
@@ -205,9 +212,11 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
 
     final progress = ValueNotifier<String>('Preparing supplier import');
     setState(() => _isImportingSuppliers = true);
+    bool dialogShown = false;
 
     try {
-      showDialog(
+      dialogShown = true;
+      showDialog<void>(
         context: context,
         barrierDismissible: false,
         builder: (ctx) => AlertDialog(
@@ -232,18 +241,25 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
         onProgress: (msg) => progress.value = msg,
       );
 
-      if (mounted) Navigator.pop(context);
+      if (mounted && dialogShown) {
+        dialogShown = false;
+        Navigator.of(context, rootNavigator: true).maybePop();
+      }
 
       if (result != null) {
         _showSnackBar(
-          'Import complete: ${result.createdCount} added, ${result.updatedCount} updated',
+          'Import complete: ${result.createdCount} added, ${result.updatedCount} updated, ${result.skippedCount} skipped',
           backgroundColor: Colors.green,
         );
       }
     } catch (e) {
-      if (mounted) Navigator.pop(context);
-      _showSnackBar('Import failed: $e');
+      if (mounted && dialogShown) {
+        dialogShown = false;
+        Navigator.of(context, rootNavigator: true).maybePop();
+      }
+      _showSnackBar(_friendlyError(e, 'Could not import suppliers.'));
     } finally {
+      progress.dispose();
       if (mounted) setState(() => _isImportingSuppliers = false);
     }
   }
@@ -288,10 +304,33 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     if (_filter == 'inactive') streamIsActive = false;
 
     final searchService = context.watch<GlobalSearchService>();
+    final actionService = context.watch<ScreenActionService>();
     final currentSearchQuery = searchService.query.trim().toLowerCase();
     final supplierStream =
         _getSupplierStream(poService, branchIds, streamIsActive);
     final isPhone = MediaQuery.sizeOf(context).width < 600;
+
+    if (actionService.pendingAction == ScreenAction.importSuppliers ||
+        actionService.pendingAction == ScreenAction.addSupplier) {
+      final pending = actionService.pendingAction;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (actionService.pendingAction != pending) return;
+        actionService.clearAction();
+        if (pending == ScreenAction.importSuppliers) {
+          _handleSupplierImport(branchIds);
+        } else {
+          _openSupplierForm(branchIds);
+        }
+      });
+    }
+
+    final ingredientScopeKey = _branchScopeKey(branchIds);
+    if (_ingredientScopeKey != ingredientScopeKey) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadIngredients(branchIds);
+      });
+    }
 
 
     return Scaffold(
@@ -317,9 +356,17 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                       builder: (context, snapshot) {
                         if (snapshot.connectionState ==
                             ConnectionState.waiting) {
-                          return const Center(
-                              child: CircularProgressIndicator(
-                                  color: Color(0xFF4A148C)));
+                          return const QoreShimmer(
+                            child: Column(
+                              children: [
+                                QoreSkeletonBox(height: 84, radius: 14),
+                                SizedBox(height: 12),
+                                QoreSkeletonBox(height: 84, radius: 14),
+                                SizedBox(height: 12),
+                                QoreSkeletonBox(height: 84, radius: 14),
+                              ],
+                            ),
+                          );
                         }
                         if (snapshot.hasError) {
                           debugPrint(
@@ -684,9 +731,10 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
         int crossAxisCount = constraints.maxWidth >= 1200
             ? 3
             : (constraints.maxWidth >= 800 ? 2 : 1);
-        final cardWidth = (constraints.maxWidth - ((crossAxisCount - 1) * 24)) /
-                crossAxisCount -
-            0.1;
+        final cardWidth = ((constraints.maxWidth - ((crossAxisCount - 1) * 24)) /
+                    crossAxisCount -
+                0.1)
+            .clamp(220.0, constraints.maxWidth);
 
         return SingleChildScrollView(
           padding: const EdgeInsets.only(bottom: 32),
@@ -898,6 +946,32 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   }
 
   Future<void> _toggleSupplierStatus(Supplier supplier) async {
+    if (_isTogglingStatus || _togglingSupplierIds.contains(supplier.id)) return;
+    if (supplier.isActive) {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Deactivate Supplier?'),
+          content: Text(
+            'Deactivate ${supplier.companyName}? You can reactivate them later.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: TextButton.styleFrom(foregroundColor: Colors.red),
+              child: const Text('Deactivate'),
+            ),
+          ],
+        ),
+      );
+      if (confirm != true || !mounted) return;
+    }
+    _isTogglingStatus = true;
+    _togglingSupplierIds.add(supplier.id);
     final poService = context.read<PurchaseOrderService>();
     final successColor = context.appColors.success;
     try {
@@ -911,7 +985,10 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
       );
     } catch (e) {
       if (!mounted) return;
-      _showSnackBar('Failed to update supplier: $e');
+      _showSnackBar(_friendlyError(e, 'Could not update supplier status.'));
+    } finally {
+      _isTogglingStatus = false;
+      _togglingSupplierIds.remove(supplier.id);
     }
   }
 
@@ -938,7 +1015,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
             final priceList = SupplierPriceListPanel(
               supplier: supplier,
               branchIds: branchIds,
-              ingredients: _ingredientsById.values.toList(),
+              ingredients: _ingredientListCache,
             );
 
             if (constraints.maxWidth < 920) {

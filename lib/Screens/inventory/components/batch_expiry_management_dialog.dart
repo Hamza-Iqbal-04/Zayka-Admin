@@ -63,6 +63,7 @@ class _BatchExpiryManagementDialogState
     extends State<BatchExpiryManagementDialog> {
   late String _selectedBranchId;
   bool _isActionBusy = false;
+  Stream<DocumentSnapshot<Map<String, dynamic>>>? _ingredientStream;
 
   IngredientService get _ingredientService => context.read<IngredientService>();
 
@@ -79,8 +80,12 @@ class _BatchExpiryManagementDialogState
     } else if (widget.userScope.branchIds.isNotEmpty) {
       _selectedBranchId = widget.userScope.branchIds.first;
     } else {
-      _selectedBranchId = 'main';
+      _selectedBranchId = '';
     }
+    _ingredientStream = FirebaseFirestore.instance
+        .collection(AppConstants.collectionIngredients)
+        .doc(widget.ingredient.id)
+        .snapshots();
   }
 
   String get _currentActor =>
@@ -108,11 +113,20 @@ class _BatchExpiryManagementDialogState
         child: ClipRRect(
           borderRadius: BorderRadius.circular(20),
           child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-            stream: FirebaseFirestore.instance
-                .collection(AppConstants.collectionIngredients)
-                .doc(widget.ingredient.id)
-                .snapshots(),
+            stream: _ingredientStream,
             builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      'Could not load batch and expiry details. Please close and try again.',
+                      style: TextStyle(color: theme.colorScheme.error),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                );
+              }
               final rawData = snapshot.data?.data();
               final ingredient = rawData != null
                   ? IngredientModel.fromMap(widget.ingredient.id, rawData)

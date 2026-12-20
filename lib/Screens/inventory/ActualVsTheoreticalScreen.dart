@@ -7,6 +7,7 @@ import 'package:printing/printing.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/SafeDropdown.dart';
+import '../../Widgets/qore_shimmer.dart';
 import '../../main.dart';
 import '../../services/export/csv_export_service.dart';
 import '../../services/inventory/variance_analysis_service.dart';
@@ -31,7 +32,6 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
   // we only call _loadReport when something actually changes, not on every
   // rebuild caused by an ancestor setState.
   String? _reportBranchId;
-  String _reportPeriod = '';
   String _selectedPeriod = '7d';
   DateTimeRange? _customDateRange;
   bool _isLoading = false;
@@ -192,10 +192,15 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
         'Opening Stock',
         'Stock In (+)',
         'Stock Out (-)',
+        'Transit Shrinkage',
+        'Manual Adjustments',
         'Theoretical Stock',
         'Actual Stock',
         'Variance (Diff)',
         'Variance %',
+        'Unit Cost',
+        'Unexplained Value',
+        'Primary Cause',
         'Category',
       ]);
 
@@ -206,10 +211,15 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
           _formatNum(v.openingStock, 2),
           _formatNum(v.stockIn, 2),
           _formatNum(v.stockOut, 2),
+          _formatNum(v.transitShrinkage, 2),
+          _formatNum(v.manualAdjustments, 2),
           _formatNum(v.theoreticalStock, 2),
           _formatNum(v.actualStock, 2),
           _formatNum(v.variance, 2),
           '${_formatNum(v.variancePercent, 1)}%',
+          _formatNum(v.unitCost, 2),
+          _formatNum(v.unexplainedVarianceValue, 2),
+          v.primaryLeakageCauseLabel,
           v.varianceCategory.toUpperCase(),
         ]);
       }
@@ -304,6 +314,8 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
                 'Actual',
                 'Variance',
                 'Variance %',
+                'Loss Value',
+                'Primary Cause',
                 'Category',
               ],
               data: items
@@ -316,6 +328,8 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
                         '${_formatNum(v.actualStock, 2)} ${v.unit}',
                         '${_formatNum(v.variance, 2)} ${v.unit}',
                         '${_formatNum(v.variancePercent, 1)}%',
+                        _formatNum(v.unexplainedVarianceValue, 2),
+                        v.primaryLeakageCauseLabel,
                         v.varianceCategory.toUpperCase(),
                       ])
                   .toList(),
@@ -548,7 +562,7 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
         // Content
         Expanded(
           child: _isLoading
-              ? Center(child: CircularProgressIndicator(color: primary))
+              ? const QoreAnalyticsSkeleton(showChart: false, tableRows: 7)
               // FIX H15: show error state with a retry button
               : _errorMessage != null
                   ? Center(
@@ -760,9 +774,8 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
                           default:
                             vColor = Colors.green;
                         }
-                        final totalIn = v.purchases + v.transfersIn;
-                        final totalOut =
-                            v.posDeductions + v.transfersOut + v.wasteLogged;
+                        final totalIn = v.stockIn;
+                        final totalOut = v.stockOut;
 
                         return Container(
                           padding: const EdgeInsets.symmetric(
@@ -901,22 +914,35 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
             child: Icon(icon, color: color, size: 20),
           ),
           const SizedBox(width: 12),
-          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(value,
-                style: TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: -1.0,
-                  color: theme.textTheme.bodyLarge?.color,
-                )),
-            Text(label.toUpperCase(),
-                style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w800,
-                  color: theme.textTheme.bodySmall?.color?.withOpacity(0.6),
-                  letterSpacing: 0.5,
-                )),
-          ]),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 26,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: -1.0,
+                    color: theme.textTheme.bodyLarge?.color,
+                  ),
+                ),
+                Text(
+                  label.toUpperCase(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    color: theme.textTheme.bodySmall?.color?.withOpacity(0.6),
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ]),
       );
   }

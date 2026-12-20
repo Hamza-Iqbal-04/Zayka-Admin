@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../Widgets/TimeUtils.dart';
@@ -20,10 +21,12 @@ class OfflinePosSyncService extends ChangeNotifier {
   bool _isReconciling = false;
   DateTime? _lastRunAt;
   int _lastSyncedCount = 0;
+  Map<String, Duration> _oldestPendingAgeByBranch = const {};
 
   bool get isReconciling => _isReconciling;
   DateTime? get lastRunAt => _lastRunAt;
   int get lastSyncedCount => _lastSyncedCount;
+  Map<String, Duration> get oldestPendingAgeByBranch => _oldestPendingAgeByBranch;
 
   void scheduleReconcile({
     required List<String> branchIds,
@@ -52,52 +55,136 @@ class OfflinePosSyncService extends ChangeNotifier {
 
     var synced = 0;
     final branchesToRecompute = <String>{};
+    final oldestPendingMsByBranch = <String, int>{};
     try {
-      final allowedBranches = branchIds.toSet();
+      final normalizedScope = branchIds
+          .map((id) => id.trim())
+          .where((id) => id.isNotEmpty)
+          .toSet();
+      if (normalizedScope.isEmpty) {
+        _oldestPendingAgeByBranch = const {};
+        return;
+      }
 
-      final operationSnap = await _db
-          .collection(PosFirestoreMutationService.operationsCollection)
-          .where('syncStatus', isEqualTo: 'pending')
-          .limit(500)
-          .get();
-      final operations = operationSnap.docs.where((doc) {
-        final opBranches = _stringList(doc.data()['branchIds']);
-        return opBranches.isNotEmpty &&
-            opBranches.any(allowedBranches.contains);
-      }).toList()
+      // Query each branch independently with a page cursor so an unscoped
+      // global query is never rejected by branch-scoped list rules and a
+      // large backlog on one branch cannot starve another branch (POS-04).
+      final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      for (final branchId in normalizedScope) {
+        DocumentSnapshot<Map<String, dynamic>>? cursor;
+        var indexReady = true;
+        while (true) {
+          Query<Map<String, dynamic>> q = _db
+              .collection(PosFirestoreMutationService.operationsCollection)
+              .where('branchIds', arrayContains: branchId)
+              .where('syncStatus', isEqualTo: 'pending');
+          if (indexReady) {
+            q = q.orderBy('createdAt');
+          }
+          q = q.limit(200);
+          if (cursor != null) {
+            q = q.startAfterDocument(cursor);
+          }
+          QuerySnapshot<Map<String, dynamic>> snap;
+          try {
+            snap = await q.get();
+          } on FirebaseException catch (fe) {
+            // Fallback without orderBy if composite index is still building.
+            if (fe.code == 'failed-precondition' && indexReady) {
+              indexReady = false;
+              cursor = null;
+              continue;
+            }
+            rethrow;
+          }
+          if (snap.docs.isEmpty) break;
+          for (final doc in snap.docs) {
+            docsById[doc.id] = doc;
+            final createdMs = _operationSortMs(doc.data());
+            if (createdMs > 0) {
+              final prev = oldestPendingMsByBranch[branchId];
+              if (prev == null || createdMs < prev) {
+                oldestPendingMsByBranch[branchId] = createdMs;
+              }
+            }
+          }
+          cursor = snap.docs.last;
+          if (snap.docs.length < 200) break;
+        }
+
+        // Also sweep transient 'failed' operations below max retry threshold.
+        try {
+          final failedSnap = await _db
+              .collection(PosFirestoreMutationService.operationsCollection)
+              .where('branchIds', arrayContains: branchId)
+              .where('syncStatus', isEqualTo: 'failed')
+              .limit(100)
+              .get();
+          for (final doc in failedSnap.docs) {
+            final retries = (doc.data()['retryCount'] as num?)?.toInt() ?? 0;
+            if (retries >= 5) continue;
+            docsById[doc.id] = doc;
+            final createdMs = _operationSortMs(doc.data());
+            if (createdMs > 0) {
+              final prev = oldestPendingMsByBranch[branchId];
+              if (prev == null || createdMs < prev) {
+                oldestPendingMsByBranch[branchId] = createdMs;
+              }
+            }
+          }
+        } catch (e) {
+          debugPrint('Offline failed op sweep skipped for $branchId: $e');
+        }
+      }
+
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      _oldestPendingAgeByBranch = oldestPendingMsByBranch.map(
+        (branch, oldestMs) => MapEntry(
+          branch,
+          Duration(milliseconds: (nowMs - oldestMs).clamp(0, nowMs)),
+        ),
+      );
+
+      final operations = docsById.values.toList()
         ..sort((a, b) =>
             _operationSortMs(a.data()).compareTo(_operationSortMs(b.data())));
 
       for (final operation in operations) {
         try {
           final opBranches = _stringList(operation.data()['branchIds'])
-              .where(allowedBranches.contains);
+              .where(normalizedScope.contains);
           branchesToRecompute.addAll(opBranches);
 
           await _reconcileOperation(
             operationRef: operation.reference,
             operationData: operation.data(),
-            allowedBranches: allowedBranches,
+            allowedBranches: normalizedScope,
             performedBy: performedBy,
           );
           synced++;
           // Rate-limiting throttle: 150ms delay protects against Firestore write contention
           await Future.delayed(const Duration(milliseconds: 150));
         } catch (error) {
-          await _markOperationFailed(operation.reference, error);
+          final currentRetries =
+              (operation.data()['retryCount'] as num?)?.toInt() ?? 0;
+          await _markOperationFailed(
+            operation.reference,
+            error,
+            currentRetryCount: currentRetries,
+          );
           debugPrint(
               'Offline POS operation reconcile skipped ${operation.id}: $error');
         }
       }
 
       synced += await _reconcileLegacyPendingOrders(
-        allowedBranches: allowedBranches,
+        allowedBranches: normalizedScope,
         performedBy: performedBy,
       );
 
       // Reconcile disk-persisted vault orders with duplicate detection
       synced += await _reconcileVaultOrders(
-        allowedBranches: allowedBranches,
+        allowedBranches: normalizedScope,
         performedBy: performedBy,
       );
 
@@ -150,14 +237,39 @@ class OfflinePosSyncService extends ChangeNotifier {
     required Set<String> allowedBranches,
     required String performedBy,
   }) async {
+    if (allowedBranches.isEmpty) return 0;
     var synced = 0;
-    final needsNumberSnap = await _db
-        .collection(AppConstants.collectionOrders)
-        .where('requiresOrderNumberReconciliation', isEqualTo: true)
-        .limit(200)
-        .get();
+    final branchList = allowedBranches.toList(growable: false);
+    final needsNumberById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+    final pendingById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
 
-    for (final doc in needsNumberSnap.docs) {
+    for (var i = 0; i < branchList.length; i += 10) {
+      final chunk = branchList.sublist(
+        i,
+        i + 10 > branchList.length ? branchList.length : i + 10,
+      );
+      final needsNumberSnap = await _db
+          .collection(AppConstants.collectionOrders)
+          .where('branchIds', arrayContainsAny: chunk)
+          .where('requiresOrderNumberReconciliation', isEqualTo: true)
+          .limit(200)
+          .get();
+      for (final doc in needsNumberSnap.docs) {
+        needsNumberById[doc.id] = doc;
+      }
+
+      final pendingSnap = await _db
+          .collection(AppConstants.collectionOrders)
+          .where('branchIds', arrayContainsAny: chunk)
+          .where('offlineSyncStatus', isEqualTo: 'pending_upload')
+          .limit(200)
+          .get();
+      for (final doc in pendingSnap.docs) {
+        pendingById[doc.id] = doc;
+      }
+    }
+
+    for (final doc in needsNumberById.values) {
       final data = doc.data();
       final orderBranchIds = _stringList(data['branchIds']);
       if (orderBranchIds.isEmpty ||
@@ -178,12 +290,7 @@ class OfflinePosSyncService extends ChangeNotifier {
       }
     }
 
-    final pendingSnap = await _db
-        .collection(AppConstants.collectionOrders)
-        .where('offlineSyncStatus', isEqualTo: 'pending_upload')
-        .limit(50)
-        .get();
-    for (final doc in pendingSnap.docs) {
+    for (final doc in pendingById.values) {
       final data = doc.data();
       if (data['requiresOrderNumberReconciliation'] == true) continue;
       final orderBranchIds = _stringList(data['branchIds']);
@@ -232,6 +339,28 @@ class OfflinePosSyncService extends ChangeNotifier {
         performedBy: performedBy,
       );
       return;
+    }
+
+    if (orderIds.isEmpty &&
+        (type == 'register_open' ||
+            type == 'register_force_close' ||
+            type == 'register_close')) {
+      final rawPayload = operationData['payload'];
+      final sessionId = rawPayload is Map
+          ? (rawPayload['sessionId']?.toString().trim() ?? '')
+          : '';
+      if (sessionId.isNotEmpty) {
+        final regRef = _db.collection('pos_registers').doc(sessionId);
+        final regSnap = await regRef.get();
+        if (regSnap.exists) {
+          await regRef.update({
+            'offlineUpdated': false,
+            'offlineSyncStatus': 'synced',
+            'offlineSyncedAt': FieldValue.serverTimestamp(),
+            'offlineSyncedBy': performedBy,
+          });
+        }
+      }
     }
 
     for (final orderId in orderIds) {
@@ -288,11 +417,14 @@ class OfflinePosSyncService extends ChangeNotifier {
         return 'order_already_flagged:$orderId';
       }
       if (type == 'payment_finalize') {
-        if (!PosOrderLifecycle.isPaymentCaptured(data)) {
+        final paymentStatus =
+            data['paymentStatus']?.toString().trim().toLowerCase() ?? '';
+        final paid = PosOrderLifecycle.paidAmountFromData(data);
+        final isPartial = paymentStatus == 'partial' || paid > 0.0;
+        if (!PosOrderLifecycle.isPaymentCaptured(data) && !isPartial) {
           return 'payment_not_captured:$orderId';
         }
         final total = PosOrderLifecycle.totalAmountFromData(data);
-        final paid = PosOrderLifecycle.paidAmountFromData(data);
         final excess = paid - total;
         if (excess > 0.01) {
           final paymentMethod = data['paymentMethod']?.toString();
@@ -350,11 +482,14 @@ class OfflinePosSyncService extends ChangeNotifier {
 
   Future<void> _markOperationFailed(
     DocumentReference<Map<String, dynamic>> operationRef,
-    Object error,
-  ) async {
+    Object error, {
+    int currentRetryCount = 0,
+  }) async {
+    final nextRetry = currentRetryCount + 1;
+    final terminal = nextRetry >= 5;
     await operationRef.set({
-      'syncStatus': 'failed',
-      'status': 'failed',
+      'syncStatus': terminal ? 'failed' : 'pending',
+      'status': terminal ? 'failed' : 'pending',
       'lastError': error.toString(),
       'retryCount': FieldValue.increment(1),
       'attempts': FieldValue.increment(1),
@@ -368,8 +503,13 @@ class OfflinePosSyncService extends ChangeNotifier {
     required String branchId,
     required String performedBy,
   }) {
+    final now = TimeUtils.nowQatar();
+    final year = now.year.toString();
+    final month = now.month.toString().padLeft(2, '0');
+    final day = now.day.toString().padLeft(2, '0');
+    final today = '$year-$month-$day';
     final counterRef =
-        _db.collection(AppConstants.collectionOrderCounters).doc(branchId);
+        _db.collection('Counters').doc('branch_${branchId}_$today');
 
     return _db.runTransaction<void>((tx) async {
       final orderSnap = await tx.get(orderRef);
@@ -385,19 +525,23 @@ class OfflinePosSyncService extends ChangeNotifier {
       }
 
       final counterSnap = await tx.get(counterRef);
-      final current = (counterSnap.data()?['counter'] as num?)?.toInt() ?? 0;
+      final current = (counterSnap.data()?['count'] as num?)?.toInt() ?? 0;
       final next = current + 1;
+      final formatted = '$year$month$day${next.toString().padLeft(3, '0')}';
       tx.set(
           counterRef,
           {
-            'counter': next,
+            'count': next,
+            'branchId': branchId,
+            'branchIds': [branchId],
+            'date': today,
             'lastUpdated': FieldValue.serverTimestamp(),
             'lastUpdatedBy': performedBy,
           },
           SetOptions(merge: true));
       tx.update(orderRef, {
-        'orderNumber': next,
-        'dailyOrderNumber': next.toString(),
+        'orderNumber': int.parse(formatted),
+        'dailyOrderNumber': formatted,
         'offlineSyncStatus': 'synced',
         'requiresOrderNumberReconciliation': false,
         'offlineSyncedAt': FieldValue.serverTimestamp(),
@@ -445,10 +589,32 @@ class OfflinePosSyncService extends ChangeNotifier {
     final branchRef =
         _db.collection(AppConstants.collectionBranch).doc(branchId);
     final branchSnap = await branchRef.get();
-    final tableRoot =
-        branchSnap.data()?.containsKey('tables') == true ? 'tables' : 'Tables';
+    if (!branchSnap.exists) return;
+    final tableRoot = _resolveTableRoot(branchSnap.data(), tableId);
     if (active.isEmpty) {
-      await branchRef.set({
+      final branchData = branchSnap.data();
+      final rawRoot = branchData?[tableRoot];
+      final rootMap = rawRoot is Map
+          ? Map<String, dynamic>.from(rawRoot)
+          : const <String, dynamic>{};
+      final rawTable = rootMap[tableId];
+      final tableData = rawTable is Map
+          ? Map<String, dynamic>.from(rawTable)
+          : const <String, dynamic>{};
+      final currentTableStatus =
+          (tableData['status'] ?? 'available').toString().toLowerCase();
+      final hasReservationHold =
+          (tableData['reservationId']?.toString().trim().isNotEmpty == true) ||
+              currentTableStatus == 'reserved';
+      final hasSeatingHold =
+          (tableData['seatingHoldId']?.toString().trim().isNotEmpty == true);
+      if (hasReservationHold ||
+          hasSeatingHold ||
+          currentTableStatus == 'available' ||
+          currentTableStatus == 'dirty') {
+        return;
+      }
+      await branchRef.update({
         '$tableRoot.$tableId.status': 'dirty',
         '$tableRoot.$tableId.occupiedSource': FieldValue.delete(),
         '$tableRoot.$tableId.currentOrderId': FieldValue.delete(),
@@ -458,11 +624,11 @@ class OfflinePosSyncService extends ChangeNotifier {
             FieldValue.serverTimestamp(),
         '$tableRoot.$tableId.lastTableReconcileReason': 'offline_pos_sync',
         '$tableRoot.$tableId.lastTableReconciledBy': performedBy,
-      }, SetOptions(merge: true));
+      });
       return;
     }
 
-    await branchRef.set({
+    await branchRef.update({
       '$tableRoot.$tableId.status': 'occupied',
       '$tableRoot.$tableId.occupiedSource': 'pos_order',
       '$tableRoot.$tableId.currentOrderId': active.first.id,
@@ -471,7 +637,21 @@ class OfflinePosSyncService extends ChangeNotifier {
       '$tableRoot.$tableId.lastTableReconciledAt': FieldValue.serverTimestamp(),
       '$tableRoot.$tableId.lastTableReconcileReason': 'offline_pos_sync',
       '$tableRoot.$tableId.lastTableReconciledBy': performedBy,
-    }, SetOptions(merge: true));
+    });
+  }
+
+  static String _resolveTableRoot(Map<String, dynamic>? branchData, String tableId) {
+    if (branchData == null) return 'Tables';
+    for (final key in const ['Tables', 'DineInTables', 'tables']) {
+      final raw = branchData[key];
+      if (raw is Map && raw.containsKey(tableId)) {
+        return key;
+      }
+    }
+    if (branchData['Tables'] is Map) return 'Tables';
+    if (branchData['DineInTables'] is Map) return 'DineInTables';
+    if (branchData['tables'] is Map) return 'tables';
+    return 'Tables';
   }
 
   Future<void> _deductInventoryIfReady(
@@ -505,13 +685,37 @@ class OfflinePosSyncService extends ChangeNotifier {
       'inventoryDeductionStatus': 'pending',
       'inventoryDeductionPendingAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
-    await _inventoryService.deductForOrder(
-      orderId: orderRef.id,
-      branchIds: branchIds,
-      recordedBy: performedBy,
-    );
-    final fresh = await orderRef.get();
-    final deducted = fresh.data()?['inventoryDeducted'] == true;
+    await _db
+        .collection(PosFirestoreMutationService.inventoryOutboxCollection)
+        .doc(orderRef.id)
+        .set({
+      'orderId': orderRef.id,
+      'branchIds': branchIds,
+      'action': 'deduct',
+      'status': 'pending',
+      'attempts': 0,
+      'recordedBy': performedBy,
+      'createdAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+    try {
+      await FirebaseFunctions.instanceFor(region: 'us-central1')
+          .httpsCallable('posProcessInventoryOutboxNow')
+          .call({'orderId': orderRef.id}).timeout(const Duration(seconds: 8));
+    } catch (e) {
+      debugPrint('posProcessInventoryOutboxNow sync fallback for ${orderRef.id}: $e');
+    }
+    var fresh = await orderRef.get();
+    var deducted = fresh.data()?['inventoryDeducted'] == true;
+    if (!deducted) {
+      await _inventoryService.deductForOrder(
+        orderId: orderRef.id,
+        branchIds: branchIds,
+        recordedBy: performedBy,
+      );
+      fresh = await orderRef.get();
+      deducted = fresh.data()?['inventoryDeducted'] == true;
+    }
     await orderRef.set({
       'inventoryDeductionStatus': deducted ? 'synced' : 'pending_review',
       'inventoryDeductionSyncedAt':
@@ -524,14 +728,14 @@ class OfflinePosSyncService extends ChangeNotifier {
     for (final branchId in branchIds.toSet()) {
       final openSnap = await _db
           .collection('pos_registers')
-          .where('branchIds', arrayContains: branchId)
+          .where('branchId', isEqualTo: branchId)
           .where('closedAt', isNull: true)
           .limit(10)
           .get();
 
       final todaySnap = await _db
           .collection('pos_registers')
-          .where('branchIds', arrayContains: branchId)
+          .where('branchId', isEqualTo: branchId)
           .where('date', isEqualTo: _todayString())
           .limit(10)
           .get();
@@ -556,6 +760,12 @@ class OfflinePosSyncService extends ChangeNotifier {
         );
         final openingBalance =
             (data['openingBalance'] as num?)?.toDouble() ?? 0.0;
+        final expectedBalance = openingBalance +
+            metrics.totalCashSales +
+            metrics.totalPaidIns -
+            metrics.totalCashDrops -
+            metrics.totalPaidOuts -
+            metrics.totalRefunds;
         await doc.reference.set({
           'totalOrders': metrics.totalOrders,
           'totalCancelled': metrics.totalCancelled,
@@ -563,9 +773,10 @@ class OfflinePosSyncService extends ChangeNotifier {
           'totalCardSales': metrics.totalCardSales,
           'totalOnlineSales': metrics.totalOnlineSales,
           'totalRefunds': metrics.totalRefunds,
-          'expectedBalance': double.parse(
-            (openingBalance + metrics.totalCashSales).toStringAsFixed(2),
-          ),
+          'totalCashDrops': metrics.totalCashDrops,
+          'totalPaidOuts': metrics.totalPaidOuts,
+          'totalPaidIns': metrics.totalPaidIns,
+          'expectedBalance': double.parse(expectedBalance.toStringAsFixed(2)),
           'lastRecomputedAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true));
       }

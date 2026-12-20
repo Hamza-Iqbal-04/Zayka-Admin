@@ -175,7 +175,7 @@ class VarianceAnalysisService {
       final branchStocks =
           ingData['branchStocks'] as Map<String, dynamic>? ?? {};
       final currentStock = SafeFirestoreValue.number(
-        branchStocks[branchId] ?? ingData['currentStock'],
+        branchStocks.containsKey(branchId) ? branchStocks[branchId] : 0.0,
         fallback: 0.0,
       );
 
@@ -184,6 +184,7 @@ class VarianceAnalysisService {
       // Categorize movements
       double purchases = 0, transfersIn = 0, posDeductions = 0;
       double transfersOut = 0, wasteLogged = 0, transitShrinkage = 0, manualAdjustments = 0;
+      double stocktakeAdjustments = 0;
 
       for (final m in movements) {
         final type = (m['movementType'] ?? m['type'] ?? '').toString();
@@ -199,6 +200,9 @@ class VarianceAnalysisService {
             break;
           case 'order_deduction':
           case 'production_consumption':
+          case 'bulk_order_raw_consumption':
+          case 'bulk_order_dish_consumption':
+          case 'bulk_order_fulfillment':
             posDeductions += qty.abs();
             break;
           case 'order_restoration':
@@ -211,10 +215,21 @@ class VarianceAnalysisService {
           case 'dish_transfer_out':
             transfersOut += qty.abs();
             break;
+          case 'transfer_cancelled_return':
+          case 'dish_transfer_cancelled_return':
+            if (qty > 0) {
+              transfersIn += qty.abs();
+            } else {
+              transfersOut += qty.abs();
+            }
+            break;
           case 'waste':
           case 'waste_writeoff':
           case 'waste_dish_ingredient':
             wasteLogged += qty.abs();
+            break;
+          case 'waste_rollback':
+            wasteLogged = (wasteLogged - qty.abs()).clamp(0.0, double.infinity);
             break;
           case 'transfer_in_shrinkage':
             transitShrinkage += qty.abs();
@@ -223,6 +238,7 @@ class VarianceAnalysisService {
             manualAdjustments += qty;
             break;
           case 'stocktake':
+            stocktakeAdjustments += qty;
             break;
           case 'transfer_rollback':
           case 'dish_transfer_rollback':
@@ -244,7 +260,8 @@ class VarianceAnalysisService {
 
       final netMovement = purchases +
           transfersIn +
-          manualAdjustments -
+          manualAdjustments +
+          stocktakeAdjustments -
           posDeductions -
           transfersOut -
           wasteLogged -
@@ -291,10 +308,12 @@ class VarianceAnalysisService {
         // If variance is substantial on high-value items without proportional sales -> Theft / Unrecorded
         if (hasActiveSales && unexplainedQty <= (posDeductions * 0.20)) {
           primaryCause = 'over_portioning';
+        } else if (wasteLogged > 0 && unexplainedQty <= wasteLogged) {
+          primaryCause = 'spoilage_waste';
         } else if (isHighValue || unexplainedQty > (posDeductions * 0.20)) {
           primaryCause = 'theft_or_unrecorded';
         } else {
-          primaryCause = 'theft_or_unrecorded';
+          primaryCause = 'unexplained_loss';
         }
       } else if (variance > 0.001) {
         primaryCause = 'surplus_or_unrecorded_receipt';
@@ -364,7 +383,11 @@ class VarianceAnalysisService {
         report.where((v) => v.primaryLeakageCause == 'spoilage_waste').length;
 
     final totalVarianceValue = report.fold<double>(
-        0.0, (runningSum, v) => runningSum + (v.variance.isFinite ? v.variance.abs() : 0.0));
+      0.0,
+      (runningSum, v) =>
+          runningSum +
+          (v.variance.isFinite ? v.variance.abs() * v.unitCost : 0.0),
+    );
     final totalUnexplainedLossValue = report.fold<double>(
         0.0, (runningSum, v) => runningSum + v.unexplainedVarianceValue);
     final totalKnownLossQty = report.fold<double>(

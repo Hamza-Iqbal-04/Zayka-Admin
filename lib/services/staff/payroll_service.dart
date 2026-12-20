@@ -3400,13 +3400,32 @@ class PayrollService {
       int pendingLeaveCount = 0;
 
       try {
-        Query leaveQ = _db.collection('leave_requests');
+        Query leaveQ = _db
+            .collection('leave_requests')
+            .where('status', whereIn: ['pending', 'approved'])
+            .orderBy('requestedAt', descending: true);
         if (normalizedBranchIds.isNotEmpty &&
             normalizedBranchIds.length <= 10) {
           leaveQ =
               leaveQ.where('branchIds', arrayContainsAny: normalizedBranchIds);
         }
-        final leaveSnap = await leaveQ.get();
+        QuerySnapshot leaveSnap;
+        try {
+          leaveSnap = await leaveQ.limit(500).get();
+        } catch (_) {
+          // Fallback if a composite index or requestedAt field is missing
+          Query fallbackQ = _db
+              .collection('leave_requests')
+              .where('status', whereIn: ['pending', 'approved']);
+          if (normalizedBranchIds.isNotEmpty &&
+              normalizedBranchIds.length <= 10) {
+            fallbackQ = fallbackQ.where(
+              'branchIds',
+              arrayContainsAny: normalizedBranchIds,
+            );
+          }
+          leaveSnap = await fallbackQ.get();
+        }
         for (final doc in leaveSnap.docs) {
           final ld = doc.data() as Map<String, dynamic>;
           if (normalizedBranchIds.isNotEmpty) {
@@ -3439,7 +3458,9 @@ class PayrollService {
             }
           }
         }
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('⚠️ getHRAnalyticsSnapshot leave_requests warning: $e');
+      }
       // ─────────────────────────────────────────────────────────────────────
 
       if (run == null) {

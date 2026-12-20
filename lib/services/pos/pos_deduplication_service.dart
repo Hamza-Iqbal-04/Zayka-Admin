@@ -2,7 +2,6 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
-import '../../Widgets/TimeUtils.dart';
 import '../../constants.dart';
 import 'offline_pos_storage_queue.dart';
 import 'pos_firestore_mutation_service.dart';
@@ -87,13 +86,16 @@ class PosDeduplicationService {
       }
 
       // 1. Direct idempotency check: was this exact vaultId or operationId already uploaded?
-      final opId = queuedOrder.orderPayload['orderOperationId']?.toString() ?? '';
+      final opId = queuedOrder.originalOperationId?.trim().isNotEmpty == true
+          ? queuedOrder.originalOperationId!.trim()
+          : (queuedOrder.orderPayload['orderOperationId']?.toString() ?? '');
       if (opId.isNotEmpty) {
         final opDoc = await _db
             .collection(PosFirestoreMutationService.operationsCollection)
             .doc(opId)
             .get();
-        if (opDoc.exists && opDoc.data()?['status'] == 'completed') {
+        final opStatus = opDoc.data()?['status']?.toString().toLowerCase();
+        if (opDoc.exists && (opStatus == 'completed' || opStatus == 'synced')) {
           return PosCollisionCheckResult(
             queuedOrder: queuedOrder,
             collisionType: PosCollisionType.alreadyUploaded,
@@ -108,6 +110,7 @@ class PosDeduplicationService {
           .collection(AppConstants.collectionOrders)
           .where('branchIds', arrayContains: branchId)
           .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(windowStart))
+          .orderBy('timestamp', descending: true)
           .limit(100)
           .get();
 
@@ -160,7 +163,9 @@ class PosDeduplicationService {
 
         // 3. Dine-In Table Conflict:
         // Table is currently occupied by a different active order on the cloud
-        if (queuedOrder.orderType.toLowerCase() == 'dinein' &&
+        final normalizedQueuedType =
+            queuedOrder.orderType.toLowerCase().replaceAll(RegExp(r'[^a-z]'), '');
+        if (normalizedQueuedType == 'dinein' &&
             queuedOrder.tableId != null &&
             queuedOrder.tableId!.isNotEmpty) {
           final docTableId = data['tableId']?.toString();
@@ -239,22 +244,37 @@ class PosDeduplicationService {
     required PosMutationActor actor,
     bool markForcePushed = true,
   }) async {
-    final payload = Map<String, dynamic>.from(order.orderPayload);
+    final rehydrated = OfflinePosStorageQueue.rehydratePayload(order.orderPayload);
+    final payload = rehydrated is Map<String, dynamic>
+        ? Map<String, dynamic>.from(rehydrated)
+        : Map<String, dynamic>.from(order.orderPayload);
     payload['offlineVaultId'] = order.localVaultId;
     payload['originalOfflineCreatedAt'] = order.createdAt.toIso8601String();
     if (markForcePushed) {
       payload['forceResyncedAfterCrash'] = true;
     }
+    final preservedOpId = (order.originalOperationId?.trim().isNotEmpty == true)
+        ? order.originalOperationId!.trim()
+        : ((payload['orderOperationId']?.toString().trim().isNotEmpty == true)
+            ? payload['orderOperationId'].toString().trim()
+            : 'op_vault_${order.localVaultId}');
 
     final result = await PosFirestoreMutationService.instance.submitOrder(
       orderData: payload,
       branchId: order.branchId,
-      operationId: 'op_vault_${order.localVaultId}',
+      existingOrderIds: order.existingOrderIds,
+      operationId: preservedOpId,
       actor: actor,
       allowOfflineQueuing: false, // Must be online to reconcile
     );
 
-    // Remove from vault on successful submission
+    if (result.offlineQueued || result.orderId.trim().isEmpty) {
+      throw StateError(
+        'Order could not be confirmed online and was kept in the offline vault.',
+      );
+    }
+
+    // Remove from vault only after verified online submission
     await OfflinePosStorageQueue.removeOrder(order.localVaultId);
     return result;
   }
@@ -266,8 +286,11 @@ class PosDeduplicationService {
     Map<String, dynamic> cloudOrder,
   ) {
     // 1. Must be same order type
-    final cloudType = cloudOrder['orderType']?.toString().toLowerCase() ?? '';
+    final cloudType = (cloudOrder['Order_type'] ?? cloudOrder['orderType'] ?? '')
+        .toString()
+        .toLowerCase();
     final queuedType = queued.orderType.toLowerCase();
+    final normalizedQueuedType = queuedType.replaceAll(RegExp(r'[^a-z]'), '');
     if (cloudType.isNotEmpty &&
         queuedType.isNotEmpty &&
         cloudType != queuedType &&
@@ -276,7 +299,7 @@ class PosDeduplicationService {
     }
 
     // 2. For Dine-In: Must be same table
-    if (queuedType == 'dinein') {
+    if (normalizedQueuedType == 'dinein') {
       final cloudTable = cloudOrder['tableId']?.toString();
       if (queued.tableId == null ||
           queued.tableId!.isEmpty ||
@@ -286,7 +309,7 @@ class PosDeduplicationService {
     }
 
     // 3. For Takeaway/Delivery: Check customer phone if present
-    if (queuedType != 'dinein' &&
+    if (normalizedQueuedType != 'dinein' &&
         queued.customerPhone != null &&
         queued.customerPhone!.trim().isNotEmpty) {
       final cleanQueuedPhone =
@@ -298,9 +321,15 @@ class PosDeduplicationService {
           .replaceAll(RegExp(r'[^0-9]'), '');
       if (cleanQueuedPhone.length >= 7 &&
           cloudPhone != null &&
-          cloudPhone.isNotEmpty &&
-          cleanQueuedPhone != cloudPhone) {
-        return false;
+          cloudPhone.isNotEmpty) {
+        final exactMatch = cleanQueuedPhone == cloudPhone;
+        final suffixMatch = cleanQueuedPhone.length >= 8 &&
+            cloudPhone.length >= 8 &&
+            (cleanQueuedPhone.endsWith(cloudPhone) ||
+                cloudPhone.endsWith(cleanQueuedPhone));
+        if (!exactMatch && !suffixMatch) {
+          return false;
+        }
       }
     }
 
@@ -311,11 +340,15 @@ class PosDeduplicationService {
     }
 
     // 5. Semantic Item Fingerprint Match
+    final cloudPhoneRaw = (cloudOrder['customerPhone'] ??
+            cloudOrder['phone'] ??
+            cloudOrder['userPhone'])
+        ?.toString();
     final cloudItems = (cloudOrder['items'] as List?) ?? [];
     final cloudFingerprint = OfflinePosStorageQueue.calculateSemanticFingerprint(
       branchId: queued.branchId,
       tableId: cloudOrder['tableId']?.toString(),
-      customerPhone: cloudOrder['customerPhone']?.toString(),
+      customerPhone: cloudPhoneRaw,
       items: cloudItems,
       totalAmount: cloudTotal,
     );
@@ -334,6 +367,22 @@ class PosDeduplicationService {
     return normA == normB;
   }
 
+  static String _itemSignature(Map raw) {
+    final id = (raw['productId'] ?? raw['itemId'] ?? raw['menuItemId'] ?? '')
+        .toString();
+    final variant = (raw['variantName'] ?? raw['variant'] ?? '').toString().trim();
+    final notes = (raw['notes'] ?? '').toString().trim();
+    final rawAddons = raw['addons'] ?? raw['addOns'] ?? raw['modifiers'] ?? raw['extras'];
+    final addonIds = rawAddons is Iterable
+        ? rawAddons
+            .whereType<Map>()
+            .map((a) => '${a['name'] ?? a['id'] ?? ''}:${a['count'] ?? a['quantity'] ?? 1}')
+            .toList()
+        : const <String>[];
+    addonIds.sort();
+    return '$id|$variant|$notes|${addonIds.join(",")}';
+  }
+
   static bool _itemsMatchExactly(List? itemsA, List? itemsB) {
     if (itemsA == null || itemsB == null) return false;
     if (itemsA.length != itemsB.length) return false;
@@ -341,25 +390,23 @@ class PosDeduplicationService {
     final mapA = <String, int>{};
     for (final raw in itemsA) {
       if (raw is! Map) return false;
-      final id = (raw['productId'] ?? raw['itemId'] ?? raw['menuItemId'] ?? '')
-          .toString();
+      final sig = _itemSignature(raw);
       final rawQty = raw['quantity'] ?? raw['qty'];
       final int qty = (rawQty is num)
           ? rawQty.toInt()
           : (int.tryParse(rawQty?.toString() ?? '') ?? 1);
-      mapA[id] = (mapA[id] ?? 0) + qty;
+      mapA[sig] = (mapA[sig] ?? 0) + qty;
     }
 
     final mapB = <String, int>{};
     for (final raw in itemsB) {
       if (raw is! Map) return false;
-      final id = (raw['productId'] ?? raw['itemId'] ?? raw['menuItemId'] ?? '')
-          .toString();
+      final sig = _itemSignature(raw);
       final rawQty = raw['quantity'] ?? raw['qty'];
       final int qty = (rawQty is num)
           ? rawQty.toInt()
           : (int.tryParse(rawQty?.toString() ?? '') ?? 1);
-      mapB[id] = (mapB[id] ?? 0) + qty;
+      mapB[sig] = (mapB[sig] ?? 0) + qty;
     }
 
     if (mapA.length != mapB.length) return false;

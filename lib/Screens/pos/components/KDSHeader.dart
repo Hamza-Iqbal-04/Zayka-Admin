@@ -38,78 +38,83 @@ class KDSHeader extends StatelessWidget {
           bottom: BorderSide(color: isDark ? Colors.white10 : Colors.grey[200]!),
         ),
       ),
-      child: Row(
-        children: [
-          // Title
-          Icon(Icons.kitchen, color: const Color(0xFF8AB4F8), size: 22),
-          const SizedBox(width: 10),
-          Text(
-            'Kitchen Display',
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: isDark ? Colors.white : Colors.black87,
-            ),
-          ),
-          const SizedBox(width: 20),
-
-          // Status filter chips
-          _chip('All', 'all'),
-          const SizedBox(width: 6),
-          _chip('New', 'new'),
-          const SizedBox(width: 6),
-          _chip('Cooking', 'inProgress'),
-
-          const Spacer(),
-
-          // Date range filter
-          if (onDateRangeChanged != null)
-            Container(
-              height: 32,
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              decoration: BoxDecoration(
-                color: isDark ? Colors.white.withValues(alpha: 0.06) : Colors.grey[100],
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: isDark ? Colors.white12 : Colors.grey[300]!),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            // Title
+            const Icon(Icons.kitchen, color: Color(0xFF8AB4F8), size: 22),
+            const SizedBox(width: 10),
+            Text(
+              'Kitchen Display',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+                color: isDark ? Colors.white : Colors.black87,
               ),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  value: dateRange,
-                  isDense: true,
-                  style: TextStyle(fontSize: 12, color: isDark ? Colors.white : Colors.black87),
-                  dropdownColor: isDark ? const Color(0xFF252545) : Colors.white,
-                  icon: Icon(Icons.calendar_today, size: 14, color: isDark ? Colors.white54 : Colors.grey),
-                  items: const [
-                    DropdownMenuItem(value: 'today', child: Text('Today')),
-                    DropdownMenuItem(value: 'yesterday', child: Text('Yesterday')),
-                    DropdownMenuItem(value: 'week', child: Text('Last 7 Days')),
-                  ],
-                  onChanged: (v) { if (v != null) onDateRangeChanged!(v); },
+            ),
+            const SizedBox(width: 20),
+
+            // Status filter chips
+            _chip('All', 'all'),
+            const SizedBox(width: 6),
+            _chip('New', 'new'),
+            const SizedBox(width: 6),
+            _chip('Cooking', 'inProgress'),
+
+            const SizedBox(width: 20),
+
+            // Date range filter
+            if (onDateRangeChanged != null)
+              Container(
+                height: 32,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(
+                  color: isDark ? Colors.white.withValues(alpha: 0.06) : Colors.grey[100],
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: isDark ? Colors.white12 : Colors.grey[300]!),
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    value: const {'today', 'yesterday', 'week'}.contains(dateRange)
+                        ? dateRange
+                        : 'today',
+                    isDense: true,
+                    style: TextStyle(fontSize: 12, color: isDark ? Colors.white : Colors.black87),
+                    dropdownColor: isDark ? const Color(0xFF252545) : Colors.white,
+                    icon: Icon(Icons.calendar_today, size: 14, color: isDark ? Colors.white54 : Colors.grey),
+                    items: const [
+                      DropdownMenuItem(value: 'today', child: Text('Today')),
+                      DropdownMenuItem(value: 'yesterday', child: Text('Yesterday')),
+                      DropdownMenuItem(value: 'week', child: Text('Last 7 Days')),
+                    ],
+                    onChanged: (v) { if (v != null) onDateRangeChanged!(v); },
+                  ),
                 ),
               ),
-            ),
-          const SizedBox(width: 8),
+            const SizedBox(width: 8),
 
-          // Layout toggle
-          if (onToggleLayout != null)
+            // Layout toggle
+            if (onToggleLayout != null)
+              _iconBtn(
+                isKanbanMode ? Icons.grid_view_rounded : Icons.view_column_rounded,
+                isKanbanMode ? 'Grid view' : 'Kanban view',
+                onToggleLayout!,
+              ),
+
+            // Audio toggle
             _iconBtn(
-              isKanbanMode ? Icons.grid_view_rounded : Icons.view_column_rounded,
-              isKanbanMode ? 'Grid view' : 'Kanban view',
-              onToggleLayout!,
+              isAudioEnabled ? Icons.volume_up : Icons.volume_off,
+              'Sound',
+              onToggleAudio,
+              color: isAudioEnabled ? const Color(0xFF8AB4F8) : Colors.grey,
             ),
 
-          // Audio toggle
-          _iconBtn(
-            isAudioEnabled ? Icons.volume_up : Icons.volume_off,
-            'Sound',
-            onToggleAudio,
-            color: isAudioEnabled ? const Color(0xFF8AB4F8) : Colors.grey,
-          ),
-
-          const SizedBox(width: 4),
-          // Clock
-          _buildClock(),
-        ],
+            const SizedBox(width: 4),
+            // Clock
+            _buildClock(),
+          ],
+        ),
       ),
     );
   }

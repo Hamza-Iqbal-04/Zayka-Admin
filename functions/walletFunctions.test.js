@@ -147,3 +147,13 @@ test("assertHoldOwnership enforces customer hold isolation and staff branch acce
     );
     assert.doesNotThrow(() => __private.assertHoldOwnership(hold, { kind: "staff", role: "super_admin", branchIds: [] }, "wallet_capture"));
 });
+
+test("wallet POS actions recognize POS User aliases while denying unrelated roles", () => {
+    for (const role of ["cashier", "pos_user", "POS User", "pos-user", "pos_operator", "pos_cashier"]) {
+        assert.equal(__private.canUsePos({ role }), true, `role=${role}`);
+    }
+    assert.equal(__private.canUsePos({ role: "staff", permissions: { canManagePOS: true } }), true);
+    assert.equal(__private.canUsePos({ role: "staff", permissions: { permissions: { pos: true } } }), true);
+    assert.equal(__private.canUsePos({ role: "chef", permissions: {} }), false);
+    assert.equal(__private.canUsePos({}), false);
+});

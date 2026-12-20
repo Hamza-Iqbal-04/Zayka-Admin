@@ -176,6 +176,12 @@ class ProfitLossSnapshot {
 class ProfitLossService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
+  static const Duration _dishCostCacheTtl = Duration(minutes: 10);
+  static final Map<String, ({double cost, DateTime fetchedAt})> _dishCostMemo =
+      {};
+
+  static void clearDishCostCache() => _dishCostMemo.clear();
+
   /// Compute a full P&L snapshot for [branchIds] over [start]...[end].
   ///
   /// Labour Cost Strategy (in priority order):
@@ -188,6 +194,7 @@ class ProfitLossService {
     DateTime start,
     DateTime end, {
     bool useCache = false,
+    List<QueryDocumentSnapshot<Map<String, dynamic>>>? preloadedOrders,
   }) async {
     try {
       final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
@@ -225,7 +232,9 @@ class ProfitLossService {
       final rangeDays = endOfDay.difference(startOfDay).inDays + 1;
 
       // ── 1. Revenue + COGS from completed orders ───────────────────────────
-      final orders =
+      // Reuse already-fetched orders from AnalyticsCacheService when supplied
+      // to eliminate duplicate Firestore scans.
+      final orders = preloadedOrders ??
           await _fetchOrders(normalizedBranchIds, startOfDay, endOfDay);
 
       double totalRevenue = 0.0;
@@ -368,14 +377,29 @@ class ProfitLossService {
         }
       }
 
-      final wasteLoss =
-          await _fetchWasteLoss(normalizedBranchIds, startOfDay, endOfDay);
-      final transferOutCredit =
-          await _fetchTransferOutCredit(normalizedBranchIds, startOfDay, endOfDay);
+      final warnings = <String>[];
+      // Fetch independent P&L inputs in parallel instead of sequentially.
+      final parallelResults = await Future.wait<dynamic>([
+        _fetchWasteLoss(normalizedBranchIds, startOfDay, endOfDay),
+        _fetchTransferOutCredit(normalizedBranchIds, startOfDay, endOfDay),
+        _getExpenseAccrualRowsForScope(
+          normalizedBranchIds,
+          startOfDay,
+          endOfDay,
+          warnings,
+        ),
+        AggregatorService().getConfigsOnce(),
+      ]);
+      final wasteLoss = parallelResults[0] as double;
+      final transferOutCredit = parallelResults[1] as double;
+      final expenseRows =
+          parallelResults[2] as List<Map<String, dynamic>>;
+      final aggregatorConfigs = parallelResults[3] as List<AggregatorConfig>;
 
       // COGS is calculated from completed POS sales + waste loss minus transfer-out credits
-      final effectiveCogs =
-          (totalCogs + wasteLoss - transferOutCredit).clamp(0.0, double.infinity).toDouble();
+      final effectiveCogs = (totalCogs + wasteLoss - transferOutCredit)
+          .clamp(0.0, double.infinity)
+          .toDouble();
       final grossProfit = totalRevenue - effectiveCogs;
       final foodCostPct =
           totalRevenue > 0 ? (effectiveCogs / totalRevenue) * 100 : 0.0;
@@ -383,14 +407,6 @@ class ProfitLossService {
       // ── 2. Operating Expenses (accrual basis) ────────────────────────────
       final Map<String, double> expensesByCategory = {};
       double totalOperatingExpenses = 0.0;
-      final warnings = <String>[];
-
-      final expenseRows = await _getExpenseAccrualRowsForScope(
-        normalizedBranchIds,
-        startOfDay,
-        endOfDay,
-        warnings,
-      );
 
       for (final row in expenseRows) {
         final categoryStr = row['category']?.toString() ?? 'other';
@@ -400,7 +416,6 @@ class ProfitLossService {
         totalOperatingExpenses += amount;
       }
 
-      final aggregatorConfigs = await AggregatorService().getConfigsOnce();
       final aggregatorSummary = AggregatorService.summarizeOrders(
         billableOrderData,
         configs: aggregatorConfigs,
@@ -1064,11 +1079,17 @@ class ProfitLossService {
   }
 
   Future<double> _resolveDishCost(String menuItemId) async {
-    if (menuItemId.trim().isEmpty) return 0.0;
+    final cleanId = menuItemId.trim();
+    if (cleanId.isEmpty) return 0.0;
+    final cached = _dishCostMemo[cleanId];
+    if (cached != null &&
+        DateTime.now().difference(cached.fetchedAt) < _dishCostCacheTtl) {
+      return cached.cost;
+    }
     try {
       final menuSnap = await _db
           .collection(AppConstants.collectionMenuItems)
-          .doc(menuItemId)
+          .doc(cleanId)
           .get();
       final menuData = menuSnap.data();
       final menuCost = _firstPositive([
@@ -1078,12 +1099,15 @@ class ProfitLossService {
         menuData?['foodCost'],
         menuData?['cost'],
       ]);
-      if (menuCost > 0) return menuCost;
+      if (menuCost > 0) {
+        _dishCostMemo[cleanId] = (cost: menuCost, fetchedAt: DateTime.now());
+        return menuCost;
+      }
 
       // Fallback 1: Query recipe by linkedMenuItemId
       final recipeSnap = await _db
           .collection(AppConstants.collectionRecipes)
-          .where('linkedMenuItemId', isEqualTo: menuItemId)
+          .where('linkedMenuItemId', isEqualTo: cleanId)
           .limit(1)
           .get();
       if (recipeSnap.docs.isNotEmpty) {
@@ -1092,7 +1116,10 @@ class ProfitLossService {
           recipeSnap.docs.first.data()['dishCost'],
           recipeSnap.docs.first.data()['cost'],
         ]);
-        if (rCost > 0) return rCost;
+        if (rCost > 0) {
+          _dishCostMemo[cleanId] = (cost: rCost, fetchedAt: DateTime.now());
+          return rCost;
+        }
       }
 
       // Fallback 2: Direct lookup by recipeId stored on menu item
@@ -1105,15 +1132,19 @@ class ProfitLossService {
         if (directRecipeDoc.exists) {
           final rData = directRecipeDoc.data();
           if (rData != null) {
-            return _firstPositive([
+            final directCost = _firstPositive([
               rData['totalCost'],
               rData['dishCost'],
               rData['cost'],
             ]);
+            _dishCostMemo[cleanId] =
+                (cost: directCost, fetchedAt: DateTime.now());
+            return directCost;
           }
         }
       }
 
+      _dishCostMemo[cleanId] = (cost: 0.0, fetchedAt: DateTime.now());
       return 0.0;
     } catch (e) {
       debugPrint('⚠️ [ProfitLossService] dish cost lookup failed: $e');

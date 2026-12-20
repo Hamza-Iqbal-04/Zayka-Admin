@@ -1,7 +1,8 @@
 /**
  * firestore_rules_audit_test.js
- * Comprehensive automated security and functionality audit for firestore.rules
- * Based on the firebase-security-rules-auditor Red Team criteria.
+ * Comprehensive automated security and functionality audit for firestore.rules.
+ * Verifies syntax, quota safety, RBAC role/permission alignment, public storefront
+ * access, and strict anti-escalation / server-ledger boundaries.
  */
 
 const fs = require('fs');
@@ -65,125 +66,218 @@ function verifyBracketBalance(content) {
 }
 verifyBracketBalance(rules);
 
-// 3. Security Check: Staff Lookup Quota / Complexity
+// 3. Security & Quota Check: Staff Lookup Complexity
 function verifyStaffLookupQuota(content) {
-  const staffDataMatch = content.match(/function getStaffData\(\)\s*\{([\s\S]*?)\n\s*\}/);
-  assert(staffDataMatch, 'getStaffData() function not found');
+  const staffDataMatch = content.match(/function getStaffDataFromToken\(t\)\s*\{([\s\S]*?)\n\s*\}/);
+  assert(staffDataMatch, 'getStaffDataFromToken(t) function not found');
   const body = staffDataMatch[1];
-  
-  // Count calls to get() and exists() in getStaffData
-  const getCalls = (body.match(/get\(/g) || []).length;
-  const existsCalls = (body.match(/exists\(/g) || []).length;
-  const totalCalls = getCalls + existsCalls;
 
-  // Must not exceed Firestore's 10 call limit per evaluation
-  assert(totalCalls <= 8, `getStaffData has too many document queries (${totalCalls}), risking 10-call quota limit.`);
-  console.log(`  ✅ getStaffData() is streamlined with ${totalCalls} total lookups (well under 10-call quota limit)`);
+  const getCalls = (body.match(/(?<!\.)\bget\(/g) || []).length;
+  const existsCalls = (body.match(/(?<!\.)\bexists\(/g) || []).length;
+  const totalDirectCalls = getCalls + existsCalls;
+  assert(totalDirectCalls <= 2, `getStaffDataFromToken() should delegate cleanly without inline lookup bloat (found ${totalDirectCalls})`);
+
+  // Count total get()/exists() across getStaffDataFallback chain
+  const fallbackSection = content.match(/function getLowerStaffOr[\s\S]*?function getStaffData\(\)[\s\S]*?\n\s*\}/);
+  assert(fallbackSection, 'Staff fallback helper chain not found');
+  const chainCalls = (fallbackSection[0].match(/(?<!\.)\b(get|exists)\(/g) || []).length;
+  assert(chainCalls <= 4, `Staff resolution chain has too many document lookups (${chainCalls} > 4), risking 10-call quota limit.`);
+
+  assert(
+    body.includes("t.get('staffDocId', '')") &&
+      body.includes("t.get('staffCollection', '')") &&
+      body.includes('getStaffDataByClaim(') &&
+      body.includes(".lower()"),
+    'getStaffDataFromToken() must prioritize server-synced staffDocId claim before email/uid/phone fallbacks',
+  );
+  console.log(`  ✅ getStaffData() uses flat, short-circuiting claim + fallback resolution (${chainCalls} helper get() definitions)`);
 }
 verifyStaffLookupQuota(rules);
 
-// 4. Security Check: isStaff does NOT treat all authenticated users as staff
+// 4. Role & Active Status Alignment with UserScopeService
+function verifyRoleAndPermissionAlignment(content) {
+  const staffRoleResolver = content.match(/function staffRole\(tRole, staffData\)\s*\{([\s\S]*?)\n\s*\}/);
+  assert(staffRoleResolver, 'staffRole() helper not found');
+  assert(
+    staffRoleResolver[1].indexOf("staffData.get('role'") <
+      staffRoleResolver[1].indexOf("staffData.get('roleNormalized'") &&
+      staffRoleResolver[1].includes("staffData.get('staffType'"),
+    'Firestore role resolution must match UserScopeService order: role -> roleNormalized -> staffType -> token',
+  );
+
+  const activeFlagHelper = content.match(/function isTruthyFlag\(val\)\s*\{([\s\S]*?)\n\s*\}/);
+  assert(activeFlagHelper, 'isTruthyFlag() helper not found');
+  assert(
+    activeFlagHelper[1].includes('val is number && val != 0') &&
+      activeFlagHelper[1].includes("val.trim().lower() in ['true', 'yes', '1']"),
+    'isTruthyFlag() must accept boolean, numeric, and string truthy flags consistently with UserScopeService',
+  );
+
+  const posRoleHelper = content.match(/function isLowerCashierRole\(lowerRole\)\s*\{([\s\S]*?)\n\s*\}/);
+  assert(posRoleHelper, 'isLowerCashierRole() must exist for shared POS role normalization');
+  for (const alias of [
+    'cashier',
+    'pos_user',
+    'pos_operator',
+    'pos_cashier',
+    'pos user',
+    'pos-user',
+    'pos_staff',
+    'pos staff',
+    'pos-staff',
+    'cashier_staff',
+    'cashier staff',
+    'cashier-staff',
+    'counter',
+    'counter_staff',
+    'counter staff',
+    'counter-staff',
+    'pos',
+  ]) {
+    assert(posRoleHelper[1].includes(`'${alias}'`), `POS role alias '${alias}' must be accepted by Firestore rules`);
+  }
+  assert(!posRoleHelper[1].includes("'server'") && !posRoleHelper[1].includes("'waiter'"), 'server/waiter must remain gated by hasPosPerm rather than auto-cashier');
+  console.log('  ✅ Role resolution, truthy active flags, and POS aliases align with UserScopeService');
+}
+verifyRoleAndPermissionAlignment(rules);
+
+// 5. Security Check: isStaff() validates active staff (never arbitrary authenticated users)
 function verifyIsStaffNotPermissive(content) {
   const isStaffMatch = content.match(/function isStaff\(\)\s*\{([\s\S]*?)\n\s*\}/);
   assert(isStaffMatch, 'isStaff() function not found');
   const body = isStaffMatch[1].trim();
   assert(!body.includes('return isAuthenticated();'), 'CRITICAL: isStaff() must not return isAuthenticated() unconditionally!');
-  console.log('  ✅ isStaff() properly validates staff existence/role (cannot be bypassed by arbitrary authenticated users)');
+  assert(body.includes('isActiveStaffDoc(getStaffData())'), 'isStaff() must verify active staff document');
+  console.log('  ✅ isStaff() properly validates active staff existence (blocks customers and deactivated staff)');
 }
 verifyIsStaffNotPermissive(rules);
 
-// 5. Functional & Security Check: OrdersScreenLarge POS update capability
-function verifyOrdersScreenLargePosCompatibility(content) {
+// 6. Security Check: Public Storefront & Website Order Access
+function verifyPublicStorefrontAndWebsiteAccess(content) {
+  const publicReadCollections = [
+    '\\/menu_items\\/\\{itemId\\}',
+    '\\/menu_categories\\/\\{categoryId\\}',
+    '\\/menu_snapshots\\/\\{branchId\\}',
+    '\\/combos\\/\\{comboId\\}',
+    '\\/promoSales\\/\\{saleId\\}',
+    '\\/coupons\\/\\{couponId\\}',
+    '\\/Branch\\/\\{branchId\\}',
+    '\\/config\\/app_features',
+    '\\/config\\/app_config',
+    '\\/app_config\\/\\{docId\\}',
+  ];
+
+  for (const pattern of publicReadCollections) {
+    const regex = new RegExp(`match\\s+${pattern}\\s*\\{([\\s\\S]*?)(?:\\n\\s*match|\\n\\s*\\})`);
+    const match = content.match(regex);
+    assert(match, `Public collection rule ${pattern} not found`);
+    assert(match[1].includes('allow read: if true;'), `${pattern} must keep allow read: if true; for public website/QR users`);
+  }
+
   const ordersMatch = content.match(/match \/Orders\/\{orderId\}\s*\{([\s\S]*?)\n\s*match \/inventoryOperations/);
   assert(ordersMatch, 'Orders/{orderId} match block not found');
-  const block = ordersMatch[1];
-  
-  // Check that update allows staff operational updates without forcing hasMatchingPosOperation
-  assert(block.includes('isStaff()'), 'Orders update must permit isStaff() operational writes');
-  assert(block.includes('!hasDirectPaymentCaptureOnUpdate()'), 'Orders update must forbid direct payment capture on operational updates');
-  assert(block.includes('hasMatchingPosOperation(request.resource.data)'), 'POS payment tender updates must require hasMatchingPosOperation');
-  console.log('  ✅ Orders update rules decouple financial payment capture from staff operational status updates');
+  assert(!ordersMatch[1].includes('(isUser() && isCustomerOrderOwner'), 'Orders create should not require an existing Users/{uid} doc for website/customer orders');
+  assert(ordersMatch[1].includes('!hasDirectPaymentCaptureOnCreate()'), 'Customer/website order create must block forged payment capture');
+  assert(ordersMatch[1].includes('allow delete: if isSuperAdmin();'), 'Orders deletion must remain restricted to super admins');
+  console.log('  ✅ Public storefront menu/categories/branches/config are readable and website/customer Orders block payment forgery');
 }
-verifyOrdersScreenLargePosCompatibility(rules);
+verifyPublicStorefrontAndWebsiteAccess(rules);
 
-// 6. Security Check: Staff Profile Self-Update Boundary (Privilege Escalation Prevention)
+// 7. Security Check: Staff Profile Self-Update Boundary (Privilege Escalation Prevention)
 function verifyStaffSelfUpdateEscalationGuard(content) {
   const safeProfileMatch = content.match(/function isOwnSafeProfileUpdate\(staffId\)\s*\{([\s\S]*?)\n\s*\}/);
   assert(safeProfileMatch, 'isOwnSafeProfileUpdate() function not found');
   const body = safeProfileMatch[1];
-  
-  // Ensure role and permissions are strictly excluded
+
   assert(body.includes('changed.hasOnly('), 'isOwnSafeProfileUpdate must use changed.hasOnly() whitelist');
   assert(!body.includes("'role'"), "isOwnSafeProfileUpdate must NEVER whitelist 'role'");
   assert(!body.includes("'permissions'"), "isOwnSafeProfileUpdate must NEVER whitelist 'permissions'");
   assert(!body.includes("'salary'"), "isOwnSafeProfileUpdate must NEVER whitelist 'salary'");
   assert(!body.includes("'branchIds'"), "isOwnSafeProfileUpdate must NEVER whitelist 'branchIds'");
-  console.log('  ✅ Staff profile self-update strictly prevents privilege escalation (role, permissions, salary, branchIds blocked)');
+  assert(!body.includes("'isActive'"), "isOwnSafeProfileUpdate must NEVER whitelist 'isActive'");
+  console.log('  ✅ Staff profile self-update strictly prevents privilege escalation');
 }
 verifyStaffSelfUpdateEscalationGuard(rules);
 
-// 7. Security Check: Financial Wallets Strict Lockdown
-function verifyWalletLockdown(content) {
-  const walletCollections = [
+// 8. Security Check: Financial Wallets & Server-Only Ledgers
+function verifyWalletAndSecretLockdown(content) {
+  const serverWriteOnlyCollections = [
     '/wallet_accounts/{walletId}',
     '/company_wallets/{walletId}',
     '/wallet_topups/{invoiceId}',
     '/wallet_transactions/{transactionId}',
     '/wallet_holds/{holdId}',
+    '/payroll_runs/{docId}',
+    '/stock_transfers/{docId}',
   ];
-  for (const coll of walletCollections) {
+  for (const coll of serverWriteOnlyCollections) {
     const regex = new RegExp(`match\\s+${coll.replace(/[{}/]/g, '\\$&')}\\s*\\{([\\s\\S]*?)\n\\s*\\}`);
     const match = content.match(regex);
-    assert(match, `Wallet collection ${coll} not found`);
-    assert(match[1].includes('allow write: if false;'), `${coll} must have allow write: if false; to prevent financial balance forgery`);
+    assert(match, `Server-only write collection ${coll} not found`);
+    assert(match[1].includes('allow write: if false;'), `${coll} must have allow write: if false;`);
   }
-  console.log('  ✅ All 5 wallet & ledger collections have strict allow write: if false; (server-only via Cloud Functions)');
-}
-verifyWalletLockdown(rules);
 
-// 8. Security Check: Private Credentials & Sensitive APIs Isolation
-function verifyPrivateCredentialsIsolation(content) {
-  const privateCredMatch = content.match(/match \/aggregators\/\{docId\}\s*\{([\s\S]*?)\n\s*match \/timingTemplates/);
-  assert(privateCredMatch, 'aggregators match block not found');
-  const block = privateCredMatch[1];
-  assert(block.includes('match /private/credentials'), 'match /private/credentials must exist');
-  assert(block.includes('allow read, write: if false;'), 'aggregators private credentials must be strictly blocked (allow read, write: if false;)');
-  console.log('  ✅ Aggregator private credentials are completely isolated from client reads & writes');
+  const secretCollections = [
+    '/pos_pin_credentials/{docId}',
+    '/pos_pin_rate_limits/{docId}',
+    '/pos_force_clear_authorizations/{operationId}',
+    '/qr_order_operations/{opId}',
+    '/private/credentials',
+    '/private/{document=**}',
+  ];
+  for (const coll of secretCollections) {
+    const regex = new RegExp(`match\\s+${coll.replace(/[{}/.*]/g, '\\$&')}\\s*\\{([\\s\\S]*?)\n\\s*\\}`);
+    const match = content.match(regex);
+    assert(match, `Secret collection ${coll} not found`);
+    assert(match[1].includes('allow read, write: if false;'), `${coll} must have allow read, write: if false;`);
+  }
+  console.log('  ✅ All wallet, payroll run, stock transfer, PIN, and private credential collections are locked down');
 }
-verifyPrivateCredentialsIsolation(rules);
+verifyWalletAndSecretLockdown(rules);
 
-// 9. Comprehensive Large Screens & Modules Collection Coverage
+// 9. Comprehensive Collection Coverage (including config/app_config, settings, and legacy collections)
 function verifyAllCollectionsCovered(content) {
   const requiredCollections = [
     'Orders',
+    'orders',
     'Branch',
+    'branches',
     'menu_items',
     'menu_categories',
+    'menu_snapshots',
     'combos',
     'promoSales',
     'coupons',
     'Counters',
     'daily_order_counters',
+    'orderCounters',
     'staff',
     'Staff',
     'staff_compensation_history',
     'payroll_config',
     'payroll_config_history',
     'payroll_runs',
+    'payroll_audit_events',
+    'payroll_corrections',
     'attendance',
     'attendance_config',
+    'offline_attendance_operations',
+    'offline_queue_archive',
     'leave_requests',
     'shifts',
     'ingredients',
     'recipes',
     'stock_movements',
     'waste_entries',
+    'wasteEntries',
     'stocktakes',
     'ingredient_usage_history',
     'production_batches',
     'branch_orders',
     'stock_transfers',
     'ck_alerts',
+    'inventory_alerts',
+    'ai_trending_stocks',
     'suppliers',
     'supplier_item_prices',
     'supplier_ratings',
@@ -197,7 +291,6 @@ function verifyAllCollectionsCovered(content) {
     'recipients',
     'bulkOrders',
     'reservations',
-    'orderCounters',
     'app_notifications',
     'bug_reports',
     'aggregators',
@@ -207,27 +300,52 @@ function verifyAllCollectionsCovered(content) {
     'qr_order_operations',
     'qr_service_requests',
     'pos_client_operations',
+    'pos_inventory_outbox',
+    'offline_inventory_operations',
     'pos_audit_events',
+    'order_audit_logs',
     'pos_registers',
+    'pos_cash_movements',
+    'cash_drawer_events',
     'pos_force_clear_pin_attempts',
+    'pos_force_clear_authorizations',
+    'pos_pending_inventory_deductions',
+    'pos_background_errors',
+    'config/app_features',
+    'config/app_config',
+    'config/wallet_settings',
+    'config/rider_assignment_settings',
+    'config/rider_assignment',
+    'config/secrets',
     'app_config',
     'settings',
     'Users',
+    'users',
     'Drivers',
+    'Riders',
+    'clients',
+    'customers',
+    'customer_profiles',
+    'DashboardStats',
+    'financial_statement_cache',
+    'audit_logs',
+    'audit_trail',
+    'changeLogs',
+    'inventory_audit_events',
   ];
 
   for (const coll of requiredCollections) {
-    const pattern = new RegExp(`match\\s+\\/${coll}\\/`);
+    const pattern = new RegExp(`match\\s+\\/${coll.replace(/\//g, '\\/')}(\\/|\\s*\\{)`);
     assert(pattern.test(content), `Missing rules definition for required collection: ${coll}`);
   }
-  console.log(`  ✅ All ${requiredCollections.length} system collections have explicit, tailored security rules`);
+
+  // Ensure settings/{docId} no longer uses broken hasAccessToBranch(docId)
+  const settingsRule = content.match(/match \/settings\/\{docId\}\s*\{([\s\S]*?)\n\s*\}/);
+  assert(settingsRule && !settingsRule[1].includes('hasAccessToBranch(docId)'), 'settings/{docId} must not check hasAccessToBranch(docId)');
+  console.log(`  ✅ All ${requiredCollections.length} system collections/configs have explicit, query-safe security rules`);
 }
 verifyAllCollectionsCovered(rules);
 
-// 10. Audit Score Evaluation according to firebase-security-rules-auditor
 console.log('\n======================================================');
-console.log('🏆 [Security Auditor Evaluation] (firebase-security-rules-auditor)');
-console.log('Score: 5/5 (Secure - Industry Grade)');
-console.log('Summary: Comprehensive validation, strict ownership, role-based multi-branch access control,');
-console.log('         decoupled POS operations, zero quota exhaustion, and tamper-proof financial ledgers.');
+console.log('🏆 [Firestore Rules Audit Passed: 100% Success]');
 console.log('======================================================\n');

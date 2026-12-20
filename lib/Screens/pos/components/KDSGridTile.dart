@@ -46,8 +46,11 @@ class KDSGridTile extends StatelessWidget {
         orderNum == OrderNumberHelper.loadingText || orderNum.startsWith('#')
             ? orderNum
             : '#$orderNum';
-    final tableName = data['tableName']?.toString();
-    final customerName = data['customerName']?.toString() ?? 'Guest';
+    final rawTableName = data['tableName']?.toString().trim() ?? '';
+    final customerName = data['customerName']?.toString().trim().isNotEmpty == true
+        ? data['customerName'].toString().trim()
+        : 'Guest';
+    final displayTitle = rawTableName.isNotEmpty ? rawTableName : customerName;
     final orderType =
         (data['Order_type'] ?? data['orderType'] ?? 'delivery').toString();
     final aggregatorCharge = AggregatorService.calculateOrderCharge(data);
@@ -180,7 +183,7 @@ class KDSGridTile extends StatelessWidget {
 
                     // Table / Customer
                     Text(
-                      tableName ?? customerName,
+                      displayTitle,
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
@@ -207,12 +210,16 @@ class KDSGridTile extends StatelessWidget {
                           children: [
                             const Icon(Icons.hub_rounded, size: 10, color: Colors.purple),
                             const SizedBox(width: 4),
-                            Text(
-                              aggregatorCharge.displayName.toUpperCase(),
-                              style: const TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.purple,
+                            Flexible(
+                              child: Text(
+                                aggregatorCharge.displayName.toUpperCase(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.purple,
+                                ),
                               ),
                             ),
                           ],
@@ -221,6 +228,8 @@ class KDSGridTile extends StatelessWidget {
                     else
                       Text(
                         orderType.toUpperCase(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 10,
                           color: isDark ? Colors.white30 : Colors.grey,
@@ -323,23 +332,27 @@ class KDSGridTile extends StatelessWidget {
               child: Row(
                 children: [
                   // Status label
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: statusColor.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      statusLabel,
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        color: statusColor,
+                  Flexible(
+                    child: Container(
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        statusLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: statusColor,
+                        ),
                       ),
                     ),
                   ),
-                  const Spacer(),
+                  const SizedBox(width: 6),
                   // Quick action button
                   _buildQuickAction(context, status),
                 ],

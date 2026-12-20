@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../../Models/inventory/supplier.dart';
 import '../../../Widgets/AppErrorDialog.dart';
+import '../../../Widgets/qore_shimmer.dart';
 import '../../../main.dart';
 import '../../../services/inventory/supplier_email_service.dart';
 import '../../../theme/app_theme_tokens.dart';
@@ -27,6 +28,7 @@ class _SupplierEmailDialogState extends State<SupplierEmailDialog> {
   final Set<String> _busyRequestIds = <String>{};
 
   late final SupplierEmailService _emailService;
+  Stream<List<SupplierEmailRequest>>? _historyStream;
   bool _initialized = false;
   bool _isSubmitting = false;
 
@@ -39,6 +41,7 @@ class _SupplierEmailDialogState extends State<SupplierEmailDialog> {
     if (_initialized) return;
     _initialized = true;
     _emailService = context.read<SupplierEmailService>();
+    _historyStream = _emailService.streamEmailsForSupplier(widget.supplier.id);
     _toCtrl.text = widget.supplier.email.trim();
     _subjectCtrl.text = SupplierEmailService.defaultSubject(widget.supplier);
     _bodyCtrl.text = SupplierEmailService.defaultBody(widget.supplier, _scope);
@@ -218,7 +221,9 @@ class _SupplierEmailDialogState extends State<SupplierEmailDialog> {
     final canSendDirectly = _emailService.canSendDirectly(_scope);
     final actionLabel = canSendDirectly ? 'Send Email' : 'Submit Request';
 
-    return Dialog(
+    return PopScope(
+      canPop: !_isSubmitting,
+      child: Dialog(
       insetPadding: const EdgeInsets.all(20),
       child: ConstrainedBox(
         constraints: BoxConstraints(
@@ -287,6 +292,7 @@ class _SupplierEmailDialogState extends State<SupplierEmailDialog> {
           ],
         ),
       ),
+      ),
     );
   }
 
@@ -348,10 +354,7 @@ class _SupplierEmailDialogState extends State<SupplierEmailDialog> {
             decoration: const InputDecoration(
               labelText: 'Message',
               alignLabelWithHint: true,
-              prefixIcon: Padding(
-                padding: EdgeInsets.only(bottom: 150),
-                child: Icon(Icons.notes_outlined),
-              ),
+              prefixIcon: Icon(Icons.notes_outlined),
             ),
           ),
           const SizedBox(height: 16),
@@ -374,7 +377,8 @@ class _SupplierEmailDialogState extends State<SupplierEmailDialog> {
   Widget _buildHistory(bool canReview) {
     final colors = context.appColors;
     return StreamBuilder<List<SupplierEmailRequest>>(
-      stream: _emailService.streamEmailsForSupplier(widget.supplier.id),
+      stream:
+          _historyStream ?? _emailService.streamEmailsForSupplier(widget.supplier.id),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return _PanelMessage(
@@ -384,7 +388,9 @@ class _SupplierEmailDialogState extends State<SupplierEmailDialog> {
           );
         }
         if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
+          return const QoreShimmer(
+            child: QoreSkeletonBox(height: 88, radius: 14),
+          );
         }
         final requests = snapshot.data!;
         if (requests.isEmpty) {
@@ -476,22 +482,25 @@ class _SupplierEmailDialogState extends State<SupplierEmailDialog> {
               color: Colors.white,
               borderRadius: BorderRadius.vertical(bottom: Radius.circular(18)),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'To: ${recipient.isEmpty ? 'supplier@example.com' : recipient}',
-                ),
-                const SizedBox(height: 12),
-                Text('Dear ${contact.isEmpty ? 'Supplier' : contact},'),
-                const SizedBox(height: 10),
-                Text(body.isEmpty ? 'Your message will appear here.' : body),
-                const SizedBox(height: 20),
-                Text(
-                  'Supplier: ${supplier.companyName.isEmpty ? 'Supplier' : supplier.companyName}',
-                  style: const TextStyle(fontWeight: FontWeight.w800),
-                ),
-              ],
+            child: DefaultTextStyle.merge(
+              style: const TextStyle(color: Color(0xFF1F2937)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'To: ${recipient.isEmpty ? 'supplier@example.com' : recipient}',
+                  ),
+                  const SizedBox(height: 12),
+                  Text('Dear ${contact.isEmpty ? 'Supplier' : contact},'),
+                  const SizedBox(height: 10),
+                  Text(body.isEmpty ? 'Your message will appear here.' : body),
+                  const SizedBox(height: 20),
+                  Text(
+                    'Supplier: ${supplier.companyName.isEmpty ? 'Supplier' : supplier.companyName}',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ],
+              ),
             ),
           ),
         ],

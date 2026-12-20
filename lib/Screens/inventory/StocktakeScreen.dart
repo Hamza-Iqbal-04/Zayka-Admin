@@ -12,6 +12,7 @@ import '../../Models/IngredientModel.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/SafeDropdown.dart';
+import '../../Widgets/qore_shimmer.dart';
 import '../../main.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -62,10 +63,24 @@ class _StocktakeScreenState extends State<StocktakeScreen>
   String? _lastLoadedDraftKey;
   Stream<List<IngredientModel>>? _ingredientsStream;
   String? _lastStreamBranchKey;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _approvalsStream;
+  String? _lastApprovalsStreamKey;
   int _selectedTab = 0; // 0: Count, 1: Approvals
   final ScrollController _scrollController = ScrollController();
   bool _approvalDialogPushed = false;
   final ValueNotifier<int> _tableUpdateNotifier = ValueNotifier<int>(0);
+
+  static bool _hasApprovalRole(UserScopeService userScope) {
+    final role = userScope.role.trim().toLowerCase();
+    return userScope.isSuperAdmin ||
+        userScope.isDevAdmin ||
+        role == 'manager' ||
+        role == 'branch_manager' ||
+        role == 'branchmanager' ||
+        role == 'branch_admin' ||
+        role == 'branchadmin' ||
+        role == 'admin';
+  }
 
   void _onSearchChanged(String v) {
     _searchDebounce?.cancel();
@@ -123,12 +138,8 @@ class _StocktakeScreenState extends State<StocktakeScreen>
   Widget build(BuildContext context) {
     super.build(context);
     final userScope = context.watch<UserScopeService>();
-    final canApprove = userScope.isSuperAdmin ||
-        userScope.isDevAdmin ||
-        userScope.role == 'manager';
-    if (!canApprove && _selectedTab == 1) {
-      _selectedTab = 0;
-    }
+    final canApprove = _hasApprovalRole(userScope);
+    final effectiveSelectedTab = canApprove ? _selectedTab : 0;
     final branchFilter = context.watch<BranchFilterService>();
     final stocktakeEnabled = context.select<AppFeatureService, bool>(
       (features) => FeatureAccessMatrix.requirementForRouteKey('stocktake')
@@ -192,7 +203,7 @@ class _StocktakeScreenState extends State<StocktakeScreen>
                     _buildSelectBranchPrompt(branchFilter, userScope)
                   else
                     IndexedStack(
-                      index: _selectedTab.clamp(0, canApprove ? 1 : 0),
+                      index: effectiveSelectedTab.clamp(0, canApprove ? 1 : 0),
                       children: [
                         _buildActiveCountTab(branchIds, userScope, draftKey),
                         if (canApprove)
@@ -272,46 +283,47 @@ class _StocktakeScreenState extends State<StocktakeScreen>
 
   Widget _buildLoadingState() {
     final theme = Theme.of(context);
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32.0, vertical: 64.0),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: 44,
-              height: 44,
-              child: CircularProgressIndicator(
-                strokeWidth: 3,
-                color: theme.colorScheme.primary,
-              ),
-            ),
-            const SizedBox(height: 20),
-            const Text(
-              'Loading stocktake items...',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Fetching real-time inventory feed for this branch',
-              style: TextStyle(
-                fontSize: 13,
-                color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.6),
-              ),
-            ),
-            const SizedBox(height: 24),
-            OutlinedButton.icon(
-              onPressed: _forceReloadStream,
-              icon: const Icon(Icons.refresh, size: 16),
-              label: const Text('Force Reload'),
-              style: OutlinedButton.styleFrom(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Loading stocktake items...',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                    ),
+                    SizedBox(height: 2),
+                    Text(
+                      'Fetching real-time inventory feed for this branch',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ],
                 ),
               ),
-            ),
-          ],
-        ),
+              OutlinedButton.icon(
+                onPressed: _forceReloadStream,
+                icon: const Icon(Icons.refresh, size: 16),
+                label: const Text('Force Reload'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: theme.colorScheme.primary,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const QoreKpiGridSkeleton(count: 4, cardHeight: 88),
+          const SizedBox(height: 18),
+          const QoreTableSkeleton(rows: 8, columns: 6),
+        ],
       ),
     );
   }
@@ -413,9 +425,7 @@ class _StocktakeScreenState extends State<StocktakeScreen>
 
   Widget _buildTabs() {
     final userScope = context.read<UserScopeService>();
-    final canApprove = userScope.isSuperAdmin ||
-        userScope.isDevAdmin ||
-        userScope.role == 'manager';
+    final canApprove = _hasApprovalRole(userScope);
     final compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
 
     return Container(
@@ -486,9 +496,7 @@ class _StocktakeScreenState extends State<StocktakeScreen>
 
   Widget _buildApprovalsTab(
       List<String> branchIds, UserScopeService userScope) {
-    final canApprove = userScope.isSuperAdmin ||
-        userScope.isDevAdmin ||
-        userScope.role == 'manager';
+    final canApprove = _hasApprovalRole(userScope);
     if (!canApprove) {
       return const Center(child: Text('Access Denied'));
     }
@@ -515,16 +523,23 @@ class _StocktakeScreenState extends State<StocktakeScreen>
         );
       }
 
-      final query = (widget.firestore ?? FirebaseFirestore.instance)
-          .collection(AppConstants.collectionStocktakes)
-          .where('status', isEqualTo: 'pending_approval');
+      final approvalsKey =
+          '${filterIds.join('|')}::${userScope.isSuperAdmin}';
+      if (_approvalsStream == null || _lastApprovalsStreamKey != approvalsKey) {
+        _lastApprovalsStreamKey = approvalsKey;
+        final query = (widget.firestore ?? FirebaseFirestore.instance)
+            .collection(AppConstants.collectionStocktakes)
+            .where('status',
+                whereIn: const ['pending_approval', 'partial_failed']);
 
-      stream = BranchQuerySnapshotHelper.streamByBranches(
-        baseQuery: query,
-        branchIds: filterIds,
-        isSuperAdmin: userScope.isSuperAdmin && branchIds.isEmpty,
-        operation: 'Stocktake pending approvals',
-      );
+        _approvalsStream = BranchQuerySnapshotHelper.streamByBranches(
+          baseQuery: query,
+          branchIds: filterIds,
+          isSuperAdmin: userScope.isSuperAdmin && branchIds.isEmpty,
+          operation: 'Stocktake pending approvals',
+        );
+      }
+      stream = _approvalsStream!;
     }
 
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
@@ -536,7 +551,10 @@ class _StocktakeScreenState extends State<StocktakeScreen>
           );
         }
         if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
+          return const Padding(
+            padding: EdgeInsets.all(24),
+            child: QoreListCardSkeleton(count: 4),
+          );
         }
 
         final docs = snapshot.data!.docs;
@@ -579,6 +597,9 @@ class _StocktakeScreenState extends State<StocktakeScreen>
             final date = SafeFirestoreValue.timestamp(data['createdAt']) ??
                 DateTime.now();
             final recorder = data['recordedBy'] as String? ?? 'Unknown';
+            final status = (data['status'] as String?) ?? 'pending_approval';
+            final conflictDetected = data['conflictDetected'] == true;
+            final lastError = data['lastError']?.toString();
             final items = data['items'] as List? ?? [];
             final totalVariance =
                 (data['totalVarianceValue'] as num?)?.toDouble() ?? 0.0;
@@ -590,10 +611,14 @@ class _StocktakeScreenState extends State<StocktakeScreen>
                 side: BorderSide(color: Theme.of(context).dividerColor),
               ),
               child: ExpansionTile(
-                title: Row(
+                title: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
                           branchLabel.toUpperCase(),
@@ -609,12 +634,15 @@ class _StocktakeScreenState extends State<StocktakeScreen>
                                 const TextStyle(fontWeight: FontWeight.bold)),
                       ],
                     ),
-                    const SizedBox(width: 12),
-                    _statusChip('pending_approval'),
+                    _statusChip(status),
+                    if (conflictDetected) _statusChip('stock_conflict'),
                   ],
                 ),
                 subtitle: Text(
-                    'Recorded by: $recorder | Total Variance: ${CurrencyFormatter.format(totalVariance)}'),
+                  lastError != null && lastError.isNotEmpty
+                      ? 'Recorded by: $recorder | Total Variance: ${CurrencyFormatter.format(totalVariance)} • $lastError'
+                      : 'Recorded by: $recorder | Total Variance: ${CurrencyFormatter.format(totalVariance)}',
+                ),
                 children: [
                   Container(
                     padding: const EdgeInsets.all(24),
@@ -666,14 +694,16 @@ class _StocktakeScreenState extends State<StocktakeScreen>
                         Row(
                           mainAxisAlignment: MainAxisAlignment.end,
                           children: [
-                            TextButton.icon(
-                              onPressed: () =>
-                                  _handleRejection(docs[index].id, userScope),
-                              icon: const Icon(Icons.close, color: Colors.red),
-                              label: const Text('Reject',
-                                  style: TextStyle(color: Colors.red)),
-                            ),
-                            const SizedBox(width: 16),
+                            if (status != 'partial_failed') ...[
+                              TextButton.icon(
+                                onPressed: () =>
+                                    _handleRejection(docs[index].id, userScope),
+                                icon: const Icon(Icons.close, color: Colors.red),
+                                label: const Text('Reject',
+                                    style: TextStyle(color: Colors.red)),
+                              ),
+                              const SizedBox(width: 16),
+                            ],
                             ElevatedButton.icon(
                               onPressed: () =>
                                   _handleApproval(docs[index].id, userScope),
@@ -682,8 +712,12 @@ class _StocktakeScreenState extends State<StocktakeScreen>
                                     Theme.of(context).colorScheme.primary,
                                 foregroundColor: Colors.white,
                               ),
-                              icon: const Icon(Icons.check),
-                              label: const Text('Approve & Apply'),
+                              icon: Icon(status == 'partial_failed'
+                                  ? Icons.refresh
+                                  : Icons.check),
+                              label: Text(status == 'partial_failed'
+                                  ? 'Resume & Apply'
+                                  : 'Approve & Apply'),
                             ),
                           ],
                         ),
@@ -716,9 +750,8 @@ class _StocktakeScreenState extends State<StocktakeScreen>
 
   Future<void> _handleApproval(
       String stocktakeId, UserScopeService userScope) async {
-    if (!userScope.isSuperAdmin &&
-        !userScope.isDevAdmin &&
-        userScope.role != 'manager') {
+    final canApprove = _hasApprovalRole(userScope);
+    if (!canApprove) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
             content: Text('You do not have permission to approve stocktakes.')),
@@ -841,9 +874,8 @@ class _StocktakeScreenState extends State<StocktakeScreen>
 
   Future<void> _handleRejection(
       String stocktakeId, UserScopeService userScope) async {
-    if (!userScope.isSuperAdmin &&
-        !userScope.isDevAdmin &&
-        userScope.role != 'manager') {
+    final canReject = _hasApprovalRole(userScope);
+    if (!canReject) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
             content: Text('You do not have permission to reject stocktakes.')),
@@ -905,7 +937,9 @@ class _StocktakeScreenState extends State<StocktakeScreen>
       ),
     );
 
-    if (confirm == true && controller.text.trim().isNotEmpty) {
+    final reason = controller.text.trim();
+    controller.dispose();
+    if (confirm == true && reason.isNotEmpty) {
       bool rejectionDialogPushed = false;
       try {
         if (!mounted) return;
@@ -939,7 +973,7 @@ class _StocktakeScreenState extends State<StocktakeScreen>
         await _service.rejectStocktake(
           stocktakeId,
           _actorId(userScope),
-          controller.text.trim(),
+          reason,
           rejectedByName: _actorName(userScope),
           rejectedByEmail: userScope.userEmail,
           rejectedByUid: userScope.userIdentifier,
@@ -2081,41 +2115,63 @@ class _StocktakeScreenState extends State<StocktakeScreen>
   void _exportStocktakeCsv(BuildContext context, List<IngredientModel> items,
       List<String> branchIds) {
     final rows = <List<dynamic>>[
-      [
-        'Ingredient',
-        'Category',
-        'Unit',
-        'System Stock',
-        'Actual Count',
-        'Variance',
-        'Variance %',
-        'Reason',
-        'Notes',
-      ]
+      if (_blindCountMode)
+        [
+          'Ingredient',
+          'Category',
+          'Unit',
+          'Actual Count',
+          'Reason',
+          'Notes',
+        ]
+      else
+        [
+          'Ingredient',
+          'Category',
+          'Unit',
+          'System Stock',
+          'Actual Count',
+          'Variance',
+          'Variance %',
+          'Reason',
+          'Notes',
+        ],
     ];
 
     for (final item in items) {
       final systemStock = item.getStock(_stocktakeBranchId(branchIds));
       final actualText = (_actualControllers[item.id]?.text ?? '').trim();
-      final actual = double.tryParse(actualText) ?? systemStock;
-      final variance = actual - systemStock;
-      final variancePct = systemStock.abs() > 0.0001
-          ? ((variance / systemStock.abs()) * 100)
-          : (variance.abs() > 0.0001 ? 100.0 : 0.0);
+      final parsedActual = double.tryParse(actualText);
       final reason = _reasons[item.id] ?? 'Select reason...';
       final notes = (_noteControllers[item.id]?.text ?? '').trim();
 
-      rows.add([
-        item.name,
-        IngredientModel.categoryLabel(item.category),
-        item.unit,
-        systemStock.toStringAsFixed(2),
-        actual.toStringAsFixed(2),
-        variance.toStringAsFixed(2),
-        '${variancePct.toStringAsFixed(3)}%',
-        reason == 'Select reason...' ? '' : reason,
-        notes,
-      ]);
+      if (_blindCountMode) {
+        rows.add([
+          item.name,
+          IngredientModel.categoryLabel(item.category),
+          item.unit,
+          parsedActual != null ? parsedActual.toStringAsFixed(2) : '',
+          reason == 'Select reason...' ? '' : reason,
+          notes,
+        ]);
+      } else {
+        final actual = parsedActual ?? systemStock;
+        final variance = actual - systemStock;
+        final variancePct = systemStock.abs() > 0.0001
+            ? ((variance / systemStock.abs()) * 100)
+            : (variance.abs() > 0.0001 ? 100.0 : 0.0);
+        rows.add([
+          item.name,
+          IngredientModel.categoryLabel(item.category),
+          item.unit,
+          systemStock.toStringAsFixed(2),
+          actual.toStringAsFixed(2),
+          variance.toStringAsFixed(2),
+          '${variancePct.toStringAsFixed(3)}%',
+          reason == 'Select reason...' ? '' : reason,
+          notes,
+        ]);
+      }
     }
 
     CsvExportService.exportStocktakeFromRows(context, rows);
@@ -2582,6 +2638,10 @@ class _StocktakeScreenState extends State<StocktakeScreen>
   Widget _statusChip(String status) {
     Color color = Colors.green;
     if (status == 'pending_approval') color = Colors.orange;
+    if (status == 'partial_failed' || status == 'stock_conflict') {
+      color = Colors.deepOrange;
+    }
+    if (status == 'applying' || status == 'approving') color = Colors.blue;
     if (status == 'rejected') color = Colors.red;
 
     return Container(
@@ -2860,6 +2920,7 @@ class _StocktakeScreenState extends State<StocktakeScreen>
     int matched = 0;
     int mismatched = 0;
     final List<String> skippedItems = [];
+    final List<String> invalidItems = [];
 
     for (final i in items) {
       final rawText =
@@ -2871,8 +2932,8 @@ class _StocktakeScreenState extends State<StocktakeScreen>
         continue;
       }
       final actual = double.tryParse(rawText);
-      if (actual == null || actual < 0) {
-        skippedItems.add(i.name);
+      if (actual == null || !actual.isFinite || actual < 0) {
+        invalidItems.add('${i.name} ("$rawText")');
         continue;
       }
       actualCountsMap[i.id] = actual;
@@ -2886,6 +2947,18 @@ class _StocktakeScreenState extends State<StocktakeScreen>
       } else {
         mismatched++;
       }
+    }
+
+    if (invalidItems.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Fix invalid count(s) before submitting: ${invalidItems.take(4).join(', ')}${invalidItems.length > 4 ? '…' : ''}',
+          ),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
     }
 
     if (skippedItems.isNotEmpty) {
@@ -3013,16 +3086,18 @@ class _StocktakeScreenState extends State<StocktakeScreen>
           .doc(stocktakeId)
           .get();
       final status = stDoc.data()?['status'] ?? 'completed';
+      final bool conflictDetected = stDoc.data()?['conflictDetected'] == true;
+      final bool isPartialFailed = status == 'partial_failed';
       final bool isPending = status == 'pending_approval';
       final bool isQueuedOffline = status == 'queued_offline';
 
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            duration: const Duration(seconds: 5),
+            duration: const Duration(seconds: 6),
             content: Row(
               children: [
                 Icon(
-                  isPending
+                  conflictDetected || isPending || isPartialFailed
                       ? Icons.warning_amber_rounded
                       : isQueuedOffline
                           ? Icons.cloud_off
@@ -3032,20 +3107,26 @@ class _StocktakeScreenState extends State<StocktakeScreen>
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    isPending
-                        ? 'Stocktake submitted. Some items exceed variance thresholds and are PENDING APPROVAL.'
-                        : isQueuedOffline
-                            ? 'Stocktake saved offline. Inventory will update when this device reconnects.'
-                            : 'Stocktake completed successfully!',
+                    conflictDetected
+                        ? 'Concurrent stock movement detected while counting. Held for manager review in Pending Approvals.'
+                        : isPartialFailed
+                            ? 'Stocktake partially applied due to an interruption. Resume it safely from Pending Approvals.'
+                            : isPending
+                                ? 'Stocktake submitted. Some items exceed variance thresholds and are PENDING APPROVAL.'
+                                : isQueuedOffline
+                                    ? 'Stocktake saved offline. Inventory will update when this device reconnects.'
+                                    : 'Stocktake completed successfully!',
                   ),
                 ),
               ],
             ),
-            backgroundColor: isPending
-                ? Colors.orange
-                : isQueuedOffline
-                    ? Colors.blueGrey
-                    : Theme.of(context).colorScheme.primary));
+            backgroundColor: isPartialFailed
+                ? Colors.deepOrange
+                : (conflictDetected || isPending)
+                    ? Colors.orange
+                    : isQueuedOffline
+                        ? Colors.blueGrey
+                        : Theme.of(context).colorScheme.primary));
 
         for (final c in _actualControllers.values) {
           c.clear();

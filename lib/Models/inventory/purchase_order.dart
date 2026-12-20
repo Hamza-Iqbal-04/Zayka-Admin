@@ -46,16 +46,15 @@ class PurchaseOrderLineItem {
     return PurchaseOrderLineItem(
       ingredientId: (map['ingredientId'] ?? '').toString(),
       ingredientName: (map['ingredientName'] ?? '').toString(),
-      orderedQty: (map['orderedQty'] as num?)?.toDouble() ?? 0.0,
-      receivedQty: (map['receivedQty'] as num?)?.toDouble() ?? 0.0,
+      orderedQty: _doubleValue(map['orderedQty']),
+      receivedQty: _doubleValue(map['receivedQty']),
       unit: (map['unit'] ?? 'units').toString(),
-      unitCost: (map['unitCost'] as num?)?.toDouble() ?? 0.0,
+      unitCost: _doubleValue(map['unitCost']),
       supplierId: (map['supplierId'] ?? '').toString(),
       supplierName: (map['supplierName'] ?? '').toString(),
       supplierPriceListId: (map['supplierPriceListId'] ?? '').toString(),
-      quotedUnitCost: (map['quotedUnitCost'] as num?)?.toDouble() ?? 0.0,
-      normalizedUnitCost:
-          (map['normalizedUnitCost'] as num?)?.toDouble() ?? 0.0,
+      quotedUnitCost: _doubleValue(map['quotedUnitCost']),
+      normalizedUnitCost: _doubleValue(map['normalizedUnitCost']),
       priceSource: (map['priceSource'] ?? '').toString(),
       comparisonOptions: (map['comparisonOptions'] as List? ?? const [])
           .whereType<Map>()
@@ -103,6 +102,15 @@ class PurchaseOrderLineItem {
 
   double get lineTotal => orderedQty * unitCost;
   double get receivedTotal => receivedQty * unitCost;
+
+  static double _doubleValue(dynamic value, [double fallback = 0.0]) {
+    if (value is num && value.isFinite) return value.toDouble();
+    if (value is String) {
+      final parsed = double.tryParse(value.replaceAll(',', '').trim());
+      if (parsed != null && parsed.isFinite) return parsed;
+    }
+    return fallback;
+  }
 }
 
 class PurchaseOrder {
@@ -194,7 +202,7 @@ class PurchaseOrder {
           .map((item) =>
               PurchaseOrderLineItem.fromMap(Map<String, dynamic>.from(item)))
           .toList(),
-      totalAmount: (map['totalAmount'] as num?)?.toDouble() ?? 0.0,
+      totalAmount: PurchaseOrderLineItem._doubleValue(map['totalAmount']),
       notes: (map['notes'] ?? '').toString(),
       branchIds: _stringList(map['branchIds']),
       createdBy: (map['createdBy'] ?? '').toString(),

@@ -25,12 +25,6 @@ class CentralKitchenService {
   CollectionReference<Map<String, dynamic>> get _transfersCol =>
       _db.collection(AppConstants.collectionStockTransfers);
 
-  CollectionReference<Map<String, dynamic>> get _ingredientsCol =>
-      _db.collection(AppConstants.collectionIngredients);
-
-  CollectionReference<Map<String, dynamic>> get _movementsCol =>
-      _db.collection(AppConstants.collectionStockMovements);
-
   CollectionReference<Map<String, dynamic>> get _branchCol =>
       _db.collection(AppConstants.collectionBranch);
 
@@ -63,24 +57,6 @@ class CentralKitchenService {
     DocumentSnapshot<Map<String, dynamic>> doc,
   ) {
     return {...?doc.data(), 'id': doc.id};
-  }
-
-
-  Map<String, double> _ingredientQuantities(
-    List<Map<String, dynamic>> items,
-  ) {
-    final totals = <String, double>{};
-    for (final item in items) {
-      final itemType =
-          (item['itemType'] ?? AppConstants.transferItemTypeIngredient)
-              .toString();
-      if (itemType != AppConstants.transferItemTypeIngredient) continue;
-      final ingredientId = (item['ingredientId'] ?? '').toString().trim();
-      if (ingredientId.isEmpty) continue;
-      final qty = (item['quantity'] as num?)?.toDouble() ?? 0;
-      totals[ingredientId] = (totals[ingredientId] ?? 0) + qty;
-    }
-    return totals;
   }
 
   bool _transferMatchesScope(
@@ -142,13 +118,12 @@ class CentralKitchenService {
     return <String, dynamic>{};
   }
 
-  Future<bool> _useServerTransferCallables() async => true;
-
   String _operationId(String prefix, [String? stableId]) {
-    final suffix = stableId?.trim().isNotEmpty == true
-        ? stableId!.trim()
-        : DateTime.now().microsecondsSinceEpoch.toString();
-    return '${prefix}_$suffix';
+    if (stableId?.trim().isNotEmpty == true) {
+      return '${prefix}_${stableId!.trim()}';
+    }
+    final rand = Random.secure().nextInt(0x7fffffff).toRadixString(36);
+    return '${prefix}_${DateTime.now().microsecondsSinceEpoch}_$rand';
   }
 
   Stream<List<Map<String, dynamic>>> _watchTransferQueries(
@@ -195,8 +170,7 @@ class CentralKitchenService {
             emit();
           }, onError: (Object error, StackTrace stackTrace) {
             debugPrint('Central kitchen transfer stream chunk failed: $error');
-            latest[i] = <Map<String, dynamic>>[];
-            emit();
+            if (!controller.isClosed) controller.addError(error, stackTrace);
           }));
         }
       },
@@ -262,7 +236,7 @@ class CentralKitchenService {
     String? operationId,
   }) async {
     final v2OperationId = operationId ?? _operationId(
-      'ck_v2_create_${sourceBranchId}_${destinationBranchId}',
+      'ck_v2_create_${sourceBranchId}_$destinationBranchId',
     );
     if (!await ConnectionUtils.hasInternetConnection()) {
       return OfflineInventoryQueue.queueOperation(
@@ -305,11 +279,13 @@ class CentralKitchenService {
     required String transferId,
     required String approvedBy,
     String? operationId,
+    List<String>? branchIds,
   }) async {
     final v2OperationId = operationId ?? _operationId('ck_v2_dispatch', transferId);
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'central_kitchen.approve_dispatch',
+        branchIds: branchIds ?? const [],
         createdBy: approvedBy,
         description: 'Dispatch transfer $transferId',
         idempotencyKey: v2OperationId,
@@ -337,11 +313,13 @@ class CentralKitchenService {
     String? notes,
     List<Map<String, dynamic>>? receivedItems,
     String? operationId,
+    List<String>? branchIds,
   }) async {
     final v2OperationId = operationId ?? _operationId('ck_v2_receive', transferId);
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'central_kitchen.receive',
+        branchIds: branchIds ?? const [],
         createdBy: receivedBy,
         description: 'Receive transfer $transferId',
         idempotencyKey: v2OperationId,
@@ -372,11 +350,13 @@ class CentralKitchenService {
     required String cancelledBy,
     String? reason,
     String? operationId,
+    List<String>? branchIds,
   }) async {
     final v2OperationId = operationId ?? _operationId('ck_v2_cancel', transferId);
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'central_kitchen.cancel',
+        branchIds: branchIds ?? const [],
         createdBy: cancelledBy,
         description: 'Cancel transfer $transferId',
         idempotencyKey: v2OperationId,
@@ -409,15 +389,17 @@ class CentralKitchenService {
     required List<Map<String, dynamic>> items,
     required String requestedBy,
     String? notes,
+    String? operationId,
   }) async {
+    final v2OperationId = operationId ??
+        _operationId('ck_request_${requestingBranchId}_$centralKitchenId');
     if (!await ConnectionUtils.hasInternetConnection()) {
       return OfflineInventoryQueue.queueOperation(
         type: 'central_kitchen.branch_request',
         branchIds: [requestingBranchId, centralKitchenId],
         createdBy: requestedBy,
         description: 'Request stock from central kitchen',
-        idempotencyKey:
-            'ck_request_${requestingBranchId}_${centralKitchenId}_${DateTime.now().millisecondsSinceEpoch}',
+        idempotencyKey: v2OperationId,
         payload: {
           'requestingBranchId': requestingBranchId,
           'requestingBranchName': requestingBranchName,
@@ -426,6 +408,7 @@ class CentralKitchenService {
           'items': items,
           'requestedBy': requestedBy,
           'notes': notes,
+          'operationId': v2OperationId,
         },
       );
     }
@@ -438,6 +421,7 @@ class CentralKitchenService {
       items: items,
       createdBy: requestedBy,
       notes: notes ?? 'Branch stock request',
+      operationId: v2OperationId,
     );
   }
 
@@ -458,11 +442,13 @@ class CentralKitchenService {
   }) {
     final scopedBranchIds = _normalizeIds(branchIds);
 
-    // Super admin with ALL branches filter → unscoped, see everything
+    // Super admin with ALL branches filter → unscoped, see everything (bounded)
     if (isSuperAdmin && scopedBranchIds.isEmpty) {
-      return _transfersCol.snapshots().map(
-            (snap) => _mapTransferSnapshot(snap, statusFilter: status),
-          );
+      return _transfersCol
+          .where('status', isEqualTo: status)
+          .limit(200)
+          .snapshots()
+          .map((snap) => _mapTransferSnapshot(snap, statusFilter: status));
     }
     if (scopedBranchIds.isEmpty) {
       return Stream.value(<Map<String, dynamic>>[]);
@@ -474,9 +460,12 @@ class CentralKitchenService {
 
     final queries = <Query<Map<String, dynamic>>>[];
     for (final chunk in _chunks(scopedBranchIds, 10)) {
-      queries.add(chunk.length == 1
-          ? _transfersCol.where(field, isEqualTo: chunk.first)
-          : _transfersCol.where(field, whereIn: chunk));
+      queries.add((chunk.length == 1
+              ? _transfersCol
+                  .where(field, isEqualTo: chunk.first)
+                  .where('status', isEqualTo: status)
+              : _transfersCol.where(field, whereIn: chunk))
+          .limit(200));
     }
 
     return _watchTransferQueries(
@@ -499,16 +488,24 @@ class CentralKitchenService {
     }
 
     if (scopedBranchIds.isEmpty) {
-      return _transfersCol.snapshots().map(
+      Query<Map<String, dynamic>> q = _transfersCol;
+      if (statusFilter != null && statusFilter.isNotEmpty) {
+        q = q.where('status', isEqualTo: statusFilter);
+      }
+      return q.limit(200).snapshots().map(
             (snap) => _mapTransferSnapshot(snap, statusFilter: statusFilter),
           );
     }
 
     final queries = <Query<Map<String, dynamic>>>[];
     for (final chunk in _chunks(scopedBranchIds, 10)) {
-      queries.add(chunk.length == 1
+      Query<Map<String, dynamic>> q = chunk.length == 1
           ? _transfersCol.where('branchIds', arrayContains: chunk.first)
-          : _transfersCol.where('branchIds', arrayContainsAny: chunk));
+          : _transfersCol.where('branchIds', arrayContainsAny: chunk);
+      if (statusFilter != null && statusFilter.isNotEmpty && chunk.length == 1) {
+        q = q.where('status', isEqualTo: statusFilter);
+      }
+      queries.add(q.limit(200));
     }
 
     return _watchTransferQueries(
@@ -522,6 +519,8 @@ class CentralKitchenService {
   Stream<List<Map<String, dynamic>>> streamPendingForBranch(String branchId) {
     return _transfersCol
         .where('sourceBranchId', isEqualTo: branchId)
+        .where('status', isEqualTo: AppConstants.transferStatusPending)
+        .limit(200)
         .snapshots()
         .map((snap) {
       return _mapTransferSnapshot(
@@ -536,6 +535,8 @@ class CentralKitchenService {
   Stream<List<Map<String, dynamic>>> streamIncomingTransfers(String branchId) {
     return _transfersCol
         .where('destinationBranchId', isEqualTo: branchId)
+        .where('status', isEqualTo: AppConstants.transferStatusInTransit)
+        .limit(200)
         .snapshots()
         .map((snap) {
       return _mapTransferSnapshot(
@@ -823,6 +824,8 @@ class CentralKitchenService {
     if (branchId.isEmpty) return const Stream.empty();
     return _transfersCol
         .where('sourceBranchId', isEqualTo: branchId)
+        .where('status', isEqualTo: AppConstants.transferStatusPending)
+        .limit(50)
         .snapshots()
         .map((snap) => _mapTransferSnapshot(
               snap,
@@ -839,6 +842,8 @@ class CentralKitchenService {
     }
     return _transfersCol
         .where('destinationBranchId', isEqualTo: branchId)
+        .where('status', isEqualTo: AppConstants.transferStatusPending)
+        .limit(50)
         .snapshots()
         .map((snap) => _mapTransferSnapshot(
               snap,
@@ -855,33 +860,4 @@ class CentralKitchenService {
       ..sort((a, b) =>
           (a['name'] ?? '').toString().compareTo((b['name'] ?? '').toString()));
   }
-}
-
-Map<String, List<Map<String, dynamic>>> _batchAllocationsByIngredient(
-  dynamic raw,
-) {
-  final result = <String, List<Map<String, dynamic>>>{};
-  if (raw is! Map) return result;
-  raw.forEach((key, value) {
-    final ingredientId = key?.toString() ?? '';
-    if (ingredientId.isEmpty || value is! Iterable) return;
-    final allocations = value
-        .whereType<Map>()
-        .map((entry) => Map<String, dynamic>.from(entry))
-        .toList();
-    if (allocations.isNotEmpty) result[ingredientId] = allocations;
-  });
-  return result;
-}
-
-double _safeDouble(dynamic value) {
-  if (value is num) {
-    final parsed = value.toDouble();
-    return parsed.isFinite ? parsed : 0.0;
-  }
-  if (value is String) {
-    final parsed = double.tryParse(value.replaceAll(',', '').trim());
-    if (parsed != null && parsed.isFinite) return parsed;
-  }
-  return 0.0;
 }

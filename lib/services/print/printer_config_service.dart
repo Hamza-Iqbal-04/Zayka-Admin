@@ -23,6 +23,20 @@ class SerialPortInfo {
   const SerialPortInfo({required this.port, required this.label});
 }
 
+class CashDrawerKickResult {
+  final bool success;
+  final String message;
+  final String? printerName;
+  final String? method;
+
+  const CashDrawerKickResult({
+    required this.success,
+    required this.message,
+    this.printerName,
+    this.method,
+  });
+}
+
 class PrinterConfigService extends ChangeNotifier {
   static PrinterConfigService? _instance;
   static PrinterConfigService get instance =>
@@ -37,6 +51,8 @@ class PrinterConfigService extends ChangeNotifier {
   static const String _keySilentKitchen = 'printer_config_silent_kitchen';
   static const String _keyAutoKotAccept = 'printer_config_auto_kot_accept';
   static const String _keyAutoKotPos = 'printer_config_auto_kot_pos';
+  static const String _keyAlsoPrintKotAtPos =
+      'printer_config_also_print_kot_at_pos';
   static const String _keyAutoReceiptPayment =
       'printer_config_auto_receipt_payment';
   static const String _keyAutoReceiptAccept =
@@ -66,6 +82,7 @@ class PrinterConfigService extends ChangeNotifier {
   bool _silentPrintKitchen = false;
   bool _autoPrintKotOnAccept = true;
   bool _autoPrintKotOnPosSubmit = false;
+  bool _alsoPrintKotAtPos = false;
   bool _autoPrintReceiptOnPayment = true;
   bool _autoPrintReceiptOnAccept = false;
   bool _autoKickDrawerOnPayment = true;
@@ -112,6 +129,7 @@ class PrinterConfigService extends ChangeNotifier {
   bool get silentPrintKitchen => _silentPrintKitchen;
   bool get autoPrintKotOnAccept => _autoPrintKotOnAccept;
   bool get autoPrintKotOnPosSubmit => _autoPrintKotOnPosSubmit;
+  bool get alsoPrintKotAtPos => _alsoPrintKotAtPos;
   bool get autoPrintReceiptOnPayment => _autoPrintReceiptOnPayment;
   bool get autoPrintReceiptOnAccept => _autoPrintReceiptOnAccept;
   bool get autoKickDrawerOnPayment => _autoKickDrawerOnPayment;
@@ -157,11 +175,11 @@ class PrinterConfigService extends ChangeNotifier {
             (_receiptPrinterUrl != null &&
                 _receiptPrinterUrl!.trim().isNotEmpty);
       case PrinterSlot.kitchen:
+        // Kitchen printer(s) handle KOTs separately from the POS bill printer.
         return (_kitchenPrinterName != null &&
                 _kitchenPrinterName!.trim().isNotEmpty) ||
             (_kitchenPrinterUrl != null &&
-                _kitchenPrinterUrl!.trim().isNotEmpty) ||
-            isConfigured(PrinterSlot.receipt);
+                _kitchenPrinterUrl!.trim().isNotEmpty);
     }
   }
 
@@ -173,7 +191,7 @@ class PrinterConfigService extends ChangeNotifier {
         return (_kitchenPrinterName != null &&
                 _kitchenPrinterName!.trim().isNotEmpty)
             ? _kitchenPrinterName
-            : _receiptPrinterName;
+            : null;
     }
   }
 
@@ -185,7 +203,7 @@ class PrinterConfigService extends ChangeNotifier {
         return (_kitchenPrinterUrl != null &&
                 _kitchenPrinterUrl!.trim().isNotEmpty)
             ? _kitchenPrinterUrl
-            : _receiptPrinterUrl;
+            : null;
     }
   }
 
@@ -194,8 +212,36 @@ class PrinterConfigService extends ChangeNotifier {
       case PrinterSlot.receipt:
         return _silentPrintReceipt;
       case PrinterSlot.kitchen:
-        return _silentPrintKitchen || _silentPrintReceipt;
+        return _silentPrintKitchen;
     }
+  }
+
+  /// Returns true if both slots point to the exact same configured printer.
+  bool isSamePhysicalPrinter(PrinterSlot a, PrinterSlot b) {
+    final nameA = getPrinterName(a)?.trim().toLowerCase() ?? '';
+    final nameB = getPrinterName(b)?.trim().toLowerCase() ?? '';
+    final urlA = getPrinterUrl(a)?.trim().toLowerCase() ?? '';
+    final urlB = getPrinterUrl(b)?.trim().toLowerCase() ?? '';
+    if (nameA.isNotEmpty && nameA == nameB) return true;
+    if (urlA.isNotEmpty && urlA == urlB) return true;
+    return false;
+  }
+
+  /// Resolves target printer slot(s) for KOT jobs according to role separation:
+  /// - Kitchen printer(s): KOTs only
+  /// - POS printer: Customer bills only, unless `alsoPrintKotAtPos` is ON
+  List<PrinterSlot> resolveKotTargetSlots() {
+    final slots = <PrinterSlot>[];
+    if (isConfigured(PrinterSlot.kitchen)) {
+      slots.add(PrinterSlot.kitchen);
+    }
+    if (_alsoPrintKotAtPos && isConfigured(PrinterSlot.receipt)) {
+      if (!slots.contains(PrinterSlot.kitchen) ||
+          !isSamePhysicalPrinter(PrinterSlot.kitchen, PrinterSlot.receipt)) {
+        slots.add(PrinterSlot.receipt);
+      }
+    }
+    return slots;
   }
 
   Future<void> initialize() async {
@@ -218,6 +264,7 @@ class PrinterConfigService extends ChangeNotifier {
       _silentPrintKitchen = _prefs?.getBool(_keySilentKitchen) ?? false;
       _autoPrintKotOnAccept = _prefs?.getBool(_keyAutoKotAccept) ?? true;
       _autoPrintKotOnPosSubmit = _prefs?.getBool(_keyAutoKotPos) ?? false;
+      _alsoPrintKotAtPos = _prefs?.getBool(_keyAlsoPrintKotAtPos) ?? false;
       _autoPrintReceiptOnPayment =
           _prefs?.getBool(_keyAutoReceiptPayment) ?? true;
       _autoPrintReceiptOnAccept =
@@ -368,16 +415,50 @@ class PrinterConfigService extends ChangeNotifier {
     }
   }
 
-  /// Kicks open the cash drawer attached to the receipt thermal printer
+  /// Kicks open the cash drawer attached to the receipt thermal printer.
+  /// Never gated on paper status or Windows spooler online flags so cashiers
+  /// can always open the till even when printer paper runs out.
   Future<bool> kickCashDrawer({
     String? printerName,
     int? pinOverride,
+    bool pulseBothPins = false,
   }) async {
-    final target = printerName ?? getPrinterName(PrinterSlot.receipt);
-    if (target == null || target.trim().isEmpty) {
+    final result = await kickCashDrawerDetailed(
+      printerName: printerName,
+      pinOverride: pinOverride,
+      pulseBothPins: pulseBothPins,
+    );
+    if (!result.success && !pulseBothPins) {
+      final retryResult = await kickCashDrawerDetailed(
+        printerName: printerName,
+        pinOverride: pinOverride,
+        pulseBothPins: true,
+      );
+      return retryResult.success;
+    }
+    return result.success;
+  }
+
+  Future<CashDrawerKickResult> kickCashDrawerDetailed({
+    String? printerName,
+    int? pinOverride,
+    bool pulseBothPins = false,
+  }) async {
+    String? target = printerName?.trim();
+    if (target == null || target.isEmpty) {
+      target = getPrinterName(PrinterSlot.receipt)?.trim();
+    }
+    if ((target == null || target.isEmpty) && _agentPrinters.length == 1) {
+      target = _agentPrinters.first.trim();
+    }
+    if (target == null || target.isEmpty) {
       debugPrint(
           '⚠️ [PrinterConfigService] No receipt printer configured for cash drawer kick');
-      return false;
+      return const CashDrawerKickResult(
+        success: false,
+        message:
+            'No Receipt Printer configured. Assign one in Printer Settings to open the drawer.',
+      );
     }
 
     final pin = pinOverride ?? _drawerPin;
@@ -388,24 +469,55 @@ class PrinterConfigService extends ChangeNotifier {
             Uri.parse('$kDefaultAgentUrl/open-cash-drawer'),
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({
-              'printer': target.trim(),
+              'printer': target,
               'pin': pin,
+              if (pulseBothPins) 'pulseBothPins': true,
             }),
           )
-          .timeout(const Duration(seconds: 4));
+          .timeout(const Duration(seconds: 5));
 
-      final success = response.statusCode == 200;
-      if (success) {
+      Map<String, dynamic> body = const {};
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          body = decoded;
+        } else if (decoded is Map) {
+          body = decoded.map((k, v) => MapEntry(k.toString(), v));
+        }
+      } catch (_) {}
+
+      final ok = response.statusCode == 200 &&
+          (body['status']?.toString().toLowerCase() != 'error');
+      if (ok) {
+        final method = body['method']?.toString();
         debugPrint(
-            '⚡ [PrinterConfigService] Cash drawer kicked on $target (Pin ${pin == 1 ? 5 : 2})');
-      } else {
-        debugPrint(
-            '⚠️ [PrinterConfigService] Cash drawer kick returned status: ${response.statusCode}');
+            '⚡ [PrinterConfigService] Cash drawer kicked on $target (Pin ${pin == 1 ? 5 : 2}, method=${method ?? 'raw'})');
+        return CashDrawerKickResult(
+          success: true,
+          message: 'Cash drawer opened.',
+          printerName: target,
+          method: method,
+        );
       }
-      return success;
+
+      final detail = body['message']?.toString().trim();
+      debugPrint(
+          '⚠️ [PrinterConfigService] Cash drawer kick failed (${response.statusCode}): $detail');
+      return CashDrawerKickResult(
+        success: false,
+        message: (detail != null && detail.isNotEmpty)
+            ? detail
+            : 'Printer "$target" rejected drawer pulse (status ${response.statusCode}).',
+        printerName: target,
+      );
     } catch (e) {
       debugPrint('⚠️ [PrinterConfigService] Cash drawer error: $e');
-      return false;
+      return CashDrawerKickResult(
+        success: false,
+        message:
+            'Could not reach QoreHardware print agent on $kDefaultAgentUrl. Ensure QoreHardware is running.',
+        printerName: target,
+      );
     }
   }
 
@@ -581,6 +693,13 @@ class PrinterConfigService extends ChangeNotifier {
     _prefs ??= await SharedPreferences.getInstance();
     _autoPrintKotOnPosSubmit = value;
     await _prefs?.setBool(_keyAutoKotPos, value);
+    notifyListeners();
+  }
+
+  Future<void> setAlsoPrintKotAtPos(bool value) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _alsoPrintKotAtPos = value;
+    await _prefs?.setBool(_keyAlsoPrintKotAtPos, value);
     notifyListeners();
   }
 

@@ -10,6 +10,8 @@ class WeeklyScheduleGrid extends StatelessWidget {
   final Function(String, int, Map<String, dynamic>)
       onUpdateShift; // Day, index, data
   final Function(String, bool) onToggleDay; // Day, isOpen
+  final ValueChanged<String>? onResetDay; // Day
+  final String? currentDayName; // Branch-timezone weekday e.g. 'Monday'
 
   const WeeklyScheduleGrid({
     super.key,
@@ -19,6 +21,8 @@ class WeeklyScheduleGrid extends StatelessWidget {
     required this.onDeleteShift,
     required this.onUpdateShift,
     required this.onToggleDay,
+    this.onResetDay,
+    this.currentDayName,
   });
 
   @override
@@ -85,47 +89,53 @@ class WeeklyScheduleGrid extends StatelessWidget {
     final textTheme = theme.textTheme;
     return Padding(
       padding: const EdgeInsets.all(24),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      child: Wrap(
+        spacing: 16,
+        runSpacing: 12,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
               Container(
                 width: 40,
                 height: 40,
                 decoration: BoxDecoration(
-                  color: primary.withOpacity(isDark ? 0.2 : 0.1),
+                  color: primary.withValues(alpha: isDark ? 0.2 : 0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Icon(Icons.calendar_today, color: primary, size: 20),
               ),
               const SizedBox(width: 16),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'WEEKLY SCHEDULE',
-                    style: textTheme.titleMedium?.copyWith(
-                      color: theme.textTheme.bodyLarge?.color,
-                      fontWeight: FontWeight.w900,
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'WEEKLY SCHEDULE',
+                      style: textTheme.titleMedium?.copyWith(
+                        color: theme.textTheme.bodyLarge?.color,
+                        fontWeight: FontWeight.w900,
+                      ),
                     ),
-                  ),
-                  Text(
-                    'Define operational shifts and staffing',
-                    style:
-                        textTheme.bodySmall?.copyWith(color: theme.hintColor),
-                  ),
-                ],
+                    Text(
+                      'Define operational shifts and staffing',
+                      style:
+                          textTheme.bodySmall?.copyWith(color: theme.hintColor),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
-          Row(
+          Wrap(
+            spacing: 14,
+            runSpacing: 8,
             children: [
               _buildLegendItem(context, 'STAFFED', primary),
-              const SizedBox(width: 16),
               _buildLegendItem(
                   context, 'UNDERSTAFFED', const Color(0xFFef4444)),
-              const SizedBox(width: 16),
               _buildLegendItem(context, 'OVERLAP', const Color(0xFFf59e0b)),
             ],
           ),
@@ -136,6 +146,7 @@ class WeeklyScheduleGrid extends StatelessWidget {
 
   Widget _buildLegendItem(BuildContext context, String label, Color color) {
     return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Container(
           width: 8,
@@ -192,7 +203,8 @@ class WeeklyScheduleGrid extends StatelessWidget {
   Widget _buildDayRow(BuildContext context, String day, Color primary, bool isDark) {
     final isOpen = dayStatus[day] ?? true;
     final shifts = schedule[day] ?? [];
-    final isToday = DateFormat('EEEE').format(DateTime.now()) == day;
+    final isToday =
+        (currentDayName ?? DateFormat('EEEE').format(DateTime.now())) == day;
     final isClosed = !isOpen;
     final theme = Theme.of(context);
     final textTheme = theme.textTheme;
@@ -298,14 +310,16 @@ class WeeklyScheduleGrid extends StatelessWidget {
             flex: 2,
             child: Align(
               alignment: Alignment.centerRight,
-              child: IconButton(
-                onPressed: () {},
-                icon: Icon(Icons.settings_backup_restore,
-                    color: theme.hintColor, size: 18),
-                tooltip: 'Reset to default',
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(),
-              ),
+              child: onResetDay == null
+                  ? const SizedBox.shrink()
+                  : IconButton(
+                      onPressed: () => onResetDay!(day),
+                      icon: Icon(Icons.settings_backup_restore,
+                          color: theme.hintColor, size: 18),
+                      tooltip: 'Reset to default (09:00 - 22:00)',
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                    ),
             ),
           ),
         ],

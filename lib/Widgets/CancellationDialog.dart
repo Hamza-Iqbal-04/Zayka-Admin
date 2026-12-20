@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_theme_tokens.dart';
 import 'pos_touch_keyboard.dart';
 
 /// Shared CancellationReasonDialog widget
@@ -113,9 +114,11 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
   String? _selectedReason;
   final TextEditingController _otherReasonController = TextEditingController();
   final FocusNode _otherFocusNode = FocusNode();
+  BuildContext? _otherFieldContext;
 
   @override
   void dispose() {
+    _otherFieldContext = null;
     _otherReasonController.dispose();
     _otherFocusNode.dispose();
     super.dispose();
@@ -128,15 +131,29 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
 
     if (value == 'Other') {
       Future.delayed(const Duration(milliseconds: 100), () {
-        if (mounted) FocusScope.of(context).requestFocus(_otherFocusNode);
+        if (!mounted) return;
+        FocusScope.of(context).requestFocus(_otherFocusNode);
+        final fieldCtx = _otherFieldContext;
+        if (fieldCtx != null && fieldCtx.mounted) {
+          TouchKeyboardScope.openFor(
+            fieldCtx,
+            _otherReasonController,
+            label: 'Other Reason',
+            onChanged: (_) {
+              if (mounted) setState(() {});
+            },
+          );
+        }
       });
     } else {
       _otherFocusNode.unfocus();
+      TouchKeyboardScope.controllerOf(context)?.hide();
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     final bool isOther = _selectedReason == 'Other';
     final bool isValid = _selectedReason != null &&
         (!isOther || _otherReasonController.text.trim().isNotEmpty);
@@ -144,7 +161,7 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       elevation: 5,
-      backgroundColor: Colors.white,
+      backgroundColor: colors.surface,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 460),
         child: TouchDialogKeyboardHost(
@@ -156,7 +173,7 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
             Container(
               padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
               decoration: BoxDecoration(
-                color: widget.themeColor.withOpacity(0.1),
+                color: widget.themeColor.withValues(alpha: 0.1),
                 borderRadius: const BorderRadius.only(
                   topLeft: Radius.circular(16),
                   topRight: Radius.circular(16),
@@ -164,8 +181,8 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
               ),
               child: Row(
                 children: [
-                  Icon(Icons.warning_amber_rounded, 
-                       color: widget.themeColor.withOpacity(0.8)),
+                  Icon(Icons.warning_amber_rounded,
+                      color: widget.themeColor.withValues(alpha: 0.8)),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
@@ -173,7 +190,7 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
                       style: TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
-                        color: widget.themeColor.withOpacity(0.9),
+                        color: widget.themeColor.withValues(alpha: 0.9),
                       ),
                     ),
                   ),
@@ -192,7 +209,7 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
                       "Please select a reason:",
                       style: TextStyle(
                         fontWeight: FontWeight.w500, 
-                        color: Colors.grey[600],
+                        color: colors.textSecondary,
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -200,44 +217,40 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
                       final bool isSelected = _selectedReason == reason;
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 8.0),
-                        child: InkWell(
-                          onTap: () => _onReasonSelected(reason),
-                          borderRadius: BorderRadius.circular(8),
-                          child: Container(
-                            decoration: BoxDecoration(
-                              border: Border.all(
-                                color: isSelected
-                                    ? widget.themeColor
-                                    : Colors.grey.shade300,
-                                width: isSelected ? 2 : 1,
-                              ),
-                              borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            border: Border.all(
                               color: isSelected
-                                  ? widget.themeColor.withOpacity(0.1)
-                                  : Colors.white,
+                                  ? widget.themeColor
+                                  : colors.border,
+                              width: isSelected ? 2 : 1,
                             ),
-                            child: RadioListTile<String>(
-                              title: Text(
-                                reason,
-                                style: TextStyle(
-                                  fontWeight: isSelected
-                                      ? FontWeight.bold
-                                      : FontWeight.normal,
-                                  color: isSelected
-                                      ? widget.themeColor.withOpacity(0.9)
-                                      : Colors.black87,
-                                ),
+                            borderRadius: BorderRadius.circular(8),
+                            color: isSelected
+                                ? widget.themeColor.withValues(alpha: 0.12)
+                                : colors.surfaceSubtle,
+                          ),
+                          child: RadioListTile<String>(
+                            title: Text(
+                              reason,
+                              style: TextStyle(
+                                fontWeight: isSelected
+                                    ? FontWeight.bold
+                                    : FontWeight.normal,
+                                color: colors.textPrimary,
                               ),
-                              value: reason,
-                              groupValue: _selectedReason,
-                              onChanged: _onReasonSelected,
-                              activeColor: widget.themeColor,
-                              contentPadding: EdgeInsets.zero,
-                              dense: true,
-                              visualDensity: VisualDensity.compact,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
+                            ),
+                            value: reason,
+                            // ignore: deprecated_member_use
+                            groupValue: _selectedReason,
+                            // ignore: deprecated_member_use
+                            onChanged: _onReasonSelected,
+                            activeColor: widget.themeColor,
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            visualDensity: VisualDensity.compact,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
                             ),
                           ),
                         ),
@@ -250,7 +263,9 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
                       secondChild: Padding(
                         padding: const EdgeInsets.only(top: 8.0, bottom: 8.0),
                         child: Builder(
-                          builder: (fieldCtx) => TextField(
+                          builder: (fieldCtx) {
+                            _otherFieldContext = fieldCtx;
+                            return TextField(
                             controller: _otherReasonController,
                             focusNode: _otherFocusNode,
                             onTap: () => TouchKeyboardScope.openFor(
@@ -260,11 +275,12 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
                               onChanged: (_) => setState(() {}),
                             ),
                             onChanged: (_) => setState(() {}),
+                            style: TextStyle(color: colors.textPrimary),
                             decoration: InputDecoration(
                               labelText: 'Specify reason...',
                               hintText: 'e.g. Customer changed mind',
                               filled: true,
-                              fillColor: Colors.grey.shade50,
+                              fillColor: colors.surfaceSubtle,
                               suffixIcon: TouchKeyboardSuffixButton(
                                 textController: _otherReasonController,
                                 label: 'Other Reason',
@@ -282,7 +298,8 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
                               ),
                             ),
                             maxLines: 2,
-                          ),
+                          );
+                          },
                         ),
                       ),
                       crossFadeState: isOther
@@ -307,7 +324,7 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
                       onPressed: () => Navigator.of(context).pop(null),
                       style: TextButton.styleFrom(
                         padding: const EdgeInsets.symmetric(vertical: 12),
-                        foregroundColor: Colors.grey.shade700,
+                        foregroundColor: colors.textSecondary,
                       ),
                       child: Text(widget.cancelText),
                     ),
@@ -332,7 +349,7 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(8),
                         ),
-                        disabledBackgroundColor: widget.themeColor.withOpacity(0.3),
+                        disabledBackgroundColor: widget.themeColor.withValues(alpha: 0.3),
                       ),
                       child: Text(widget.confirmText),
                     ),

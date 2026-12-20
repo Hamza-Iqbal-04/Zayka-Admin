@@ -79,6 +79,8 @@ key.properties
 upload-keystore.jks
 
 # Temporary and cache files
+node_modules/
+**/node_modules/
 .firebase/
 build_output.txt
 build_log.txt

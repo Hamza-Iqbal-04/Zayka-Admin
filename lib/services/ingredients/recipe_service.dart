@@ -15,18 +15,28 @@ class RecipeService {
 
   // ─── STREAMS ──────────────────────────────────────────────────────────────
 
-  Stream<List<RecipeModel>> streamRecipes(List<String> branchIds) {
+  Stream<List<RecipeModel>> streamRecipes(
+    List<String> branchIds, {
+    bool isSuperAdmin = false,
+  }) {
+    final scopedBranchIds =
+        InventoryBranchQueryHelper.normalizeBranchIds(branchIds);
+    if (scopedBranchIds.isEmpty && !isSuperAdmin) {
+      return const Stream.empty();
+    }
     final q = _col.where('isActive', isEqualTo: true);
-    if (branchIds.isEmpty) {
+    if (scopedBranchIds.isEmpty && isSuperAdmin) {
       return q.snapshots().map((snap) {
-        final recipes = snap.docs.map((d) => RecipeModel.fromFirestore(d)).toList();
+        final recipes =
+            snap.docs.map((d) => RecipeModel.fromFirestore(d)).toList();
         recipes.sort((a, b) => b.createdAt.compareTo(a.createdAt));
         return recipes;
       });
     }
     return InventoryBranchQueryHelper.streamBranchDocs(
       baseQuery: q,
-      branchIds: branchIds,
+      branchIds: scopedBranchIds,
+      isSuperAdmin: isSuperAdmin,
     ).map((docs) {
       final recipes = docs.map((d) => RecipeModel.fromFirestore(d)).toList();
       recipes.sort((a, b) => b.createdAt.compareTo(a.createdAt));
@@ -156,7 +166,8 @@ class RecipeService {
 
   // ─── CRUD ─────────────────────────────────────────────────────────────────
 
-  Future<void> addRecipe(RecipeModel recipe) async {
+  /// Optional: when false, skips writing `menu_items/{linkedMenuItemId}` (caller handles it).
+  Future<void> addRecipe(RecipeModel recipe, {bool syncMenuItem = true}) async {
     if (recipe.linkedMenuItemId?.isNotEmpty == true) {
       await _assertMenuItemNotAlreadyLinked(recipe.linkedMenuItemId!);
     }
@@ -196,7 +207,7 @@ class RecipeService {
     final batch = _db.batch();
     batch.set(docRef, saved.toFirestore());
 
-    if (saved.linkedMenuItemId?.isNotEmpty == true) {
+    if (syncMenuItem && saved.linkedMenuItemId?.isNotEmpty == true) {
       batch.set(
         _db.collection(AppConstants.collectionMenuItems).doc(saved.linkedMenuItemId!),
         {
@@ -267,6 +278,7 @@ class RecipeService {
         _db.collection(AppConstants.collectionMenuItems).doc(previousLinkedMenuItemId),
         {
           'recipeId': FieldValue.delete(),
+          'dishCost': 0.0,
           'updatedAt': nowTimestamp,
         },
       );
@@ -341,13 +353,11 @@ class RecipeService {
     List<RecipeModel> recipes;
 
     if (targetIngredientId != null && targetIngredientId.isNotEmpty) {
-      // 1. Fetch all active recipes to check ingredient membership across all branches
-      final snap = await baseQuery.get();
-      recipes = snap.docs
-          .map((d) => RecipeModel.fromFirestore(d))
-          .where((r) => r.ingredients
-              .any((line) => line.ingredientId == targetIngredientId))
-          .toList();
+      // 1. Query only active recipes containing this ingredient (indexed array-contains)
+      final snap = await baseQuery
+          .where('ingredientIds', arrayContains: targetIngredientId)
+          .get();
+      recipes = snap.docs.map((d) => RecipeModel.fromFirestore(d)).toList();
     } else if (branchIds.isEmpty) {
       // 2. Network-wide recalculation (SuperAdmin or Global)
       final snap = await baseQuery.get();

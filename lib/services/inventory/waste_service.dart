@@ -107,32 +107,54 @@ class WasteService {
   }
 
   static final Map<String, double> _ingredientCostCache = <String, double>{};
-  static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _costCacheSub;
+  static StreamSubscription<List<QueryDocumentSnapshot<Map<String, dynamic>>>>?
+      _costCacheSub;
+  static String _costCacheScopeKey = '';
 
-  void _initCostCacheIfNeeded() {
-    if (_costCacheSub != null) return;
-    _costCacheSub = _ingredientsCol.snapshots().listen((snap) {
-      for (final doc in snap.docs) {
+  void _initCostCacheIfNeeded({
+    List<String> branchIds = const [],
+    bool isSuperAdmin = false,
+  }) {
+    final normalized =
+        InventoryBranchQueryHelper.normalizeBranchIds(branchIds)..sort();
+    final scopeKey = '${normalized.join('|')}::$isSuperAdmin';
+    if (_costCacheSub != null && _costCacheScopeKey == scopeKey) return;
+    if (normalized.isEmpty && !isSuperAdmin) return;
+    final oldSub = _costCacheSub;
+    _costCacheSub = null;
+    if (oldSub != null) {
+      Future.microtask(oldSub.cancel);
+    }
+    _costCacheScopeKey = scopeKey;
+    final baseQuery = _ingredientsCol.limit(1000);
+    _costCacheSub = InventoryBranchQueryHelper.streamBranchDocs(
+      baseQuery: baseQuery,
+      branchIds: normalized,
+      isSuperAdmin: isSuperAdmin,
+    ).listen((docs) {
+      for (final doc in docs) {
         final data = doc.data();
-        final cost = ((data['costPerUnit'] ??
-                data['unitCost'] ??
-                data['cost'] ??
-                data['costPrice'] ??
-                data['purchasePrice']) as num?)
-            ?.toDouble() ??
-            0.0;
+        final cost = _safeDouble(
+          data['costPerUnit'] ??
+              data['unitCost'] ??
+              data['cost'] ??
+              data['costPrice'] ??
+              data['purchasePrice'],
+        );
         if (cost > 0) {
           _ingredientCostCache[doc.id] = cost;
         }
       }
     }, onError: (_) {
       _costCacheSub = null;
+      _costCacheScopeKey = '';
     });
   }
 
   static void disposeCostCache() {
     _costCacheSub?.cancel();
     _costCacheSub = null;
+    _costCacheScopeKey = '';
     _ingredientCostCache.clear();
   }
 
@@ -187,7 +209,7 @@ class WasteService {
     DateTime? startDate,
     DateTime? endDate,
   }) {
-    _initCostCacheIfNeeded();
+    _initCostCacheIfNeeded(branchIds: branchIds, isSuperAdmin: isSuperAdmin);
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
     Query<Map<String, dynamic>> baseQuery = _wasteCol;
     if (startDate != null) {
@@ -198,6 +220,7 @@ class WasteService {
       baseQuery = baseQuery.where('wasteDate',
           isLessThanOrEqualTo: Timestamp.fromDate(endDate));
     }
+    baseQuery = baseQuery.orderBy('wasteDate', descending: true);
     if (limit > 0) {
       baseQuery = baseQuery.limit(limit);
     }
@@ -222,7 +245,7 @@ class WasteService {
     required DateTime end,
     bool isSuperAdmin = false,
   }) async {
-    _initCostCacheIfNeeded();
+    _initCostCacheIfNeeded(branchIds: branchIds, isSuperAdmin: isSuperAdmin);
     if (branchIds.isEmpty && !isSuperAdmin) return [];
     final q = _wasteCol
         .where('wasteDate', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
@@ -1128,7 +1151,7 @@ class WasteService {
           'branchIds': branchId.isNotEmpty ? [branchId] : [],
           'menuItemId': itemId,
           'ingredientName': (data['itemName'] ?? itemId).toString(),
-          'movementType': 'manual_adjustment',
+          'movementType': 'waste_rollback',
           'itemType': AppConstants.transferItemTypeDish,
           'quantity': portionDeducted,
           'unit': 'portions',
@@ -1188,7 +1211,7 @@ class WasteService {
             'ingredientId': ingId,
             'ingredientName':
                 (row['ingredientName'] ?? ing['name'] ?? ingId).toString(),
-            'movementType': 'manual_adjustment',
+            'movementType': 'waste_rollback',
             'quantity': lineQty,
             'balanceBefore': before,
             'balanceAfter': after,

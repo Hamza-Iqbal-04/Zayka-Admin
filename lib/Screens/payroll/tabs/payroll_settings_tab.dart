@@ -91,10 +91,10 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
   void didChangeDependencies() {
     super.didChangeDependencies();
 
-    final branchFilter = context.watch<BranchFilterService>();
+    final branchFilter = Provider.of<BranchFilterService>(context, listen: true);
     final currentBranchId = branchFilter.selectedBranchId;
 
-    final configService = context.watch<PayrollConfigService>();
+    final configService = Provider.of<PayrollConfigService>(context, listen: true);
 
     if (configService.isLoaded) {
       if (!_isInit || _lastLoadedBranchId != currentBranchId) {
@@ -164,12 +164,14 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
       );
 
       final now = TimeUtils.nowQatar();
-      final activeRunsQuery = await FirebaseFirestore.instance
+      Query<Map<String, dynamic>> activeRunsRef = FirebaseFirestore.instance
           .collection('payroll_runs')
           .where('year', isEqualTo: now.year)
-          .where('month', isEqualTo: now.month)
-          .limit(1)
-          .get();
+          .where('month', isEqualTo: now.month);
+      if (branchId != null && branchId.isNotEmpty) {
+        activeRunsRef = activeRunsRef.where('branchIds', arrayContains: branchId);
+      }
+      final activeRunsQuery = await activeRunsRef.limit(1).get();
       if (activeRunsQuery.docs.isNotEmpty && mounted) {
         final proceed = await showDialog<bool>(
           context: context,

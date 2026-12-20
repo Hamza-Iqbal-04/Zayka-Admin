@@ -34,6 +34,39 @@ class PosOrderQueryService {
     'settled',
   ];
 
+  static const List<String> activeKitchenStatuses = <String>[
+    AppConstants.statusPending,
+    AppConstants.statusPreparing,
+    AppConstants.statusPrepared,
+    AppConstants.statusServed,
+    AppConstants.statusNeedsAssignment,
+    AppConstants.statusRiderAssigned,
+    AppConstants.statusPickedUp,
+    AppConstants.statusPickedUpLegacy,
+    'placed',
+    'accepted',
+    'waiting_payment',
+    'open',
+    'ready',
+  ];
+
+  static const List<String> kdsHistoryAndRecallStatuses = <String>[
+    AppConstants.statusCancelled,
+    AppConstants.statusPaid,
+    AppConstants.statusCollected,
+    AppConstants.statusPickedUp,
+    AppConstants.statusPickedUpLegacy,
+    AppConstants.statusDelivered,
+    'completed',
+    'canceled',
+    'rejected',
+    'void',
+    'voided',
+    'refunded',
+    'closed',
+    'settled',
+  ];
+
   static List<String> normalizeBranchIds(Iterable<String> branchIds) {
     return branchIds
         .map((id) => id.trim())
@@ -68,6 +101,7 @@ class PosOrderQueryService {
       mergeQueryStreams(
     List<Query<Map<String, dynamic>>> queries, {
     String debugLabel = 'POS order stream',
+    void Function(Object error, StackTrace stackTrace)? onPartialError,
   }) {
     if (queries.isEmpty) {
       return Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>.value(
@@ -85,11 +119,29 @@ class PosOrderQueryService {
     return Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>.multi(
       (controller) {
         final latestSnapshots = <int, QuerySnapshot<Map<String, dynamic>>>{};
+        final settledQueryIndexes = <int>{};
         final failedQueryIndexes = <int>{};
+        Object? lastError;
+        StackTrace? lastStackTrace;
         final subscriptions =
             <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
 
         void emitMerged() {
+          // Wait until every sub-query has produced its initial snapshot or
+          // failed so downstream listeners (e.g. KDS sound triggers) never
+          // see a misleading initial empty [] snapshot.
+          if (settledQueryIndexes.length < queries.length) {
+            return;
+          }
+          final hasAnyDocs = latestSnapshots.values.any(
+            (snapshot) => snapshot.docs.isNotEmpty,
+          );
+          if (failedQueryIndexes.isNotEmpty && !hasAnyDocs) {
+            if (!controller.isClosed && lastError != null) {
+              controller.addError(lastError!, lastStackTrace);
+            }
+            return;
+          }
           final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
           for (final snapshot in latestSnapshots.values) {
             for (final doc in snapshot.docs) {
@@ -107,19 +159,33 @@ class PosOrderQueryService {
             queries[queryIndex].snapshots().listen(
               (snapshot) {
                 latestSnapshots[queryIndex] = snapshot;
+                settledQueryIndexes.add(queryIndex);
                 failedQueryIndexes.remove(queryIndex);
                 emitMerged();
               },
               onError: (Object error, StackTrace stackTrace) {
+                lastError = error;
+                lastStackTrace = stackTrace;
                 failedQueryIndexes.add(queryIndex);
+                settledQueryIndexes.add(queryIndex);
                 debugPrint('$debugLabel query $queryIndex failed: $error');
-                if (latestSnapshots.isNotEmpty) {
-                  emitMerged();
-                  return;
-                }
+                onPartialError?.call(error, stackTrace);
                 if (failedQueryIndexes.length == queries.length &&
                     !controller.isClosed) {
                   controller.addError(error, stackTrace);
+                  return;
+                }
+                if (settledQueryIndexes.length == queries.length) {
+                  final hasAnyDocs = latestSnapshots.values.any(
+                    (snapshot) => snapshot.docs.isNotEmpty,
+                  );
+                  if (!hasAnyDocs && !controller.isClosed) {
+                    controller.addError(error, stackTrace);
+                    return;
+                  }
+                  if (latestSnapshots.isNotEmpty) {
+                    emitMerged();
+                  }
                 }
               },
             ),
@@ -137,7 +203,10 @@ class PosOrderQueryService {
   }
 
   static Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
-      deliveryBoardOrdersStream(List<String> branchIds) {
+      deliveryBoardOrdersStream(
+    List<String> branchIds, {
+    FirebaseFirestore? firestore,
+  }) {
     final cleanBranchIds = normalizeBranchIds(branchIds);
     if (cleanBranchIds.isEmpty) {
       return Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>.value(
@@ -145,7 +214,7 @@ class PosOrderQueryService {
       );
     }
 
-    final ordersRef = FirebaseFirestore.instance
+    final ordersRef = (firestore ?? FirebaseFirestore.instance)
         .collection(AppConstants.collectionOrders)
         .withConverter<Map<String, dynamic>>(
           fromFirestore: (snapshot, _) => snapshot.data() ?? {},
@@ -155,21 +224,25 @@ class PosOrderQueryService {
     final branchChunks = chunks(cleanBranchIds, 10);
     final activeStatusChunks = chunks(activeOperationalStatuses, 10);
     final startOfShift = TimeUtils.getBusinessStartTimestamp();
-    final endOfShift = TimeUtils.getBusinessEndTimestamp();
 
-    for (final branchChunk in branchChunks) {
-      // 1. Active operational orders of any age (pending, preparing, prepared, etc.)
+    // Active operational queries combine `branchIds` with `status whereIn`.
+    // Firestore forbids combining `arrayContainsAny` with `whereIn`, so each
+    // status-filtered query must target a single branch via `arrayContains`.
+    for (final branchId in cleanBranchIds) {
       for (final statusChunk in activeStatusChunks) {
         queries.add(
-          applyBranchFilter(ordersRef, branchChunk)
+          ordersRef
+              .where('branchIds', arrayContains: branchId)
               .where('status', whereIn: statusChunk),
         );
       }
-      // 2. All orders created during today's shift (brings completed/settled orders cleanly)
+    }
+    for (final branchChunk in branchChunks) {
+      // All orders created from the start of today's shift forward (includes
+      // settled/completed orders and keeps latest orders flowing past midnight/shift rollover)
       queries.add(
         applyBranchFilter(ordersRef, branchChunk)
-            .where('timestamp', isGreaterThanOrEqualTo: startOfShift)
-            .where('timestamp', isLessThan: endOfShift),
+            .where('timestamp', isGreaterThanOrEqualTo: startOfShift),
       );
     }
 
@@ -180,14 +253,17 @@ class PosOrderQueryService {
   }
 
   static Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
-      activeDineInOrdersStream(List<String> branchIds) {
+      activeDineInOrdersStream(
+    List<String> branchIds, {
+    FirebaseFirestore? firestore,
+  }) {
     final cleanBranchIds = normalizeBranchIds(branchIds);
     if (cleanBranchIds.isEmpty) {
       return Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>.value(
         const [],
       );
     }
-    final ordersRef = FirebaseFirestore.instance
+    final ordersRef = (firestore ?? FirebaseFirestore.instance)
         .collection(AppConstants.collectionOrders)
         .withConverter<Map<String, dynamic>>(
           fromFirestore: (snapshot, _) => snapshot.data() ?? {},
@@ -195,12 +271,16 @@ class PosOrderQueryService {
         );
     final queries = <Query<Map<String, dynamic>>>[];
     final startOfShift = TimeUtils.getBusinessStartTimestamp();
+    final prepaidLookbackStart = Timestamp.fromDate(
+      startOfShift.toDate().subtract(const Duration(hours: 24)),
+    );
     final endOfShift = TimeUtils.getBusinessEndTimestamp();
-    for (final branchChunk in chunks(cleanBranchIds, 10)) {
+    for (final branchId in cleanBranchIds) {
       // Support both canonical 'dine_in' and legacy/display 'Dine-In' variants
       for (final typeVariant in const [AppConstants.orderTypeDineIn, 'Dine-In']) {
         queries.add(
-          applyBranchFilter(ordersRef, branchChunk)
+          ordersRef
+              .where('branchIds', arrayContains: branchId)
               .where('Order_type', isEqualTo: typeVariant)
               .where('status', whereIn: const [
             AppConstants.statusPending,
@@ -214,13 +294,14 @@ class PosOrderQueryService {
           ]),
         );
         queries.add(
-          applyBranchFilter(ordersRef, branchChunk)
+          ordersRef
+              .where('branchIds', arrayContains: branchId)
               .where('Order_type', isEqualTo: typeVariant)
               .where('status', whereIn: const [
                 AppConstants.statusPaid,
                 'completed',
               ])
-              .where('timestamp', isGreaterThanOrEqualTo: startOfShift)
+              .where('timestamp', isGreaterThanOrEqualTo: prepaidLookbackStart)
               .where('timestamp', isLessThan: endOfShift),
         );
       }
@@ -235,6 +316,8 @@ class PosOrderQueryService {
       kitchenOrdersStream({
     required List<String> branchIds,
     required DateTime dateStart,
+    FirebaseFirestore? firestore,
+    void Function(Object error, StackTrace stackTrace)? onPartialError,
   }) {
     final cleanBranchIds = normalizeBranchIds(branchIds);
     if (cleanBranchIds.isEmpty) {
@@ -242,76 +325,57 @@ class PosOrderQueryService {
         const [],
       );
     }
-    final ordersRef = FirebaseFirestore.instance
+    final ordersRef = (firestore ?? FirebaseFirestore.instance)
         .collection(AppConstants.collectionOrders)
         .withConverter<Map<String, dynamic>>(
           fromFirestore: (snapshot, _) => snapshot.data() ?? {},
           toFirestore: (value, _) => value,
         );
     final queries = <Query<Map<String, dynamic>>>[];
-    for (final branchChunk in chunks(cleanBranchIds, 10)) {
-      // Q1: Active orders within the selected date range.
-      // A "pending" order from yesterday appears in "Yesterday" view here,
-      // not in "Today" — respects the date filter the user selected.
-      queries.add(
-        applyBranchFilter(ordersRef, branchChunk)
-            .where('status', whereIn: const [
-          AppConstants.statusPending,
-          AppConstants.statusPreparing,
-          AppConstants.statusPrepared,
-          AppConstants.statusServed,
-          AppConstants.statusNeedsAssignment,
-          AppConstants.statusRiderAssigned,
-          'placed',
-          'accepted',
-          'waiting_payment',
-          'open',
-          'ready',
-        ]).where(
-          'timestamp',
-          isGreaterThanOrEqualTo: Timestamp.fromDate(dateStart),
-        ),
-      );
-      // Q1_stale: Safety net — catches any active (unresolved) order that is
-      // OLDER than the current dateStart window.  Without this, a 10-day-old
-      // "pending" order would be invisible in every date-filter tab and staff
-      // would have no way to cancel it or free the table.
-      // mergeQueryStreams deduplicates by doc ID so there is no double-display.
-      queries.add(
-        applyBranchFilter(ordersRef, branchChunk)
-            .where('status', whereIn: const [
-          AppConstants.statusPending,
-          AppConstants.statusPreparing,
-          AppConstants.statusPrepared,
-          AppConstants.statusServed,
-          AppConstants.statusNeedsAssignment,
-          AppConstants.statusRiderAssigned,
-          'placed',
-          'accepted',
-          'waiting_payment',
-          'open',
-          'ready',
-        ]).where(
-          'timestamp',
-          isLessThan: Timestamp.fromDate(dateStart),
-        ),
-      );
-      // Q2: Served, Cancelled, Paid, Collected, or PickedUp orders from the selected date range (history & recall).
-      queries.add(
-        applyBranchFilter(ordersRef, branchChunk)
-            .where('status', whereIn: const [
-          AppConstants.statusServed,
-          AppConstants.statusCancelled,
-          AppConstants.statusPaid,
-          AppConstants.statusCollected,
-          AppConstants.statusPickedUp,
-        ]).where(
-          'timestamp',
-          isGreaterThanOrEqualTo: Timestamp.fromDate(dateStart),
-        ),
-      );
+    final startTs = Timestamp.fromDate(dateStart);
+    final activeStatusChunks = chunks(activeKitchenStatuses, 10);
+    final historyStatusChunks = chunks(kdsHistoryAndRecallStatuses, 10);
+
+    // Every query here combines a branch filter with `status whereIn`, so query
+    // per single branch via `arrayContains` to avoid Firestore's illegal
+    // `arrayContainsAny` + `whereIn` combination and stay well within limits.
+    for (final branchId in cleanBranchIds) {
+      for (final statusChunk in activeStatusChunks) {
+        // Q1: Active orders within the selected date range (including statusServed
+        // from dateStart forward).
+        queries.add(
+          ordersRef
+              .where('branchIds', arrayContains: branchId)
+              .where('status', whereIn: statusChunk)
+              .where('timestamp', isGreaterThanOrEqualTo: startTs),
+        );
+        // Q1_stale: Bounded safety net catching unresolved older orders (< dateStart)
+        // so stuck tables/orders remain visible and resolvable without unbounded reads.
+        queries.add(
+          ordersRef
+              .where('branchIds', arrayContains: branchId)
+              .where('status', whereIn: statusChunk)
+              .where('timestamp', isLessThan: startTs)
+              .limit(150),
+        );
+      }
+
+      // Q2: Cancelled, Paid, Collected, PickedUp, Delivered, Completed orders from
+      // the selected date range (history & recall; served is already covered by Q1).
+      for (final statusChunk in historyStatusChunks) {
+        queries.add(
+          ordersRef
+              .where('branchIds', arrayContains: branchId)
+              .where('status', whereIn: statusChunk)
+              .where('timestamp', isGreaterThanOrEqualTo: startTs),
+        );
+      }
     }
-    return mergeQueryStreams(queries, debugLabel: 'KDS orders');
+    return mergeQueryStreams(
+      queries,
+      debugLabel: 'KDS orders',
+      onPartialError: onPartialError,
+    );
   }
 
   static bool orderHasAnyBranch(

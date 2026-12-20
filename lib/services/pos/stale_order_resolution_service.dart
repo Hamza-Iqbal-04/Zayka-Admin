@@ -3,7 +3,6 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../constants.dart';
-import '../inventory/inventory_service.dart';
 import 'pos_firestore_mutation_service.dart';
 import 'pos_order_lifecycle.dart';
 import 'pos_order_query_service.dart';
@@ -231,6 +230,7 @@ class StaleOrderResolutionService {
         throw StateError('Cannot cancel a paid order. Please mark it complete instead.');
       }
       final operationId = 'stale_res_cancel_${orderId}_${DateTime.now().microsecondsSinceEpoch}';
+      // transitionOrder enqueues inventory restoration atomically via the outbox.
       await PosFirestoreMutationService.instance.transitionOrder(
         orderId: orderId,
         action: '__kds_cancel_order__',
@@ -238,21 +238,6 @@ class StaleOrderResolutionService {
         actor: actor,
         reason: reason ?? 'Stale order cancelled via resolution panel',
       );
-
-      final orderBranchIds = PosOrderLifecycle.branchIdsFromData(currentData);
-      if (currentData['inventoryDeducted'] == true &&
-          currentData['inventoryRestored'] != true) {
-        unawaited(
-          InventoryService().restoreForOrder(
-            orderId: orderId,
-            branchIds: orderBranchIds,
-            recordedBy: actor.id,
-          ).catchError((e) {
-            debugPrint(
-                '⚠️ StaleOrderResolution: Inventory restoration failed for order=$orderId: $e');
-          }),
-        );
-      }
     } else if (resolution == 'complete') {
       if (!isPaid && !forceMode) {
         throw StateError('Cannot mark an unpaid order complete. Please collect payment or cancel it.');
@@ -368,6 +353,7 @@ class StaleOrderResolutionService {
           data,
           now: now,
           threshold: threshold,
+          includePaid: true,
         );
       }).toList();
 
@@ -455,7 +441,8 @@ class StaleOrderResolutionService {
     for (final branchChunk in branchChunks) {
       for (final statusChunk in statusChunks) {
         var query = PosOrderQueryService.applyBranchFilter(ordersRef, branchChunk)
-            .where('status', whereIn: statusChunk);
+            .where('status', whereIn: statusChunk)
+            .limit(500);
         futures.add(query.get());
       }
     }
@@ -477,7 +464,11 @@ class StaleOrderResolutionService {
             .get();
         if (branchDoc.exists) {
           final data = branchDoc.data() ?? {};
-          final rawTables = data['Tables'] ?? data['tables'];
+          final rawTables = data['Tables'] is Map && (data['Tables'] as Map).isNotEmpty
+              ? data['Tables']
+              : (data['DineInTables'] is Map && (data['DineInTables'] as Map).isNotEmpty
+                  ? data['DineInTables']
+                  : data['tables']);
           if (rawTables is Map) {
             final tableOrderIds = <String>{};
             for (final tableEntry in rawTables.values) {
@@ -497,11 +488,15 @@ class StaleOrderResolutionService {
                 }
               }
             }
-            for (final orderId in tableOrderIds) {
-              if (!byId.containsKey(orderId)) {
-                final orderDoc = await ordersRef.doc(orderId).get();
+            final missingOrderIds =
+                tableOrderIds.where((id) => !byId.containsKey(id)).toList();
+            if (missingOrderIds.isNotEmpty) {
+              final missingDocs = await Future.wait(
+                missingOrderIds.map((id) => ordersRef.doc(id).get()),
+              );
+              for (final orderDoc in missingDocs) {
                 if (orderDoc.exists && orderDoc.data() != null) {
-                  byId[orderId] = orderDoc;
+                  byId[orderDoc.id] = orderDoc;
                 }
               }
             }

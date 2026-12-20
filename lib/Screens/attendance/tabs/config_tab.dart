@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../../Widgets/AttendanceErrorDialog.dart';
+import '../../../Widgets/qore_shimmer.dart';
 import '../../../services/staff/attendance_action_guard.dart';
 import '../../../services/staff/attendance_config_service.dart';
 import '../../../services/staff/hr_safety.dart';
@@ -133,7 +134,20 @@ class _ConfigTabState extends State<ConfigTab>
     final theme = Theme.of(context);
     final primaryColor = widget.primaryColor;
 
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loading) {
+      return Padding(
+        padding: EdgeInsets.symmetric(horizontal: widget.horizontalPadding),
+        child: const QoreShimmer(
+          child: Column(
+            children: [
+              QoreSkeletonBox(height: 96, radius: 16),
+              SizedBox(height: 16),
+              QoreSkeletonBox(height: 180, radius: 16),
+            ],
+          ),
+        ),
+      );
+    }
 
     return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(widget.horizontalPadding, 0, widget.horizontalPadding, 48),

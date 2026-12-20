@@ -37,13 +37,20 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   String? _restaurantName;
   String _timezone = 'UTC';
   Map<String, dynamic> _workingHours = {};
+  List<dynamic> _holidayClosures = [];
   DateTime? _nextStatusTransitionAt;
+  bool? _nextStatusTransitionOpen;
   String? _statusReason;
+  String? _streamError;
 
   // --- GETTERS ---
   bool get isLoading => _isLoading;
   String? get restaurantId => _restaurantId;
   String? get restaurantName => _restaurantName;
+  String get timezone => _timezone;
+  Map<String, dynamic> get workingHours => Map.unmodifiable(_workingHours);
+  List<dynamic> get holidayClosures => List.unmodifiable(_holidayClosures);
+  String? get streamError => _streamError;
   bool get isManualOpen => _manuallyOpened || (_dbIsOpen && !_isScheduleOpen);
   bool get isScheduleOpen => _isScheduleOpen;
   bool get isOpen {
@@ -53,6 +60,7 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   }
   Duration? get timeUntilClose => _timeUntilClose;
   DateTime? get nextStatusTransitionAt => _nextStatusTransitionAt;
+  bool? get nextStatusTransitionOpen => _nextStatusTransitionOpen;
   String? get statusReason => _statusReason;
 
   String get statusText {
@@ -63,6 +71,25 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
     if (_restaurantId == restaurantId && _branchSubscription != null) {
       return;
     }
+
+    // Clear previous branch state so switching branches never flashes stale status
+    final switchingBranch =
+        _restaurantId != null && _restaurantId != restaurantId;
+    if (switchingBranch) {
+      _dbIsOpen = false;
+      _manuallyOpened = false;
+      _manuallyClosed = false;
+      _isScheduleOpen = false;
+      _workingHours = {};
+      _holidayClosures = [];
+      _nextStatusTransitionAt = null;
+      _nextStatusTransitionOpen = null;
+      _statusReason = null;
+      _timeUntilClose = null;
+      _lastPopupShownTime = null;
+      _streamError = null;
+    }
+
     _restaurantId = restaurantId;
     _restaurantName = restaurantName;
 
@@ -78,7 +105,8 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
       }
     });
 
-    // Register for lifecycle events
+    // Avoid registering duplicate lifecycle observers on branch switch
+    WidgetsBinding.instance.removeObserver(this);
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -109,10 +137,17 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
     _timer = null;
     _restaurantId = null;
     _restaurantName = null;
+    _dbIsOpen = false;
+    _manuallyOpened = false;
+    _manuallyClosed = false;
+    _isToggling = false;
     _workingHours = {};
+    _holidayClosures = [];
     _timezone = 'UTC';
     _nextStatusTransitionAt = null;
+    _nextStatusTransitionOpen = null;
     _statusReason = null;
+    _streamError = null;
     _isScheduleOpen = false;
     _isLoading = false;
     _timeUntilClose = null;
@@ -123,16 +158,17 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   void _startListeningToRestaurantStatus() {
     if (_restaurantId == null) return;
     _isLoading = true;
+    _streamError = null;
     notifyListeners();
 
     _branchSubscription?.cancel();
 
-    // ✅ Updated to use AppConstants.collectionBranch
     _branchSubscription = _db
         .collection(AppConstants.collectionBranch)
         .doc(_restaurantId)
         .snapshots()
         .listen((doc) {
+      _streamError = null;
       if (doc.exists) {
         final data = doc.data()!;
         _dbIsOpen = data['isOpen'] == true;
@@ -142,29 +178,43 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
         _restaurantName = data['name'] ?? _restaurantName;
         _timezone = data['timezone'] ?? 'UTC';
         _workingHours = Map<String, dynamic>.from(data['workingHours'] ?? {});
+        _holidayClosures = data['holidayClosures'] is List
+            ? List<dynamic>.from(data['holidayClosures'] as List)
+            : [];
         _nextStatusTransitionAt = _readDateTime(data['nextStatusTransitionAt']);
+        _nextStatusTransitionOpen = data['nextStatusTransitionOpen'] is bool
+            ? data['nextStatusTransitionOpen'] as bool
+            : null;
         _statusReason = (data['statusReason'] as String?)?.trim();
-
-        // Note: We do NOT reset popup tracking here as it's tied to the closing event.
       } else {
         _dbIsOpen = false;
         _manuallyOpened = false;
         _manuallyClosed = false;
+        _holidayClosures = [];
+        _nextStatusTransitionAt = null;
+        _nextStatusTransitionOpen = null;
       }
 
       _recalculateScheduleStatus();
+      _isLoading = false;
+      notifyListeners();
+    }, onError: (Object error) {
+      debugPrint('⚠️ Branch status stream error: $error');
+      _streamError = displayError(error);
       _isLoading = false;
       notifyListeners();
     });
   }
 
   void _recalculateScheduleStatus() {
-    // 1. Update _isScheduleOpen fallback locally if not provided directly
-    if (_workingHours.isNotEmpty) {
+    // 1. Evaluate schedule (including holidayClosures) in branch timezone
+    if (_workingHours.isNotEmpty || _holidayClosures.isNotEmpty) {
       try {
-        final location = _safeGetLocation(_timezone);
-        final now = tz.TZDateTime.now(location);
-        bool openNow = _checkDaySchedule(now, 0) || _checkDaySchedule(now, -1);
+        final openNow = checkDayScheduleStatic(
+          workingHours: _workingHours,
+          timeZoneName: _timezone,
+          holidayClosures: _holidayClosures,
+        );
 
         if (_isScheduleOpen != openNow) {
           _isScheduleOpen = openNow;
@@ -178,10 +228,13 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
       }
     }
 
-    // 2. Regardless of manual or schedule, if we are OPEN, we calculate countdown to next transition
-    if (isOpen && _nextStatusTransitionAt != null) {
+    // 2. Only show closing countdown/popup when transitioning OPEN -> CLOSED
+    // (never fire "Restaurant is Closing" before a scheduled OPENING transition
+    // while the restaurant is manually open off-hours).
+    final isClosingTransition = _nextStatusTransitionOpen != true;
+    if (isOpen && _nextStatusTransitionAt != null && isClosingTransition) {
       final difference = _nextStatusTransitionAt!.difference(DateTime.now());
-      
+
       // Reset popup logic: If user extended time (difference > 5 mins), allow popup again later
       if (difference.inMinutes > 5) {
         _lastPopupShownTime = null;
@@ -204,60 +257,6 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
         notifyListeners();
       }
     }
-  }
-
-  bool _checkDaySchedule(tz.TZDateTime now, int dayOffset) {
-    final checkDate = now.add(Duration(days: dayOffset));
-    final String dayName = _getDayName(checkDate.weekday);
-    final dayData = _workingHours[dayName];
-    if (dayData == null || dayData['isOpen'] != true) return false;
-    final List slots = dayData['slots'] ?? [];
-    if (slots.isEmpty) return false;
-
-    for (var slot in slots) {
-      final times =
-          _parseSlotTimes(now, checkDate, slot['open'], slot['close']);
-      if (times != null &&
-          now.isAfter(times['open']!) &&
-          now.isBefore(times['close']!)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  Map<String, tz.TZDateTime>? _parseSlotTimes(tz.TZDateTime now,
-      tz.TZDateTime refDate, String openStr, String closeStr) {
-    try {
-      final openParts = openStr.split(':').map(int.parse).toList();
-      final openTime = tz.TZDateTime(now.location, refDate.year, refDate.month,
-          refDate.day, openParts[0], openParts[1]);
-
-      final closeParts = closeStr.split(':').map(int.parse).toList();
-      var closeTime = tz.TZDateTime(now.location, refDate.year, refDate.month,
-          refDate.day, closeParts[0], closeParts[1]);
-
-      if (closeTime.isBefore(openTime) ||
-          closeTime.isAtSameMomentAs(openTime)) {
-        closeTime = closeTime.add(const Duration(days: 1));
-      }
-      return {'open': openTime, 'close': closeTime};
-    } catch (e) {
-      return null;
-    }
-  }
-
-  String _getDayName(int weekday) {
-    const days = {
-      1: 'monday',
-      2: 'tuesday',
-      3: 'wednesday',
-      4: 'thursday',
-      5: 'friday',
-      6: 'saturday',
-      7: 'sunday'
-    };
-    return days[weekday] ?? 'monday';
   }
 
   bool _isToggling = false;
@@ -333,9 +332,12 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
       final timezone = data['timezone'] ?? 'UTC';
       final workingHours =
           Map<String, dynamic>.from(data['workingHours'] ?? {});
+      final holidayClosures = data['holidayClosures'] is List
+          ? List<dynamic>.from(data['holidayClosures'] as List)
+          : const <dynamic>[];
 
-      // If no working hours configured, consider schedule as "always open"
-      if (workingHours.isEmpty) {
+      // If neither working hours nor holiday closures configured, treat as always open
+      if (workingHours.isEmpty && holidayClosures.isEmpty) {
         return {
           'isScheduleOpen': true,
           'isManuallyOverridden': false,
@@ -343,12 +345,12 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
         };
       }
 
-      // Check schedule using branch timezone
-      final location = _safeGetLocation(timezone);
-      final now = tz.TZDateTime.now(location);
-
-      bool isScheduleOpen = _checkDayScheduleStatic(now, 0, workingHours) ||
-          _checkDayScheduleStatic(now, -1, workingHours);
+      // Check schedule (including holiday closures) using branch timezone
+      final isScheduleOpen = checkDayScheduleStatic(
+        workingHours: workingHours,
+        timeZoneName: timezone,
+        holidayClosures: holidayClosures,
+      );
 
       // Determine if manually overridden
       bool isManuallyOverridden = false;
@@ -389,7 +391,8 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
     }
   }
 
-  /// Public static helper to evaluate whether workingHours indicate open at targetTime in timeZone
+  /// Public static helper to evaluate whether workingHours + holidayClosures
+  /// indicate open at targetTime in timeZone (aligned with server scheduleUtils.js).
   static bool checkDayScheduleStatic({
     required Map<String, dynamic> workingHours,
     DateTime? targetTime,
@@ -403,23 +406,143 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
         : tz.TZDateTime.now(location);
 
     if (holidayClosures != null && holidayClosures.isNotEmpty) {
-      final nowUtc = now.toUtc();
-      for (var holiday in holidayClosures) {
-        if (holiday is Map) {
-          final start =
-              DateTime.tryParse(holiday['startDate']?.toString() ?? '');
-          final end = DateTime.tryParse(holiday['endDate']?.toString() ?? '');
-          if (start != null && end != null) {
-            if (!nowUtc.isBefore(start) && !nowUtc.isAfter(end)) {
-              return false; // Active holiday closure
+      final todayKey = _isoDateKey(now);
+      final activeHolidays = <Map<String, dynamic>>[];
+      for (final raw in holidayClosures) {
+        if (raw is! Map) continue;
+        final holiday = Map<String, dynamic>.from(raw);
+        final start = _parseHolidayDay(
+          holiday['date'] ?? holiday['startDate'],
+          location,
+        );
+        final end = _parseHolidayDay(
+              holiday['endDate'] ??
+                  holiday['untilDate'] ??
+                  holiday['date'] ??
+                  holiday['startDate'],
+              location,
+            ) ??
+            start;
+        if (start == null || end == null) continue;
+        final startKey = _isoDateKey(start);
+        final endKey = _isoDateKey(end);
+        if (todayKey.compareTo(startKey) >= 0 &&
+            todayKey.compareTo(endKey) <= 0) {
+          activeHolidays.add(holiday);
+        }
+      }
+
+      if (activeHolidays.isNotEmpty) {
+        // Priority 1: Fully closed holiday overrides everything.
+        // Also treat legacy closure entries without type/slots/forceOpen as closed.
+        final hasFullyClosed = activeHolidays.any((h) {
+          final type = _normalizeHolidayType(h['type']);
+          final hasSlots = (h['slots'] is List && (h['slots'] as List).isNotEmpty) ||
+              (h['open'] != null && h['close'] != null);
+          final isSpecialOpen = h['forceOpen'] == true ||
+              (type == 'special_event' && h['isOpenAllDay'] == true);
+          return h['forceClosed'] == true ||
+              type == 'fully_closed' ||
+              (!hasSlots && !isSpecialOpen && type == 'custom');
+        });
+        if (hasFullyClosed) return false;
+
+        // Priority 2: Custom holiday slots / short hours
+        final holidaySlots = <Map<String, dynamic>>[];
+        for (final h in activeHolidays) {
+          if (h['slots'] is List) {
+            for (final s in (h['slots'] as List)) {
+              if (s is Map) holidaySlots.add(Map<String, dynamic>.from(s));
             }
+          } else if (h['open'] != null && h['close'] != null) {
+            holidaySlots.add({'open': h['open'], 'close': h['close']});
           }
         }
+        if (holidaySlots.isNotEmpty) {
+          return _isNowWithinAnySlot(now, now, holidaySlots);
+        }
+
+        // Priority 3: Special event open all day
+        final hasForceOpen = activeHolidays.any((h) {
+          final type = _normalizeHolidayType(h['type']);
+          return h['forceOpen'] == true ||
+              (type == 'special_event' && h['isOpenAllDay'] == true);
+        });
+        if (hasForceOpen) return true;
       }
     }
 
     return _checkDayScheduleStatic(now, 0, workingHours) ||
         _checkDayScheduleStatic(now, -1, workingHours);
+  }
+
+  static String _isoDateKey(tz.TZDateTime dt) =>
+      '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+
+  static String _normalizeHolidayType(dynamic rawType) {
+    final normalized = (rawType?.toString() ?? '')
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[_-]+'), ' ');
+    if (normalized.contains('fully') || normalized.contains('closed')) {
+      return 'fully_closed';
+    }
+    if (normalized.contains('short')) return 'short_hours';
+    if (normalized.contains('special')) return 'special_event';
+    return 'custom';
+  }
+
+  static tz.TZDateTime? _parseHolidayDay(dynamic candidate, tz.Location loc) {
+    if (candidate == null) return null;
+    DateTime? parsed;
+    if (candidate is Timestamp) {
+      parsed = candidate.toDate();
+    } else if (candidate is DateTime) {
+      parsed = candidate;
+    } else if (candidate is int) {
+      parsed = DateTime.fromMillisecondsSinceEpoch(candidate);
+    } else if (candidate is String) {
+      parsed = DateTime.tryParse(candidate.trim());
+    }
+    if (parsed == null) return null;
+    final inZone = tz.TZDateTime.from(parsed, loc);
+    return tz.TZDateTime(loc, inZone.year, inZone.month, inZone.day);
+  }
+
+  static bool _isNowWithinAnySlot(
+    tz.TZDateTime now,
+    tz.TZDateTime checkDate,
+    List<dynamic> slots,
+  ) {
+    for (var slot in slots) {
+      if (slot is! Map) continue;
+      try {
+        final openStr = slot['open'] as String?;
+        final closeStr = slot['close'] as String?;
+        if (openStr == null || closeStr == null) continue;
+
+        final openParts = openStr.split(':').map(int.parse).toList();
+        final closeParts = closeStr.split(':').map(int.parse).toList();
+
+        final openTime = tz.TZDateTime(now.location, checkDate.year,
+            checkDate.month, checkDate.day, openParts[0], openParts[1]);
+        var closeTime = tz.TZDateTime(now.location, checkDate.year,
+            checkDate.month, checkDate.day, closeParts[0], closeParts[1]);
+
+        if (closeTime.isBefore(openTime) ||
+            closeTime.isAtSameMomentAs(openTime)) {
+          closeTime = closeTime.add(const Duration(days: 1));
+        }
+
+        // Inclusive open boundary, exclusive close boundary (matches server scheduleUtils.js)
+        if (!now.isBefore(openTime) && now.isBefore(closeTime)) {
+          return true;
+        }
+      } catch (e) {
+        debugPrint('Error parsing slot times: $e');
+      }
+    }
+    return false;
   }
 
   /// Static version of schedule check for a specific day
@@ -443,34 +566,7 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
     final List slots = dayData['slots'] ?? [];
     if (slots.isEmpty) return false;
 
-    for (var slot in slots) {
-      try {
-        final openStr = slot['open'] as String?;
-        final closeStr = slot['close'] as String?;
-        if (openStr == null || closeStr == null) continue;
-
-        final openParts = openStr.split(':').map(int.parse).toList();
-        final closeParts = closeStr.split(':').map(int.parse).toList();
-
-        final openTime = tz.TZDateTime(now.location, checkDate.year,
-            checkDate.month, checkDate.day, openParts[0], openParts[1]);
-        var closeTime = tz.TZDateTime(now.location, checkDate.year,
-            checkDate.month, checkDate.day, closeParts[0], closeParts[1]);
-
-        // Handle overnight shifts (e.g., 22:00 - 02:00)
-        if (closeTime.isBefore(openTime) ||
-            closeTime.isAtSameMomentAs(openTime)) {
-          closeTime = closeTime.add(const Duration(days: 1));
-        }
-
-        if (now.isAfter(openTime) && now.isBefore(closeTime)) {
-          return true;
-        }
-      } catch (e) {
-        debugPrint('Error parsing slot times: $e');
-      }
-    }
-    return false;
+    return _isNowWithinAnySlot(now, checkDate, slots);
   }
 
   /// Static helper to build the correct update data for toggling branch status
@@ -564,6 +660,15 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
     return 'Timing action could not be completed. Please retry.';
   }
 
+  static bool _shouldAllowDirectFallback(Object error) {
+    // Only fall back to direct Firestore writes when the callable itself is not deployed.
+    // NEVER bypass permission-denied, feature gates, branch access, or validation errors.
+    if (error is FirebaseFunctionsException) {
+      return error.code == 'unimplemented';
+    }
+    return false;
+  }
+
   static Future<Map<String, dynamic>> setBranchOpenStatus({
     required String branchId,
     required bool isOpen,
@@ -578,28 +683,12 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
             'manual_${branchId}_${isOpen ? 'open' : 'close'}_${DateTime.now().millisecondsSinceEpoch}',
       });
       if (result.data is Map) {
-        final resMap = Map<String, dynamic>.from(result.data as Map);
-        try {
-          final branchRef = FirebaseFirestore.instance
-              .collection(AppConstants.collectionBranch)
-              .doc(branchId);
-          final actionDesc =
-              isOpen ? 'Manually Opened Restaurant' : 'Manually Closed Restaurant';
-          await branchRef.collection('changeLogs').add({
-            'description': actionDesc,
-            'user': actorName ?? 'Staff',
-            'usedBy': actorName ?? 'Staff',
-            'timestamp': FieldValue.serverTimestamp(),
-            'isOpen': isOpen,
-            'isScheduledOpen': resMap['isScheduledOpen'] ?? isOpen,
-            'statusReason': resMap['statusReason'] ?? actionDesc,
-          });
-        } catch (_) {}
-        return resMap;
+        return Map<String, dynamic>.from(result.data as Map);
       }
       return <String, dynamic>{'isOpen': isOpen};
     } catch (e) {
-      debugPrint('branchSetOpenStatus fallback to direct write: $e');
+      if (!_shouldAllowDirectFallback(e)) rethrow;
+      debugPrint('branchSetOpenStatus unimplemented, using direct write: $e');
       final branchRef = FirebaseFirestore.instance
           .collection(AppConstants.collectionBranch)
           .doc(branchId);
@@ -648,7 +737,6 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
     required String description,
     String? actorName,
   }) async {
-    Map<String, dynamic>? cloudResult;
     try {
       final callable = _functions.httpsCallable('branchUpdateTimingConfig');
       final result = await callable.call({
@@ -657,64 +745,75 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
         'description': description,
       });
       if (result.data is Map) {
-        cloudResult = Map<String, dynamic>.from(result.data as Map);
+        // Server callable already writes changeLogs & statusHistory — do not double-log.
+        return Map<String, dynamic>.from(result.data as Map);
       }
+      return <String, dynamic>{'branchId': branchId, 'updated': true};
     } catch (e) {
-      debugPrint('branchUpdateTimingConfig fallback to direct write: $e');
+      if (!_shouldAllowDirectFallback(e)) rethrow;
+      debugPrint('branchUpdateTimingConfig unimplemented, using direct write: $e');
     }
 
     final branchRef = FirebaseFirestore.instance
         .collection(AppConstants.collectionBranch)
         .doc(branchId);
 
-    if (cloudResult != null) {
-      try {
-        await branchRef.collection('changeLogs').add({
-          'description': description,
-          'user': actorName ?? 'Staff',
-          'usedBy': actorName ?? 'Staff',
-          'timestamp': FieldValue.serverTimestamp(),
-          'updates': updates,
-          'isOpen': cloudResult['isOpen'],
-          'isScheduledOpen': cloudResult['isScheduledOpen'],
-        });
-      } catch (_) {}
-      return cloudResult;
-    }
-
     final docSnap = await branchRef.get();
     final docData = docSnap.data() ?? {};
+    final oldWorkingHours = docData['workingHours'] is Map
+        ? Map<String, dynamic>.from(docData['workingHours'] as Map)
+        : <String, dynamic>{};
+    final oldHolidays = docData['holidayClosures'] is List
+        ? List<dynamic>.from(docData['holidayClosures'] as List)
+        : <dynamic>[];
+    final oldTimezone = (docData['timezone'] ?? 'Asia/Qatar').toString();
+
     final mergedWorkingHours = updates['workingHours'] is Map
         ? Map<String, dynamic>.from(updates['workingHours'] as Map)
-        : (docData['workingHours'] is Map
-            ? Map<String, dynamic>.from(docData['workingHours'] as Map)
-            : <String, dynamic>{});
-    final timezone =
-        (updates['timezone'] ?? docData['timezone'] ?? 'Asia/Qatar').toString();
+        : oldWorkingHours;
+    final mergedHolidays = updates['holidayClosures'] is List
+        ? List<dynamic>.from(updates['holidayClosures'] as List)
+        : oldHolidays;
+    final timezone = (updates['timezone'] ?? oldTimezone).toString();
 
-    final location = _safeGetLocation(timezone);
-    final now = tz.TZDateTime.now(location);
-    final isScheduleOpen =
-        _checkDayScheduleStatic(now, 0, mergedWorkingHours) ||
-            _checkDayScheduleStatic(now, -1, mergedWorkingHours);
+    final wasScheduleOpen = checkDayScheduleStatic(
+      workingHours: oldWorkingHours,
+      timeZoneName: oldTimezone,
+      holidayClosures: oldHolidays,
+    );
+    final isScheduleOpen = checkDayScheduleStatic(
+      workingHours: mergedWorkingHours,
+      timeZoneName: timezone,
+      holidayClosures: mergedHolidays,
+    );
 
     final directPayload = Map<String, dynamic>.from(updates);
+    if (updates.containsKey('estimatedTime')) {
+      directPayload['prepTimeMinutes'] = updates['estimatedTime'];
+    }
+    if (updates.containsKey('rushModeEnabled')) {
+      directPayload['rushMode'] = updates['rushModeEnabled'];
+    }
     directPayload['timingUpdatedAt'] = FieldValue.serverTimestamp();
     directPayload['updatedAt'] = FieldValue.serverTimestamp();
     if (actorName != null && actorName.isNotEmpty) {
       directPayload['timingUpdatedBy'] = actorName;
     }
 
-    if (updates.containsKey('workingHours') ||
-        updates.containsKey('holidayClosures')) {
-      directPayload['isOpen'] = isScheduleOpen;
+    final scheduleInputsChanged = updates.containsKey('workingHours') ||
+        updates.containsKey('holidayClosures') ||
+        updates.containsKey('timezone');
+    if (scheduleInputsChanged) {
       directPayload['isScheduledOpen'] = isScheduleOpen;
-      directPayload['manuallyOpened'] = false;
-      directPayload['manuallyClosed'] = false;
-      directPayload['statusReason'] = isScheduleOpen
-          ? 'Opened (Schedule Active)'
-          : 'Closed (Schedule Active)';
-      directPayload['lastStatusUpdate'] = FieldValue.serverTimestamp();
+      if (wasScheduleOpen != isScheduleOpen) {
+        directPayload['isOpen'] = isScheduleOpen;
+        directPayload['manuallyOpened'] = false;
+        directPayload['manuallyClosed'] = false;
+        directPayload['statusReason'] = isScheduleOpen
+            ? 'Opened (Schedule Active)'
+            : 'Closed (Schedule Active)';
+        directPayload['lastStatusUpdate'] = FieldValue.serverTimestamp();
+      }
     }
 
     await branchRef.set(directPayload, SetOptions(merge: true));
@@ -726,7 +825,7 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
         'usedBy': actorName ?? 'Staff',
         'timestamp': FieldValue.serverTimestamp(),
         'updates': updates,
-        'isOpen': directPayload['isOpen'] ?? isScheduleOpen,
+        'isOpen': directPayload['isOpen'] ?? (docData['isOpen'] == true),
         'isScheduledOpen': isScheduleOpen,
       });
     } catch (_) {}
@@ -734,7 +833,7 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
     return <String, dynamic>{
       'branchId': branchId,
       'updated': true,
-      'isOpen': directPayload['isOpen'] ?? isScheduleOpen,
+      'isOpen': directPayload['isOpen'] ?? (docData['isOpen'] == true),
       'isScheduledOpen': isScheduleOpen,
     };
   }

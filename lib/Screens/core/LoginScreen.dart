@@ -19,10 +19,14 @@ class LoginScreen extends StatefulWidget {
   const LoginScreen({
     super.key,
     this.initialPinMode = true,
+    this.sessionNotice,
   });
 
   /// Defaults to the touch-friendly 4-6 digit PIN pad on POS terminals.
   final bool initialPinMode;
+
+  /// Optional operating-day or security notice explaining why re-login is needed.
+  final String? sessionNotice;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -450,6 +454,40 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                     SizedBox(height: compactHeight ? 14 : 20),
+
+                    if (widget.sessionNotice != null &&
+                        widget.sessionNotice!.trim().isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        margin: const EdgeInsets.only(bottom: 14),
+                        decoration: BoxDecoration(
+                          color: colors.warning.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: colors.warning.withValues(alpha: 0.30),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.schedule_rounded,
+                              color: colors.warning,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                widget.sessionNotice!,
+                                style: TextStyle(
+                                  color: colors.textPrimary,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
 
                     if (_errorMessage != null)
                       Container(

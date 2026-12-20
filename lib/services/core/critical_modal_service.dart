@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 class CriticalModalLease {
@@ -21,6 +20,28 @@ class CriticalModalLease {
 class CriticalModalService extends ChangeNotifier {
   int _nextId = 0;
   final Map<int, String> _activeLocks = <int, String>{};
+  bool _disposed = false;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
+  void _notifyStateChanged() {
+    if (_disposed) return;
+    try {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_disposed) {
+          notifyListeners();
+        }
+      });
+    } catch (_) {
+      if (!_disposed) {
+        notifyListeners();
+      }
+    }
+  }
 
   bool get blocksOperationalPopups => _activeLocks.isNotEmpty;
 
@@ -34,13 +55,7 @@ class CriticalModalService extends ChangeNotifier {
     final id = ++_nextId;
     _activeLocks[id] = cleanReason;
     if (!wasBlocked) {
-      try {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          notifyListeners();
-        });
-      } catch (_) {
-        notifyListeners();
-      }
+      _notifyStateChanged();
     }
     return CriticalModalLease._(this, cleanReason, id);
   }
@@ -95,13 +110,7 @@ class CriticalModalService extends ChangeNotifier {
     final wasBlocked = blocksOperationalPopups;
     _activeLocks.remove(id);
     if (wasBlocked && !blocksOperationalPopups) {
-      try {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          notifyListeners();
-        });
-      } catch (_) {
-        notifyListeners();
-      }
+      _notifyStateChanged();
     }
   }
 }

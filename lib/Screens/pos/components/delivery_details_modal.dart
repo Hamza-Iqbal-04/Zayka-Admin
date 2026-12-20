@@ -98,12 +98,23 @@ class __DeliveryDetailsDialogContentState
 
     String parsedLocal = initialPhone.trim();
     if (parsedLocal.isNotEmpty) {
+      bool matchedKnownCode = false;
       for (final item in _kCountryCodes) {
         if (parsedLocal.startsWith(item.dialCode)) {
           _selectedCountryCode = item.dialCode;
           _selectedCountryFlag = item.flag;
           parsedLocal = parsedLocal.substring(item.dialCode.length).trim();
+          matchedKnownCode = true;
           break;
+        }
+      }
+      if (!matchedKnownCode) {
+        final customMatch =
+            RegExp(r'^(\+\d{1,4})\s+(.*)$').firstMatch(parsedLocal);
+        if (customMatch != null) {
+          _selectedCountryCode = customMatch.group(1)!;
+          _selectedCountryFlag = '🌐';
+          parsedLocal = customMatch.group(2)!.trim();
         }
       }
     }
@@ -164,30 +175,34 @@ class __DeliveryDetailsDialogContentState
     });
   }
 
+  int _lookupGeneration = 0;
+
   Future<void> _performPhoneLookup(String phone) async {
     if (!mounted || _lookupCancelled) return;
+    final gen = ++_lookupGeneration;
     setState(() => _isSearching = true);
 
     try {
       final result =
           await CustomerAddressLookupService.instance.findCustomerByPhone(phone);
-      if (!mounted || _lookupCancelled) return;
+      if (!mounted || _lookupCancelled || gen != _lookupGeneration) return;
 
       setState(() {
         _isSearching = false;
         _foundProfile = result;
-        
+
         if (result != null) {
           if (_nameController.text.trim().isEmpty && result.name.isNotEmpty) {
             _nameController.text = result.name;
           }
-          if (_emailController.text.trim().isEmpty && (result.email ?? '').isNotEmpty) {
+          if (_emailController.text.trim().isEmpty &&
+              (result.email ?? '').isNotEmpty) {
             _emailController.text = result.email!;
           }
-          
+
           if (result.addresses.isNotEmpty) {
             _showNewAddressForm = false;
-            
+
             // If current address is empty, select the first saved address
             if (_addressController.text.trim().isEmpty) {
               final defaultAddress = result.addresses.firstWhere(
@@ -200,23 +215,29 @@ class __DeliveryDetailsDialogContentState
               final currentText = _addressController.text.trim().toLowerCase();
               try {
                 final matched = result.addresses.firstWhere(
-                  (a) => a.address.toLowerCase() == currentText
-                );
+                    (a) => a.address.toLowerCase() == currentText);
                 _selectedSavedAddress = matched;
               } catch (_) {
+                _selectedSavedAddress = null;
                 _showNewAddressForm = true;
               }
             }
           } else {
+            _selectedSavedAddress = null;
             _showNewAddressForm = true;
           }
         } else {
+          _selectedSavedAddress = null;
           _showNewAddressForm = true;
         }
       });
     } catch (e) {
-      if (mounted && !_lookupCancelled) {
-        setState(() => _isSearching = false);
+      if (mounted && !_lookupCancelled && gen == _lookupGeneration) {
+        setState(() {
+          _isSearching = false;
+          _foundProfile = null;
+          _selectedSavedAddress = null;
+        });
       }
     }
   }
@@ -234,6 +255,7 @@ class __DeliveryDetailsDialogContentState
   }
 
   void _showCountryCodePicker(BuildContext context) {
+    final searchCtrl = TextEditingController();
     showDialog(
       context: context,
       builder: (dialogCtx) {
@@ -256,13 +278,16 @@ class __DeliveryDetailsDialogContentState
                 side: BorderSide(color: colors.border),
               ),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 420, maxHeight: 520),
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
+                constraints: const BoxConstraints(maxWidth: 420, maxHeight: 540),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(20),
+                  child: TouchDialogKeyboardHost(
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
@@ -283,32 +308,47 @@ class __DeliveryDetailsDialogContentState
                         ],
                       ),
                       const SizedBox(height: 14),
-                      TextField(
-                        autofocus: true,
-                        style: TextStyle(fontSize: 14, color: colors.textPrimary),
-                        decoration: InputDecoration(
-                          hintText: 'Search country or code (e.g. Qatar, 974)...',
-                          hintStyle: TextStyle(fontSize: 13, color: colors.textMuted),
-                          prefixIcon: Icon(Icons.search, size: 18, color: colors.textMuted),
-                          isDense: true,
-                          filled: true,
-                          fillColor: colors.surfaceSubtle,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide(color: colors.border),
+                      Builder(
+                        builder: (kbCtx) => TextField(
+                          controller: searchCtrl,
+                          onTap: () => TouchKeyboardScope.openFor(
+                            kbCtx,
+                            searchCtrl,
+                            label: 'Search Country Code',
+                            onChanged: (val) =>
+                                setModalState(() => searchQuery = val),
                           ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide(color: colors.border),
+                          style: TextStyle(fontSize: 14, color: colors.textPrimary),
+                          decoration: InputDecoration(
+                            hintText: 'Search country or code (e.g. Qatar, 974)...',
+                            hintStyle: TextStyle(fontSize: 13, color: colors.textMuted),
+                            prefixIcon: Icon(Icons.search, size: 18, color: colors.textMuted),
+                            suffixIcon: TouchKeyboardSuffixButton(
+                              textController: searchCtrl,
+                              label: 'Search Country Code',
+                              onChanged: (val) =>
+                                  setModalState(() => searchQuery = val),
+                            ),
+                            isDense: true,
+                            filled: true,
+                            fillColor: colors.surfaceSubtle,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: BorderSide(color: colors.border),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: BorderSide(color: colors.border),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: BorderSide(color: colors.primary, width: 1.5),
+                            ),
                           ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide(color: colors.primary, width: 1.5),
-                          ),
+                          onChanged: (val) {
+                            setModalState(() => searchQuery = val);
+                          },
                         ),
-                        onChanged: (val) {
-                          setModalState(() => searchQuery = val);
-                        },
                       ),
                       const SizedBox(height: 12),
                       Expanded(
@@ -407,6 +447,8 @@ class __DeliveryDetailsDialogContentState
                               ),
                       ),
                     ],
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -414,7 +456,7 @@ class __DeliveryDetailsDialogContentState
           },
         );
       },
-    );
+    ).whenComplete(searchCtrl.dispose);
   }
 
   bool _validate() {
@@ -454,7 +496,8 @@ class __DeliveryDetailsDialogContentState
     final email = _emailController.text.trim().isEmpty
         ? null
         : _emailController.text.trim();
-    final fee = double.tryParse(_feeController.text.trim()) ?? 0.0;
+    final parsedFee = double.tryParse(_feeController.text.trim()) ?? 0.0;
+    final fee = parsedFee < 0 ? 0.0 : parsedFee;
     final suite = _suiteController.text.trim().isEmpty
         ? null
         : _suiteController.text.trim();
@@ -687,6 +730,7 @@ class __DeliveryDetailsDialogContentState
                                 TouchKeyboardSuffixButton(
                                   textController: _phoneController,
                                   label: 'Customer Phone',
+                                  initialSymbols: true,
                                   onChanged: _onPhoneChanged,
                                 ),
                               ],
@@ -880,32 +924,43 @@ class __DeliveryDetailsDialogContentState
                                       ),
                                     ),
                                     const SizedBox(height: 6),
-                                    TextField(
-                                      controller: _emailController,
-                                      keyboardType: TextInputType.emailAddress,
-                                      textInputAction: TextInputAction.next,
-                                      style: TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                        color: colors.textPrimary,
-                                      ),
-                                      decoration: InputDecoration(
-                                        hintText: 'customer@example.com',
-                                        prefixIcon: Icon(Icons.email_outlined,
-                                            color: colors.textMuted, size: 20),
-                                        filled: true,
-                                        fillColor: colors.surfaceSubtle,
-                                        border: OutlineInputBorder(
-                                          borderRadius: BorderRadius.circular(14),
-                                          borderSide: BorderSide(color: colors.border),
+                                    Builder(
+                                      builder: (emailCtx) => TextField(
+                                        controller: _emailController,
+                                        keyboardType: TextInputType.emailAddress,
+                                        textInputAction: TextInputAction.next,
+                                        onTap: () => TouchKeyboardScope.openFor(
+                                          emailCtx,
+                                          _emailController,
+                                          label: 'Customer Email',
                                         ),
-                                        enabledBorder: OutlineInputBorder(
-                                          borderRadius: BorderRadius.circular(14),
-                                          borderSide: BorderSide(color: colors.border),
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
+                                          color: colors.textPrimary,
                                         ),
-                                        focusedBorder: OutlineInputBorder(
-                                          borderRadius: BorderRadius.circular(14),
-                                          borderSide: BorderSide(color: colors.primary, width: 2),
+                                        decoration: InputDecoration(
+                                          hintText: 'customer@example.com',
+                                          prefixIcon: Icon(Icons.email_outlined,
+                                              color: colors.textMuted, size: 20),
+                                          suffixIcon: TouchKeyboardSuffixButton(
+                                            textController: _emailController,
+                                            label: 'Customer Email',
+                                          ),
+                                          filled: true,
+                                          fillColor: colors.surfaceSubtle,
+                                          border: OutlineInputBorder(
+                                            borderRadius: BorderRadius.circular(14),
+                                            borderSide: BorderSide(color: colors.border),
+                                          ),
+                                          enabledBorder: OutlineInputBorder(
+                                            borderRadius: BorderRadius.circular(14),
+                                            borderSide: BorderSide(color: colors.border),
+                                          ),
+                                          focusedBorder: OutlineInputBorder(
+                                            borderRadius: BorderRadius.circular(14),
+                                            borderSide: BorderSide(color: colors.primary, width: 2),
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -1092,6 +1147,11 @@ class __DeliveryDetailsDialogContentState
                                   suffixIcon: TouchKeyboardSuffixButton(
                                     textController: _addressController,
                                     label: 'Street Address',
+                                    onChanged: (_) {
+                                      if (_addressError != null) {
+                                        setState(() => _addressError = null);
+                                      }
+                                    },
                                   ),
                                   prefixIcon: Icon(Icons.location_on_outlined,
                                       color: colors.primary, size: 20),
@@ -1142,19 +1202,29 @@ class __DeliveryDetailsDialogContentState
                                      ),
                                    ),
                                    const SizedBox(height: 6),
-                                   TextField(
-                                     controller: _suiteController,
-                                     textInputAction: TextInputAction.next,
-                                     style: TextStyle(
-                                       fontSize: 14,
-                                       fontWeight: FontWeight.w600,
-                                       color: colors.textPrimary,
-                                     ),
-                                     decoration: InputDecoration(
-                                       hintText: 'Bldg 12, Apt 4B',
-                                       prefixIcon: Icon(Icons.apartment_outlined,
-                                           color: colors.textMuted, size: 20),
-                                       filled: true,
+                                   Builder(
+                                     builder: (kbCtx) => TextField(
+                                       controller: _suiteController,
+                                       textInputAction: TextInputAction.next,
+                                       onTap: () => TouchKeyboardScope.openFor(
+                                         kbCtx,
+                                         _suiteController,
+                                         label: 'Building / Apt / Suite',
+                                       ),
+                                       style: TextStyle(
+                                         fontSize: 14,
+                                         fontWeight: FontWeight.w600,
+                                         color: colors.textPrimary,
+                                       ),
+                                       decoration: InputDecoration(
+                                         hintText: 'Bldg 12, Apt 4B',
+                                         prefixIcon: Icon(Icons.apartment_outlined,
+                                             color: colors.textMuted, size: 20),
+                                         suffixIcon: TouchKeyboardSuffixButton(
+                                           textController: _suiteController,
+                                           label: 'Building / Apt / Suite',
+                                         ),
+                                         filled: true,
                                        fillColor: colors.surfaceSubtle,
                                        border: OutlineInputBorder(
                                          borderRadius: BorderRadius.circular(14),
@@ -1171,6 +1241,7 @@ class __DeliveryDetailsDialogContentState
                                        ),
                                      ),
                                    ),
+                                 ),
                                  ],
                                ),
                                const SizedBox(height: 14),
@@ -1263,6 +1334,7 @@ class __DeliveryDetailsDialogContentState
                                  suffixIcon: TouchKeyboardSuffixButton(
                                    textController: _feeController,
                                    label: 'Delivery Fee',
+                                   initialSymbols: true,
                                  ),
                                  prefixText: '${AppConstants.currencySymbol} ',
                                  prefixStyle: TextStyle(

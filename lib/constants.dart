@@ -510,7 +510,8 @@ class OrderNumberHelper {
 
     // 4. Abbreviated doc ID (legacy orders / counter failure)
     if (orderId != null && orderId.isNotEmpty) {
-      return '#${orderId.substring(0, 6).toUpperCase()}';
+      final len = orderId.length < 6 ? orderId.length : 6;
+      return '#${orderId.substring(0, len).toUpperCase()}';
     }
 
     return loadingText;
@@ -540,5 +541,139 @@ class OrderNumberHelper {
       return '#${s.substring(s.length - 3)}';
     }
     return '#${s.padLeft(3, '0')}';
+  }
+
+  /// Format a short order number (without leading `#`) for printed receipts,
+  /// KOTs, and POS headers — preserving full sequence values past 999 so
+  /// daily order numbers never wrap around and collide.
+  ///
+  /// Examples:
+  /// - `orderSequence: 7` -> `007`
+  /// - `orderSequence: 1005` -> `1005`
+  /// - `20261219042` -> `042`
+  /// - `202612191000` -> `1000`
+  /// - `#ZKD-260107-007` -> `007`
+  /// - `#ZKD-260107-1234` -> `1234`
+  /// - `ORD-12345` -> `12345`
+  /// - `Generating...` with `fallbackId: 'ab12cd'` -> `2CD`
+  static String formatShortNumber(
+    dynamic rawOrderNumber, {
+    String? fallbackId,
+    dynamic orderSequence,
+    String? datePrefixHint,
+  }) {
+    final seqInt = orderSequence is int
+        ? orderSequence
+        : (orderSequence is num
+            ? orderSequence.toInt()
+            : int.tryParse(orderSequence?.toString().trim() ?? ''));
+    if (seqInt != null && seqInt > 0) {
+      return seqInt < 1000 ? seqInt.toString().padLeft(3, '0') : '$seqInt';
+    }
+
+    String clean =
+        (rawOrderNumber ?? '').toString().replaceAll('#', '').trim();
+    if (clean.isEmpty || clean.toLowerCase() == loadingText.toLowerCase()) {
+      clean = (fallbackId ?? '').replaceAll('#', '').trim();
+    }
+    if (clean.isEmpty) return '';
+
+    // Hyphenated / delimited formats (e.g. ZKD-260107-042, ZKD-260107-1005, ORD-12345)
+    if (clean.contains('-')) {
+      final lastPart = clean.split('-').last.trim();
+      if (lastPart.isNotEmpty) {
+        if (RegExp(r'^\d+$').hasMatch(lastPart)) {
+          final parsed = int.tryParse(lastPart);
+          if (parsed != null && parsed >= 0) {
+            return parsed < 1000
+                ? parsed.toString().padLeft(3, '0')
+                : '$parsed';
+          }
+        }
+        return lastPart.length > 5
+            ? lastPart.substring(lastPart.length - 3).toUpperCase()
+            : lastPart.toUpperCase();
+      }
+    }
+
+    // Pure numeric formats (date-prefixed daily sequences like 202612191000 or raw 42 / 1005)
+    if (RegExp(r'^\d+$').hasMatch(clean)) {
+      if (datePrefixHint != null &&
+          datePrefixHint.isNotEmpty &&
+          clean.startsWith(datePrefixHint) &&
+          clean.length > datePrefixHint.length) {
+        final seqPart = clean.substring(datePrefixHint.length);
+        final parsed = int.tryParse(seqPart);
+        if (parsed != null && parsed >= 0) {
+          return parsed < 1000
+              ? parsed.toString().padLeft(3, '0')
+              : '$parsed';
+        }
+      }
+
+      // Heuristic for Cloud Functions formatOrderNumber: `${year}${month}${day}${seq}`
+      if (clean.length >= 8 && clean.startsWith('20')) {
+        // Prefer standard 8-digit YYYYMMDD prefix when valid (e.g. 202612191000 -> 1000)
+        final m8 = RegExp(
+          r'^(20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(\d+)$',
+        ).firstMatch(clean);
+        if (m8 != null) {
+          final seq = int.tryParse(m8.group(2)!);
+          if (seq != null && seq >= 0) {
+            return seq < 1000 ? seq.toString().padLeft(3, '0') : '$seq';
+          }
+        }
+        // Unpadded month/day formats (e.g. 2026926042 -> 042, 2026951002 -> 1002)
+        final mShort = RegExp(
+          r'^(20\d{2}(?:[1-9]|1[0-2])(?:[1-9]|[12]\d|3[01]))(\d+)$',
+        ).firstMatch(clean);
+        if (mShort != null) {
+          final seq = int.tryParse(mShort.group(2)!);
+          if (seq != null && seq >= 0) {
+            return seq < 1000 ? seq.toString().padLeft(3, '0') : '$seq';
+          }
+        }
+      }
+
+      // Plain numeric sequence (e.g. 7 -> 007, 42 -> 042, 1000 -> 1000)
+      final parsed = int.tryParse(clean);
+      if (parsed != null && parsed >= 0) {
+        return parsed < 1000 ? parsed.toString().padLeft(3, '0') : '$parsed';
+      }
+    }
+
+    if (clean.length > 3) {
+      return clean.substring(clean.length - 3).toUpperCase();
+    }
+    return clean.toUpperCase();
+  }
+
+  /// Derives the short order number directly from a Firestore order map,
+  /// using `orderSequence` when present (exact for sequences > 999) and
+  /// falling back to `datePrefixHint` / `formatShortNumber`.
+  static String formatShortFromOrder(
+    Map<String, dynamic>? data, {
+    String? orderId,
+  }) {
+    if (data == null) {
+      return formatShortNumber(null, fallbackId: orderId);
+    }
+    String? datePrefixHint;
+    final businessDate = data['businessDate']?.toString().trim();
+    if (businessDate != null &&
+        RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(businessDate)) {
+      final parts = businessDate.split('-');
+      final m = int.tryParse(parts[1]);
+      final d = int.tryParse(parts[2]);
+      if (m != null && d != null) {
+        datePrefixHint = '${parts[0]}$m$d';
+      }
+    }
+    return formatShortNumber(
+      getDisplayNumber(data, orderId: orderId),
+      fallbackId: orderId,
+      orderSequence: data['orderSequence'],
+      datePrefixHint: datePrefixHint,
+    );
   }
 }

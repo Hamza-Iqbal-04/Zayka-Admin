@@ -1,5 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mdd/Widgets/TimeUtils.dart';
 import 'package:mdd/services/pos/bulk_order_model.dart';
+import 'package:mdd/services/pos/bulk_order_service.dart';
+import 'package:mdd/services/pos/reservation_model.dart';
+import 'package:mdd/services/pos/reservation_service.dart';
 
 void main() {
   group('Bulk Order Fulfillment Type & Prep Status Tests', () {
@@ -380,6 +384,319 @@ void main() {
       expect(restored.refundMethod, 'original_card');
       expect(restored.refundProcessedBy, 'supervisor_salim');
       expect(restored.refundTxId, 'RFND-TX-88319');
+    });
+  });
+
+  group('Bulk Order Timing Window & Multi-Table Overlap Guards', () {
+    setUpAll(() {
+      TimeUtils.initialize('Asia/Qatar');
+    });
+
+    test('BulkOrder normalizes event time to restaurant timezone and formats full window', () {
+      // 16:00 UTC == 19:00 Asia/Qatar (UTC+3)
+      final utcStart = DateTime.utc(2026, 12, 20, 16, 0);
+      final order = BulkOrder(
+        id: 'bo_tz_1',
+        branchId: 'b1',
+        eventName: 'Gala Dinner',
+        customerName: 'Nadia',
+        partySize: 14,
+        eventDate: utcStart,
+        eventDurationMinutes: 180,
+        setupBufferMinutes: 0,
+        tableIds: const ['t1'],
+        tableNames: const ['Table 1'],
+        status: BulkOrderStatus.confirmed,
+        lineItems: const [],
+        ingredientReservations: const [],
+        totalAmount: 1000,
+        createdBy: 'cashier',
+        createdAt: utcStart,
+      );
+
+      expect(order.restaurantEventDate.hour, 19);
+      expect(order.eventTimeWindowDisplay, '7:00 PM – 10:00 PM');
+      expect(order.eventDateDisplay, 'Dec 20, 2026 · 7:00 PM – 10:00 PM');
+
+      final map = order.toMap();
+      final restored = BulkOrder.fromMap(map, 'bo_tz_1');
+      expect(restored.eventDurationMinutes, 180);
+      expect(restored.setupBufferMinutes, 0);
+      expect(restored.restaurantEventDate.hour, 19);
+      expect(restored.eventTimeWindowDisplay, '7:00 PM – 10:00 PM');
+    });
+
+    test('TableReservation keeps displayed event start time accurate even with setup buffer', () {
+      final eventStart = TimeUtils.restaurantDateTime(2026, 12, 20, 19, 0);
+      final blockStart = eventStart.subtract(const Duration(minutes: 30));
+      final res = TableReservation(
+        id: 'bo_res_1',
+        tableId: 't1',
+        tableName: 'Table 1',
+        tableIds: const ['t1', 't2'],
+        tableNames: const ['Table 1', 'Table 2'],
+        customerName: 'Nadia',
+        partySize: 16,
+        dateTime: blockStart,
+        durationMinutes: 210,
+        eventStartTime: eventStart,
+        setupBufferMinutes: 30,
+        bookingType: 'bulk_order',
+        status: ReservationStatus.upcoming,
+        createdBy: 'cashier',
+        createdAt: blockStart,
+      );
+
+      expect(res.timeDisplay, '7:00 PM');
+      expect(res.windowDisplay, '7:00 PM – 10:00 PM');
+      // Secondary table t2 is also detected in overlap check
+      final conflict = ReservationService.firstConflictForWindow(
+        reservations: [res],
+        tableId: 't2',
+        dateTime: TimeUtils.restaurantDateTime(2026, 12, 20, 20, 0),
+        durationMinutes: 90,
+      );
+      expect(conflict?.id, 'bo_res_1');
+
+      // Excluding the booking itself returns null
+      final selfCheck = ReservationService.firstConflictForWindow(
+        reservations: [res],
+        tableId: 't2',
+        dateTime: TimeUtils.restaurantDateTime(2026, 12, 20, 20, 0),
+        durationMinutes: 90,
+        excludeReservationId: 'bo_res_1',
+      );
+      expect(selfCheck, isNull);
+    });
+
+    test('evaluateTableConflicts detects overlapping reservations, drafts, and suggests free combos', () {
+      final tables = <String, dynamic>{
+        't1': {'name': 'Table 1', 'seats': 6, 'status': 'available'},
+        't2': {'name': 'Table 2', 'seats': 8, 'status': 'available'},
+        't3': {'name': 'Table 3', 'seats': 6, 'status': 'available'},
+        't4': {'name': 'Table 4', 'seats': 8, 'status': 'available'},
+      };
+
+      final existingReservation = TableReservation(
+        id: 'res_existing',
+        tableId: 't1',
+        tableName: 'Table 1',
+        tableIds: const ['t1'],
+        tableNames: const ['Table 1'],
+        customerName: 'Ali',
+        partySize: 4,
+        dateTime: TimeUtils.restaurantDateTime(2026, 12, 22, 18, 0),
+        durationMinutes: 90,
+        status: ReservationStatus.upcoming,
+        createdBy: 'staff',
+        createdAt: TimeUtils.nowQatar(),
+      );
+
+      final draftBulkOrder = BulkOrder(
+        id: 'bo_draft_other',
+        branchId: 'b1',
+        eventName: 'Team Dinner',
+        customerName: 'Sara',
+        partySize: 8,
+        eventDate: TimeUtils.restaurantDateTime(2026, 12, 22, 19, 30),
+        eventDurationMinutes: 120,
+        tableId: 't2',
+        tableName: 'Table 2',
+        tableIds: const ['t2'],
+        tableNames: const ['Table 2'],
+        status: BulkOrderStatus.draft,
+        lineItems: const [],
+        ingredientReservations: const [],
+        totalAmount: 400,
+        createdBy: 'cashier',
+        createdAt: TimeUtils.nowQatar(),
+      );
+
+      // Try booking t1 & t2 from 7:00 PM – 10:00 PM for 12 guests:
+      // t1 overlaps existingReservation (6:00–7:30 PM), t2 overlaps draftBulkOrder (7:30–9:30 PM)
+      final report = BulkOrderService.evaluateTableConflicts(
+        branchTables: tables,
+        reservations: [existingReservation],
+        bulkOrders: [draftBulkOrder],
+        selectedTableIds: const ['t1', 't2'],
+        eventDate: TimeUtils.restaurantDateTime(2026, 12, 22, 19, 0),
+        eventDurationMinutes: 180,
+        partySize: 12,
+        now: TimeUtils.restaurantDateTime(2026, 12, 22, 12, 0),
+      );
+
+      expect(report.hasConflict, isTrue);
+      expect(report.conflicts.length, 2);
+      expect(report.conflictsByTableId.containsKey('t1'), isTrue);
+      expect(report.conflictsByTableId.containsKey('t2'), isTrue);
+      expect(report.conflictsByTableId.containsKey('t3'), isFalse);
+      expect(report.conflictsByTableId.containsKey('t4'), isFalse);
+
+      // No single free table fits 12 guests (t3=6, t4=8), so combinedSuggestion merges t4 + t3 (14 seats)
+      expect(report.freeTableSuggestions.map((s) => s.tableIds.first).toSet(),
+          {'t3', 't4'});
+      expect(report.combinedSuggestion, isNotNull);
+      expect(report.combinedSuggestion!.totalSeats, 14);
+      expect(report.combinedSuggestion!.tableIds.toSet(), {'t3', 't4'});
+
+      // Editing draftBulkOrder itself excludes its own ID cleanly
+      final editReport = BulkOrderService.evaluateTableConflicts(
+        branchTables: tables,
+        reservations: [existingReservation],
+        bulkOrders: [draftBulkOrder],
+        selectedTableIds: const ['t2'],
+        eventDate: TimeUtils.restaurantDateTime(2026, 12, 22, 19, 30),
+        eventDurationMinutes: 120,
+        partySize: 8,
+        excludeOrderId: 'bo_draft_other',
+        now: TimeUtils.restaurantDateTime(2026, 12, 22, 12, 0),
+      );
+      expect(editReport.hasConflict, isFalse);
+    });
+
+    test('Catering/delivery booking preserves dispatch time and skips dining table locks', () {
+      final eventDate = TimeUtils.restaurantDateTime(2026, 12, 23, 18, 0);
+      final dispatch = TimeUtils.restaurantDateTime(2026, 12, 23, 17, 15);
+      final order = BulkOrder(
+        id: 'bo_cat_1',
+        branchId: 'b1',
+        eventName: 'Office Iftar',
+        customerName: 'Zainab',
+        partySize: 30,
+        eventDate: eventDate,
+        fulfillmentType: BulkOrderFulfillmentType.cateringDelivery,
+        deliveryAddress: 'West Bay Tower 4, Floor 12',
+        deliveryPhone: '+97455001122',
+        dispatchTime: dispatch,
+        driverNotes: 'Use service elevator',
+        status: BulkOrderStatus.confirmed,
+        lineItems: const [],
+        ingredientReservations: const [],
+        totalAmount: 1800,
+        createdBy: 'cashier',
+        createdAt: eventDate,
+      );
+
+      final map = order.toMap();
+      final restored = BulkOrder.fromMap(map, 'bo_cat_1');
+      expect(restored.fulfillmentType, BulkOrderFulfillmentType.cateringDelivery);
+      expect(restored.deliveryAddress, 'West Bay Tower 4, Floor 12');
+      expect(restored.deliveryPhone, '+97455001122');
+      expect(restored.driverNotes, 'Use service elevator');
+      expect(restored.dispatchTime?.hour, 17);
+      expect(restored.dispatchTime?.minute, 15);
+      expect(restored.effectiveTableIds, isEmpty);
+    });
+
+    test('ReservationService.buildReleasedTableUpdates frees single and combined bulk order tables cleanly', () {
+      const del = '__DELETE__';
+      const ts = '__TS__';
+      final tables = <String, dynamic>{
+        't1': {
+          'name': 'T1',
+          'status': 'reserved',
+          'reservationId': 'bo_cancel_1',
+          'reservationCustomer': 'Sara',
+          'reservationTime': 'ts1',
+        },
+        't2': {
+          'name': 'T2',
+          'status': 'reserved',
+          'reservationId': 'bo_cancel_1',
+          'reservationCustomer': 'Sara',
+          'reservationTime': 'ts1',
+        },
+        't3': {
+          'name': 'T3',
+          'status': 'occupied',
+          'occupiedSource': 'reservation',
+          'occupiedReservationId': 'bo_cancel_1',
+        },
+        't4': {
+          'name': 'T4',
+          'status': 'reserved',
+          'currentOrderId': 'ord_active',
+          'reservationId': 'bo_cancel_1',
+          'reservationCustomer': 'Sara',
+        },
+        't5': {
+          'name': 'T5',
+          'status': 'reserved',
+          'reservationId': 'other_res',
+          'reservationCustomer': 'Omar',
+        },
+      };
+
+      final cancelUpdates = ReservationService.buildReleasedTableUpdates(
+        tableRoot: 'Tables',
+        tables: tables,
+        reservationId: 'bo_cancel_1',
+        releaseSeatedReservation: true,
+        seatedReleaseStatus: 'available',
+        deleteValue: del,
+        timestampValue: ts,
+      );
+
+      expect(cancelUpdates['Tables.t1.status'], 'available');
+      expect(cancelUpdates['Tables.t1.reservationId'], del);
+      expect(cancelUpdates['Tables.t2.status'], 'available');
+      expect(cancelUpdates['Tables.t2.reservationId'], del);
+      expect(cancelUpdates['Tables.t3.status'], 'available');
+      expect(cancelUpdates['Tables.t3.occupiedReservationId'], del);
+      expect(cancelUpdates['Tables.t3.occupiedSource'], del);
+      // t4 has an active POS order, so it stays occupied while releasing reservation fields
+      expect(cancelUpdates['Tables.t4.status'], 'occupied');
+      expect(cancelUpdates['Tables.t4.reservationId'], del);
+      // t5 belongs to another reservation and must remain untouched
+      expect(cancelUpdates.containsKey('Tables.t5.status'), isFalse);
+
+      // Editing combined tables from ['t1', 't2'] to ['t1'] only frees 't2'
+      final editUpdates = ReservationService.buildReleasedTableUpdates(
+        tableRoot: 'Tables',
+        tables: tables,
+        reservationId: 'bo_cancel_1',
+        keepTableIds: const {'t1', 't3', 't4'},
+        deleteValue: del,
+      );
+      expect(editUpdates.containsKey('Tables.t1.status'), isFalse);
+      expect(editUpdates['Tables.t2.status'], 'available');
+      expect(editUpdates['Tables.t2.reservationId'], del);
+    });
+
+    test('BulkOrderService.hasV2FulfillmentPlan identifies draft vs migrated V2 orders', () {
+      expect(
+        BulkOrderService.hasV2FulfillmentPlan({
+          'status': 'draft',
+          'fulfillmentV2': {
+            'lines': [
+              {'menuItemId': 'm1', 'qty': 2}
+            ],
+          },
+        }),
+        isFalse,
+      );
+      expect(
+        BulkOrderService.hasV2FulfillmentPlan({'status': 'confirmed'}),
+        isFalse,
+      );
+      expect(
+        BulkOrderService.hasV2FulfillmentPlan({
+          'status': 'confirmed',
+          'fulfillmentV2': {'lines': []},
+        }),
+        isFalse,
+      );
+      expect(
+        BulkOrderService.hasV2FulfillmentPlan({
+          'status': 'confirmed',
+          'fulfillmentV2': {
+            'lines': [
+              {'menuItemId': 'm1', 'qty': 2}
+            ],
+          },
+        }),
+        isTrue,
+      );
     });
   });
 }
