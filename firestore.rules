@@ -836,6 +836,7 @@ service cloud.firestore {
       return isAuthenticated() && data != null && (
         data.get('userId', null) == request.auth.uid ||
         data.get('customerUid', null) == request.auth.uid ||
+        data.get('customerId', null) == request.auth.uid ||
         data.get('uid', null) == request.auth.uid ||
         (email != null && (
           data.get('customerEmail', null) == email ||
@@ -853,6 +854,7 @@ service cloud.firestore {
       let phone = authPhone();
       return resource.data.userId == request.auth.uid ||
         resource.data.customerUid == request.auth.uid ||
+        resource.data.customerId == request.auth.uid ||
         resource.data.uid == request.auth.uid ||
         (email != null && (
           resource.data.customerEmail == email ||
@@ -1691,6 +1693,25 @@ service cloud.firestore {
       }
     }
 
+    match /order_calls/{orderId} {
+      allow read, create, update: if isStaff() || isDriver();
+      allow delete: if isSuperAdmin();
+    }
+
+    match /order_chats/{chatId} {
+      allow read, create, update: if isStaff() || isDriver() || isUser();
+      allow delete: if isSuperAdmin();
+
+      match /messages/{messageId} {
+        allow read, create, update: if isStaff() || isDriver() || isUser();
+        allow delete: if isSuperAdmin();
+      }
+    }
+
+    match /carts/{cartId} {
+      allow read, create, update, delete: if isStaff();
+    }
+
     // =========================================================================
     // 8. BRANCHES, TABLES, RESERVATIONS & ORDER COUNTERS
     // =========================================================================
@@ -1755,12 +1776,16 @@ service cloud.firestore {
       allow write: if hasBranchIdAccess(docId);
     }
 
+    match /Branches/{docId} {
+      allow read: if true;
+      allow write: if hasBranchIdAccess(docId);
+    }
+
     match /Counters/{counterId} {
-      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow get: if isAuthenticated();
       allow list: if isStaff();
-      allow create: if hasDocBranchAccess(request.resource.data) && isValidCounterWrite(request.resource.data);
-      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data) &&
-        isValidCounterWrite(request.resource.data);
+      allow create: if isAuthenticated() && isValidCounterWrite(request.resource.data);
+      allow update: if isAuthenticated() && isValidCounterWrite(request.resource.data);
       allow delete: if false;
     }
 
@@ -2163,6 +2188,11 @@ service cloud.firestore {
         allow read: if isStaff();
         allow write: if false;
       }
+    }
+
+    match /attendance_locks/{lockId} {
+      allow get, create: if isStaff();
+      allow update, delete: if false;
     }
 
     match /offline_attendance_operations/{opId} {
@@ -2575,7 +2605,8 @@ service cloud.firestore {
     match /qr_service_requests/{reqId} {
       allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
       allow list: if isStaff();
-      allow create: if false;
+      allow create: if hasDocBranchAccess(request.resource.data) &&
+        request.resource.data.get('type', '') in ['request_bill', 'call_waiter'];
       allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'status', 'acknowledgedAt', 'acknowledgedBy', 'resolvedAt', 'resolvedBy',
