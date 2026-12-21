@@ -39,6 +39,8 @@ class OrderSourceUtils {
       );
     } else if (source == AppConstants.orderSourceQr || source == 'qr') {
       label = 'QR';
+    } else if (source == AppConstants.orderSourceKiosk || source == 'kiosk') {
+      label = 'Kiosk';
     } else if (_posSources.contains(source)) {
       label = 'POS';
     } else if (_appSources.contains(source)) {
@@ -64,6 +66,9 @@ class OrderSourceUtils {
     if (source == AppConstants.orderSourceQr || source == 'qr') {
       return Icons.qr_code_2_rounded;
     }
+    if (source == AppConstants.orderSourceKiosk || source == 'kiosk') {
+      return Icons.tablet_mac_rounded;
+    }
     if (_webSources.contains(source)) return Icons.language_rounded;
     if (source == 'whatsapp') return Icons.message_rounded;
     if (_posSources.contains(source)) return Icons.point_of_sale_rounded;
@@ -86,6 +91,9 @@ class OrderSourceUtils {
     if (source == 'whatsapp') return const Color(0xFF25D366);
     if (source == AppConstants.orderSourceQr || source == 'qr') {
       return Colors.purple;
+    }
+    if (source == AppConstants.orderSourceKiosk || source == 'kiosk') {
+      return const Color(0xFFDC2626);
     }
     return const Color(0xFF8AB4F8);
   }

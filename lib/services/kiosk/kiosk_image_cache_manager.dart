@@ -47,8 +47,8 @@ class KioskImageCacheManager {
         width: width,
         height: height,
         fit: fit,
-        memCacheWidth: (width != null && width.isFinite) ? (width * 2).round() : 600,
-        memCacheHeight: (height != null && height.isFinite) ? (height * 2).round() : 600,
+        memCacheWidth: (width != null && width.isFinite) ? (width * 2).round() : 1200,
+        memCacheHeight: (height != null && height.isFinite) ? (height * 2).round() : 1200,
         fadeInDuration: const Duration(milliseconds: 180),
         fadeOutDuration: const Duration(milliseconds: 80),
         placeholder: (_, __) =>
@@ -69,14 +69,14 @@ class KioskImageCacheManager {
     return Container(
       width: width,
       height: height,
-      color: const Color(0xFF2A2A2A),
+      color: const Color(0xFFF3F4F6),
       child: const Center(
         child: SizedBox(
           width: 24,
           height: 24,
           child: CircularProgressIndicator(
             strokeWidth: 2,
-            color: Color(0xFF888888),
+            color: Color(0xFF9CA3AF),
           ),
         ),
       ),
@@ -87,10 +87,10 @@ class KioskImageCacheManager {
     return Container(
       width: width,
       height: height,
-      color: const Color(0xFF2A2A2A),
+      color: const Color(0xFFF3F4F6),
       child: const Icon(
         Icons.fastfood_rounded,
-        color: Color(0xFF555555),
+        color: Color(0xFF9CA3AF),
         size: 32,
       ),
     );

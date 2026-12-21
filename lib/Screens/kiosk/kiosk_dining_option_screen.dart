@@ -65,7 +65,12 @@ class _KioskDiningOptionScreenState extends State<KioskDiningOptionScreen>
             opacity: _fadeAnim,
             child: SlideTransition(
               position: _slideAnim,
-              child: Column(
+              child: LayoutBuilder(
+                builder: (context, outerConstraints) => SingleChildScrollView(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(minHeight: outerConstraints.maxHeight),
+                    child: IntrinsicHeight(
+                      child: Column(
                 children: [
                   // ── Top Bar ──
                   Padding(
@@ -196,6 +201,23 @@ class _KioskDiningOptionScreenState extends State<KioskDiningOptionScreen>
                         final showEatIn = widget.settings.supportsDineIn;
                         final showTakeOut = widget.settings.supportsTakeaway;
 
+                        if (!showEatIn && !showTakeOut) {
+                          return Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Text(
+                              isAr
+                                  ? 'لا توجد خيارات طلب مفعلة حالياً.'
+                                  : 'No ordering options are enabled right now.',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          );
+                        }
+
                         return Flex(
                           direction:
                               isNarrow ? Axis.vertical : Axis.horizontal,
@@ -275,13 +297,17 @@ class _KioskDiningOptionScreenState extends State<KioskDiningOptionScreen>
                     decoration: const BoxDecoration(
                       gradient: LinearGradient(
                         colors: [
-                          Color(0xFFDA291C), // McDonald's Red
-                          Color(0xFFFFBC0D), // McDonald's Gold
+                          Color(0xFFDC2626),
+                          Color(0xFFF59E0B),
                         ],
                       ),
                     ),
                   ),
                 ],
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ),
           ),

@@ -61,10 +61,13 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
     });
 
     try {
-      // 1. Quick Manager PIN check
-      final settings = await CustomerKioskService.instance.getSettings();
-      final validPin = settings.managerPin.isNotEmpty ? settings.managerPin : '1234';
-      if (password == validPin) {
+      // 1. Server-verified Manager Exit PIN check (salted scrypt hash, rate-limited)
+      final kiosk = context.read<CustomerKioskProvider>();
+      final pinCheck = await CustomerKioskService.instance.verifyManagerPin(
+        pin: password,
+        branchId: kiosk.activeBranchId,
+      );
+      if (pinCheck['valid'] == true) {
         if (!mounted) return;
         setState(() {
           _isAuthenticated = true;
@@ -72,8 +75,12 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
         });
         return;
       }
+      if (pinCheck['reason'] == 'locked') {
+        final wait = (pinCheck['waitSeconds'] as num?)?.toInt() ?? 120;
+        throw Exception('Too many failed attempts. Try again in ${wait}s.');
+      }
 
-      // 2. Firebase re-authentication with password
+      // 2. Fallback: Firebase re-authentication with manager password
       final user = FirebaseAuth.instance.currentUser;
       if (user == null || user.email == null) {
         throw Exception('Invalid PIN or password.');
@@ -214,7 +221,7 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
                 style: const TextStyle(fontSize: 16, letterSpacing: 2),
                 decoration: InputDecoration(
                   labelText: 'Manager PIN or Password',
-                  hintText: 'Enter 4-digit PIN (default: 1234)',
+                  hintText: 'Enter manager PIN or account password',
                   prefixIcon: const Icon(Icons.pin_rounded),
                   filled: true,
                   fillColor: const Color(0xFFF9FAFB),
@@ -421,15 +428,27 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
                       activeColor: const Color(0xFF16A34A),
                       onChanged: (val) async {
                         final outOfService = !val;
-                        kiosk.setOutOfService(outOfService);
-                        await CustomerKioskService.instance
-                            .updateKioskServiceStatus(
-                          isOutOfService: outOfService,
-                          reason: outOfService
-                              ? 'Kiosk paused for maintenance / cleaning'
-                              : null,
-                          branchId: kiosk.activeBranchId,
-                        );
+                        final sm = ScaffoldMessenger.of(context);
+                        try {
+                          await CustomerKioskService.instance
+                              .updateKioskServiceStatus(
+                            isOutOfService: outOfService,
+                            reason: outOfService
+                                ? 'Kiosk paused for maintenance / cleaning'
+                                : null,
+                            branchId: kiosk.activeBranchId,
+                          );
+                          kiosk.setOutOfService(outOfService);
+                        } catch (e) {
+                          sm.showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Could not update kiosk service status. Please check permissions.',
+                              ),
+                              backgroundColor: Colors.red,
+                            ),
+                          );
+                        }
                       },
                     ),
                   ],
@@ -466,11 +485,14 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
                       onPressed: () {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                              content: Text('Printer hardware status: ONLINE & READY')),
+                            content: Text(
+                              'Configure a silent receipt printer in Admin → Printer Settings to enable kiosk auto-printing.',
+                            ),
+                          ),
                         );
                       },
                       icon: const Icon(Icons.print_rounded),
-                      label: const Text('Test Receipt Printer'),
+                      label: const Text('Printer Status'),
                       style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(vertical: 16),
                         shape: RoundedRectangleBorder(

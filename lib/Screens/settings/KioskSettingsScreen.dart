@@ -34,14 +34,15 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
 
   bool _kioskEnabled = true;
   bool _isOutOfService = false;
-  bool _enablePayHere = true;
+  bool _enablePayHere = false;
   bool _enablePayAtCounter = true;
-  bool _requireTableNumber = false;
+  bool _requireTableNumber = true;
   bool _allowAccessibility = true;
   bool _allowTakeaway = true;
   bool _allowDineIn = true;
   bool _obscurePin = true;
 
+  KioskSettings _loadedSettings = const KioskSettings();
   StreamSubscription<KioskSettings>? _settingsSub;
 
   @override
@@ -75,6 +76,7 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
         .listen((s) {
       if (!mounted) return;
       setState(() {
+        _loadedSettings = s;
         _kioskEnabled = s.kioskEnabled;
         _isOutOfService = s.isOutOfService;
         _welcomeTitleCtrl.text = s.welcomeTitle;
@@ -86,7 +88,7 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
         _timeoutCtrl.text = s.inactivityTimeoutSeconds.toString();
         _warningCtrl.text = s.inactivityWarningSeconds.toString();
         _taxPercentCtrl.text = s.taxPercent.toString();
-        _managerPinCtrl.text = s.managerPin;
+        _managerPinCtrl.text = '';
         _enablePayHere = s.enablePayHere;
         _enablePayAtCounter = s.enablePayAtCounter;
         _requireTableNumber = s.requireTableNumberForDineIn;
@@ -108,7 +110,8 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
       if (_allowDineIn) allowedTypes.add('dine_in');
       if (allowedTypes.isEmpty) allowedTypes.add('takeaway');
 
-      final settings = KioskSettings(
+      // Preserve currency, logoUrl, upsellProductIds via copyWith!
+      final settings = _loadedSettings.copyWith(
         kioskEnabled: _kioskEnabled,
         isOutOfService: _isOutOfService,
         welcomeTitle: _welcomeTitleCtrl.text.trim(),
@@ -120,9 +123,6 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
         inactivityTimeoutSeconds: int.tryParse(_timeoutCtrl.text.trim()) ?? 60,
         inactivityWarningSeconds: int.tryParse(_warningCtrl.text.trim()) ?? 15,
         taxPercent: double.tryParse(_taxPercentCtrl.text.trim()) ?? 0.0,
-        managerPin: _managerPinCtrl.text.trim().isNotEmpty
-            ? _managerPinCtrl.text.trim()
-            : '1234',
         allowedOrderTypes: allowedTypes,
         enablePayHere: _enablePayHere,
         enablePayAtCounter: _enablePayAtCounter,
@@ -130,10 +130,21 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
         allowAccessibilityMode: _allowAccessibility,
       );
 
+      final branchScope = _selectedBranchId.isEmpty ? null : _selectedBranchId;
       await CustomerKioskService.instance.saveSettings(
         settings,
-        branchId: _selectedBranchId.isEmpty ? null : _selectedBranchId,
+        branchId: branchScope,
       );
+
+      // Update Manager Exit PIN securely on server only if a new PIN was entered
+      final newPin = _managerPinCtrl.text.trim();
+      if (newPin.isNotEmpty) {
+        await CustomerKioskService.instance.setManagerPin(
+          pin: newPin,
+          branchId: branchScope,
+        );
+        _managerPinCtrl.clear();
+      }
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -450,9 +461,9 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
           keyboardType: TextInputType.number,
           obscureText: _obscurePin,
           decoration: InputDecoration(
-            labelText: 'Manager Numpad PIN',
-            hintText: '1234',
-            helperText: 'Used on kiosk touchscreen numpad to exit mode or access controls',
+            labelText: 'New Manager Exit PIN (4-6 digits)',
+            hintText: 'Leave blank to keep current PIN',
+            helperText: 'Stored securely as a server hash. Used on kiosk to exit or open manager controls.',
             prefixIcon: const Icon(Icons.pin_rounded),
             suffixIcon: IconButton(
               icon: Icon(_obscurePin ? Icons.visibility_outlined : Icons.visibility_off_outlined),

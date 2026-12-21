@@ -7,6 +7,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../Widgets/PrintingService.dart';
 import '../../constants.dart';
@@ -81,9 +82,9 @@ class _KioskConfirmationScreenState extends State<KioskConfirmationScreen>
     final canPrintSilently = config.isAgentConnected ||
         (config.isConfigured(PrinterSlot.receipt) &&
             config.isSilentEnabled(PrinterSlot.receipt));
-    if (!canPrintSilently && kIsWeb) {
+    if (!canPrintSilently) {
       debugPrint(
-          'ℹ️ Kiosk: Silent printer not configured on web kiosk. Suppressing interactive print dialog.');
+          'ℹ️ Kiosk: Silent printer not configured. Suppressing interactive print dialog.');
       return;
     }
 
@@ -135,7 +136,8 @@ class _KioskConfirmationScreenState extends State<KioskConfirmationScreen>
       textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
       child: Scaffold(
         backgroundColor: const Color(0xFF1E1E1E), // Deep QSR Charcoal
-        body: Listener(
+        body: SafeArea(
+          child: Listener(
           onPointerDown: (_) => setState(() => _countdown = 15),
           child: Center(
             child: SingleChildScrollView(
@@ -340,35 +342,36 @@ class _KioskConfirmationScreenState extends State<KioskConfirmationScreen>
 
                             const SizedBox(height: 20),
 
-                            // Simulated Barcode graphic for cashier / collection
-                            Container(
-                              height: 56,
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFF9FAFB),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: List.generate(
-                                  36,
-                                  (i) => Container(
-                                    margin: const EdgeInsets.symmetric(horizontal: 2),
-                                    width: (i % 3 == 0) ? 3.5 : ((i % 2 == 0) ? 2.0 : 1.5),
-                                    height: 38,
-                                    color: const Color(0xFF1F2937),
+                            // Real scannable QR Code for cashier / collection
+                            if (orderId.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: const Color(0xFFE5E7EB),
                                   ),
                                 ),
+                                child: QrImageView(
+                                  data: orderId,
+                                  version: QrVersions.auto,
+                                  size: 132,
+                                  gapless: false,
+                                ),
                               ),
-                            ),
                             const SizedBox(height: 6),
-                            Text(
-                              orderId.isNotEmpty ? orderId : 'POS-TICKET-K-042',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: Color(0xFF9CA3AF),
-                                letterSpacing: 1.5,
+                            if (orderId.isNotEmpty)
+                              Text(
+                                orderId,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: Color(0xFF9CA3AF),
+                                  letterSpacing: 1.2,
+                                ),
                               ),
-                            ),
                           ],
                         ),
                       ),
@@ -392,16 +395,19 @@ class _KioskConfirmationScreenState extends State<KioskConfirmationScreen>
                             const Icon(Icons.print_rounded,
                                 color: Color(0xFFFFBC0D), size: 20),
                           const SizedBox(width: 10),
-                          Text(
-                            _isPrinting
-                                ? (isAr ? 'جاري طباعة الإيصال...' : 'Printing receipt...')
-                                : (isAr
-                                    ? 'يرجى استلام الإيصال المطبوع في الأسفل'
-                                    : 'Please take your printed receipt below'),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
+                          Flexible(
+                            child: Text(
+                              _isPrinting
+                                  ? (isAr ? 'جاري طباعة الإيصال...' : 'Printing receipt...')
+                                  : (isAr
+                                      ? 'يرجى استلام الإيصال المطبوع أو تصوير رمز QR'
+                                      : 'Take your printed receipt or show this QR code'),
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
                           if (!_isPrinting) ...[
@@ -449,6 +455,7 @@ class _KioskConfirmationScreenState extends State<KioskConfirmationScreen>
               ),
             ),
           ),
+        ),
         ),
       ),
     );

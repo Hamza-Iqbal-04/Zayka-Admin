@@ -28,7 +28,9 @@ class KioskNumericPinPad extends StatelessWidget {
     final fgColor = isDark ? Colors.white : const Color(0xFF111827);
     final borderColor = isDark ? Colors.white12 : const Color(0xFFE5E7EB);
 
-    return Container(
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: Container(
       constraints: const BoxConstraints(maxWidth: 340),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -158,6 +160,7 @@ class KioskNumericPinPad extends StatelessWidget {
             ),
           ],
         ],
+      ),
       ),
     );
   }

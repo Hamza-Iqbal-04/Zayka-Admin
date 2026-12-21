@@ -1207,7 +1207,13 @@ service cloud.firestore {
 
     match /config/{docId} {
       allow read: if isStaff();
-      allow write: if !(docId in ['app_features', 'wallet_settings']) && isSuperAdmin();
+      allow write: if !(docId in ['app_features', 'wallet_settings']) && (
+        isSuperAdmin() ||
+        (docId.matches('^kiosk_settings_.+') &&
+          isBranchAdmin() &&
+          hasBranchIdAccess(docId.replace('^kiosk_settings_', '')) &&
+          !('managerPin' in request.resource.data.diff(resource == null ? {} : resource.data).affectedKeys()))
+      );
     }
 
     match /config/app_features {
@@ -2618,12 +2624,24 @@ service cloud.firestore {
       allow delete: if isBranchAdminWithDocAccess(resource.data);
     }
 
+    match /kiosk_pin_credentials/{docId} {
+      allow read, write: if false;
+    }
+
     match /kiosk_devices/{deviceId} {
-      allow read, write: if isStaff();
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data);
+      allow delete: if isSuperAdmin();
     }
 
     match /kiosk_pending_transactions/{draftId} {
-      allow read, write: if isStaff();
+      allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
+      allow list: if isStaff();
+      allow create: if hasDocBranchAccess(request.resource.data);
+      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data);
+      allow delete: if isSuperAdmin();
     }
 
     // =========================================================================
@@ -2725,7 +2743,7 @@ service cloud.firestore {
         'bulkOrders', 'reservations', 'app_notifications', 'bug_reports',
         'aggregators', 'timingTemplates',
         'qr_tokens', 'qr_sessions', 'qr_order_operations', 'qr_service_requests',
-        'kiosk_devices', 'kiosk_pending_transactions',
+        'kiosk_devices', 'kiosk_pending_transactions', 'kiosk_pin_credentials',
         'financial_statement_cache', 'DashboardStats', 'ai_cache', 'audit_logs',
         'audit_trail', 'changeLogs', 'inventory_audit_events', 'rafeeq_diagnostics_logs',
         'report_export_jobs'

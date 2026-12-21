@@ -389,10 +389,8 @@ class PosFirestoreMutationService {
       if (appendSnap == null) {
         counterSnap = await tx.get(counterRef);
 
-        // Concurrent table conflict check on new order creation
-        final orderSource = (orderData['source'] ?? orderData['orderSource'] ?? '').toString().toLowerCase();
-        final isKioskOrder = orderSource == 'kiosk' || orderSource == AppConstants.orderSourceKiosk;
-        if (!isKioskOrder && isDineIn && tableId.isNotEmpty) {
+        // Concurrent table conflict check on new order creation (applies to real table-linked kiosk orders too!)
+        if (isDineIn && tableId.isNotEmpty) {
           final tableStatus = (tableData['status'] ?? 'available').toString().toLowerCase();
           final currentOrderId = tableData['currentOrderId']?.toString().trim();
           if (tableStatus == 'occupied' &&
@@ -5035,22 +5033,20 @@ class PosFirestoreMutationService {
     required String reason,
   }) {
     final source = (data['source'] ?? data['orderSource'] ?? '').toString().toLowerCase();
-    if (source == 'kiosk' || source == AppConstants.orderSourceKiosk) {
-      return; // Kiosk orders are counter pickup and never intervene in floor plan tables
-    }
+    final isKioskOrder = source == 'kiosk' || source == AppConstants.orderSourceKiosk;
     if (!AppConstants.isDineInOrder(
       data['Order_type']?.toString() ?? data['orderType']?.toString(),
     )) {
       return;
     }
     final tableId = data['tableId']?.toString().trim() ?? '';
-    if (tableId.isEmpty) return;
+    if (tableId.isEmpty) return; // Legacy counter-pickup kiosk orders have no tableId
     final tableName = data['tableName']?.toString() ??
         data['tableNumber']?.toString() ??
         tableId;
     tx.update(branchRef, {
       '$tableRoot.$tableId.status': 'occupied',
-      '$tableRoot.$tableId.occupiedSource': 'pos_order',
+      '$tableRoot.$tableId.occupiedSource': isKioskOrder ? 'kiosk_order' : 'pos_order',
       '$tableRoot.$tableId.currentOrderId': orderId,
       '$tableRoot.$tableId.activeOrderIds': FieldValue.arrayUnion([orderId]),
       '$tableRoot.$tableId.tableName': tableName,
@@ -5076,10 +5072,6 @@ class PosFirestoreMutationService {
     required String operationId,
     required String reason,
   }) {
-    final source = (data['source'] ?? data['orderSource'] ?? '').toString().toLowerCase();
-    if (source == 'kiosk' || source == AppConstants.orderSourceKiosk) {
-      return const <String, dynamic>{};
-    }
     if (!AppConstants.isDineInOrder(
       data['Order_type']?.toString() ?? data['orderType']?.toString(),
     )) {

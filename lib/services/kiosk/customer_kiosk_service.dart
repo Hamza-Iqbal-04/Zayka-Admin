@@ -2,14 +2,42 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../constants.dart';
-import '../inventory/inventory_service.dart';
+import '../../Models/promo_models.dart';
 import '../inventory/out_of_stock_resolver.dart';
 import '../pos/pos_firestore_mutation_service.dart';
 import '../../providers/customer_kiosk_provider.dart';
+
+// ── Real Dine-In Table Model ──────────────────────────────────────────────────
+
+class KioskTable {
+  final String id;
+  final String number;
+  final String name;
+  final int capacity;
+  final String status; // 'available', 'occupied', 'dirty', 'reserved'
+  final String? occupiedSource;
+  final String? currentOrderId;
+
+  const KioskTable({
+    required this.id,
+    required this.number,
+    required this.name,
+    this.capacity = 4,
+    this.status = 'available',
+    this.occupiedSource,
+    this.currentOrderId,
+  });
+
+  bool get isAvailable => status == 'available';
+  bool get isOccupied => status == 'occupied' || status == 'seated';
+  bool get isDirty => status == 'dirty' || status == 'needs_cleaning';
+  bool get isReserved => status == 'reserved';
+}
 
 // ── Kiosk Settings Model ──────────────────────────────────────────────────────
 
@@ -34,6 +62,7 @@ class KioskSettings {
   final bool allowAccessibilityMode;
   final List<String> upsellProductIds;
   final String managerPin;
+  final bool managerPinConfigured;
 
   const KioskSettings({
     this.welcomeTitle = 'Welcome!',
@@ -52,13 +81,67 @@ class KioskSettings {
         'This kiosk is temporarily out of service.\nPlease place your order at the front counter.',
     this.outOfServiceMessageAr =
         'جهاز الخدمة الذاتية خارج الخدمة مؤقتاً.\nيرجى التفضل بالطلب من الكاونتر الرئيسي.',
-    this.enablePayHere = true,
+    this.enablePayHere = false,
     this.enablePayAtCounter = true,
-    this.requireTableNumberForDineIn = false,
+    this.requireTableNumberForDineIn = true,
     this.allowAccessibilityMode = true,
     this.upsellProductIds = const [],
-    this.managerPin = '1234',
+    this.managerPin = '',
+    this.managerPinConfigured = false,
   });
+
+  KioskSettings copyWith({
+    String? welcomeTitle,
+    String? welcomeSubtitle,
+    String? welcomeTitleAr,
+    String? welcomeSubtitleAr,
+    int? inactivityTimeoutSeconds,
+    int? inactivityWarningSeconds,
+    String? currency,
+    List<String>? allowedOrderTypes,
+    double? taxPercent,
+    String? logoUrl,
+    bool? kioskEnabled,
+    bool? isOutOfService,
+    String? outOfServiceMessage,
+    String? outOfServiceMessageAr,
+    bool? enablePayHere,
+    bool? enablePayAtCounter,
+    bool? requireTableNumberForDineIn,
+    bool? allowAccessibilityMode,
+    List<String>? upsellProductIds,
+    String? managerPin,
+    bool? managerPinConfigured,
+  }) {
+    return KioskSettings(
+      welcomeTitle: welcomeTitle ?? this.welcomeTitle,
+      welcomeSubtitle: welcomeSubtitle ?? this.welcomeSubtitle,
+      welcomeTitleAr: welcomeTitleAr ?? this.welcomeTitleAr,
+      welcomeSubtitleAr: welcomeSubtitleAr ?? this.welcomeSubtitleAr,
+      inactivityTimeoutSeconds:
+          inactivityTimeoutSeconds ?? this.inactivityTimeoutSeconds,
+      inactivityWarningSeconds:
+          inactivityWarningSeconds ?? this.inactivityWarningSeconds,
+      currency: currency ?? this.currency,
+      allowedOrderTypes: allowedOrderTypes ?? this.allowedOrderTypes,
+      taxPercent: taxPercent ?? this.taxPercent,
+      logoUrl: logoUrl ?? this.logoUrl,
+      kioskEnabled: kioskEnabled ?? this.kioskEnabled,
+      isOutOfService: isOutOfService ?? this.isOutOfService,
+      outOfServiceMessage: outOfServiceMessage ?? this.outOfServiceMessage,
+      outOfServiceMessageAr:
+          outOfServiceMessageAr ?? this.outOfServiceMessageAr,
+      enablePayHere: enablePayHere ?? this.enablePayHere,
+      enablePayAtCounter: enablePayAtCounter ?? this.enablePayAtCounter,
+      requireTableNumberForDineIn:
+          requireTableNumberForDineIn ?? this.requireTableNumberForDineIn,
+      allowAccessibilityMode:
+          allowAccessibilityMode ?? this.allowAccessibilityMode,
+      upsellProductIds: upsellProductIds ?? this.upsellProductIds,
+      managerPin: managerPin ?? this.managerPin,
+      managerPinConfigured: managerPinConfigured ?? this.managerPinConfigured,
+    );
+  }
 
   factory KioskSettings.fromMap(Map<String, dynamic> data) {
     return KioskSettings(
@@ -83,14 +166,16 @@ class KioskSettings {
           'This kiosk is temporarily out of service.\nPlease place your order at the front counter.',
       outOfServiceMessageAr: data['outOfServiceMessageAr']?.toString() ??
           'جهاز الخدمة الذاتية خارج الخدمة مؤقتاً.\nيرجى التفضل بالطلب من الكاونتر الرئيسي.',
-      enablePayHere: data['enablePayHere'] != false,
+      enablePayHere: data['enablePayHere'] == true,
       enablePayAtCounter: data['enablePayAtCounter'] != false,
       requireTableNumberForDineIn:
-          data['requireTableNumberForDineIn'] == true,
+          data['requireTableNumberForDineIn'] != false,
       allowAccessibilityMode: data['allowAccessibilityMode'] != false,
       upsellProductIds:
           List<String>.from(data['upsellProductIds'] ?? const []),
-      managerPin: data['managerPin']?.toString() ?? '1234',
+      managerPin: data['managerPin']?.toString() ?? '',
+      managerPinConfigured: data['managerPinConfigured'] == true ||
+          (data['managerPin']?.toString().trim().isNotEmpty ?? false),
     );
   }
 
@@ -115,7 +200,7 @@ class KioskSettings {
       'requireTableNumberForDineIn': requireTableNumberForDineIn,
       'allowAccessibilityMode': allowAccessibilityMode,
       'upsellProductIds': upsellProductIds,
-      'managerPin': managerPin,
+      'managerPinConfigured': managerPinConfigured,
     };
   }
 
@@ -251,6 +336,7 @@ class KioskMenuItem {
     DocumentSnapshot doc, {
     bool? isAvailableOverride,
     bool? isOutOfStockOverride,
+    String? branchId,
   }) {
     final data = doc.data() as Map<String, dynamic>? ?? {};
 
@@ -300,7 +386,14 @@ class KioskMenuItem {
       }
     }
 
-    final rawPrice = (data['price'] as num?)?.toDouble() ?? 0.0;
+    double rawPrice = (data['price'] as num?)?.toDouble() ?? 0.0;
+    if (branchId != null && branchId.isNotEmpty) {
+      final branchPrices = data['branchPrices'] ?? data['branchPriceOverrides'];
+      if (branchPrices is Map && branchPrices[branchId] is num) {
+        final bp = (branchPrices[branchId] as num).toDouble();
+        if (bp > 0) rawPrice = bp;
+      }
+    }
 
     // Calorie parsing
     String cal = data['calories']?.toString() ??
@@ -529,7 +622,118 @@ class CustomerKioskService {
       }, SetOptions(merge: true));
     } catch (e) {
       debugPrint('⚠️ Failed to update kiosk status: $e');
+      rethrow;
     }
+  }
+
+  /// Secure server-side Kiosk Manager Exit PIN management (salted scrypt hash).
+  Future<void> setManagerPin({
+    required String pin,
+    String? branchId,
+  }) async {
+    final fn = FirebaseFunctions.instanceFor(region: 'us-central1');
+    await fn.httpsCallable('setKioskManagerPin').call({
+      'branchId': branchId ?? '',
+      'pin': pin.trim(),
+    });
+  }
+
+  Future<Map<String, dynamic>> verifyManagerPin({
+    required String pin,
+    String? branchId,
+  }) async {
+    final fn = FirebaseFunctions.instanceFor(region: 'us-central1');
+    final res = await fn.httpsCallable('verifyKioskManagerPin').call({
+      'branchId': branchId ?? '',
+      'pin': pin.trim(),
+    });
+    return Map<String, dynamic>.from(res.data as Map? ?? const {});
+  }
+
+  /// Live stream of real branch tables synced with Admin Floor Plan & Waiter app.
+  Stream<List<KioskTable>> watchBranchTables(String branchId) {
+    if (branchId.trim().isEmpty) return const Stream.empty();
+    return _db
+        .collection(AppConstants.collectionBranch)
+        .doc(branchId.trim())
+        .snapshots()
+        .map((snap) {
+      final data = snap.data();
+      if (data == null) return const <KioskTable>[];
+      Map<String, dynamic>? rawTables;
+      for (final root in const ['Tables', 'DineInTables', 'tables']) {
+        final candidate = data[root];
+        if (candidate is Map && candidate.isNotEmpty) {
+          rawTables = Map<String, dynamic>.from(candidate);
+          break;
+        }
+      }
+      if (rawTables == null) return const <KioskTable>[];
+      final tables = <KioskTable>[];
+      rawTables.forEach((key, value) {
+        if (value is! Map) return;
+        final m = Map<String, dynamic>.from(value);
+        final rawStatus = (m['status'] ?? 'available').toString().trim().toLowerCase();
+        final normStatus = rawStatus == 'needs_cleaning' ? 'dirty' : rawStatus;
+        final numStr = (m['tableNumber'] ?? m['number'] ?? key).toString().trim();
+        final nameStr = (m['tableName'] ?? m['name'] ?? 'Table $numStr').toString().trim();
+        final cap = (m['capacity'] is num)
+            ? (m['capacity'] as num).toInt()
+            : (int.tryParse(m['seats']?.toString() ?? '') ?? 4);
+        tables.add(KioskTable(
+          id: key.toString(),
+          number: numStr,
+          name: nameStr,
+          capacity: cap,
+          status: normStatus,
+          occupiedSource: m['occupiedSource']?.toString(),
+          currentOrderId: m['currentOrderId']?.toString(),
+        ));
+      });
+      tables.sort((a, b) {
+        final ai = int.tryParse(a.number.replaceAll(RegExp(r'\D'), ''));
+        final bi = int.tryParse(b.number.replaceAll(RegExp(r'\D'), ''));
+        if (ai != null && bi != null && ai != bi) return ai.compareTo(bi);
+        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
+      return tables;
+    });
+  }
+
+  /// Live stream of real active Firebase combo deals for the given branches.
+  Stream<List<ComboModel>> watchBranchCombos(List<String> branchIds) {
+    if (branchIds.isEmpty) return const Stream.empty();
+    return _db
+        .collection('combos')
+        .where('branchIds', arrayContainsAny: branchIds)
+        .snapshots()
+        .map((snap) {
+      final now = DateTime.now();
+      final combos = snap.docs
+          .map((d) => ComboModel.fromMap(d.data(), d.id))
+          .where((c) {
+            if (!c.isActive) return false;
+            if (c.isLimitedTime) {
+              if (c.startDate != null && now.isBefore(c.startDate!)) return false;
+              if (c.endDate != null && now.isAfter(c.endDate!)) return false;
+            }
+            if (c.availableDays != null &&
+                c.availableDays!.isNotEmpty &&
+                !c.availableDays!.contains(now.weekday)) {
+              return false;
+            }
+            if (c.availableStartHour != null && now.hour < c.availableStartHour!) {
+              return false;
+            }
+            if (c.availableEndHour != null && now.hour >= c.availableEndHour!) {
+              return false;
+            }
+            return true;
+          })
+          .toList();
+      combos.sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
+      return combos;
+    });
   }
 
   Future<void> saveSettings(KioskSettings settings, {String? branchId}) async {
@@ -605,6 +809,7 @@ class CustomerKioskService {
           doc,
           isAvailableOverride: !isOOS,
           isOutOfStockOverride: isOOS,
+          branchId: branchIds.length == 1 ? branchIds.first : null,
         );
         items.add(item);
       }
@@ -614,42 +819,22 @@ class CustomerKioskService {
     });
   }
 
-  // ── Payment Gateway Simulation / Processing ──────────────────────────────────
+  // ── Card Terminal Adapter Guard (Pay-at-Counter MVP) ───────────────────────
 
-  /// Simulates an industry-grade EMV / Contactless EFTPOS Terminal payment.
-  /// Reports state progression: connecting -> waitingForCard -> authorizing -> approved.
+  /// Real EFTPOS terminal integration is not configured yet.
+  /// Never return fake approved payments in production.
   Future<PaymentGatewayResult> processKioskCardPayment({
     required double amount,
     required String currency,
     void Function(KioskGatewayStatus status)? onStatusChange,
   }) async {
-    onStatusChange?.call(KioskGatewayStatus.connecting);
-    await Future.delayed(const Duration(milliseconds: 700));
-
-    onStatusChange?.call(KioskGatewayStatus.waitingForCard);
-    await Future.delayed(const Duration(milliseconds: 1600));
-
-    onStatusChange?.call(KioskGatewayStatus.processing);
-    await Future.delayed(const Duration(milliseconds: 1400));
-
-    // High success rate simulation (99%) with deterministic transaction reference
-    final random = math.Random();
-    final txnNum = 100000 + random.nextInt(900000);
-    final authCode = 10000 + random.nextInt(90000);
-    final brands = ['Visa Contactless', 'Mastercard Tap', 'Apple Pay', 'Google Pay', 'QPay Debit'];
-    final cardBrand = brands[random.nextInt(brands.length)];
-    final last4 = '${1000 + random.nextInt(9000)}';
-
-    final result = PaymentGatewayResult(
-      isSuccess: true,
-      transactionId: 'TXN-K-$txnNum',
-      authCode: 'AUTH-$authCode',
-      cardBrand: cardBrand,
-      last4: last4,
+    onStatusChange?.call(KioskGatewayStatus.error);
+    return const PaymentGatewayResult(
+      isSuccess: false,
+      transactionId: '',
+      errorMessage:
+          'Card payment at this kiosk is not enabled yet. Please pay at the counter or with your waiter.',
     );
-
-    onStatusChange?.call(KioskGatewayStatus.approved);
-    return result;
   }
 
   // ── Two-Phase Commit State Machine ──────────────────────────────────────────
@@ -659,7 +844,10 @@ class CustomerKioskService {
     required double total,
     required List<KioskCartItem> cartItems,
     required KioskOrderType orderType,
+    String? tableId,
     String? tableNumber,
+    String? tableName,
+    String? operationId,
     String? customerName,
     String? customerPhone,
     required KioskSettings settings,
@@ -712,7 +900,10 @@ class CustomerKioskService {
     required String branchId,
     required List<KioskCartItem> cartItems,
     required KioskOrderType orderType,
+    String? tableId,
     String? tableNumber,
+    String? tableName,
+    String? operationId,
     String? customerName,
     String? customerPhone,
     required KioskSettings settings,
@@ -786,12 +977,17 @@ class CustomerKioskService {
       branchIds: [branchId],
     );
 
-    final operationId =
-        'kiosk_${branchId}_${DateTime.now().microsecondsSinceEpoch}';
+    final resolvedOperationId = (operationId != null && operationId.trim().isNotEmpty)
+        ? operationId.trim()
+        : 'kiosk_${branchId}_${DateTime.now().microsecondsSinceEpoch}';
 
     final normalizedOrderType = orderType == KioskOrderType.dineIn
         ? AppConstants.orderTypeDineIn
         : AppConstants.orderTypeTakeaway;
+
+    final cleanTableId = tableId?.trim() ?? '';
+    final cleanTableNumber = tableNumber?.trim() ?? '';
+    final cleanTableName = tableName?.trim() ?? '';
 
     final orderData = <String, dynamic>{
       'branchIds': [branchId],
@@ -819,15 +1015,18 @@ class CustomerKioskService {
       if (customerPhone?.isNotEmpty == true) 'customerPhone': customerPhone,
       'currency': settings.currency,
       if (taxAmount > 0) 'taxAmount': taxAmount,
+      if (taxAmount > 0) 'exclusiveTaxAmount': taxAmount,
       if (taxAmount > 0) 'taxPercent': settings.taxPercent,
-      if (tableNumber != null && tableNumber.isNotEmpty)
-        'tableNumber': tableNumber,
-      // NOTE: Kiosks do NOT occupy or lock floor plan tables ('tableId' is intentionally omitted)
-      // because kiosk orders are counter pickup / fast-casual orders where customers eat wherever space is available.
+      if (orderType == KioskOrderType.dineIn && cleanTableId.isNotEmpty)
+        'tableId': cleanTableId,
+      if (orderType == KioskOrderType.dineIn && cleanTableNumber.isNotEmpty)
+        'tableNumber': cleanTableNumber,
       'tableName': orderType == KioskOrderType.dineIn
-          ? ((tableNumber != null && tableNumber.isNotEmpty)
-              ? 'Table $tableNumber (Eat In)'
-              : 'Eat In')
+          ? (cleanTableName.isNotEmpty
+              ? cleanTableName
+              : (cleanTableNumber.isNotEmpty
+                  ? 'Table $cleanTableNumber'
+                  : 'Eat In'))
           : 'Take Out',
       'timestamp': FieldValue.serverTimestamp(),
       'createdAt': FieldValue.serverTimestamp(),
@@ -869,22 +1068,10 @@ class CustomerKioskService {
         final result = await PosFirestoreMutationService.instance.submitOrder(
           orderData: orderData,
           branchId: branchId,
-          operationId: operationId,
+          operationId: resolvedOperationId,
           actor: actor,
-          allowOfflineQueuing: isPaidAtKiosk,
+          allowOfflineQueuing: false,
         );
-
-        if (isPaidAtKiosk && result.orderId.isNotEmpty) {
-          InventoryService()
-              .deductForOrder(
-            orderId: result.orderId,
-            branchIds: [branchId],
-            recordedBy: 'Kiosk Customer',
-          )
-              .catchError((e) {
-            debugPrint('⚠️ Kiosk: Background inventory deduction failed: $e');
-          });
-        }
 
         return result.orderId;
       } catch (e) {

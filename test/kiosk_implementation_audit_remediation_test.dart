@@ -43,10 +43,11 @@ void main() {
 
     test('Table number requirement setting behaves correctly', () {
       const defaultSettings = KioskSettings();
-      expect(defaultSettings.requireTableNumberForDineIn, isFalse);
+      expect(defaultSettings.requireTableNumberForDineIn, isTrue);
+      expect(defaultSettings.enablePayHere, isFalse);
 
-      const strictSettings = KioskSettings(requireTableNumberForDineIn: true);
-      expect(strictSettings.requireTableNumberForDineIn, isTrue);
+      const relaxedSettings = KioskSettings(requireTableNumberForDineIn: false);
+      expect(relaxedSettings.requireTableNumberForDineIn, isFalse);
     });
   });
 
@@ -74,7 +75,7 @@ void main() {
       expect(item.subtotal, 72.0);
     });
 
-    test('KioskSettings serialization preserves managerPin and toMap', () {
+    test('KioskSettings omits plaintext managerPin from toMap and tracks managerPinConfigured', () {
       final settings = KioskSettings.fromMap({
         'welcomeTitle': 'Test Title',
         'managerPin': '5678',
@@ -82,21 +83,55 @@ void main() {
         'taxPercent': 10.0,
       });
 
-      expect(settings.managerPin, '5678');
+      expect(settings.managerPinConfigured, isTrue);
       expect(settings.welcomeTitle, 'Test Title');
       expect(settings.requireTableNumberForDineIn, isTrue);
 
       final map = settings.toMap();
-      expect(map['managerPin'], '5678');
+      expect(map.containsKey('managerPin'), isFalse);
+      expect(map['managerPinConfigured'], isTrue);
       expect(map['requireTableNumberForDineIn'], isTrue);
       expect(map['taxPercent'], 10.0);
     });
 
-    test('KioskSettings fallback defaults to 1234 PIN if omitted', () {
+    test('KioskSettings does not fall back to hardcoded 1234 PIN if omitted', () {
       final settings = KioskSettings.fromMap({});
-      expect(settings.managerPin, '1234');
+      expect(settings.managerPin, '');
+      expect(settings.managerPinConfigured, isFalse);
       expect(settings.kioskEnabled, isTrue);
       expect(settings.isOutOfService, isFalse);
+      expect(settings.enablePayHere, isFalse);
+    });
+
+    test('resetAfterConfirmation clears language, accessibility, orderType, and selected table', () {
+      final provider = CustomerKioskProvider();
+      provider.activate(
+        branchId: 'b1',
+        orderType: KioskOrderType.dineIn,
+        settings: const KioskSettings(),
+      );
+      provider.toggleLanguage();
+      provider.toggleAccessibilityMode();
+      provider.setSelectedTable(tableId: 't1', tableNumber: '1', tableName: 'Table 1');
+      expect(provider.isArabic, isTrue);
+      expect(provider.isAccessibilityMode, isTrue);
+      expect(provider.selectedTableId, 't1');
+
+      provider.resetAfterConfirmation();
+      expect(provider.isArabic, isFalse);
+      expect(provider.isAccessibilityMode, isFalse);
+      expect(provider.orderType, KioskOrderType.takeaway);
+      expect(provider.selectedTableId, isNull);
+      expect(provider.tableNumber, isNull);
+    });
+
+    test('KioskTable status helpers classify available, occupied, and cleaning states', () {
+      const avail = KioskTable(id: 't1', number: '1', name: 'T1', status: 'available');
+      const occ = KioskTable(id: 't2', number: '2', name: 'T2', status: 'occupied');
+      const dirty = KioskTable(id: 't3', number: '3', name: 'T3', status: 'dirty');
+      expect(avail.isAvailable, isTrue);
+      expect(occ.isOccupied, isTrue);
+      expect(dirty.isDirty, isTrue);
     });
   });
 

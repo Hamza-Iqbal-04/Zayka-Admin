@@ -170,7 +170,9 @@ function paymentStatusFromOrderData(data = {}) {
 
 function isDineInOrderForForceClear(data = {}) {
   const source = String(data.source || data.orderSource || '').trim().toLowerCase();
-  if (source === 'kiosk') return false;
+  const hasTableId = String(data.tableId || '').trim().length > 0;
+  // Skip legacy counter-pickup kiosk orders with no tableId; allow Force Clear on real table-linked kiosk orders.
+  if (source === 'kiosk' && !hasTableId) return false;
 
   const rawType = String(data.Order_type || data.orderType || '')
     .trim()

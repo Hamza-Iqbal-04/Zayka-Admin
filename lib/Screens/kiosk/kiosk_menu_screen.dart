@@ -7,6 +7,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../Models/promo_models.dart';
 import '../../providers/customer_kiosk_provider.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
 import '../../services/kiosk/kiosk_image_cache_manager.dart';
@@ -178,16 +179,33 @@ class _KioskMenuScreenState extends State<KioskMenuScreen> {
                                 duration: const Duration(milliseconds: 300),
                                 curve: Curves.easeInOut,
                                 padding: EdgeInsets.only(
-                                  top: kiosk.isAccessibilityMode ? 180.0 : 0.0,
+                                  top: kiosk.isAccessibilityMode
+                                      ? (MediaQuery.sizeOf(context).height * 0.14).clamp(60.0, 120.0)
+                                      : 0.0,
+                                  bottom: kiosk.isEmpty ? 0.0 : 96.0,
                                 ),
-                                child: _ProductGrid(
-                                  branchIds: branchIds,
-                                  categoryId: _selectedCategoryId,
-                                  searchQuery: _searchQuery,
-                                  isAr: isAr,
-                                  settings: widget.settings,
-                                  scrollController: _gridController,
-                                  filterFn: _filterItems,
+                                child: Column(
+                                  children: [
+                                    if (_selectedCategoryId == null &&
+                                        _searchQuery.trim().isEmpty)
+                                      _ActiveCombosStrip(
+                                        branchIds: branchIds,
+                                        isAr: isAr,
+                                        currency: widget.settings.currency,
+                                      ),
+                                    Expanded(
+                                      child: _ProductGrid(
+                                        branchIds: branchIds,
+                                        categoryId: _selectedCategoryId,
+                                        allItems: allItems,
+                                        searchQuery: _searchQuery,
+                                        isAr: isAr,
+                                        settings: widget.settings,
+                                        scrollController: _gridController,
+                                        filterFn: _filterItems,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
@@ -223,159 +241,218 @@ class _KioskMenuScreenState extends State<KioskMenuScreen> {
 
   Widget _buildTopBar(CustomerKioskProvider kiosk, bool isAr) {
     final isDineIn = kiosk.orderType == KioskOrderType.dineIn;
+    final isNarrow = MediaQuery.sizeOf(context).width < 760;
 
-    return Container(
-      height: 76,
-      color: Colors.white,
-      padding: const EdgeInsets.symmetric(horizontal: 24),
-      child: Row(
-        children: [
-          // Brand Logo
-          Container(
-            width: 44,
-            height: 44,
+    final brandAndDining = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            color: const Color(0xFFDC2626),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: const Center(
+            child: Icon(Icons.fastfood_rounded, color: Colors.white, size: 24),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Text(
+          isAr ? 'القائمة' : 'MENU',
+          style: const TextStyle(
+            color: Color(0xFF111827),
+            fontSize: 22,
+            fontWeight: FontWeight.w900,
+            letterSpacing: 1.0,
+          ),
+        ),
+        const SizedBox(width: 12),
+        InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () => kiosk.goToPage(KioskPage.diningOption),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: const Color(0xFFDA291C),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: const Center(
-              child: Icon(Icons.fastfood_rounded, color: Colors.white, size: 26),
-            ),
-          ),
-          const SizedBox(width: 14),
-
-          // Title
-          Text(
-            isAr ? 'القائمة' : 'MENU',
-            style: const TextStyle(
-              color: Color(0xFF111827),
-              fontSize: 24,
-              fontWeight: FontWeight.w900,
-              letterSpacing: 1.2,
-            ),
-          ),
-
-          const SizedBox(width: 24),
-
-          // Active Dining Badge with Switch button
-          GestureDetector(
-            onTap: () => kiosk.goToPage(KioskPage.diningOption),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              decoration: BoxDecoration(
+              color: isDineIn
+                  ? const Color(0xFFDC2626).withValues(alpha: 0.1)
+                  : const Color(0xFFF59E0B).withValues(alpha: 0.2),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
                 color: isDineIn
-                    ? const Color(0xFFDA291C).withValues(alpha: 0.1)
-                    : const Color(0xFFFFBC0D).withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: isDineIn
-                      ? const Color(0xFFDA291C)
-                      : const Color(0xFFD97706),
-                  width: 1.5,
-                ),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    isDineIn
-                        ? Icons.restaurant_rounded
-                        : Icons.shopping_bag_rounded,
-                    size: 18,
-                    color: isDineIn
-                        ? const Color(0xFFDA291C)
-                        : const Color(0xFFD97706),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    isDineIn
-                        ? (isAr ? 'تناول بالمطعم' : 'Eat In')
-                        : (isAr ? 'سفري' : 'Take Out'),
-                    style: TextStyle(
-                      color: isDineIn
-                          ? const Color(0xFFDA291C)
-                          : const Color(0xFFD97706),
-                      fontSize: 14,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  const Icon(Icons.swap_horiz_rounded,
-                      size: 16, color: Color(0xFF6B7280)),
-                ],
+                    ? const Color(0xFFDC2626)
+                    : const Color(0xFFD97706),
+                width: 1.5,
               ),
             ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  isDineIn
+                      ? Icons.restaurant_rounded
+                      : Icons.shopping_bag_rounded,
+                  size: 18,
+                  color: isDineIn
+                      ? const Color(0xFFDC2626)
+                      : const Color(0xFFD97706),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  isDineIn
+                      ? (isAr ? 'تناول بالمطعم' : 'Eat In')
+                      : (isAr ? 'سفري' : 'Take Out'),
+                  style: TextStyle(
+                    color: isDineIn
+                        ? const Color(0xFFDC2626)
+                        : const Color(0xFFD97706),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                const Icon(Icons.swap_horiz_rounded,
+                    size: 16, color: Color(0xFF6B7280)),
+              ],
+            ),
           ),
+        ),
+      ],
+    );
 
-          const Spacer(),
-
-          // Search Field
+    final searchAndActions = Row(
+      mainAxisSize: isNarrow ? MainAxisSize.max : MainAxisSize.min,
+      children: [
+        if (isNarrow)
+          Expanded(child: _buildSearchField(isAr))
+        else
           SizedBox(
             width: MediaQuery.sizeOf(context).width < 1100 ? 200 : 260,
-            height: 44,
-            child: TextField(
-              controller: _searchController,
-              onChanged: _onSearch,
-              style: const TextStyle(fontSize: 14, color: Color(0xFF111827)),
-              decoration: InputDecoration(
-                hintText: isAr ? 'ابحث في الوجبات...' : 'Search meals...',
-                hintStyle:
-                    const TextStyle(color: Color(0xFF9CA3AF), fontSize: 14),
-                prefixIcon: const Icon(Icons.search_rounded,
-                    color: Color(0xFF9CA3AF), size: 20),
-                suffixIcon: _searchQuery.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.close_rounded, size: 18),
-                        onPressed: () {
-                          _searchController.clear();
-                          _onSearch('');
-                        },
-                      )
-                    : null,
-                filled: true,
-                fillColor: const Color(0xFFF3F4F6),
-                contentPadding: const EdgeInsets.symmetric(vertical: 0),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide.none,
+            child: _buildSearchField(isAr),
+          ),
+        const SizedBox(width: 10),
+        TextButton(
+          onPressed: () => kiosk.toggleLanguage(),
+          style: TextButton.styleFrom(
+            minimumSize: const Size(48, 48),
+            backgroundColor: const Color(0xFFF3F4F6),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12)),
+          ),
+          child: Text(
+            isAr ? 'English' : 'العربية',
+            style: const TextStyle(
+              color: Color(0xFF111827),
+              fontSize: 14,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        IconButton(
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          tooltip: isAr ? 'إلغاء وبدء من جديد' : 'Cancel order & restart',
+          icon: const Icon(Icons.restart_alt_rounded,
+              color: Color(0xFF6B7280), size: 26),
+          onPressed: () async {
+            if (kiosk.isEmpty) {
+              kiosk.goToPage(KioskPage.attract);
+              return;
+            }
+            final confirmed = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => Directionality(
+                textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
+                child: AlertDialog(
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(20)),
+                  title: Text(isAr ? 'إلغاء الطلب؟' : 'Cancel this order?'),
+                  content: Text(
+                    isAr
+                        ? 'سيتم مسح الأصناف الحالية والعودة للشاشة الرئيسية.'
+                        : 'Your cart will be cleared and you will return to the start screen.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(false),
+                      child: Text(isAr ? 'لا، تابع' : 'Keep Ordering'),
+                    ),
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFDC2626),
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: () => Navigator.of(ctx).pop(true),
+                      child: Text(isAr ? 'إلغاء الطلب' : 'Cancel Order'),
+                    ),
+                  ],
                 ),
               ),
+            );
+            if (confirmed == true && mounted) {
+              kiosk.resetAfterConfirmation();
+            }
+          },
+        ),
+      ],
+    );
+
+    return Container(
+      color: Colors.white,
+      padding: EdgeInsets.symmetric(
+        horizontal: isNarrow ? 14 : 24,
+        vertical: isNarrow ? 10 : 14,
+      ),
+      child: isNarrow
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                brandAndDining,
+                const SizedBox(height: 10),
+                searchAndActions,
+              ],
+            )
+          : Row(
+              children: [
+                brandAndDining,
+                const Spacer(),
+                searchAndActions,
+              ],
             ),
+    );
+  }
+
+  Widget _buildSearchField(bool isAr) {
+    return SizedBox(
+      height: 48,
+      child: TextField(
+        controller: _searchController,
+        onChanged: _onSearch,
+        style: const TextStyle(fontSize: 14, color: Color(0xFF111827)),
+        decoration: InputDecoration(
+          hintText: isAr ? 'ابحث في الوجبات...' : 'Search meals...',
+          hintStyle: const TextStyle(color: Color(0xFF9CA3AF), fontSize: 14),
+          prefixIcon: const Icon(Icons.search_rounded,
+              color: Color(0xFF9CA3AF), size: 20),
+          suffixIcon: _searchQuery.isNotEmpty
+              ? IconButton(
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                  onPressed: () {
+                    _searchController.clear();
+                    _onSearch('');
+                  },
+                )
+              : null,
+          filled: true,
+          fillColor: const Color(0xFFF3F4F6),
+          contentPadding: const EdgeInsets.symmetric(vertical: 0),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide.none,
           ),
-
-          const SizedBox(width: 16),
-
-          // Language Switch
-          TextButton(
-            onPressed: () => kiosk.toggleLanguage(),
-            style: TextButton.styleFrom(
-              backgroundColor: const Color(0xFFF3F4F6),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
-            ),
-            child: Text(
-              isAr ? 'English' : 'العربية',
-              style: const TextStyle(
-                color: Color(0xFF111827),
-                fontSize: 14,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-          ),
-
-          const SizedBox(width: 12),
-
-          // Cancel Session / Start Over
-          IconButton(
-            tooltip: isAr ? 'إلغاء وبدء من جديد' : 'Cancel order & restart',
-            icon: const Icon(Icons.restart_alt_rounded,
-                color: Color(0xFF9CA3AF), size: 26),
-            onPressed: () {
-              kiosk.clearCart();
-              kiosk.goToPage(KioskPage.attract);
-            },
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -683,6 +760,7 @@ class _CategoryTile extends StatelessWidget {
 class _ProductGrid extends StatelessWidget {
   final List<String> branchIds;
   final String? categoryId;
+  final List<KioskMenuItem> allItems;
   final String searchQuery;
   final bool isAr;
   final KioskSettings settings;
@@ -692,6 +770,7 @@ class _ProductGrid extends StatelessWidget {
   const _ProductGrid({
     required this.branchIds,
     required this.categoryId,
+    required this.allItems,
     required this.searchQuery,
     required this.isAr,
     required this.settings,
@@ -701,75 +780,216 @@ class _ProductGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<List<KioskMenuItem>>(
-      stream: CustomerKioskService.instance.watchMenuItems(
-        branchIds: branchIds,
-        categoryId: categoryId,
-      ),
-      builder: (context, snap) {
-        if (snap.hasError) {
-          return Center(
-            child: Text(
-              isAr ? 'حدث خطأ أثناء تحميل الوجبات' : 'Error loading menu items',
-              style: const TextStyle(color: Color(0xFFDC2626)),
-            ),
-          );
-        }
+    final scoped = categoryId == null || categoryId!.isEmpty
+        ? allItems
+        : allItems.where((i) => i.categoryId == categoryId).toList();
+    final items = filterFn(scoped);
 
-        if (snap.connectionState == ConnectionState.waiting && !snap.hasData) {
-          return const Center(
-            child: CircularProgressIndicator(color: Color(0xFFFFBC0D)),
-          );
-        }
-
-        final items = filterFn(snap.data ?? []);
-
-        if (items.isEmpty) {
-          return Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(Icons.no_food_rounded,
-                    size: 64, color: Color(0xFF9CA3AF)),
-                const SizedBox(height: 16),
-                Text(
-                  isAr ? 'لا توجد وجبات متاحة' : 'No items found',
-                  style: const TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFF6B7280),
-                  ),
-                ),
-              ],
-            ),
-          );
-        }
-
-        return LayoutBuilder(
-          builder: (context, gridConstraints) {
-            final compactGrid = gridConstraints.maxWidth < 960;
-            return GridView.builder(
-              controller: scrollController,
-              padding: compactGrid
-                  ? const EdgeInsets.fromLTRB(16, 16, 16, 96)
-                  : const EdgeInsets.fromLTRB(24, 24, 24, 110),
-              gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: compactGrid ? 245 : 270,
-                mainAxisExtent: compactGrid ? 295 : 340,
-                crossAxisSpacing: compactGrid ? 14 : 20,
-                mainAxisSpacing: compactGrid ? 14 : 20,
+    if (items.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.no_food_rounded,
+                size: 64, color: Color(0xFF9CA3AF)),
+            const SizedBox(height: 16),
+            Text(
+              isAr ? 'لا توجد وجبات متاحة' : 'No items found',
+              style: const TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                color: Color(0xFF6B7280),
               ),
-              itemCount: items.length,
-              itemBuilder: (context, index) {
-                final item = items[index];
-                return _ProductCard(
-                  item: item,
-                  settings: settings,
-                  isAr: isAr,
-                );
-              },
+            ),
+          ],
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, gridConstraints) {
+        final compactGrid = gridConstraints.maxWidth < 960;
+        return GridView.builder(
+          controller: scrollController,
+          padding: compactGrid
+              ? const EdgeInsets.fromLTRB(16, 16, 16, 96)
+              : const EdgeInsets.fromLTRB(24, 24, 24, 110),
+          gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+            maxCrossAxisExtent: compactGrid ? 245 : 270,
+            mainAxisExtent: compactGrid ? 295 : 340,
+            crossAxisSpacing: compactGrid ? 14 : 20,
+            mainAxisSpacing: compactGrid ? 14 : 20,
+          ),
+          itemCount: items.length,
+          itemBuilder: (context, index) {
+            final item = items[index];
+            return _ProductCard(
+              item: item,
+              settings: settings,
+              isAr: isAr,
             );
           },
+        );
+      },
+    );
+  }
+}
+
+/// Real Firebase `combos` strip — only rendered when active combos exist for this branch.
+class _ActiveCombosStrip extends StatelessWidget {
+  final List<String> branchIds;
+  final bool isAr;
+  final String currency;
+
+  const _ActiveCombosStrip({
+    required this.branchIds,
+    required this.isAr,
+    required this.currency,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<List<ComboModel>>(
+      stream: CustomerKioskService.instance.watchBranchCombos(branchIds),
+      builder: (context, snapshot) {
+        final combos = snapshot.data ?? const <ComboModel>[];
+        if (combos.isEmpty) return const SizedBox.shrink();
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
+              child: Text(
+                isAr ? 'عروض الكومبو' : 'COMBO DEALS',
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w900,
+                  color: Color(0xFFDC2626),
+                  letterSpacing: 0.8,
+                ),
+              ),
+            ),
+            SizedBox(
+              height: 112,
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                scrollDirection: Axis.horizontal,
+                itemCount: combos.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 12),
+                itemBuilder: (context, idx) {
+                  final combo = combos[idx];
+                  final title = isAr && (combo.nameAr?.isNotEmpty == true)
+                      ? combo.nameAr!
+                      : combo.name;
+                  return Material(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(18),
+                    elevation: 1,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(18),
+                      onTap: () {
+                        context.read<CustomerKioskProvider>().addItem(
+                              KioskCartItem(
+                                productId: combo.comboId,
+                                name: combo.name,
+                                nameAr: combo.nameAr ?? '',
+                                price: combo.comboPrice,
+                                imageUrl: combo.imageUrl,
+                                categoryName: 'Combo Deals',
+                                quantity: 1,
+                                notes: '[Combo Deal]',
+                              ),
+                            );
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            duration: const Duration(seconds: 2),
+                            backgroundColor: const Color(0xFF1E1E1E),
+                            behavior: SnackBarBehavior.floating,
+                            content: Text(
+                              isAr
+                                  ? 'تمت إضافة عرض الكومبو!'
+                                  : 'Combo added to your order!',
+                              style: const TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                        );
+                      },
+                      child: Container(
+                        width: 250,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(color: const Color(0xFFFDE68A)),
+                        ),
+                        child: Row(
+                          children: [
+                            KioskImageCacheManager.cachedImage(
+                              url: combo.imageUrl,
+                              width: 82,
+                              height: 82,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w900,
+                                      color: Color(0xFF111827),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Row(
+                                    children: [
+                                      Text(
+                                        '$currency ${combo.comboPrice.toStringAsFixed(2)}',
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w900,
+                                          color: Color(0xFFDC2626),
+                                        ),
+                                      ),
+                                      if (combo.originalTotalPrice >
+                                          combo.comboPrice) ...[
+                                        const SizedBox(width: 6),
+                                        Flexible(
+                                          child: Text(
+                                            combo.originalTotalPrice
+                                                .toStringAsFixed(2),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              color: Color(0xFF9CA3AF),
+                                              decoration:
+                                                  TextDecoration.lineThrough,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 6),
+          ],
         );
       },
     );
@@ -897,27 +1117,30 @@ class _ProductCard extends StatelessWidget {
                             ],
                           ),
 
-                          // Price & Add Button
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          // Price & Add Button (wraps cleanly on narrow cards & Arabic)
+                          Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 6,
+                            runSpacing: 6,
                             children: [
                               Text(
                                 '$currency ${item.price.toStringAsFixed(2)}',
                                 style: const TextStyle(
-                                  fontSize: 17,
+                                  fontSize: 16,
                                   fontWeight: FontWeight.w900,
-                                  color: Color(0xFFDA291C),
+                                  color: Color(0xFFDC2626),
                                 ),
                               ),
                               Container(
                                 padding: const EdgeInsets.symmetric(
-                                    horizontal: 12, vertical: 7),
+                                    horizontal: 10, vertical: 6),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFFFFBC0D),
-                                  borderRadius: BorderRadius.circular(12),
+                                  color: const Color(0xFFF59E0B),
+                                  borderRadius: BorderRadius.circular(10),
                                 ),
                                 child: Text(
-                                  item.hasAddons
+                                  (item.hasAddons || item.comboAvailable)
                                       ? (isAr ? 'تخصيص' : 'Customize')
                                       : (isAr ? '+ أضف' : '+ Add'),
                                   style: const TextStyle(
@@ -937,7 +1160,7 @@ class _ProductCard extends StatelessWidget {
               ),
 
               // ── Out of Stock / Sold Out Overlay ──
-              if (!isAvailable)
+              if (!isAvailable || item.isOutOfStock)
                 Container(
                   color: Colors.white.withValues(alpha: 0.85),
                   child: Center(

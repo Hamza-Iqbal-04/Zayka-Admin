@@ -36,6 +36,7 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
 
   KioskSettings _settings = const KioskSettings();
   bool _settingsLoaded = false;
+  StreamSubscription<KioskSettings>? _settingsSub;
 
   @override
   void initState() {
@@ -51,6 +52,7 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
     _inactivityTimer?.cancel();
     _warningCountdownTimer?.cancel();
     _universalManagerTapTimer?.cancel();
+    _settingsSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     CustomerKioskService.instance.stopTelemetryHeartbeat();
     _exitImmersiveMode();
@@ -113,22 +115,35 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
   // ── Settings ───────────────────────────────────────────────────────────────
 
   void _loadSettings() async {
-    final settings = await CustomerKioskService.instance.getSettings();
-    if (mounted) {
-      setState(() {
-        _settings = settings;
-        _settingsLoaded = true;
-      });
-      _resetInactivityTimer();
-      final branchId = context.read<CustomerKioskProvider>().activeBranchId;
-      final deviceId =
-          await CustomerKioskService.instance.getOrCreateDeviceId(branchId);
-      CustomerKioskService.instance.startTelemetryHeartbeat(
-        branchId: branchId,
-        settings: settings,
-        deviceId: deviceId,
-      );
-    }
+    final kiosk = context.read<CustomerKioskProvider>();
+    final branchId = kiosk.activeBranchId;
+    final initial = await CustomerKioskService.instance.getSettings(
+      branchId: branchId.isEmpty ? null : branchId,
+    );
+    if (!mounted) return;
+    setState(() {
+      _settings = initial;
+      _settingsLoaded = true;
+    });
+    kiosk.updateSettings(initial);
+    _resetInactivityTimer();
+
+    _settingsSub?.cancel();
+    _settingsSub = CustomerKioskService.instance
+        .watchSettings(branchId: branchId.isEmpty ? null : branchId)
+        .listen((live) {
+      if (!mounted) return;
+      setState(() => _settings = live);
+      context.read<CustomerKioskProvider>().updateSettings(live);
+    }, onError: (_) {});
+
+    final deviceId =
+        await CustomerKioskService.instance.getOrCreateDeviceId(branchId);
+    CustomerKioskService.instance.startTelemetryHeartbeat(
+      branchId: branchId,
+      settings: initial,
+      deviceId: deviceId,
+    );
   }
 
   // ── Inactivity Timer with Grace Countdown ─────────────────────────────────
@@ -142,8 +157,12 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
       kiosk.hideInactivityWarning();
     }
 
-    if (kiosk.currentPage == KioskPage.attract || kiosk.isPaymentInProgress) {
-      return; // Do not time out on attract screen or while payment authorization is underway
+    if (kiosk.currentPage == KioskPage.attract ||
+        kiosk.currentPage == KioskPage.confirmation ||
+        kiosk.isOutOfService ||
+        !kiosk.isBranchOpen ||
+        kiosk.isPaymentInProgress) {
+      return; // Do not time out on attract, confirmation, out-of-service, or during payment
     }
 
     final totalTimeout = _settingsLoaded
@@ -283,16 +302,22 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
                       onStillHere: _resetInactivityTimer,
                     ),
 
-                  // Universal Manager Emergency Secret Gesture Area (5 taps in top-left)
+                  // Universal Manager Emergency Secret Gesture Area (5 taps at top-center, clear of Back button)
                   Positioned(
                     top: 0,
                     left: 0,
-                    width: 70,
-                    height: 70,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onTap: _handleUniversalManagerTap,
-                      child: const SizedBox.expand(),
+                    right: 0,
+                    height: 36,
+                    child: Center(
+                      child: SizedBox(
+                        width: 90,
+                        height: 36,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          onTap: _handleUniversalManagerTap,
+                          child: const SizedBox.expand(),
+                        ),
+                      ),
                     ),
                   ),
                 ],
@@ -362,7 +387,9 @@ class _InactivityWarningOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return Directionality(
+      textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
+      child: Container(
       color: Colors.black.withValues(alpha: 0.75),
       child: Center(
         child: ConstrainedBox(
@@ -461,6 +488,7 @@ class _InactivityWarningOverlay extends StatelessWidget {
                   ),
                 ),
               ],
+            ),
             ),
           ),
         ),

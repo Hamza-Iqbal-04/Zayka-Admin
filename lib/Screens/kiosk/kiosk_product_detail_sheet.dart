@@ -114,9 +114,10 @@ class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
       final i = entry.key;
       final count = entry.value;
       final raw = item.addons[i];
-      final addonName = isAr && (raw['name_ar']?.toString().isNotEmpty == true)
-          ? raw['name_ar'].toString()
-          : raw['name']?.toString() ?? 'Addon';
+      // Always store canonical English name so KDS & cart deduplication stay consistent across language switches.
+      final addonName = raw['name']?.toString().trim().isNotEmpty == true
+          ? raw['name'].toString().trim()
+          : (raw['name_ar']?.toString() ?? 'Addon');
       final rawPrice = raw['price'] ?? raw['variantprice'] ?? raw['amount'];
       final price = rawPrice is num
           ? rawPrice.toDouble()
@@ -179,28 +180,53 @@ class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
   Widget build(BuildContext context) {
     final currency = widget.settings.currency;
 
+    final keyboardInset = MediaQuery.of(context).viewInsets.bottom;
     return Directionality(
       textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
-      child: Container(
-        height: MediaQuery.of(context).size.height * 0.88,
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
-        ),
-        child: Column(
-          children: [
-            // ── Drag Handle ──
-            Center(
-              child: Container(
-                margin: const EdgeInsets.only(top: 12),
-                width: 48,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFE5E7EB),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
+      child: Padding(
+        padding: EdgeInsets.only(bottom: keyboardInset),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 720,
+              maxHeight: (MediaQuery.of(context).size.height - keyboardInset) * 0.90,
             ),
+            child: Container(
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
+              ),
+              child: Column(
+                children: [
+                  // ── Drag Handle + Explicit Close Button ──
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 12, 0),
+                    child: Row(
+                      children: [
+                        const SizedBox(width: 48),
+                        Expanded(
+                          child: Center(
+                            child: Container(
+                              width: 48,
+                              height: 5,
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFE5E7EB),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          iconSize: 28,
+                          constraints:
+                              const BoxConstraints(minWidth: 48, minHeight: 48),
+                          onPressed: () => Navigator.of(context).pop(),
+                          icon: const Icon(Icons.close_rounded,
+                              color: Color(0xFF4B5563)),
+                        ),
+                      ],
+                    ),
+                  ),
 
             // ── Scrollable Customization Content ──
             Expanded(
@@ -781,275 +807,14 @@ class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
           ],
         ),
       ),
+      ),
+      ),
+      ),
     );
   }
 
   Widget _buildMealComboSection(BuildContext context) {
-    if (!item.comboAvailable) return const SizedBox.shrink();
-    final currency = widget.settings.currency;
-
-    const drinks = [
-      'Coca-Cola',
-      'Sprite',
-      'Fanta',
-      'Diet Coke',
-      'Mineral Water',
-      'Fresh Lemonade',
-    ];
-
-    const sides = [
-      'French Fries',
-      'Masala Fries',
-      'Peri-Peri Wedges',
-      'Coleslaw',
-      'Side Salad',
-    ];
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Container(
-              width: 4,
-              height: 20,
-              decoration: BoxDecoration(
-                color: const Color(0xFFDA291C),
-                borderRadius: BorderRadius.circular(4),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Text(
-              isAr ? 'اجعلها وجبة كاملة' : 'MAKE IT A MEAL',
-              style: const TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w900,
-                color: Color(0xFF111827),
-                letterSpacing: 0.8,
-              ),
-            ),
-            const Spacer(),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFEF2F2),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFFFCA5A5)),
-              ),
-              child: Text(
-                isAr ? 'وفر أكثر' : 'BEST VALUE',
-                style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w900,
-                  color: Color(0xFFDC2626),
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Text(
-          isAr
-              ? 'اختر حجم الوجبة مع بطاطس ومشروب منعش'
-              : 'Upgrade to a combo meal with hot crispy fries and a chilled drink',
-          style: const TextStyle(fontSize: 13, color: Color(0xFF6B7280)),
-        ),
-        const SizedBox(height: 16),
-
-        // 3 Cards: None / Medium / Large
-        Row(
-          children: [
-            _buildComboSizeCard(
-              title: isAr ? 'ساندويتش' : 'Item Only',
-              subtitle: isAr ? 'بدون وجبة' : 'A La Carte',
-              priceText: isAr ? 'الأساسي' : 'Base',
-              isSelected: _comboType == KioskComboMealType.none,
-              icon: Icons.fastfood_rounded,
-              onTap: () {
-                setState(() {
-                  _comboType = KioskComboMealType.none;
-                  _selectedDrink = null;
-                  _selectedSide = null;
-                });
-              },
-            ),
-            const SizedBox(width: 10),
-            _buildComboSizeCard(
-              title: isAr ? 'وجبة وسط' : 'Medium Meal',
-              subtitle: isAr ? 'بطاطس + مشروب' : 'Fries & Drink',
-              priceText: '+$currency ${item.mediumMealPriceAddition.toStringAsFixed(2)}',
-              isSelected: _comboType == KioskComboMealType.mediumMeal,
-              icon: Icons.lunch_dining_rounded,
-              onTap: () {
-                setState(() {
-                  _comboType = KioskComboMealType.mediumMeal;
-                  _selectedDrink ??= drinks.first;
-                  _selectedSide ??= sides.first;
-                });
-              },
-            ),
-            const SizedBox(width: 10),
-            _buildComboSizeCard(
-              title: isAr ? 'وجبة كبيرة' : 'Large Meal',
-              subtitle: isAr ? 'حجم كبير' : 'Large Meal',
-              priceText: '+$currency ${item.largeMealPriceAddition.toStringAsFixed(2)}',
-              isSelected: _comboType == KioskComboMealType.largeMeal,
-              icon: Icons.local_fire_department_rounded,
-              onTap: () {
-                setState(() {
-                  _comboType = KioskComboMealType.largeMeal;
-                  _selectedDrink ??= drinks.first;
-                  _selectedSide ??= sides.first;
-                });
-              },
-            ),
-          ],
-        ),
-
-        if (_comboType != KioskComboMealType.none) ...[
-          const SizedBox(height: 20),
-          // Drink Selection
-          Text(
-            isAr ? 'اختر المشروب:' : 'Select Your Drink:',
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w800,
-              color: Color(0xFF374151),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: drinks.map((drink) {
-              final isSel = _selectedDrink == drink;
-              return ChoiceChip(
-                label: Text(drink),
-                selected: isSel,
-                selectedColor: const Color(0xFFFFBC0D),
-                backgroundColor: const Color(0xFFF3F4F6),
-                labelStyle: TextStyle(
-                  color: isSel ? const Color(0xFF111827) : const Color(0xFF4B5563),
-                  fontWeight: isSel ? FontWeight.w900 : FontWeight.w600,
-                  fontSize: 13,
-                ),
-                onSelected: (_) {
-                  setState(() => _selectedDrink = drink);
-                },
-              );
-            }).toList(),
-          ),
-
-          const SizedBox(height: 16),
-          // Side Selection
-          Text(
-            isAr ? 'اختر الطبق الجانبي:' : 'Select Your Side:',
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w800,
-              color: Color(0xFF374151),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: sides.map((side) {
-              final isSel = _selectedSide == side;
-              return ChoiceChip(
-                label: Text(side),
-                selected: isSel,
-                selectedColor: const Color(0xFFFFBC0D),
-                backgroundColor: const Color(0xFFF3F4F6),
-                labelStyle: TextStyle(
-                  color: isSel ? const Color(0xFF111827) : const Color(0xFF4B5563),
-                  fontWeight: isSel ? FontWeight.w900 : FontWeight.w600,
-                  fontSize: 13,
-                ),
-                onSelected: (_) {
-                  setState(() => _selectedSide = side);
-                },
-              );
-            }).toList(),
-          ),
-        ],
-
-        const SizedBox(height: 24),
-        const Divider(height: 1, color: Color(0xFFE5E7EB)),
-        const SizedBox(height: 24),
-      ],
-    );
-  }
-
-  Widget _buildComboSizeCard({
-    required String title,
-    required String subtitle,
-    required String priceText,
-    required bool isSelected,
-    required IconData icon,
-    required VoidCallback onTap,
-  }) {
-    return Expanded(
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
-          decoration: BoxDecoration(
-            color: isSelected
-                ? const Color(0xFFFFBC0D).withValues(alpha: 0.12)
-                : const Color(0xFFF9FAFB),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: isSelected ? const Color(0xFFFFBC0D) : const Color(0xFFE5E7EB),
-              width: isSelected ? 2.5 : 1,
-            ),
-          ),
-          child: Column(
-            children: [
-              Icon(
-                icon,
-                size: 26,
-                color: isSelected ? const Color(0xFFDA291C) : const Color(0xFF6B7280),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                title,
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: isSelected ? FontWeight.w900 : FontWeight.w700,
-                  color: const Color(0xFF111827),
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 11,
-                  color: Color(0xFF6B7280),
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                priceText,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                  color: isSelected ? const Color(0xFFDA291C) : const Color(0xFF374151),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+    // Real Firebase combo deals are loaded from the combos collection in KioskMenuScreen.
+    return const SizedBox.shrink();
   }
 }

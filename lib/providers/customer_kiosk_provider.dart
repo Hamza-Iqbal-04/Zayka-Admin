@@ -160,6 +160,9 @@ class CustomerKioskProvider extends ChangeNotifier {
   KioskLanguage _language = KioskLanguage.english;
   KioskPage _currentPage = KioskPage.attract;
   String? _tableNumber;
+  String? _selectedTableId;
+  String? _selectedTableName;
+  String? _activeDraftOperationId;
   String _customerName = '';
   String _customerPhone = '';
   bool _isBranchOpen = true;
@@ -205,6 +208,9 @@ class CustomerKioskProvider extends ChangeNotifier {
   KioskLanguage get language => _language;
   KioskPage get currentPage => _currentPage;
   String? get tableNumber => _tableNumber;
+  String? get selectedTableId => _selectedTableId;
+  String? get selectedTableName => _selectedTableName;
+  String? get activeDraftOperationId => _activeDraftOperationId;
   String get customerName => _customerName;
   String get customerPhone => _customerPhone;
   bool get isBranchOpen => _isBranchOpen;
@@ -257,6 +263,9 @@ class CustomerKioskProvider extends ChangeNotifier {
     _cartItems.clear();
     _lastOrderId = null;
     _tableNumber = null;
+    _selectedTableId = null;
+    _selectedTableName = null;
+    _activeDraftOperationId = null;
     _customerName = '';
     _customerPhone = '';
     _isAccessibilityMode = false;
@@ -287,6 +296,9 @@ class CustomerKioskProvider extends ChangeNotifier {
     _cartItems.clear();
     _lastOrderId = null;
     _tableNumber = null;
+    _selectedTableId = null;
+    _selectedTableName = null;
+    _activeDraftOperationId = null;
     _customerName = '';
     _customerPhone = '';
     _currentPage = KioskPage.attract;
@@ -388,13 +400,56 @@ class CustomerKioskProvider extends ChangeNotifier {
 
   void setOrderType(KioskOrderType type) {
     _orderType = type;
-    if (type == KioskOrderType.takeaway) _tableNumber = null;
+    if (type == KioskOrderType.takeaway) {
+      _tableNumber = null;
+      _selectedTableId = null;
+      _selectedTableName = null;
+    }
     notifyListeners();
   }
 
   void setTableNumber(String? tableNo) {
     _tableNumber = tableNo?.trim().isEmpty == true ? null : tableNo?.trim();
     notifyListeners();
+  }
+
+  void setSelectedTable({
+    required String tableId,
+    required String tableNumber,
+    required String tableName,
+  }) {
+    _selectedTableId = tableId.trim();
+    _tableNumber = tableNumber.trim();
+    _selectedTableName = tableName.trim();
+    notifyListeners();
+  }
+
+  void clearSelectedTable() {
+    _selectedTableId = null;
+    _tableNumber = null;
+    _selectedTableName = null;
+    notifyListeners();
+  }
+
+  void updateSettings(KioskSettings newSettings) {
+    _settings = newSettings;
+    _isOutOfService = newSettings.isOutOfService;
+    _outOfServiceReason = newSettings.outOfServiceMessage;
+    notifyListeners();
+  }
+
+  String ensureDraftOperationId(String branchId) {
+    if (_activeDraftOperationId != null && _activeDraftOperationId!.isNotEmpty) {
+      return _activeDraftOperationId!;
+    }
+    final cleanBranch = branchId.trim().isEmpty ? 'branch' : branchId.trim();
+    _activeDraftOperationId =
+        'kiosk_${cleanBranch}_${DateTime.now().microsecondsSinceEpoch}';
+    return _activeDraftOperationId!;
+  }
+
+  void clearDraftOperationId() {
+    _activeDraftOperationId = null;
   }
 
   void setCustomerName(String name) {
@@ -492,6 +547,9 @@ class CustomerKioskProvider extends ChangeNotifier {
   void clearCart() {
     _cartItems.clear();
     _tableNumber = null;
+    _selectedTableId = null;
+    _selectedTableName = null;
+    _activeDraftOperationId = null;
     _customerName = '';
     _customerPhone = '';
     _lastOrderId = null;
@@ -507,6 +565,7 @@ class CustomerKioskProvider extends ChangeNotifier {
 
   void onOrderPlaced(String orderId) {
     _lastOrderId = orderId;
+    _activeDraftOperationId = null;
     _cartItems.clear();
     _currentPage = KioskPage.confirmation;
     _inactivityWarningVisible = false;
@@ -516,8 +575,14 @@ class CustomerKioskProvider extends ChangeNotifier {
   void resetAfterConfirmation() {
     _lastOrderId = null;
     _tableNumber = null;
+    _selectedTableId = null;
+    _selectedTableName = null;
+    _activeDraftOperationId = null;
     _customerName = '';
     _customerPhone = '';
+    _language = KioskLanguage.english;
+    _isAccessibilityMode = false;
+    _orderType = KioskOrderType.takeaway;
     _paymentChoice = KioskPaymentChoice.none;
     _gatewayStatus = KioskGatewayStatus.idle;
     _gatewayTransactionId = null;

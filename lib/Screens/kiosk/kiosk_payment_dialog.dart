@@ -61,6 +61,7 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
 
   Future<void> _handlePayAtCounter() async {
     final kiosk = context.read<CustomerKioskProvider>();
+    final opId = kiosk.ensureDraftOperationId(kiosk.activeBranchId);
     setState(() {
       _isProcessing = true;
       _terminalError = null;
@@ -71,7 +72,10 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
         branchId: kiosk.activeBranchId,
         cartItems: List.from(kiosk.cartItems),
         orderType: kiosk.orderType,
+        tableId: kiosk.selectedTableId,
         tableNumber: kiosk.tableNumber,
+        tableName: kiosk.selectedTableName,
+        operationId: opId,
         customerName: kiosk.customerName,
         customerPhone: kiosk.customerPhone,
         settings: widget.settings,
@@ -155,11 +159,15 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
       if (!mounted) return;
 
       // 2. Submit order with PAID status directly to Kitchen!
+      final opId = kiosk.ensureDraftOperationId(kiosk.activeBranchId);
       final orderId = await CustomerKioskService.instance.submitKioskOrder(
         branchId: kiosk.activeBranchId,
         cartItems: List.from(kiosk.cartItems),
         orderType: kiosk.orderType,
+        tableId: kiosk.selectedTableId,
         tableNumber: kiosk.tableNumber,
+        tableName: kiosk.selectedTableName,
+        operationId: opId,
         customerName: kiosk.customerName,
         customerPhone: kiosk.customerPhone,
         settings: widget.settings,
@@ -232,9 +240,11 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
             ),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(32),
-              child: _isPayHereSelected
-                  ? _buildPayHereTerminalView(isAr, currency, total)
-                  : _buildPaymentSelectionView(isAr, currency, total),
+              child: SingleChildScrollView(
+                child: _isPayHereSelected
+                    ? _buildPayHereTerminalView(isAr, currency, total)
+                    : _buildPaymentSelectionView(isAr, currency, total),
+              ),
             ),
           ),
         ),
@@ -258,29 +268,31 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    isAr ? 'اختر طريقة الدفع' : 'Choose How to Pay',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 24,
-                      fontWeight: FontWeight.w900,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isAr ? 'اختر طريقة الدفع' : 'Choose How to Pay',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 24,
+                        fontWeight: FontWeight.w900,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    isAr
-                        ? 'المبلغ المطلوب: $currency ${total.toStringAsFixed(2)}'
-                        : 'Amount to pay: $currency ${total.toStringAsFixed(2)}',
-                    style: const TextStyle(
-                      color: Color(0xFFFFBC0D), // McDonald's Gold
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
+                    const SizedBox(height: 4),
+                    Text(
+                      isAr
+                          ? 'المبلغ المطلوب: $currency ${total.toStringAsFixed(2)}'
+                          : 'Amount to pay: $currency ${total.toStringAsFixed(2)}',
+                      style: const TextStyle(
+                        color: Color(0xFFF59E0B),
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
               if (!_isProcessing)
                 IconButton(
@@ -315,50 +327,43 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
             ),
           ),
 
-        // Payment Options
+        // Payment Options (strictly honor settings flags; Pay at Counter by default)
         Padding(
-          padding: const EdgeInsets.all(28),
+          padding: const EdgeInsets.all(24),
           child: Column(
             children: [
-              // 1. Pay Here Card
-              _PaymentChoiceCard(
-                icon: Icons.contactless_rounded,
-                iconColor: const Color(0xFF1E88E5),
-                title: isAr ? 'ادفع هنا بالبطاقة' : 'Pay Here',
-                subtitle: isAr
-                    ? 'ادفع بالبطاقة البنكية أو Apple Pay مباشرة'
-                    : 'Credit/Debit Card, Apple Pay, Google Pay',
-                badgeText: isAr ? 'أسرع' : 'FASTEST',
-                badgeColor: const Color(0xFF2E7D32),
-                accentColor: const Color(0xFFFFBC0D),
-                isLoading: _isProcessing && _isPayHereSelected,
-                acceptedLogos: const [
-                  'VISA',
-                  'MC',
-                  'Pay',
-                  'GPay',
-                  'QPAY',
-                ],
-                onTap: _isProcessing ? null : _startPayHereTerminal,
-              ),
-
-              const SizedBox(height: 20),
-
-              // 2. Pay at Counter Card
-              _PaymentChoiceCard(
-                icon: Icons.point_of_sale_rounded,
-                iconColor: const Color(0xFFDA291C),
-                title: isAr ? 'ادفع عند الكاونتر' : 'Pay at Counter',
-                subtitle: isAr
-                    ? 'استلم التذكرة وادفع كاش أو بطاقة عند الكاشير'
-                    : 'Take your ticket and pay cash or card at the front desk',
-                badgeText: isAr ? 'كاش / بطاقة' : 'CASH / CARD',
-                badgeColor: const Color(0xFF1E1E1E),
-                accentColor: const Color(0xFFDA291C),
-                isLoading: _isProcessing && !_isPayHereSelected,
-                acceptedLogos: const ['CASH', 'POS'],
-                onTap: _isProcessing ? null : _handlePayAtCounter,
-              ),
+              if (widget.settings.enablePayHere) ...[
+                _PaymentChoiceCard(
+                  icon: Icons.contactless_rounded,
+                  iconColor: const Color(0xFF1E88E5),
+                  title: isAr ? 'ادفع هنا بالبطاقة' : 'Pay Here',
+                  subtitle: isAr
+                      ? 'ادفع بالبطاقة البنكية أو المحفظة الرقمية'
+                      : 'Credit/Debit Card, Apple Pay, Google Pay',
+                  badgeText: isAr ? 'أسرع' : 'FASTEST',
+                  badgeColor: const Color(0xFF2E7D32),
+                  accentColor: const Color(0xFF1E88E5),
+                  isLoading: _isProcessing && _isPayHereSelected,
+                  acceptedLogos: const ['VISA', 'MC', 'CARD'],
+                  onTap: _isProcessing ? null : _startPayHereTerminal,
+                ),
+                const SizedBox(height: 16),
+              ],
+              if (widget.settings.enablePayAtCounter || !widget.settings.enablePayHere)
+                _PaymentChoiceCard(
+                  icon: Icons.point_of_sale_rounded,
+                  iconColor: const Color(0xFFDC2626),
+                  title: isAr ? 'ادفع عند الكاونتر أو للنادل' : 'Pay at Counter / Waiter',
+                  subtitle: isAr
+                      ? 'أرسل طلبك الآن وادفع نقداً أو بالبطاقة عند الكاونتر أو للنادل'
+                      : 'Place your order now and pay cash or card at the counter or with your waiter',
+                  badgeText: isAr ? 'كاش / بطاقة' : 'CASH / CARD',
+                  badgeColor: const Color(0xFF1E1E1E),
+                  accentColor: const Color(0xFFDC2626),
+                  isLoading: _isProcessing && !_isPayHereSelected,
+                  acceptedLogos: const ['CASH', 'CARD', 'POS'],
+                  onTap: _isProcessing ? null : _handlePayAtCounter,
+                ),
             ],
           ),
         ),
@@ -514,19 +519,16 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
 
               const SizedBox(height: 32),
 
-              // Accepted card brands indicator
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+              // Accepted card brands indicator (wraps safely on narrow portrait tablets)
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   _buildBrandPill('VISA'),
-                  const SizedBox(width: 8),
                   _buildBrandPill('Mastercard'),
-                  const SizedBox(width: 8),
                   _buildBrandPill('Apple Pay'),
-                  const SizedBox(width: 8),
                   _buildBrandPill('Google Pay'),
-                  const SizedBox(width: 8),
-                  _buildBrandPill('QPay'),
                 ],
               ),
 
@@ -587,13 +589,14 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
                 ),
               ] else if (_terminalStatus != KioskGatewayStatus.approved) ...[
                 TextButton(
-                  onPressed: () {
-                    setState(() {
-                      _isPayHereSelected = false;
-                      _isProcessing = false;
-                      _terminalStatus = KioskGatewayStatus.idle;
-                    });
-                  },
+                  onPressed: _isProcessing
+                      ? null
+                      : () {
+                          setState(() {
+                            _isPayHereSelected = false;
+                            _terminalStatus = KioskGatewayStatus.idle;
+                          });
+                        },
                   child: Text(
                     isAr ? 'إلغاء واختيار طريقة أخرى' : 'Cancel & Choose Another Method',
                     style: const TextStyle(

@@ -1501,6 +1501,16 @@ registerStaffClaimsFunctions(exports, {
     loadCallableStaffData,
 });
 
+// --- KIOSK MANAGER PIN AUTH FUNCTIONS ---
+require("./kioskManagerAuth").registerKioskManagerAuthFunctions(exports, {
+    onCall,
+    HttpsError,
+    GCP_LOCATION,
+    db,
+    FieldValue,
+    loadCallableStaffData,
+});
+
 // --- POS INVENTORY OUTBOX FUNCTIONS (POS-02 / INV-02 / INV-03 / INV-04) ---
 require("./posInventoryOutbox").registerPosInventoryOutboxFunctions(exports, {
     onDocumentWritten,

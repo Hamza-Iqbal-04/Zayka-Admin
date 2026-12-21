@@ -62,8 +62,8 @@ class _KioskOutOfServiceScreenState extends State<KioskOutOfServiceScreen> {
         ? 'جهاز الخدمة الذاتية مغلق مؤقتاً'
         : 'This Kiosk is Temporarily Out of Service';
     final subtitle = isAr
-        ? (kiosk.outOfServiceReason.isNotEmpty
-            ? kiosk.outOfServiceReason
+        ? (widget.settings.outOfServiceMessageAr.isNotEmpty
+            ? widget.settings.outOfServiceMessageAr
             : 'يرجى التفضل بتقديم طلبك مباشرة عند كاونتر الاستقبال')
         : (kiosk.outOfServiceReason.isNotEmpty
             ? kiosk.outOfServiceReason
@@ -72,15 +72,16 @@ class _KioskOutOfServiceScreenState extends State<KioskOutOfServiceScreen> {
     return Directionality(
       textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
       child: Scaffold(
-        backgroundColor: const Color(0xFF1E1E1E), // Deep QSR Charcoal
-        body: Stack(
+        backgroundColor: const Color(0xFF1E1E1E),
+        body: SafeArea(
+          child: Stack(
           children: [
             // Center Maintenance Content
             Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 620),
-                child: Padding(
-                  padding: const EdgeInsets.all(36),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 620),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
@@ -174,17 +175,24 @@ class _KioskOutOfServiceScreenState extends State<KioskOutOfServiceScreen> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(Icons.arrow_forward_rounded,
-                                color: Color(0xFFFFBC0D), size: 28),
-                            const SizedBox(width: 16),
-                            Text(
+                            Icon(
                               isAr
-                                  ? 'الكاونتر في خدمتكم الآن'
-                                  : 'Cashiers ready to serve you at counter',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
+                                  ? Icons.arrow_back_rounded
+                                  : Icons.arrow_forward_rounded,
+                              color: const Color(0xFFF59E0B),
+                              size: 28,
+                            ),
+                            const SizedBox(width: 16),
+                            Flexible(
+                              child: Text(
+                                isAr
+                                    ? 'الكاونتر في خدمتكم الآن'
+                                    : 'Cashiers ready to serve you at counter',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
                           ],
@@ -196,10 +204,10 @@ class _KioskOutOfServiceScreenState extends State<KioskOutOfServiceScreen> {
               ),
             ),
 
-            // Top language switch
-            Positioned(
-              top: 24,
-              right: 24,
+            // Top language switch (directional for RTL)
+            PositionedDirectional(
+              top: 20,
+              end: 20,
               child: TextButton.icon(
                 onPressed: () => kiosk.toggleLanguage(),
                 icon: const Icon(Icons.language_rounded, color: Colors.white70),
@@ -211,15 +219,17 @@ class _KioskOutOfServiceScreenState extends State<KioskOutOfServiceScreen> {
                   ),
                 ),
                 style: TextButton.styleFrom(
+                  minimumSize: const Size(48, 48),
                   backgroundColor: Colors.white.withValues(alpha: 0.1),
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12)),
                 ),
               ),
             ),
           ],
+        ),
         ),
       ),
     );

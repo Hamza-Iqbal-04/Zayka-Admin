@@ -56,7 +56,10 @@ class KioskUpsellSheet extends StatelessWidget {
 
     return Directionality(
       textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
-      child: Container(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: Container(
         decoration: const BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
@@ -68,21 +71,34 @@ class KioskUpsellSheet extends StatelessWidget {
             ),
           ],
         ),
-        padding: const EdgeInsets.fromLTRB(28, 20, 28, 36),
+        padding: const EdgeInsets.fromLTRB(28, 14, 28, 32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Drag handle
-            Center(
-              child: Container(
-                width: 56,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFE5E7EB),
-                  borderRadius: BorderRadius.circular(10),
+            // Drag handle + explicit close button
+            Row(
+              children: [
+                const SizedBox(width: 48),
+                Expanded(
+                  child: Center(
+                    child: Container(
+                      width: 56,
+                      height: 5,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE5E7EB),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
                 ),
-              ),
+                IconButton(
+                  iconSize: 28,
+                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close_rounded, color: Color(0xFF4B5563)),
+                ),
+              ],
             ),
             const SizedBox(height: 20),
 
@@ -243,6 +259,8 @@ class KioskUpsellSheet extends StatelessWidget {
           ],
         ),
       ),
+      ),
+      ),
     );
   }
 }
@@ -321,7 +339,7 @@ class _UpsellItemCard extends StatelessWidget {
                 const SizedBox(height: 8),
                 SizedBox(
                   width: double.infinity,
-                  height: 36,
+                  height: 48,
                   child: ElevatedButton(
                     onPressed: onAdd,
                     style: ElevatedButton.styleFrom(

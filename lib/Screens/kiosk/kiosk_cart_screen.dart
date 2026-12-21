@@ -9,8 +9,8 @@ import 'package:provider/provider.dart';
 import '../../providers/customer_kiosk_provider.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
 import '../../services/kiosk/kiosk_image_cache_manager.dart';
-import 'kiosk_numeric_pin_pad.dart';
 import 'kiosk_payment_dialog.dart';
+import 'kiosk_table_picker_sheet.dart';
 
 class KioskCartScreen extends StatefulWidget {
   final KioskSettings settings;
@@ -38,111 +38,68 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
     super.dispose();
   }
 
-  void _openTableNumberKeypad() {
-    String current = _tableController.text;
-    final isAr = context.read<CustomerKioskProvider>().isArabic;
-    showDialog(
-      context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return Directionality(
-              textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
-              child: Dialog(
-                backgroundColor: Colors.transparent,
-                child: Container(
-                  constraints: const BoxConstraints(maxWidth: 380),
-                  padding: const EdgeInsets.all(24),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(28),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Colors.black26,
-                        blurRadius: 30,
-                        offset: Offset(0, 10),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        isAr ? 'رقم الطاولة أو بطاقة الاستلام' : 'Table / Tent Number',
-                        style: const TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w900,
-                          color: Color(0xFF111827),
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      Container(
-                        width: double.infinity,
-                        height: 56,
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF9FAFB),
-                          borderRadius: BorderRadius.circular(16),
-                          border:
-                              Border.all(color: const Color(0xFFFFBC0D), width: 2),
-                        ),
-                        alignment: Alignment.center,
-                        child: Text(
-                          current.isEmpty
-                              ? (isAr ? 'المس الأرقام بالأسفل' : 'Tap digits below')
-                              : current,
-                          style: TextStyle(
-                            fontSize: current.isEmpty ? 15 : 28,
-                            fontWeight: FontWeight.w900,
-                            color: current.isEmpty
-                                ? const Color(0xFF9CA3AF)
-                                : const Color(0xFFDA291C),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 20),
-                      KioskNumericPinPad(
-                        isDark: false,
-                        onDigitPressed: (digit) {
-                          if (current.length < 4) {
-                            setDialogState(() => current += digit);
-                          }
-                        },
-                        onDeletePressed: () {
-                          if (current.isNotEmpty) {
-                            setDialogState(() =>
-                                current = current.substring(0, current.length - 1));
-                          }
-                        },
-                        onClearPressed: () {
-                          setDialogState(() => current = '');
-                        },
-                        onSubmitPressed: () {
-                          setState(() {
-                            _tableController.text = current;
-                          });
-                          context.read<CustomerKioskProvider>().setTableNumber(current);
-                          Navigator.of(ctx).pop();
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
-        );
-      },
+  Future<void> _openTablePicker() async {
+    final kiosk = context.read<CustomerKioskProvider>();
+    final picked = await KioskTablePickerSheet.show(
+      context,
+      branchId: kiosk.activeBranchId,
+      isArabic: kiosk.isArabic,
+      selectedTableId: kiosk.selectedTableId,
     );
+    if (picked == null || !mounted) return;
+    kiosk.setSelectedTable(
+      tableId: picked.id,
+      tableNumber: picked.number,
+      tableName: picked.name,
+    );
+    setState(() {
+      _tableController.text = picked.name;
+    });
   }
 
-  void _proceedToPayment(BuildContext context) {
+  Future<void> _confirmClearCart(CustomerKioskProvider kiosk, bool isAr) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
+        child: AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text(isAr ? 'تفريغ السلة؟' : 'Clear your order?'),
+          content: Text(
+            isAr
+                ? 'سيتم حذف جميع الأصناف من السلة.'
+                : 'This will remove all items from your cart.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(isAr ? 'إلغاء' : 'Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFDC2626),
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(isAr ? 'تفريغ' : 'Clear All'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok == true && mounted) {
+      kiosk.clearCart();
+      _tableController.clear();
+    }
+  }
+
+  Future<void> _proceedToPayment(BuildContext context) async {
     final kiosk = context.read<CustomerKioskProvider>();
     if (kiosk.isEmpty) return;
 
     final isDineIn = kiosk.orderType == KioskOrderType.dineIn;
-    final tableNo = _tableController.text.trim();
-    if (isDineIn && widget.settings.requireTableNumberForDineIn && tableNo.isEmpty) {
+    final hasRealTable = (kiosk.selectedTableId?.isNotEmpty ?? false);
+    if (isDineIn && widget.settings.requireTableNumberForDineIn && !hasRealTable) {
       final isAr = kiosk.isArabic;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -156,8 +113,8 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
               Expanded(
                 child: Text(
                   isAr
-                      ? 'يرجى إدخال رقم الطاولة أو بطاقة الاستلام للمتابعة'
-                      : 'Please enter your Table / Tent Number to proceed with Dine In.',
+                      ? 'يرجى اختيار طاولة متاحة للمتابعة'
+                      : 'Please choose an available table to continue with Dine In.',
                   style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
                 ),
               ),
@@ -165,15 +122,11 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
           ),
         ),
       );
-      _openTableNumberKeypad();
+      await _openTablePicker();
       return;
     }
 
-    if (tableNo.isNotEmpty) {
-      kiosk.setTableNumber(tableNo);
-    }
-
-    // Launch the McDonald's Payment Selection Modal (Pay Here vs Pay at Counter)
+    if (!context.mounted) return;
     KioskPaymentDialog.show(context, widget.settings);
   }
 
@@ -194,46 +147,68 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
               // ── Top Bar ──
               _buildTopBar(kiosk, isAr),
 
-              // ── Body ──
+              // ── Body (stacks vertically on portrait 10" tablets < 760px) ──
               Expanded(
                 child: kiosk.isEmpty
                     ? _buildEmptyState(kiosk, isAr)
-                    : Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // ── Item List ──
-                          Expanded(
-                            flex: 6,
-                            child: ListView.separated(
-                              padding: const EdgeInsets.all(24),
-                              itemCount: items.length,
-                              separatorBuilder: (_, __) =>
-                                  const SizedBox(height: 16),
-                              itemBuilder: (context, index) {
-                                return _CartItemRow(
-                                  item: items[index],
-                                  isAr: isAr,
-                                  currency: currency,
-                                  onQtyChange: (qty) => context
-                                      .read<CustomerKioskProvider>()
-                                      .updateQuantity(index, qty),
-                                  onRemove: () => context
-                                      .read<CustomerKioskProvider>()
-                                      .removeItem(index),
-                                );
-                              },
-                            ),
-                          ),
+                    : LayoutBuilder(
+                        builder: (context, constraints) {
+                          final isPortraitNarrow = constraints.maxWidth < 760;
+                          final itemList = ListView.separated(
+                            padding: EdgeInsets.all(isPortraitNarrow ? 16 : 24),
+                            itemCount: items.length,
+                            separatorBuilder: (_, __) =>
+                                const SizedBox(height: 14),
+                            itemBuilder: (context, index) {
+                              return _CartItemRow(
+                                item: items[index],
+                                isAr: isAr,
+                                currency: currency,
+                                onQtyChange: (qty) => context
+                                    .read<CustomerKioskProvider>()
+                                    .updateQuantity(index, qty),
+                                onRemove: () => context
+                                    .read<CustomerKioskProvider>()
+                                    .removeItem(index),
+                              );
+                            },
+                          );
 
-                          // ── Order Summary & Checkout Panel ──
-                          SizedBox(
-                            width: MediaQuery.sizeOf(context).width < 1100
-                                ? 310
-                                : 360,
-                            child: _buildOrderSummaryPanel(
-                                kiosk, isAr, currency),
-                          ),
-                        ],
+                          if (isPortraitNarrow) {
+                            return Column(
+                              children: [
+                                Expanded(child: itemList),
+                                ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxHeight: constraints.maxHeight * 0.48,
+                                  ),
+                                  child: _buildOrderSummaryPanel(
+                                    kiosk,
+                                    isAr,
+                                    currency,
+                                    isStacked: true,
+                                  ),
+                                ),
+                              ],
+                            );
+                          }
+
+                          return Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(flex: 6, child: itemList),
+                              SizedBox(
+                                width: constraints.maxWidth < 1100 ? 310 : 360,
+                                child: _buildOrderSummaryPanel(
+                                  kiosk,
+                                  isAr,
+                                  currency,
+                                  isStacked: false,
+                                ),
+                              ),
+                            ],
+                          );
+                        },
                       ),
               ),
             ],
@@ -284,19 +259,22 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
               ),
             ),
           ),
-          const SizedBox(width: 20),
-          Text(
-            isAr ? 'مراجعة طلبك' : 'Review Your Order',
-            style: const TextStyle(
-              color: Color(0xFF111827),
-              fontSize: 24,
-              fontWeight: FontWeight.w900,
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              isAr ? 'مراجعة طلبك' : 'Review Your Order',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Color(0xFF111827),
+                fontSize: 22,
+                fontWeight: FontWeight.w900,
+              ),
             ),
           ),
-          const Spacer(),
           if (!kiosk.isEmpty)
             TextButton.icon(
-              onPressed: () => kiosk.clearCart(),
+              onPressed: () => _confirmClearCart(kiosk, isAr),
               icon: const Icon(Icons.delete_outline_rounded,
                   color: Color(0xFFDC2626), size: 20),
               label: Text(
@@ -376,16 +354,27 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
   Widget _buildOrderSummaryPanel(
     CustomerKioskProvider kiosk,
     bool isAr,
-    String currency,
-  ) {
+    String currency, {
+    bool isStacked = false,
+  }) {
     final isDineIn = kiosk.orderType == KioskOrderType.dineIn;
+    final selectedTableLabel = kiosk.selectedTableName?.isNotEmpty == true
+        ? kiosk.selectedTableName!
+        : (kiosk.tableNumber?.isNotEmpty == true
+            ? 'Table ${kiosk.tableNumber}'
+            : '');
+    if (_tableController.text != selectedTableLabel) {
+      _tableController.text = selectedTableLabel;
+    }
 
     return Container(
-      margin: const EdgeInsets.fromLTRB(0, 24, 24, 24),
-      padding: const EdgeInsets.all(24),
+      margin: isStacked
+          ? const EdgeInsets.fromLTRB(12, 0, 12, 12)
+          : const EdgeInsetsDirectional.fromSTEB(0, 24, 24, 24),
+      padding: EdgeInsets.all(isStacked ? 16 : 24),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(28),
+        borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.06),
@@ -394,7 +383,9 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
           ),
         ],
       ),
-      child: Column(
+      child: SingleChildScrollView(
+        child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // Dining Mode Card
@@ -420,14 +411,18 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
                         letterSpacing: 0.5,
                       ),
                     ),
-                    GestureDetector(
-                      onTap: () => kiosk.goToPage(KioskPage.diningOption),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(48, 44),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: () => kiosk.goToPage(KioskPage.diningOption),
                       child: Text(
                         isAr ? 'تغيير' : 'Change',
                         style: const TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w800,
-                          color: Color(0xFFDA291C),
+                          color: Color(0xFFDC2626),
                         ),
                       ),
                     ),
@@ -462,26 +457,24 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
             ),
           ),
 
-          // Table Number / Tent Input (if Dine In)
+          // Live Table Selection (if Dine In)
           if (isDineIn) ...[
             const SizedBox(height: 16),
             InkWell(
-              onTap: _openTableNumberKeypad,
+              onTap: _openTablePicker,
               borderRadius: BorderRadius.circular(16),
               child: IgnorePointer(
                 child: TextField(
                   controller: _tableController,
                   readOnly: true,
                   decoration: InputDecoration(
-                    labelText: isAr
-                        ? 'رقم الطاولة أو بطاقة الاستلام'
-                        : 'Table / Tent Number',
+                    labelText: isAr ? 'اختر الطاولة' : 'Selected Table',
                     hintText: isAr
-                        ? 'انقر للمس لوحة الأرقام'
-                        : 'Tap to enter table number',
+                        ? 'اضغط لاختيار طاولة متاحة'
+                        : 'Tap to choose an available table',
                     prefixIcon: const Icon(Icons.table_restaurant_rounded),
-                    suffixIcon: const Icon(Icons.dialpad_rounded,
-                        color: Color(0xFFFFBC0D)),
+                    suffixIcon: const Icon(Icons.grid_view_rounded,
+                        color: Color(0xFF16A34A)),
                     filled: true,
                     fillColor: const Color(0xFFF9FAFB),
                     border: OutlineInputBorder(
@@ -494,7 +487,7 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
             ),
           ],
 
-          const Spacer(),
+          const SizedBox(height: 20),
 
           // Price Breakdown
           const Divider(height: 1, color: Color(0xFFE5E7EB)),
@@ -561,13 +554,17 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
                   const Icon(Icons.payment_rounded,
                       color: Color(0xFF121212), size: 24),
                   const SizedBox(width: 10),
-                  Text(
-                    isAr ? 'المتابعة للدفع' : 'CHECKOUT & PAY',
-                    style: const TextStyle(
-                      color: Color(0xFF121212),
-                      fontSize: 18,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 1,
+                  Flexible(
+                    child: Text(
+                      isAr ? 'المتابعة للدفع' : 'CHECKOUT & PAY',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF121212),
+                        fontSize: 17,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.8,
+                      ),
                     ),
                   ),
                 ],
@@ -575,6 +572,7 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
             ),
           ),
         ],
+      ),
       ),
     );
   }
@@ -749,24 +747,45 @@ class _CartItemRow extends StatelessWidget {
                   ),
                 ],
 
-                // Addons
+                // Addons (with quantity & line total)
                 if (item.addons.isNotEmpty) ...[
                   const SizedBox(height: 4),
-                  ...item.addons.map((a) => Text(
-                        '+ ${a.name} ($currency ${a.price.toStringAsFixed(2)})',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFF6B7280),
-                        ),
-                      )),
+                  ...item.addons.map((a) {
+                    final addonTotal = a.price * a.count;
+                    final qtyPrefix = a.count > 1 ? '${a.count}× ' : '';
+                    return Text(
+                      '+ $qtyPrefix${a.name} ($currency ${addonTotal.toStringAsFixed(2)})',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF6B7280),
+                      ),
+                    );
+                  }),
+                ],
+
+                // Special kitchen notes
+                if (item.notes.trim().isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    isAr ? 'ملاحظة: ${item.notes.trim()}' : 'Note: ${item.notes.trim()}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontStyle: FontStyle.italic,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF4B5563),
+                    ),
+                  ),
                 ],
 
                 const SizedBox(height: 12),
 
-                // Price & Stepper
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                // Price & Stepper (wraps cleanly on narrow portrait screens)
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 8,
                   children: [
                     Text(
                       '$currency ${item.subtotal.toStringAsFixed(2)}',

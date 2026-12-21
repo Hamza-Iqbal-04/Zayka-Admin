@@ -162,10 +162,13 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
 
                 // ── Main Centered Screen Column ──
                 Positioned.fill(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 40, vertical: 24),
-                    child: Column(
+                  child: SafeArea(
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: MediaQuery.sizeOf(context).width < 700 ? 18 : 36,
+                        vertical: MediaQuery.sizeOf(context).width < 700 ? 14 : 22,
+                      ),
+                      child: Column(
                       children: [
                         // ── Top Header Bar ──
                         _buildTopHeader(kiosk, isAr),
@@ -218,6 +221,7 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
                         _buildFooter(kiosk, isAr),
                       ],
                     ),
+                    ),
                   ),
                 ),
               ],
@@ -231,20 +235,27 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
   // ── Top Header Bar ──────────────────────────────────────────────────────────
 
   Widget _buildTopHeader(CustomerKioskProvider kiosk, bool isAr) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    final logoUrl = widget.settings.logoUrl?.trim() ?? '';
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 12,
+      runSpacing: 12,
       children: [
         // Brand Monogram / Logo with 5-tap Manager Trigger
         GestureDetector(
           onTap: _handleLogoTap,
           behavior: HitTestBehavior.opaque,
           child: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: 46,
-                height: 46,
+                width: 48,
+                height: 48,
                 decoration: BoxDecoration(
-                  color: const Color(0xFFDA291C), // Crisp QSR Red
+                  color: logoUrl.isNotEmpty
+                      ? Colors.white
+                      : const Color(0xFFDC2626),
                   borderRadius: BorderRadius.circular(14),
                   boxShadow: [
                     BoxShadow(
@@ -254,23 +265,34 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
                     ),
                   ],
                 ),
-                child: const Center(
-                  child: Icon(Icons.restaurant_menu_rounded,
-                      color: Colors.white, size: 26),
-                ),
+                clipBehavior: Clip.antiAlias,
+                child: logoUrl.isNotEmpty
+                    ? Image.network(
+                        logoUrl,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, __, ___) => const Icon(
+                          Icons.restaurant_menu_rounded,
+                          color: Color(0xFFDC2626),
+                          size: 26,
+                        ),
+                      )
+                    : const Center(
+                        child: Icon(Icons.restaurant_menu_rounded,
+                            color: Colors.white, size: 26),
+                      ),
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 12),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text(
-                    'SELF-SERVICE KIOSK',
-                    style: TextStyle(
-                      color: Color(0xFFFFBC0D),
+                  Text(
+                    isAr ? 'كشك الطلب الذاتي' : 'SELF-SERVICE KIOSK',
+                    style: const TextStyle(
+                      color: Color(0xFFF59E0B),
                       fontSize: 11,
                       fontWeight: FontWeight.w900,
-                      letterSpacing: 1.2,
+                      letterSpacing: 1.1,
                     ),
                   ),
                   Text(
@@ -288,12 +310,14 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
         ),
 
         // Clock & Language Switcher
-        Row(
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 8,
           children: [
             // Live Clock Pill
             Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               decoration: BoxDecoration(
                 color: Colors.white.withValues(alpha: 0.07),
                 borderRadius: BorderRadius.circular(20),
@@ -302,10 +326,11 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
                 ),
               ),
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   const Icon(Icons.access_time_rounded,
-                      color: Color(0xFFFFBC0D), size: 16),
-                  const SizedBox(width: 8),
+                      color: Color(0xFFF59E0B), size: 16),
+                  const SizedBox(width: 6),
                   Text(
                     '$_timeString  •  $_dateString',
                     style: TextStyle(
@@ -318,8 +343,6 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
               ),
             ),
 
-            const SizedBox(width: 16),
-
             // Bilingual Selector Pill
             Container(
               decoration: BoxDecoration(
@@ -330,6 +353,7 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
                 ),
               ),
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   _LangOption(
                     label: 'English',
@@ -568,50 +592,67 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
     final showDineIn = widget.settings.supportsDineIn;
     final showTakeaway = widget.settings.supportsTakeaway;
 
+    final dineInCard = showDineIn
+        ? _ActionCard(
+            title: isAr ? 'تناول هنا' : 'EAT IN',
+            subtitle: isAr ? 'تناول وجبتك بالمطعم' : 'Eat inside restaurant',
+            icon: Icons.restaurant_rounded,
+            accentColor: const Color(0xFFDC2626),
+            onTap: () {
+              if (widget.onSelectOrderType != null) {
+                widget.onSelectOrderType!(KioskOrderType.dineIn);
+              } else {
+                kiosk.setOrderType(KioskOrderType.dineIn);
+                kiosk.goToPage(KioskPage.menu);
+              }
+            },
+          )
+        : null;
+
+    final takeOutCard = showTakeaway
+        ? _ActionCard(
+            title: isAr ? 'طلب خارجي' : 'TAKE OUT',
+            subtitle: isAr ? 'تغليف واستلام فوري' : 'Packaged to go',
+            icon: Icons.shopping_bag_outlined,
+            accentColor: const Color(0xFFF59E0B),
+            textColor: const Color(0xFF111827),
+            isGold: true,
+            onTap: () {
+              if (widget.onSelectOrderType != null) {
+                widget.onSelectOrderType!(KioskOrderType.takeaway);
+              } else {
+                kiosk.setOrderType(KioskOrderType.takeaway);
+                kiosk.goToPage(KioskPage.menu);
+              }
+            },
+          )
+        : null;
+
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 820),
-      child: Row(
-        children: [
-          // Option 1: Dine In
-          if (showDineIn)
-            Expanded(
-              child: _ActionCard(
-                title: isAr ? 'تناول هنا' : 'EAT IN',
-                subtitle: isAr ? 'تناول وجبتك بالمطعم' : 'Eat inside restaurant',
-                icon: Icons.restaurant_rounded,
-                accentColor: const Color(0xFFDA291C),
-                onTap: () {
-                  if (widget.onSelectOrderType != null) {
-                    widget.onSelectOrderType!(KioskOrderType.dineIn);
-                  } else {
-                    kiosk.setOrderType(KioskOrderType.dineIn);
-                    kiosk.goToPage(KioskPage.menu);
-                  }
-                },
-              ),
-            ),
-          if (showDineIn && showTakeaway) const SizedBox(width: 20),
-          // Option 2: Take Out
-          if (showTakeaway)
-            Expanded(
-              child: _ActionCard(
-                title: isAr ? 'طلب خارجي' : 'TAKE OUT',
-                subtitle: isAr ? 'تغليف واستلام فوري' : 'Packaged to go',
-                icon: Icons.shopping_bag_outlined,
-                accentColor: const Color(0xFFFFBC0D),
-                textColor: const Color(0xFF111827),
-                isGold: true,
-                onTap: () {
-                  if (widget.onSelectOrderType != null) {
-                    widget.onSelectOrderType!(KioskOrderType.takeaway);
-                  } else {
-                    kiosk.setOrderType(KioskOrderType.takeaway);
-                    kiosk.goToPage(KioskPage.menu);
-                  }
-                },
-              ),
-            ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isNarrow = constraints.maxWidth < 680;
+          if (isNarrow) {
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (dineInCard != null) dineInCard,
+                if (dineInCard != null && takeOutCard != null)
+                  const SizedBox(height: 14),
+                if (takeOutCard != null) takeOutCard,
+              ],
+            );
+          }
+          return Row(
+            children: [
+              if (dineInCard != null) Expanded(child: dineInCard),
+              if (dineInCard != null && takeOutCard != null)
+                const SizedBox(width: 20),
+              if (takeOutCard != null) Expanded(child: takeOutCard),
+            ],
+          );
+        },
       ),
     );
   }
@@ -619,16 +660,21 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
   // ── Accessibility & Trust Footer ──────────────────────────────────────────
 
   Widget _buildFooter(CustomerKioskProvider kiosk, bool isAr) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 12,
+      runSpacing: 8,
       children: [
         // Reachability Toggle (ADA Wheelchair button)
+        if (widget.settings.allowAccessibilityMode)
         Material(
           color: Colors.transparent,
           child: InkWell(
             borderRadius: BorderRadius.circular(14),
             onTap: () => kiosk.toggleAccessibilityMode(),
             child: Container(
+              constraints: const BoxConstraints(minHeight: 48),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               decoration: BoxDecoration(
                 color: kiosk.isAccessibilityMode
@@ -637,17 +683,18 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
                   color: kiosk.isAccessibilityMode
-                      ? const Color(0xFFDA291C)
+                      ? const Color(0xFFDC2626)
                       : Colors.white.withValues(alpha: 0.15),
                 ),
               ),
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
                     Icons.accessible_forward_rounded,
                     size: 20,
                     color: kiosk.isAccessibilityMode
-                        ? const Color(0xFFDA291C)
+                        ? const Color(0xFFDC2626)
                         : Colors.white70,
                   ),
                   const SizedBox(width: 8),
@@ -657,7 +704,7 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
                       color: kiosk.isAccessibilityMode
-                          ? const Color(0xFFDA291C)
+                          ? const Color(0xFFDC2626)
                           : Colors.white70,
                     ),
                   ),
@@ -669,6 +716,7 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
 
         // Quality & Cleanliness Indicator
         Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
             Container(
               width: 6,
@@ -679,14 +727,16 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
               ),
             ),
             const SizedBox(width: 8),
-            Text(
-              isAr
-                  ? 'طلب رقمي مريح وسريع • دفع إلكتروني أو عند الكاونتر'
-                  : 'Fast Digital Ordering • Pay Here or at Counter',
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.5),
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
+            Flexible(
+              child: Text(
+                isAr
+                    ? 'طلب رقمي سريع • ادفع عند الكاونتر أو للنادل'
+                    : 'Fast Digital Ordering • Pay at Counter or Waiter',
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.5),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             ),
           ],
@@ -694,6 +744,7 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
 
         // Staff Help Prompt
         Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
             Icon(Icons.help_outline_rounded,
                 size: 16, color: Colors.white.withValues(alpha: 0.5)),

@@ -110,7 +110,12 @@ class _KioskLaunchDialogState extends State<KioskLaunchDialog> {
         throw Exception('Access denied. Manager permissions required.');
       }
 
-      final settings = await CustomerKioskService.instance.getSettings();
+      final settings = await CustomerKioskService.instance.getSettings(
+        branchId: _selectedBranchId,
+      );
+      if (!settings.kioskEnabled) {
+        throw Exception('Kiosk mode is disabled for this branch. Enable it in Kiosk Settings first.');
+      }
       if (!mounted) return;
 
       context.read<CustomerKioskProvider>().activate(
