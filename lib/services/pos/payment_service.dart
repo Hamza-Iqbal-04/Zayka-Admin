@@ -18,7 +18,7 @@ class PaymentResult {
 }
 
 class PaymentService {
-  static const String _currencyIso = 'KWD';
+  static const String _currencyIso = 'QAR';
 
   static Future<void> init() async {
     // POS payments are now recorded tenders in Firestore. No gateway SDK or

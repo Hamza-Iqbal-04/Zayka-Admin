@@ -6,6 +6,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
 import '../../constants.dart';
+import '../../utils/currency_formatter.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../services/print/printer_config_service.dart';
 import 'pos_register_service.dart';
@@ -82,7 +83,8 @@ class ZReportService {
     final fontBold = fontStyle(size: 8.5, bold: true);
     final fontSmall = fontStyle(size: 7.5, bold: false);
     final currency = AppConstants.currencySymbol;
-    String money(double amount) => '$currency${amount.toStringAsFixed(2)}';
+    final dp = CurrencyFormatter.decimalPlaces;
+    String money(double amount) => '$currency${amount.toStringAsFixed(dp)}';
 
     pw.Widget row(String label, String value, {bool bold = false, PdfColor? color}) {
       return pw.Padding(

@@ -591,8 +591,25 @@ class PosRegisterService {
       final data = doc.data();
       totalOrders++;
 
-      final status = (data['status'] ?? '').toString().toLowerCase();
-      if (status == 'cancelled' || status == 'failed') {
+      final status = (data['status'] ?? data['orderStatus'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final orderStatus = (data['orderStatus'] ?? '').toString().trim().toLowerCase();
+      const cancelledStates = {
+        'cancelled',
+        'canceled',
+        'void',
+        'voided',
+        'rejected',
+        'failed',
+        'force_cleared',
+        'forcecleared',
+        'dismiss_cancelled',
+        'acknowledge_cancelled',
+      };
+      if (cancelledStates.contains(status) ||
+          cancelledStates.contains(orderStatus)) {
         totalCancelled++;
         continue;
       }
