@@ -1349,7 +1349,7 @@ const {
     backfillDashboardStats,
     getDashboardStats,
 } = require("./analytics/dashboardLedger");
-const { staffBranchIds } = require("./staffClaims");
+const { registerStaffClaimsFunctions, staffBranchIds } = require("./staffClaims");
 
 exports.onOrderWritten = onOrderWritten;
 exports.snapshotOrderCosts = require("./orders/costSnapshot").snapshotOrderCosts;
@@ -1382,6 +1382,15 @@ require("./companyWalletFunctions").registerCompanyWalletFunctions(exports, {
     FieldValue,
     loadCallableStaffData,
     normalizeStaffRole,
+});
+
+// --- STAFF CLAIMS SYNC FUNCTION ---
+registerStaffClaimsFunctions(exports, {
+    onCall,
+    HttpsError,
+    GCP_LOCATION,
+    admin,
+    loadCallableStaffData,
 });
 
 // --- STAFF ROLE NORMALIZATION TRIGGER ---
