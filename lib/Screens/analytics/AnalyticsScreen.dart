@@ -2587,23 +2587,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
-              Expanded(
-                  child: _buildDatePresetChip(
-                      'Last 24h', const Duration(hours: 24))),
+              _buildDatePresetChip('Last 24h', const Duration(hours: 24)),
               const SizedBox(width: 8),
-              Expanded(
-                  child: _buildDatePresetChip(
-                      'Last 7 Days', const Duration(days: 7))),
+              _buildDatePresetChip('Last 7 Days', const Duration(days: 7)),
               const SizedBox(width: 8),
-              Expanded(
-                  child: _buildDatePresetChip(
-                      'Last 15 Days', const Duration(days: 15))),
+              _buildDatePresetChip('Last 15 Days', const Duration(days: 15)),
               const SizedBox(width: 8),
-              Expanded(
-                  child: _buildDatePresetChip(
-                      'Last 30 Days', const Duration(days: 30))),
+              _buildDatePresetChip('Last 30 Days', const Duration(days: 30)),
             ],
           ),
         ),
@@ -5417,7 +5408,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       }
     } catch (e) {
       if (!context.mounted) return;
-      showAppErrorDialog(context, Exception('Failed to parse file: $e'));
+      showAppErrorDialog(context, Exception('Failed to parse file. Please check the file format and try again.'));
       return;
     }
 

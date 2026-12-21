@@ -1502,7 +1502,7 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
       }
     } catch (e) {
       if (context.mounted) {
-        showAppErrorDialog(context, Exception('Failed to delete: $e'));
+        showAppErrorDialog(context, Exception('Failed to delete driver. Please try again.'));
       }
     }
   }
@@ -1836,7 +1836,7 @@ class _DriverDialogState extends State<_DriverDialog> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Error saving driver: $e'),
+            content: const Text('Could not save driver details. Please try again.'),
             backgroundColor: Colors.red,
           ),
         );

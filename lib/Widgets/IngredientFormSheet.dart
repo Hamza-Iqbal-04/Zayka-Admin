@@ -551,7 +551,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
-                  content: Text('Ingredient updated, but recipes/POs failed to sync unit: $e'),
+                  content: const Text('Ingredient updated, but some linked recipes or POs could not sync units.'),
                   backgroundColor: Colors.orange,
                 ),
               );

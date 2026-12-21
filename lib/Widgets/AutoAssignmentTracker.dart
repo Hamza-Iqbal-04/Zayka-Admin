@@ -1053,7 +1053,7 @@ class _ActionBarState extends State<_ActionBar> {
       }
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Failed to stop auto-assignment: $e'));
+        showAppErrorDialog(context, Exception('Failed to stop auto-assignment. Please try again.'));
       }
     } finally {
       if (mounted) setState(() => _isStoppingOnly = false);
@@ -1070,7 +1070,7 @@ class _ActionBarState extends State<_ActionBar> {
       }
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Failed to stop: $e'));
+        showAppErrorDialog(context, Exception('Failed to stop auto-assignment. Please try again.'));
       }
     } finally {
       if (mounted) setState(() => _isStoppingAndAssigning = false);

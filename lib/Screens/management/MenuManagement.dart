@@ -351,7 +351,7 @@ class _InventoryScreenState extends State<InventoryScreen>
     } catch (e) {
       if (mounted) Navigator.pop(context); // Close loading
       if (!mounted) return;
-      showAppErrorDialog(context, Exception('Catalog push failed: $e'));
+      showAppErrorDialog(context, Exception('Catalog push failed. Please try again.'));
     }
   }
 
@@ -597,7 +597,7 @@ class _CategoriesTabState extends State<_CategoriesTab> {
         }
       } catch (e) {
         if (context.mounted) {
-          showAppErrorDialog(context, Exception('Failed to delete: $e'));
+          showAppErrorDialog(context, Exception('Failed to delete item. Please try again.'));
         }
       }
     }
@@ -1517,7 +1517,7 @@ class _MenuItemsTabState extends State<_MenuItemsTab> {
         }
       } catch (e) {
         if (context.mounted) {
-          showAppErrorDialog(context, Exception('Failed to delete: $e'));
+          showAppErrorDialog(context, Exception('Failed to delete item. Please try again.'));
         }
       }
     }

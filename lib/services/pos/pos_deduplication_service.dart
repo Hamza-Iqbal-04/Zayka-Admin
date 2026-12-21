@@ -207,7 +207,7 @@ class PosDeduplicationService {
       return PosCollisionCheckResult(
         queuedOrder: queuedOrder,
         collisionType: PosCollisionType.staleRebootReview,
-        message: 'Unable to verify server duplicates ($e). Review before submitting.',
+        message: 'Unable to verify server duplicates right now. Review before submitting.',
       );
     }
   }

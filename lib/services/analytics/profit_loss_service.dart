@@ -803,7 +803,7 @@ class ProfitLossService {
     } catch (e, st) {
       debugPrint('⚠️ [ProfitLossService] getPnLSnapshot error: $e\n$st');
       return ProfitLossSnapshot.empty(
-        errorMessage: 'Failed to compute Profit & Loss snapshot: $e',
+        errorMessage: 'Failed to compute Profit & Loss snapshot. Please try again.',
       );
     }
   }

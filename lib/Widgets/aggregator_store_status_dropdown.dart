@@ -368,7 +368,7 @@ class _AggregatorStoreStatusDropdownState extends State<AggregatorStoreStatusDro
     } catch (e) {
       messenger.showSnackBar(
         SnackBar(
-          content: Text('Failed to update status: $e'),
+          content: const Text('Failed to update status. Please try again.'),
           backgroundColor: Colors.red,
         ),
       );
@@ -527,7 +527,7 @@ class _AggregatorStatusSheetContentState extends State<_AggregatorStatusSheetCon
                             );
                           } catch (e) {
                             messenger.showSnackBar(
-                              SnackBar(content: Text('Failed: $e'), backgroundColor: Colors.red),
+                              SnackBar(content: const Text('Could not update store status. Please try again.'), backgroundColor: Colors.red),
                             );
                           } finally {
                             if (mounted) setState(() => _isUpdating = false);

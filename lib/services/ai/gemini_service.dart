@@ -7,6 +7,15 @@ enum GeminiPriority { high, medium, low }
 
 class GeminiService {
   static String? _cachedApiKey;
+  /// Machine-readable reason for the most recent AI failure (never contains secrets).
+  String? lastErrorCode;
+  String? lastErrorMessage;
+
+  static const List<String> _modelCandidates = [
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-2.5-flash-lite',
+  ];
 
   static const int _maxCallsPerHour = 120;
   static const int _dailyTokenLimit = 500000; // Target daily budget (500k tokens)
@@ -23,11 +32,33 @@ class GeminiService {
     }
     try {
       final doc = await FirebaseFirestore.instance.collection('config').doc('secrets').get();
-      if (doc.exists) {
-        _cachedApiKey = doc.data()?['geminiApiKey']?.toString() ?? '';
+      if (!doc.exists) {
+        lastErrorCode = 'missing_key';
+        lastErrorMessage = 'QoreAI is not configured yet. Add geminiApiKey to config/secrets in Firestore.';
+        debugPrint('⚠️ GeminiService: config/secrets document does not exist.');
+        return '';
       }
+      final key = doc.data()?['geminiApiKey']?.toString().trim() ?? '';
+      if (key.isEmpty || key == 'MISSING_API_KEY') {
+        lastErrorCode = 'missing_key';
+        lastErrorMessage = 'QoreAI API key is empty or missing in config/secrets.';
+        debugPrint('⚠️ GeminiService: config/secrets.geminiApiKey is missing or placeholder.');
+        return '';
+      }
+      _cachedApiKey = key;
+    } on FirebaseException catch (e) {
+      if (e.code == 'permission-denied') {
+        lastErrorCode = 'permission_denied';
+        lastErrorMessage = 'Your account cannot access QoreAI configuration. Contact an administrator.';
+      } else {
+        lastErrorCode = 'config_error';
+        lastErrorMessage = 'Could not load QoreAI configuration right now.';
+      }
+      debugPrint('⚠️ GeminiService: Error fetching Gemini API key (${e.code}): ${e.message}');
     } catch (e) {
-      debugPrint('⚠️ Error fetching Gemini API key: $e');
+      lastErrorCode = 'config_error';
+      lastErrorMessage = 'Could not load QoreAI configuration right now.';
+      debugPrint('⚠️ GeminiService: Error fetching Gemini API key: $e');
     }
     return _cachedApiKey ?? '';
   }
@@ -64,55 +95,115 @@ class GeminiService {
     _dailyTokensUsed += estimatedTokens;
   }
 
-  /// Main method to interact with Gemini with backoff and priority
+  bool _isAuthOrKeyError(String errLower) {
+    return errLower.contains('api_key_invalid') ||
+        errLower.contains('api key not valid') ||
+        errLower.contains('api key expired') ||
+        errLower.contains('401') ||
+        errLower.contains('403') ||
+        errLower.contains('unauthenticated') ||
+        errLower.contains('permission_denied') ||
+        errLower.contains('invalid api key');
+  }
+
+  bool _isModelUnavailableError(String errLower) {
+    return errLower.contains('not found') ||
+        errLower.contains('404') ||
+        errLower.contains('not supported') ||
+        errLower.contains('invalid model');
+  }
+
+  bool _isQuotaError(String errLower) {
+    return errLower.contains('quota') ||
+        errLower.contains('429') ||
+        errLower.contains('resource_exhausted') ||
+        errLower.contains('rate limit');
+  }
+
+  /// Main method to interact with Gemini with model fallback, backoff, and error diagnostics.
   Future<String> callGemini(String prompt,
       {GeminiPriority priority = GeminiPriority.medium,
       double? temperature}) async {
+    lastErrorCode = null;
+    lastErrorMessage = null;
     final apiKey = await _getApiKey();
     if (apiKey.isEmpty || apiKey == 'MISSING_API_KEY') return "";
 
     if (_isRateLimited(priority)) {
+      lastErrorCode = 'throttled';
+      lastErrorMessage = 'QoreAI has hit the temporary rate limit. Please try again shortly.';
       debugPrint("⚠️ Gemini Throttled: Budget exceeded or rate limited.");
       return "THROTTLED";
     }
 
     // Estimate tokens: ~4 chars per token
-    int estimatedTokens =
-        (prompt.length / 4).ceil() + 100; // 100 for expected output
+    final int estimatedTokens = (prompt.length / 4).ceil() + 100;
+    const maxRetries = 2;
+    const baseDelay = Duration(seconds: 2);
 
-    int retryCount = 0;
-    const maxRetries = 3;
-    final baseDelay = Duration(seconds: 2);
+    for (final modelName in _modelCandidates) {
+      final model = GenerativeModel(
+        model: modelName,
+        apiKey: apiKey,
+        generationConfig: temperature != null
+            ? GenerationConfig(temperature: temperature)
+            : null,
+      );
 
-    // Use gemini-3.5-flash-lite for all operations
-    const modelName = 'gemini-3.5-flash-lite';
-    final model = GenerativeModel(
-      model: modelName,
-      apiKey: apiKey,
-      generationConfig: temperature != null
-          ? GenerationConfig(temperature: temperature)
-          : null,
-    );
+      int retryCount = 0;
+      while (retryCount <= maxRetries) {
+        try {
+          _recordCall(estimatedTokens);
+          final content = [Content.text(prompt)];
+          final response = await model
+              .generateContent(content)
+              .timeout(const Duration(seconds: 30));
 
-    while (retryCount <= maxRetries) {
-      try {
-        _recordCall(estimatedTokens);
-        final content = [Content.text(prompt)];
-        final response = await model
-            .generateContent(content)
-            .timeout(const Duration(seconds: 30));
+          final text = response.text ?? "";
+          if (text.isNotEmpty) {
+            return text;
+          }
+          lastErrorCode = 'empty_response';
+          lastErrorMessage = 'QoreAI returned an empty response. Please try again.';
+          debugPrint('⚠️ GeminiService ($modelName) returned empty text.');
+          break;
+        } on TimeoutException {
+          retryCount++;
+          lastErrorCode = 'timeout';
+          lastErrorMessage = 'QoreAI timed out. Please try again.';
+          debugPrint('⚠️ GeminiService ($modelName) timeout (attempt $retryCount).');
+          if (retryCount > maxRetries) break;
+        } catch (e) {
+          final errLower = e.toString().toLowerCase();
+          if (_isAuthOrKeyError(errLower)) {
+            _cachedApiKey = null;
+            lastErrorCode = 'invalid_key';
+            lastErrorMessage = 'QoreAI API key is invalid, expired, or restricted. Please update config/secrets.geminiApiKey.';
+            debugPrint('❌ GeminiService auth/key error ($modelName): $e');
+            return "";
+          }
+          if (_isQuotaError(errLower)) {
+            lastErrorCode = 'quota_exceeded';
+            lastErrorMessage = 'QoreAI API quota has been exceeded. Please check billing or try again later.';
+            debugPrint('❌ GeminiService quota error ($modelName): $e');
+            return "THROTTLED";
+          }
+          if (_isModelUnavailableError(errLower)) {
+            lastErrorCode = 'model_not_found';
+            lastErrorMessage = 'Requested QoreAI model is unavailable.';
+            debugPrint('⚠️ GeminiService model $modelName unavailable: $e. Trying next candidate...');
+            break;
+          }
+          retryCount++;
+          lastErrorCode = 'request_failed';
+          lastErrorMessage = 'QoreAI could not respond right now. Please try again.';
+          debugPrint('⚠️ GeminiService error ($modelName, attempt $retryCount): $e');
+          if (retryCount > maxRetries) break;
+        }
 
-        return response.text ?? "";
-      } on TimeoutException {
-        retryCount++;
-        if (retryCount > maxRetries) return "";
-      } catch (e) {
-        retryCount++;
-        if (retryCount > maxRetries) return "";
-      }
-
-      if (retryCount <= maxRetries) {
-        await Future.delayed(baseDelay * retryCount);
+        if (retryCount <= maxRetries) {
+          await Future.delayed(baseDelay * retryCount);
+        }
       }
     }
 
@@ -135,10 +226,14 @@ class GeminiService {
     GeminiPriority priority = GeminiPriority.medium,
     double? temperature,
   }) async {
+    lastErrorCode = null;
+    lastErrorMessage = null;
     final apiKey = await _getApiKey();
     if (apiKey.isEmpty || apiKey == 'MISSING_API_KEY') return '';
 
     if (_isRateLimited(priority)) {
+      lastErrorCode = 'throttled';
+      lastErrorMessage = 'QoreAI has hit the temporary rate limit. Please try again shortly.';
       debugPrint('⚠️ Gemini Throttled (tools): Budget exceeded or rate limited.');
       return 'THROTTLED';
     }
@@ -147,14 +242,7 @@ class GeminiService {
     final estimatedTokens = (prompt.length / 4).ceil() + 400;
     _recordCall(estimatedTokens);
 
-    // Active models supporting tool-calling, starting with gemini-3.5-flash-lite
-    const modelOptions = [
-      'gemini-3.5-flash-lite',
-      'gemini-3.1-flash-lite',
-      'gemini-2.5-flash-lite',
-    ];
-    
-    for (var modelName in modelOptions) {
+    for (var modelName in _modelCandidates) {
       try {
         if (kDebugMode) {
           print('--- Attempting Tool Call with: $modelName ---');
@@ -214,25 +302,36 @@ class GeminiService {
         return response.text ?? '';
       } catch (e) {
         final errStr = e.toString().toLowerCase();
+
+        // Fatal auth/key errors — clear cache so key rotation works immediately
+        if (_isAuthOrKeyError(errStr)) {
+          _cachedApiKey = null;
+          lastErrorCode = 'invalid_key';
+          lastErrorMessage = 'QoreAI API key is invalid, expired, or restricted. Please update config/secrets.geminiApiKey.';
+          debugPrint('❌ Gemini auth/key error ($modelName): $e');
+          return '';
+        }
         
         // Handle specific "model not found" or "method not supported" by continuing to next model
-        if (errStr.contains('not found') || 
-            errStr.contains('404') || 
-            errStr.contains('not supported') || 
-            errStr.contains('invalid model')) {
+        if (_isModelUnavailableError(errStr)) {
+          lastErrorCode = 'model_not_found';
+          lastErrorMessage = 'Requested QoreAI model is unavailable.';
           debugPrint('⚠️ Model $modelName failed: $e. Trying next candidate...');
           continue; 
         }
 
         // Fatal/Throttling errors — don't retry with other models
-        if (errStr.contains('quota') || errStr.contains('429') || errStr.contains('limit')) {
+        if (_isQuotaError(errStr)) {
+          lastErrorCode = 'quota_exceeded';
+          lastErrorMessage = 'QoreAI API quota has been exceeded. Please check billing or try again later.';
           debugPrint('❌ Gemini Quota Error: $e');
           return 'THROTTLED';
         }
 
+        lastErrorCode = 'request_failed';
+        lastErrorMessage = 'QoreAI could not respond right now. Please try again.';
         debugPrint('GeminiService.callGeminiWithTools critical error ($modelName): $e');
-        // If it's the last model, we give up. Otherwise, we try the next one in case it's a model-specific capability error.
-        if (modelName == modelOptions.last) {
+        if (modelName == _modelCandidates.last) {
           return '';
         }
       }

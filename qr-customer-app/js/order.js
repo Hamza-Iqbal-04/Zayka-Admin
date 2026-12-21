@@ -165,58 +165,6 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
 
     try {
         const submittedItemCount = cart.reduce((sum, item) => sum + (item.quantity || 0), 0);
-        const isLocalHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-        // DEV MODE: Mock success (only when running on localhost)
-        if (isLocalHost && window.AppState.params.token === 'dev-token') {
-            await new Promise(r => setTimeout(r, 800)); // simulate lag
-            
-            // Add a mock order to our liveOrders local cache
-            const mockId = 'order-' + Math.random().toString(36).substr(2, 5);
-            const mockOrder = {
-                id: mockId,
-                status: 'preparing',
-                paymentStatus: 'unpaid',
-                items: [...cart],
-                customer,
-                customerName: customer.name,
-                customerPhone: customer.phone,
-                customerEmail: customer.email,
-                totalAmount: cart.reduce((sum, i) => sum + (i.price * i.quantity), 0),
-                createdAt: new Date()
-            };
-            
-            // In dev mode, we manually push to our local state since Firestore won't sync it
-            if (typeof liveOrders !== 'undefined') {
-                liveOrders[mockId] = mockOrder;
-                if (!window.AppState.session.orderIds) window.AppState.session.orderIds = [];
-                window.AppState.session.orderIds.push(mockId);
-            }
-
-            showToast('🎉 Mock Order placed! (Dev Mode)', 'success', 3000);
-            window.AppState.cart = [];
-            try { localStorage.removeItem('qr_cart_backup'); } catch (e) {}
-            updateCartUI();
-            
-            const overlay = document.getElementById('order-placed-overlay');
-            if (overlay) {
-                overlay.style.display = 'flex';
-                overlay.classList.add('anim-in');
-                setTimeout(() => {
-                    overlay.classList.remove('anim-in');
-                    overlay.classList.add('anim-out');
-                    setTimeout(() => {
-                        overlay.style.display = 'none';
-                        overlay.classList.remove('anim-out');
-                        showScreen('tracker');
-                        renderTrackerOrders();
-                    }, 400);
-                }, 2500);
-            } else {
-                showScreen('tracker');
-                renderTrackerOrders();
-            }
-            return;
-        }
 
         // Production Flow: Force-sync cart to Firestore before submission
         // This ensures the server has the absolute latest cart

@@ -309,7 +309,7 @@ class FinancialStatementService {
     } catch (e, st) {
       debugPrint('FinancialStatementService error: $e\n$st');
       return FinancialStatementSnapshot.empty(
-        errorMessage: 'Failed to generate financial statements: $e',
+        errorMessage: 'Failed to generate financial statements. Please try again.',
       );
     }
   }

@@ -2,8 +2,6 @@ import 'dart:async';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
-import '../main.dart';
 
 class AppErrorDialog {
   static GlobalKey<NavigatorState>? navigatorKey;
@@ -103,7 +101,15 @@ class AppErrorDialog {
         message.contains('typeerror') ||
         message.contains('tried to call a non-function') ||
         message.contains('cannot read properties of undefined') ||
-        message.contains('symbol(_name)');
+        message.contains('symbol(_name)') ||
+        message.contains('requires an index') ||
+        (message.contains('failed-precondition') && message.contains('index')) ||
+        message.contains('minified:') ||
+        message.contains('dart exception') ||
+        message.contains('dart error') ||
+        message.contains('javascript error') ||
+        message.contains('http request failed, statuscode') ||
+        message.contains('invalid image data');
   }
 
   static Future<void> show(
@@ -114,14 +120,8 @@ class AppErrorDialog {
     if (shouldSuppress(error)) return;
     if (!context.mounted) return;
 
-    bool isDev = false;
-    try {
-      final scope = context.read<UserScopeService>();
-      isDev = scope.isDevAdmin;
-    } catch (_) {}
-
-    if (isSystemError(error) && !isDev) {
-      debugPrint('ℹ️ Suppressed system error popup for non-dev user: $error');
+    if (isSystemError(error)) {
+      debugPrint('ℹ️ Suppressed system/debug error popup: $error');
       return;
     }
 
@@ -134,6 +134,10 @@ class AppErrorDialog {
     StackTrace? stackTrace,
   }) {
     if (shouldSuppress(error)) return;
+    if (isSystemError(error)) {
+      debugPrint('ℹ️ Suppressed global system/debug error popup: $error');
+      return;
+    }
     final context = navigatorKey?.currentContext;
     if (context == null) {
       debugPrint('⚠️ AppErrorDialog skipped: navigator context unavailable');
@@ -142,18 +146,6 @@ class AppErrorDialog {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final currentContext = navigatorKey?.currentContext;
       if (currentContext == null || !currentContext.mounted) return;
-
-      bool isDev = false;
-      try {
-        final scope = currentContext.read<UserScopeService>();
-        isDev = scope.isDevAdmin;
-      } catch (_) {}
-
-      if (isSystemError(error) && !isDev) {
-        debugPrint('ℹ️ Suppressed system error popup for non-dev user: $error');
-        return;
-      }
-
       _showWithContext(currentContext, error, title: title);
     });
   }
@@ -256,7 +248,7 @@ class AppErrorDialog {
     if (_isShowing) return false;
     if (_lastMessage == message &&
         _lastShownAt != null &&
-        now.difference(_lastShownAt!) < const Duration(seconds: 2)) {
+        now.difference(_lastShownAt!) < const Duration(seconds: 8)) {
       return false;
     }
     return true;
@@ -298,7 +290,7 @@ class AppErrorDialog {
     if (normalized.contains('requires an index') ||
         normalized.contains('create index') ||
         (normalized.contains('failed-precondition') && normalized.contains('index'))) {
-      return 'This lookup needs a Firestore index before it can run. Please deploy the required indexes and try again.';
+      return 'This report is temporarily unavailable. Please try again in a moment.';
     }
     if (normalized.contains('deadline-exceeded') ||
         normalized.contains('unavailable') ||

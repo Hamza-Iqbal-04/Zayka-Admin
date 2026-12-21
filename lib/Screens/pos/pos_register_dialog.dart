@@ -1318,7 +1318,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
       );
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Failed to print Z-Report: $e'));
+        showAppErrorDialog(context, Exception('Failed to print Z-Report. Please check your printer and try again.'));
       }
     } finally {
       if (mounted) {

@@ -76,7 +76,7 @@ class CsvExportService {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to export CSV: $e'),
+            content: const Text('Failed to export CSV. Please try again.'),
             backgroundColor: Colors.red,
           ),
         );

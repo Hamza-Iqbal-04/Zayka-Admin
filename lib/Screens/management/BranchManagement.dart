@@ -742,7 +742,7 @@ class _BranchManagementScreenState extends State<BranchManagementScreen> {
       }
     } catch (e) {
       if (context.mounted) {
-        showAppErrorDialog(context, Exception('Failed to delete branch: $e'));
+        showAppErrorDialog(context, Exception('Failed to delete branch. Please try again.'));
       }
     }
   }
@@ -1964,7 +1964,7 @@ class _BranchDialogState extends State<BranchDialog> {
           backgroundColor: Colors.green));
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Failed to upload image: $e'));
+        showAppErrorDialog(context, Exception('Failed to upload image. Please try again.'));
       }
     } finally {
       if (mounted) {

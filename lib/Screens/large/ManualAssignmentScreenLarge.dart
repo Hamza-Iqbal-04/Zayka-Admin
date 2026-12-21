@@ -1395,7 +1395,7 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
       widget.onClose();
     } catch (e) {
       if (!mounted) return;
-      showAppErrorDialog(context, Exception('Failed to dispatch order: $e'));
+      showAppErrorDialog(context, Exception('Failed to dispatch order. Please try again.'));
     } finally {
       if (mounted) setState(() => _isDispatchingSendit = false);
     }
@@ -1788,7 +1788,7 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
       widget.onClose();
     } catch (e) {
       if (!mounted) return;
-      showAppErrorDialog(context, Exception('Failed to cancel order: $e'));
+      showAppErrorDialog(context, Exception('Failed to cancel order. Please try again.'));
     } finally {
       if (mounted) setState(() => _isCancelling = false);
     }

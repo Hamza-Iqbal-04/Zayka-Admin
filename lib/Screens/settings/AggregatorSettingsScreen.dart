@@ -29,27 +29,6 @@ class AggregatorSettingsScreen extends StatefulWidget {
 
 class _AggregatorSettingsScreenState extends State<AggregatorSettingsScreen> {
   final AggregatorService _service = AggregatorService();
-  bool _seedingDefaults = false;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _ensureDefaults();
-    });
-  }
-
-  Future<void> _ensureDefaults() async {
-    if (_seedingDefaults) return;
-    setState(() => _seedingDefaults = true);
-    try {
-      await _service.ensureDefaultAggregators();
-    } catch (e) {
-      debugPrint('Aggregator defaults skipped: $e');
-    } finally {
-      if (mounted) setState(() => _seedingDefaults = false);
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -103,11 +82,7 @@ class _AggregatorSettingsScreenState extends State<AggregatorSettingsScreen> {
         body: TabBarView(
           children: [
             _RafeeqManagementTab(service: _service),
-            _OrderAggregatorsTab(
-              service: _service,
-              seedingDefaults: _seedingDefaults,
-              onEnsureDefaults: _ensureDefaults,
-            ),
+            _OrderAggregatorsTab(service: _service),
             if (isAdmin) _RafeeqDiagnosticsTab(service: _service),
           ],
         ),
@@ -417,7 +392,7 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
       }
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Failed to save API keys: $e'));
+        showAppErrorDialog(context, Exception('Failed to save API keys. Please try again.'));
       }
     } finally {
       if (mounted) setState(() => _isSavingKeys = false);
@@ -501,7 +476,7 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
       return true;
     } catch (e) {
       if (!mounted) return false;
-      showAppErrorDialog(context, Exception('Could not save config: $e'));
+      showAppErrorDialog(context, Exception('Could not save configuration. Please try again.'));
       return false;
     } finally {
       if (mounted) setState(() => _isSaving = false);
@@ -523,7 +498,7 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
         );
       }
     } catch (e) {
-      if (mounted) showAppErrorDialog(context, Exception('Could not update status: $e'));
+      if (mounted) showAppErrorDialog(context, Exception('Could not update status. Please try again.'));
     }
   }
 
@@ -555,7 +530,7 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
       setState(() {
         _lastHealthCheck = {'error': e.toString()};
       });
-      showAppErrorDialog(context, Exception('Test failed: $e'));
+      showAppErrorDialog(context, Exception('Connection test failed. Please verify settings and retry.'));
     } finally {
       if (mounted) setState(() => _isTesting = false);
     }
@@ -1316,9 +1291,7 @@ class _BranchConfigCard extends StatelessWidget {
 
 class _OrderAggregatorsTab extends StatefulWidget {
   final AggregatorService service;
-  final bool seedingDefaults;
-  final VoidCallback onEnsureDefaults;
-  const _OrderAggregatorsTab({required this.service, required this.seedingDefaults, required this.onEnsureDefaults});
+  const _OrderAggregatorsTab({required this.service});
 
   @override
   State<_OrderAggregatorsTab> createState() => _OrderAggregatorsTabState();
@@ -1362,7 +1335,7 @@ class _OrderAggregatorsTabState extends State<_OrderAggregatorsTab> {
     try {
       await widget.service.upsertConfig(config.copyWith(isActive: enabled));
     } catch (e) {
-      showAppErrorDialog(context, Exception('Could not update aggregator: $e'));
+      showAppErrorDialog(context, Exception('Could not update aggregator. Please try again.'));
     }
   }
 
@@ -1383,7 +1356,7 @@ class _OrderAggregatorsTabState extends State<_OrderAggregatorsTab> {
       await widget.service.deleteConfig(config);
       setState(() => _selectedConfig = null);
     } catch (e) {
-      showAppErrorDialog(context, Exception('Could not remove aggregator: $e'));
+      showAppErrorDialog(context, Exception('Could not remove aggregator. Please try again.'));
     }
   }
 
@@ -1393,7 +1366,7 @@ class _OrderAggregatorsTabState extends State<_OrderAggregatorsTab> {
       await integration.forceSync(config.id);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Sync requested for ${config.name}'), backgroundColor: Colors.green.shade700));
     } catch (e) {
-      showAppErrorDialog(context, Exception('Force sync failed: $e'));
+      showAppErrorDialog(context, Exception('Force sync failed. Please try again.'));
     }
   }
 
@@ -1678,8 +1651,6 @@ class _OrderAggregatorsTabState extends State<_OrderAggregatorsTab> {
               _MetricPill(icon: Icons.percent_rounded, label: 'Avg commission', value: '${avgCommission.toStringAsFixed(1)}%', color: Colors.orange),
               _MetricPill(icon: Icons.delivery_dining_rounded, label: 'Rider costing', value: 'Per delivery', color: Colors.teal),
               _MetricPill(icon: Icons.account_tree_outlined, label: 'Branch overrides', value: branchOverrideCount.toString(), color: Colors.indigo),
-              if (widget.seedingDefaults)
-                SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: primary)),
               ElevatedButton.icon(
                 onPressed: () => _openAddAggregatorDialog(context, aggregators),
                 icon: const Icon(Icons.add_rounded, size: 18),
@@ -1710,11 +1681,9 @@ class _OrderAggregatorsTabState extends State<_OrderAggregatorsTab> {
           Text('Add Keeta, Snoonu, or Talabat to manage API connections.', style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color)),
           const SizedBox(height: 18),
           ElevatedButton.icon(
-            onPressed: widget.seedingDefaults ? null : widget.onEnsureDefaults,
-            icon: widget.seedingDefaults 
-                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.grey))
-                : const Icon(Icons.refresh_rounded),
-            label: Text(widget.seedingDefaults ? 'Creating Defaults...' : 'Create Default Aggregators'),
+            onPressed: () => _openAddAggregatorDialog(context, const []),
+            icon: const Icon(Icons.add_rounded),
+            label: const Text('Add Aggregator'),
           ),
         ],
       ),
@@ -2193,7 +2162,7 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
       await widget.onSave(nextConfig);
       return true;
     } catch (e) {
-      if (mounted) showAppErrorDialog(context, Exception('Failed to save config: $e'));
+      if (mounted) showAppErrorDialog(context, Exception('Failed to save configuration. Please try again.'));
       return false;
     } finally {
       if (mounted) setState(() => _isSaving = false);
@@ -2259,7 +2228,7 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
           _lastTestResult = {'success': false, 'error': e.toString()};
           _connectionTested = false;
         });
-        showAppErrorDialog(context, Exception('Test connection failed: $e'));
+        showAppErrorDialog(context, Exception('Test connection failed. Please verify credentials and retry.'));
       }
     } finally {
       if (mounted) setState(() => _isTesting = false);
@@ -3027,7 +2996,7 @@ class _NewAggregatorDialogState extends State<_NewAggregatorDialog> {
               await widget.onSave(config);
               if (mounted) Navigator.pop(context);
             } catch (e) {
-              if (mounted) showAppErrorDialog(context, Exception('Failed to create: $e'));
+              if (mounted) showAppErrorDialog(context, Exception('Failed to create aggregator. Please try again.'));
             } finally {
               if (mounted) setState(() => _isSaving = false);
             }
@@ -3121,7 +3090,7 @@ class _RafeeqDiagnosticsTabState extends State<_RafeeqDiagnosticsTab> {
       );
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Diagnostics failed: $e'));
+        showAppErrorDialog(context, Exception('Diagnostics could not run. Please try again.'));
       }
     } finally {
       if (mounted) {

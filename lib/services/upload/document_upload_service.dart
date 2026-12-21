@@ -105,7 +105,7 @@ class DocumentUploadService {
         // Attempt to pop only if a dialog might be open. 
         // In a real app, you'd track if the dialog is open.
         try { Navigator.of(context).pop(); } catch (_) {} 
-        _showErrorSnackBar(context, 'Failed to upload document: $e');
+        _showErrorSnackBar(context, 'Failed to upload document. Please try again.');
       }
       debugPrint('DocumentUploadService error: $e');
       return null;

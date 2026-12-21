@@ -411,7 +411,7 @@ class _RafeeqDeliveryStatusCardState extends State<RafeeqDeliveryStatusCard> {
       'cancel',
       () => _service.cancelDelivery(
         widget.orderId,
-        comment: 'Cancelled from Zayka',
+        comment: 'Cancelled from Qore',
       ),
       success: 'Qore Delivery cancellation requested',
     );

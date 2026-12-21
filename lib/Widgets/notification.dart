@@ -19,6 +19,7 @@ import '../services/pos/pos_order_lifecycle.dart';
 import '../utils/order_address_formatter.dart';
 import '../utils/responsive_helper.dart';
 import '../Widgets/Permissions.dart';
+import 'AppErrorDialog.dart';
 import 'PrintingService.dart';
 import 'BranchFilterService.dart';
 import '../services/print/printer_config_service.dart';
@@ -855,7 +856,7 @@ class OrderNotificationService with ChangeNotifier {
                 if (context.mounted) {
                   ScaffoldMessenger.maybeOf(context)?.showSnackBar(
                     SnackBar(
-                        content: Text("Error rejecting order: $e"),
+                        content: const Text('Could not reject order. Please try again.'),
                         backgroundColor: Colors.red),
                   );
                 }
@@ -1446,7 +1447,7 @@ class NewOrderDialogState extends State<NewOrderDialog>
             children: [
               const Icon(Icons.error_outline, color: Colors.white, size: 18),
               const SizedBox(width: 8),
-              Expanded(child: Text(e.toString().replaceAll('Exception: ', ''))),
+              Expanded(child: Text(AppErrorDialog.friendlyMessage(e))),
             ],
           ),
           backgroundColor: Colors.red.shade700,

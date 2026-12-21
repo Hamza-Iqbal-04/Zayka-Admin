@@ -5,11 +5,9 @@
 
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:provider/provider.dart';
 import '../../services/ingredients/recipe_service.dart';
 import '../../services/ingredients/ingredient_service.dart';
 import '../../theme/app_theme_tokens.dart';
-import '../../Widgets/BranchFilterService.dart';
 
 class DataMaintenanceScreen extends StatefulWidget {
   const DataMaintenanceScreen({super.key});
@@ -173,7 +171,7 @@ class _DataMaintenanceScreenState extends State<DataMaintenanceScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to repair dishes: $e'),
+            content: const Text('Failed to repair dishes. Please try again.'),
             backgroundColor: Colors.red,
           ),
         );
@@ -244,7 +242,7 @@ class _DataMaintenanceScreenState extends State<DataMaintenanceScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to recalculate recipe costs: $e'),
+            content: const Text('Failed to recalculate recipe costs. Please try again.'),
             backgroundColor: Colors.red,
           ),
         );
@@ -315,239 +313,7 @@ class _DataMaintenanceScreenState extends State<DataMaintenanceScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to sync ingredient branch stocks: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-          _activeOperation = '';
-        });
-      }
-    }
-  }
-
-  Future<void> _deleteDemoBranches() async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Row(
-          children: [
-            Icon(Icons.delete_sweep_rounded, color: Colors.red, size: 28),
-            SizedBox(width: 10),
-            Text('Delete Demo Branches'),
-          ],
-        ),
-        content: const Text(
-          'This will permanently delete "Mansoura" and "Old Airport" branches, '
-          'auto-cancel any active in-flight orders tied to them, and clean up branch records.\n\n'
-          'Are you sure you want to proceed?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8)),
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete Branches',
-                style: TextStyle(fontWeight: FontWeight.bold)),
-          ),
-        ],
-      ),
-    );
-
-    if (confirm != true || !mounted) return;
-
-    setState(() {
-      _isLoading = true;
-      _activeOperation = 'Deleting Mansoura & Old Airport branches...';
-    });
-
-    try {
-      final db = FirebaseFirestore.instance;
-      final targetBranchIds = ['mansoura', 'old_airport'];
-      int deletedBranches = 0;
-      int cancelledOrders = 0;
-
-      // 1. Cancel active in-flight orders for these branches
-      final activeOrdersSnap = await db
-          .collection('Orders')
-          .where('status', whereIn: [
-            'pending',
-            'confirmed',
-            'preparing',
-            'ready',
-            'out_for_delivery'
-          ])
-          .get();
-
-      final ordersToCancel = activeOrdersSnap.docs.where((doc) {
-        final data = doc.data();
-        final bIds = (data['branchIds'] as List?)
-                ?.map((e) => e.toString())
-                .toList() ??
-            [];
-        final bId = data['branchId']?.toString() ?? '';
-        return targetBranchIds
-            .any((target) => bIds.contains(target) || bId == target);
-      }).toList();
-
-      if (ordersToCancel.isNotEmpty) {
-        final orderBatch = db.batch();
-        for (final oDoc in ordersToCancel) {
-          orderBatch.update(oDoc.reference, {
-            'status': 'cancelled',
-            'orderStatus': 'cancelled',
-            'cancellationReason': 'Demo branch deleted by administrator',
-            'cancelledAt': FieldValue.serverTimestamp(),
-          });
-        }
-        await orderBatch.commit();
-        cancelledOrders = ordersToCancel.length;
-      }
-
-      // 2. Delete the branch documents by ID from 'Branch' and 'branches'
-      for (final col in const ['Branch', 'branches']) {
-        for (final bId in targetBranchIds) {
-          final branchDoc = await db.collection(col).doc(bId).get();
-          if (branchDoc.exists) {
-            await db.collection(col).doc(bId).delete();
-            deletedBranches++;
-          }
-        }
-      }
-
-      // 3. Also check if branches were named Mansoura or Old Airport under other IDs
-      for (final col in const ['Branch', 'branches']) {
-        final allBranchesSnap = await db.collection(col).get();
-        for (final doc in allBranchesSnap.docs) {
-          final name = (doc.data()['name'] ?? '').toString().toLowerCase();
-          if ((name.contains('mansoura') || name.contains('old airport')) &&
-              !targetBranchIds.contains(doc.id)) {
-            await db.collection(col).doc(doc.id).delete();
-            deletedBranches++;
-          }
-        }
-      }
-
-      // 4. Clean up staff documents: remove deleted branch IDs from staff branch assignments
-      int cleanedStaff = 0;
-      for (final col in const ['staff', 'Staff']) {
-        try {
-          final staffSnap = await db.collection(col).get();
-          for (final sDoc in staffSnap.docs) {
-            final rawBranchIds = (sDoc.data()['branchIds'] as List?)
-                    ?.map((e) => e.toString().trim())
-                    .toList() ??
-                [];
-            final filtered = rawBranchIds
-                .where((id) => !targetBranchIds.contains(id.toLowerCase()))
-                .toList();
-            if (filtered.length != rawBranchIds.length) {
-              await sDoc.reference.update({'branchIds': filtered});
-              cleanedStaff++;
-            }
-          }
-        } catch (e) {
-          debugPrint('⚠️ Error cleaning staff branchIds: $e');
-        }
-      }
-
-      // 5. Clean up aggregator configurations
-      try {
-        final aggregatorsSnap = await db.collection('aggregators').get();
-        for (final aggDoc in aggregatorsSnap.docs) {
-          final data = aggDoc.data();
-          final orderConfig =
-              Map<String, dynamic>.from(data['orderApiConfig'] ?? {});
-          final branchStoreIds =
-              Map<String, dynamic>.from(orderConfig['branchStoreIds'] ?? {});
-          bool modified = false;
-          for (final bId in targetBranchIds) {
-            if (branchStoreIds.containsKey(bId)) {
-              branchStoreIds.remove(bId);
-              modified = true;
-            }
-          }
-          if (modified) {
-            orderConfig['branchStoreIds'] = branchStoreIds;
-            await aggDoc.reference.update({'orderApiConfig': orderConfig});
-          }
-        }
-      } catch (e) {
-        debugPrint('⚠️ Error cleaning aggregator branch mappings: $e');
-      }
-
-      // 6. Clean up orderCounters documents
-      for (final bId in targetBranchIds) {
-        try {
-          await db.collection('orderCounters').doc(bId).delete();
-        } catch (_) {}
-      }
-
-      // 7. Clean up ingredients branch stock maps
-      try {
-        final ingSnap = await db.collection('ingredients').get();
-        for (final iDoc in ingSnap.docs) {
-          final data = iDoc.data();
-          final branchStock =
-              Map<String, dynamic>.from(data['branchStock'] ?? {});
-          final reorderThresholds =
-              Map<String, dynamic>.from(data['reorderThresholds'] ?? {});
-          bool modified = false;
-          for (final bId in targetBranchIds) {
-            if (branchStock.containsKey(bId)) {
-              branchStock.remove(bId);
-              modified = true;
-            }
-            if (reorderThresholds.containsKey(bId)) {
-              reorderThresholds.remove(bId);
-              modified = true;
-            }
-          }
-          if (modified) {
-            await iDoc.reference.update({
-              'branchStock': branchStock,
-              'reorderThresholds': reorderThresholds,
-            });
-          }
-        }
-      } catch (e) {
-        debugPrint('⚠️ Error cleaning ingredient branch stock: $e');
-      }
-
-      if (mounted) {
-        try {
-          final branchFilter =
-              Provider.of<BranchFilterService>(context, listen: false);
-          branchFilter.reset();
-        } catch (_) {}
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: Colors.green,
-            content: Text(
-              'Successfully deleted $deletedBranches branch(es), resolved $cancelledOrders active order(s), and cleaned $cleanedStaff staff profile(s).',
-            ),
-          ),
-        );
-      }
-      await _fetchStats();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to delete branches: $e'),
+            content: const Text('Failed to sync ingredient branch stocks. Please try again.'),
             backgroundColor: Colors.red,
           ),
         );
@@ -706,22 +472,6 @@ class _DataMaintenanceScreenState extends State<DataMaintenanceScreen> {
             statusColor: const Color(0xFF6366F1),
             buttonLabel: 'Sync Branch Stocks',
             onTap: _isLoading ? null : _repairIngredientBranchSync,
-          ),
-
-          const SizedBox(height: 16),
-
-          _buildUtilityCard(
-            isDark: isDark,
-            colors: colors,
-            icon: Icons.delete_sweep_rounded,
-            iconColor: Colors.red,
-            title: 'Remove Demo Branches (Mansoura & Old Airport)',
-            description:
-                'Permanently removes Mansoura and Old Airport branch configurations and automatically cancels any active in-flight demo orders blocking deletion.',
-            statusText: 'Safe cleanup for production onboarding',
-            statusColor: Colors.red,
-            buttonLabel: 'Delete Demo Branches',
-            onTap: _isLoading ? null : _deleteDemoBranches,
           ),
         ],
       ),

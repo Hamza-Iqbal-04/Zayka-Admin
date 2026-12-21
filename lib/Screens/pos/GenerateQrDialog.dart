@@ -208,7 +208,7 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not download QR: $e')),
+          SnackBar(content: const Text('Could not download QR code. Please try again.')),
         );
       }
     }

@@ -1030,7 +1030,7 @@ Guidelines:
 ''';
       } else if (intent == 'executive_summary') {
         prompt = '''
-You are the General Manager / Chief Operating Officer of Zayka restaurant in Qatar. Provide a concise, high-level business briefing using the verified data below.
+You are the General Manager / Chief Operating Officer of this restaurant in Qatar. Provide a concise, high-level business briefing using the verified data below.
 
 Question: "$question"
 
@@ -1334,7 +1334,8 @@ Guidelines:
       return "Financial Summary for $period: Revenue was QAR ${income['totalRevenue']}, COGS was QAR ${income['totalCogs']}, Expenses were QAR ${income['totalOperatingExpenses']}, and Net Profit was QAR ${income['netProfit']} (Net Margin: ${income['netMarginPct']?.toStringAsFixed(3)}%).";
     }
 
-    return "I'm having trouble processing that request right now. Please try again.";
+    return geminiService.lastErrorMessage ??
+        "I'm having trouble processing that request right now. Please try again.";
   }
 
   /// Intelligent dynamic fallback: synthesizes live verified business metrics
@@ -1352,7 +1353,7 @@ Guidelines:
       final lowStock = await dataFetcher.fetchLowStockIngredients(branchIds);
 
       final prompt = '''
-You are an executive restaurant business intelligence advisor for Zayka in Qatar.
+You are an executive restaurant business intelligence advisor for this restaurant in Qatar.
 The restaurant executive asked: "$question"
 
 Current Verified Business Snapshot:
@@ -1373,7 +1374,8 @@ Tone: Confident, direct, executive persona. Max 3-4 sentences.
       final response =
           await geminiService.callGemini(prompt, priority: GeminiPriority.high);
       if (response == "THROTTLED" || response.isEmpty) {
-        return "I am currently compiling the latest data. Please ask again in a moment.";
+        return geminiService.lastErrorMessage ??
+            "QoreAI is temporarily unavailable. Please try again in a moment.";
       }
       return response;
     } catch (e) {
@@ -1643,7 +1645,8 @@ Tone: Confident, direct, executive persona. Max 3-4 sentences.
       }
 
       if (response.trim().isEmpty) {
-        trendingError = 'Empty response from AI. Please try again.';
+        trendingError = geminiService.lastErrorMessage ??
+            'QoreAI could not generate suggestions right now. Please try again.';
         return trendingSuggestions;
       }
 

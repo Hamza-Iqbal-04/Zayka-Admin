@@ -523,7 +523,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
       }
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Delete failed: $e'));
+        showAppErrorDialog(context, Exception('Could not delete this waste record. Please try again.'));
       }
     } finally {
       if (mounted) {

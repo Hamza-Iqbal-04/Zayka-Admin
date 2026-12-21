@@ -505,13 +505,7 @@ async function _init() {
         }
     }
 
-    const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-    if (isLocal && (!token || !tableId || !branchId)) {
-        console.warn('\uD83D\uDEE0\uFE0F Dev Mode: No QR parameters found. Loading with mock data.');
-        token = 'dev-token'; tableId = 'Table 1'; branchId = 'dev-branch';
-        branchIds = [branchId];
-        window.AppState.params = { token, tableId, branchIds };
-    } else if (!token || !tableId || !branchId) {
+    if (!token || !tableId || !branchId) {
         showError(window.t('invalidQr'), true);
         return;
     }
@@ -668,13 +662,6 @@ async function _init() {
 
     const _doValidateSession = async () => {
         let data;
-        if (isLocal && token === 'dev-token') {
-            data = getMockDevData(tableId, branchId);
-            // Resolve immediately for dev mode
-            _sessionReadyResolve(data);
-            _showSessionConnecting(false);
-            return data;
-        }
         const validateFn = functions.httpsCallable('validateQrScan', { timeout: QR_VALIDATE_TIMEOUT_MS });
         const result = await _callWithTimeout(
             validateFn({
@@ -826,11 +813,6 @@ async function _init() {
             _showSessionConnecting(false);
             _sessionReadyResolve({ success: false, error: err });
         });
-
-    // For DEV mode only: immediately fire mock flow
-    if (isLocal && token === 'dev-token') {
-        await sessionValidationPromise;
-    }
 }
 
 function storedCustomerContact() {

@@ -57,9 +57,6 @@ class _RestaurantTimingScreenLargeState
   void initState() {
     super.initState();
     _currentBranchId = widget.branchId;
-    unawaited(_templateService.seedDefaultTemplates().catchError((error) {
-      debugPrint('Timing template seed skipped: $error');
-    }));
     _templatesFuture = _templateService.fetchTemplates();
     _startSubscription();
   }

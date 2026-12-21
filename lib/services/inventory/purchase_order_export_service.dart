@@ -90,7 +90,7 @@ class PurchaseOrderExportService {
         Navigator.of(context, rootNavigator: true).pop();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to export purchase orders: $e'),
+            content: const Text('Failed to export purchase orders. Please try again.'),
             backgroundColor: Colors.red,
           ),
         );

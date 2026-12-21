@@ -337,7 +337,7 @@ class _LoginScreenState extends State<LoginScreen> {
     if (_isLoading) return;
     final Uri emailLaunchUri = Uri(
       scheme: 'mailto',
-      path: 'support@mitran.qa',
+      path: 'info@ingridtech.net',
       query: 'subject=Login Issue - Admin App',
     );
     if (await canLaunchUrl(emailLaunchUri)) {

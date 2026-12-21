@@ -1687,7 +1687,7 @@ class PrintingService {
     } catch (e, st) {
       debugPrint('Error printing receipt: $e $st');
       if (context.mounted) {
-        showAppErrorDialog(context, Exception('Print Error: $e'));
+        showAppErrorDialog(context, Exception('Printing failed. Please check the printer connection and try again.'));
       }
     } finally {
       if (cleanId.isNotEmpty) {
@@ -3209,7 +3209,7 @@ class PrintingService {
       }
       debugPrint("Error printing KOT: $e $st");
       if (context.mounted) {
-        showAppErrorDialog(context, Exception("KOT Print Error: $e"));
+        showAppErrorDialog(context, Exception('KOT printing failed. Please check the kitchen printer and try again.'));
       }
       return false;
     } finally {
@@ -3505,7 +3505,7 @@ class PrintingService {
     } catch (e, st) {
       debugPrint("Error printing bulk order receipt: $e $st");
       if (context.mounted) {
-        showAppErrorDialog(context, Exception("Print Error: $e"));
+        showAppErrorDialog(context, Exception('Printing failed. Please check the printer connection and try again.'));
       }
     }
   }
@@ -3678,7 +3678,7 @@ class PrintingService {
     } catch (e, st) {
       debugPrint("Error printing bulk order KOT: $e $st");
       if (context.mounted) {
-        showAppErrorDialog(context, Exception("KOT Print Error: $e"));
+        showAppErrorDialog(context, Exception('KOT printing failed. Please check the kitchen printer and try again.'));
       }
     }
   }
@@ -3759,7 +3759,7 @@ class PrintingService {
     } catch (e) {
       debugPrint("🔴 Error printing QR: $e");
       if (context.mounted) {
-        showAppErrorDialog(context, Exception("Print Error: $e"));
+        showAppErrorDialog(context, Exception('Printing failed. Please check the printer connection and try again.'));
       }
     }
   }

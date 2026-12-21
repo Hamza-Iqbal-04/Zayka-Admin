@@ -182,7 +182,6 @@ class RafeeqApiIntegrationConfig {
       'fallbackEnabled': fallbackEnabled,
       'branchFallback': branchFallback,
       'credentialsStorage': 'firebase_functions_secrets',
-      'seedSafety': 'qa_only_never_production',
     };
   }
 

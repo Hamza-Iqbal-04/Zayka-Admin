@@ -519,11 +519,14 @@ class AppNotificationService extends ChangeNotifier {
         type.startsWith('system_') ||
         type.startsWith('debug_') ||
         type.contains('runtime') ||
+        type.contains('debug') ||
         type.contains('flutter_error') ||
         category == 'system' ||
         category == 'debug' ||
+        category == 'error' ||
         category.startsWith('system_') ||
         category.startsWith('debug_') ||
+        item.severity.trim().toLowerCase() == 'debug' ||
         entityType == 'local_error';
   }
 

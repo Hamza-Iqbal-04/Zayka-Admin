@@ -331,7 +331,7 @@ class _Item86SheetState extends State<Item86Sheet> {
         _channelAvailability[channel] = !isAvailable; // Rollback
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to sync $channel: $e'), backgroundColor: Colors.red),
+        SnackBar(content: Text('Failed to sync $channel. Please try again.'), backgroundColor: Colors.red),
       );
     } finally {
       if (mounted) setState(() => _channelLoading[channel] = false);
@@ -362,7 +362,7 @@ class _Item86SheetState extends State<Item86Sheet> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to update all channels: $e'), backgroundColor: Colors.red),
+        SnackBar(content: const Text('Failed to update all channels. Please try again.'), backgroundColor: Colors.red),
       );
     } finally {
       if (mounted) setState(() => _masterLoading = false);

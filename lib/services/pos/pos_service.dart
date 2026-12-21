@@ -2238,7 +2238,7 @@ class PosService extends ChangeNotifier {
         return 'Network or Firestore timeout ($code). Check internet connection and retry.';
       }
       if (code == 'failed-precondition') {
-        return 'Operation precondition or Firestore index check failed ($code). Review diagnostics log.';
+        return 'This action could not be completed right now. Please refresh and try again.';
       }
       if (code == 'aborted') {
         return 'Concurrent table or order update conflicted ($code). Refresh and try again.';
@@ -2392,11 +2392,11 @@ class PosService extends ChangeNotifier {
     return _friendlyActionError(
       error,
       permissionMessage:
-          'Floor plan table action denied by Firestore rules. Verify branch assignment, POS permission, and force-clear PIN authorization',
+          'You do not have permission to update this table. Contact your administrator if needed.',
       internalMessage:
-          'Table action hit a server or transaction error. Check diagnostics and retry',
+          'Could not complete the table action. Please refresh and try again.',
       convertedFutureMessage:
-          'Table action failed with an async client error (${_errorSummary(unboxedError)}). Check diagnostics and retry.',
+          'Could not complete the table action. Please refresh and try again.',
     );
   }
 

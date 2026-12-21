@@ -289,21 +289,6 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
         );
       }
 
-      final isMock = paymentUrl.contains('mock-payment-gateway.zayka.com') || invoiceId.startsWith('mock_');
-      if (isMock) {
-        if (preOpenedWindow != null && kIsWeb) {
-          try {
-            (preOpenedWindow as html.Window).close();
-          } catch (_) {}
-        }
-        sheetNavigator.pop();
-        await _walletService.verifyTopUp(invoiceId);
-        await _walletService.clearPendingInvoice();
-        _loadBalance();
-        _showSuccessSnackbar();
-        return;
-      }
-
       await _walletService.savePendingInvoice(invoiceId, bId);
 
       if (kIsWeb) {
@@ -1417,7 +1402,7 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
       }
     } catch (e) {
       if (!isBackground && mounted) {
-        _showInfoSnackbar('Verification error: $e', isError: true);
+        _showInfoSnackbar('Verification could not be completed. Please try again.', isError: true);
       }
     } finally {
       if (mounted) {

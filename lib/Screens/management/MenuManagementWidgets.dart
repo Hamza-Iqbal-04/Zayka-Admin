@@ -589,7 +589,7 @@ class _CategoryDialogState extends State<CategoryDialog> {
       );
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Image upload failed: $e'));
+        showAppErrorDialog(context, Exception('Image upload failed. Please try again.'));
       }
     } finally {
       if (mounted) setState(() => _isUploadingImage = false);

@@ -95,7 +95,7 @@ class ImageUploadService {
         Navigator.of(context).pop();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to upload image: $e'),
+            content: const Text('Failed to upload image. Please try again.'),
             backgroundColor: Colors.red,
           ),
         );

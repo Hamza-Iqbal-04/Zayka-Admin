@@ -422,7 +422,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
         userScope: userScope,
       );
     } catch (e) {
-      _showSnackBar('Inventory export failed: $e');
+      _showSnackBar('Inventory export failed. Please try again.');
     } finally {
       _isExporting = false;
     }
@@ -3687,7 +3687,7 @@ Future<void> _deleteDoc(
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Delete failed: $e'),
+          content: const Text('Could not delete this item. Please try again.'),
           backgroundColor: Colors.red,
         ),
       );

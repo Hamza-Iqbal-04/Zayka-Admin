@@ -76,7 +76,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
       }
     } catch (e) {
       if (context.mounted) {
-        showAppErrorDialog(context, Exception('Error assigning rider: $e'));
+        showAppErrorDialog(context, Exception('Could not assign rider. Please try again.'));
       }
     } finally {
       if (mounted) {
@@ -136,7 +136,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
       } catch (e) {
         if (context.mounted) {
           Navigator.pop(context); // Dismiss Loading
-          showAppErrorDialog(context, Exception('Failed to cancel order: $e'));
+          showAppErrorDialog(context, Exception('Failed to cancel order. Please try again.'));
         }
       }
       }
@@ -199,7 +199,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
     } catch (e) {
       if (context.mounted) {
         Navigator.pop(context); // Dismiss loading
-        showAppErrorDialog(context, Exception('Failed to dispatch: $e'));
+        showAppErrorDialog(context, Exception('Failed to dispatch order. Please try again.'));
       }
     }
   }

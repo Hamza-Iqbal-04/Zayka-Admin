@@ -1312,7 +1312,7 @@ class _BatchExpiryManagementDialogState
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to update expiry date: $e'),
+            content: const Text('Failed to update expiry date. Please try again.'),
             backgroundColor: Colors.red.shade700,
           ),
         );
@@ -1581,7 +1581,7 @@ class _BatchExpiryManagementDialogState
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to write off batch: $e'),
+            content: const Text('Failed to write off batch. Please try again.'),
             backgroundColor: Colors.red.shade700,
           ),
         );
@@ -1906,7 +1906,7 @@ class _BatchExpiryManagementDialogState
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to add batch: $e'),
+            content: const Text('Failed to add batch. Please try again.'),
             backgroundColor: Colors.red.shade700,
           ),
         );

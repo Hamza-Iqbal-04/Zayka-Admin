@@ -104,7 +104,7 @@ class _OfflineVaultRecoveryDialogState
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error discarding order: $e')),
+          SnackBar(content: const Text('Could not discard order. Please try again.')),
         );
       }
     } finally {
@@ -208,7 +208,7 @@ class _OfflineVaultRecoveryDialogState
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error discarding duplicates: $e')),
+          SnackBar(content: const Text('Could not discard duplicate orders. Please try again.')),
         );
       }
     } finally {

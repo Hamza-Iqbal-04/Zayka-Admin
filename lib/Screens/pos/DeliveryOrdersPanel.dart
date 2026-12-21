@@ -3136,7 +3136,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
       widget.onClose();
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Mark complete failed: $e'));
+        showAppErrorDialog(context, Exception('Could not mark order complete. Please try again.'));
       }
     } finally {
       if (mounted) {
@@ -3511,7 +3511,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
       widget.onClose();
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Cancel failed: $e'));
+        showAppErrorDialog(context, Exception('Could not cancel order. Please try again.'));
       }
     } finally {
       if (mounted) setState(() => _isUpdating = false);

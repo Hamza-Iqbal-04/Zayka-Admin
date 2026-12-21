@@ -143,7 +143,7 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not load projects: $e'), backgroundColor: Colors.red.shade700),
+          SnackBar(content: const Text('Could not load projects. Please try again.'), backgroundColor: Colors.red.shade700),
         );
       }
     } finally {
@@ -177,7 +177,8 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
     } on FirebaseFunctionsException catch (e) {
       _updateState(() { _projectAccessVerified = false; _accessVerifyError = e.message ?? 'Access verification failed.'; });
     } catch (e) {
-      _updateState(() { _projectAccessVerified = false; _accessVerifyError = e.toString(); });
+      debugPrint('verifyProjectAccess error: $e');
+      _updateState(() { _projectAccessVerified = false; _accessVerifyError = 'Access verification failed. Please check permissions and retry.'; });
     } finally {
       _updateState(() => _verifyingAccess = false);
     }
@@ -261,9 +262,10 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
         _provisioningError = e.message ?? 'Provisioning failed. Check Cloud Function logs.';
       });
     } catch (e) {
+      debugPrint('provisionClientInApp error: $e');
       _updateState(() {
         _isProvisioning = false;
-        _provisioningError = e.toString();
+        _provisioningError = 'Provisioning failed. Please verify inputs and try again.';
       });
     }
   }
@@ -411,8 +413,9 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
           );
         }
       } catch (e) {
+        debugPrint('uploadServiceAccountKey error: $e');
         if (mounted) {
-          showAppErrorDialog(context, Exception('Upload failed: $e'), title: 'Upload Failed');
+          showAppErrorDialog(context, Exception('Upload failed. Please verify the JSON certificate and try again.'), title: 'Upload Failed');
         }
       }
     }

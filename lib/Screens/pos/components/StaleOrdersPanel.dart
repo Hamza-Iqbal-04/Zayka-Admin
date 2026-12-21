@@ -180,7 +180,7 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
           context: context,
           builder: (ctx) => AlertDialog(
             title: const Text('Resolution Failed'),
-            content: Text(e.toString()),
+            content: const Text('Could not resolve this order. Please refresh and try again.'),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
@@ -306,7 +306,7 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
           context: context,
           builder: (ctx) => AlertDialog(
             title: const Text('Bulk Resolution Failed'),
-            content: Text(e.toString()),
+            content: const Text('Could not complete bulk resolution. Please refresh and try again.'),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),

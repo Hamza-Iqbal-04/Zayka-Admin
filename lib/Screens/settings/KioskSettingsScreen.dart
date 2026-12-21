@@ -158,7 +158,7 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Error saving settings: $e'),
+          content: const Text('Could not save settings. Please try again.'),
           backgroundColor: const Color(0xFFDC2626),
         ),
       );

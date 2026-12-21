@@ -676,7 +676,7 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
       }
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Unable to load branches: $e'));
+        showAppErrorDialog(context, Exception('Unable to load branches. Please try again.'));
       }
     }
   }
@@ -1147,7 +1147,7 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
       Navigator.pop(context);
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Failed to save coupon: $e'));
+        showAppErrorDialog(context, Exception('Failed to save coupon. Please try again.'));
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -1171,7 +1171,7 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
       Navigator.pop(context);
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Failed to update coupon: $e'));
+        showAppErrorDialog(context, Exception('Failed to update coupon. Please try again.'));
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -1271,7 +1271,7 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to push coupon to Talabat: $e'), backgroundColor: Colors.red),
+        SnackBar(content: const Text('Failed to sync coupon to Talabat. Please try again.'), backgroundColor: Colors.red),
       );
     } finally {
       if (mounted) setState(() => _isPushingToTalabat = false);

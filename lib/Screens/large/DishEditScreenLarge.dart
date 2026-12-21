@@ -3912,7 +3912,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Sync failed: $e'), backgroundColor: Colors.red),
+        SnackBar(content: const Text('Sync failed. Please try again.'), backgroundColor: Colors.red),
       );
     } finally {
       if (mounted) setState(() => _isLiveSyncingChannels = false);
@@ -5737,7 +5737,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Error creating recipe: $e'),
+          content: const Text('Could not create recipe. Please try again.'),
           backgroundColor: Colors.red,
         ));
       }

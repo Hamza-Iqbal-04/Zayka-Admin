@@ -66,6 +66,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     ),
     end: TimeUtils.endOfRestaurantDay(TimeUtils.nowQatar()),
   );
+  String _selectedPreset = '7d';
   String _orderTypeFilter = 'All';
   String _statusFilter = 'All';
   final Map<AnalyticsReportView, _AnalyticsReportTab> _selectedReportTabs = {};
@@ -105,12 +106,16 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     // Restore date range from cache synchronously before didChangeDependencies
     final cache = context.read<AnalyticsCacheService>();
     if (cache.cachedDateRange != null) {
+      final cachedStart = cache.cachedDateRange!.start;
+      final cachedEnd = cache.cachedDateRange!.end;
+      final normalizedEnd = cachedEnd.isAfter(cachedStart)
+          ? TimeUtils.endOfRestaurantDay(cachedEnd)
+          : TimeUtils.endOfRestaurantDay(cachedStart);
       _dateRange = DateTimeRange(
-        start: TimeUtils.startOfRestaurantDay(cache.cachedDateRange!.start),
-        end: TimeUtils.endOfRestaurantDay(
-          cache.cachedDateRange!.end.subtract(const Duration(days: 1)),
-        ),
+        start: TimeUtils.startOfRestaurantDay(cachedStart),
+        end: normalizedEnd,
       );
+      _selectedPreset = _inferPresetFromRange(_dateRange);
     }
 
     if (AnalyticsScreen.autoShowExportDialog) {
@@ -1282,30 +1287,28 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     );
   }
 
-  bool _isLast24h() {
+  String _inferPresetFromRange(DateTimeRange range) {
     final now = TimeUtils.nowQatar();
-    return _dateRange.end.isAfter(now.subtract(const Duration(minutes: 5))) &&
-        _dateRange.start.isAfter(
-          now.subtract(const Duration(hours: 24, minutes: 5)),
-        );
+    final todayStart = TimeUtils.startOfRestaurantDay(now);
+    final startDay = TimeUtils.startOfRestaurantDay(range.start);
+    final endDay = TimeUtils.startOfRestaurantDay(range.end);
+    final isEndingToday =
+        endDay.year == todayStart.year &&
+        endDay.month == todayStart.month &&
+        endDay.day == todayStart.day;
+    if (!isEndingToday) return 'custom';
+    final daySpan = todayStart.difference(startDay).inDays;
+    if (daySpan <= 1) return '24h';
+    if (daySpan == 7) return '7d';
+    if (daySpan == 30) return '30d';
+    return 'custom';
   }
 
-  bool _isLast7Days() {
-    final now = TimeUtils.nowQatar();
-    return !_isLast24h() &&
-        _dateRange.start.isAfter(
-          now.subtract(const Duration(days: 7, hours: 1)),
-        );
-  }
+  bool _isLast24h() => _selectedPreset == '24h';
 
-  bool _isLast30Days() {
-    final now = TimeUtils.nowQatar();
-    return !_isLast7Days() &&
-        !_isLast24h() &&
-        _dateRange.start.isAfter(
-          now.subtract(const Duration(days: 30, hours: 1)),
-        );
-  }
+  bool _isLast7Days() => _selectedPreset == '7d';
+
+  bool _isLast30Days() => _selectedPreset == '30d';
 
   Widget _buildPresetButton(
     String label,
@@ -1317,24 +1320,23 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     return InkWell(
       onTap: () {
         setState(() {
+          final now = TimeUtils.nowQatar();
           if (label == 'Last 24h') {
-            final now = TimeUtils.nowQatar();
+            _selectedPreset = '24h';
             _dateRange = DateTimeRange(
               start: now.subtract(const Duration(hours: 24)),
               end: now,
             );
-          }
-          if (label == 'Last 7 Days') {
-            final now = TimeUtils.nowQatar();
+          } else if (label == 'Last 7 Days') {
+            _selectedPreset = '7d';
             _dateRange = DateTimeRange(
               start: TimeUtils.startOfRestaurantDay(
                 now.subtract(const Duration(days: 7)),
               ),
               end: TimeUtils.endOfRestaurantDay(now),
             );
-          }
-          if (label == 'Last 30 Days') {
-            final now = TimeUtils.nowQatar();
+          } else if (label == 'Last 30 Days') {
+            _selectedPreset = '30d';
             _dateRange = DateTimeRange(
               start: TimeUtils.startOfRestaurantDay(
                 now.subtract(const Duration(days: 30)),
@@ -1379,10 +1381,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           initialDateRange: _dateRange,
         );
         if (picked != null) {
-          setState(() => _dateRange = DateTimeRange(
-            start: TimeUtils.startOfRestaurantDay(picked.start),
-            end: TimeUtils.endOfRestaurantDay(picked.end),
-          ));
+          setState(() {
+            _selectedPreset = 'custom';
+            _dateRange = DateTimeRange(
+              start: TimeUtils.startOfRestaurantDay(picked.start),
+              end: TimeUtils.endOfRestaurantDay(picked.end),
+            );
+          });
           _fetchData(force: true);
         }
       },
@@ -1390,18 +1395,26 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
-          color: innerBoxBg,
+          color: _selectedPreset == 'custom' ? primaryColor : innerBoxBg,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: glassBorder),
+          border: Border.all(
+            color: _selectedPreset == 'custom' ? primaryColor : glassBorder,
+          ),
         ),
         child: Row(
           children: [
-            Icon(Icons.calendar_today, size: 14, color: primaryColor),
+            Icon(
+              Icons.calendar_today,
+              size: 14,
+              color: _selectedPreset == 'custom' ? Colors.white : primaryColor,
+            ),
             const SizedBox(width: 8),
             Text(
-              'Custom Range',
+              '${DateFormat('MMM d').format(_dateRange.start)} – ${DateFormat('MMM d').format(_dateRange.end)}',
               style: TextStyle(
-                color: Theme.of(context).textTheme.bodyLarge?.color,
+                color: _selectedPreset == 'custom'
+                    ? Colors.white
+                    : Theme.of(context).textTheme.bodyLarge?.color,
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
               ),

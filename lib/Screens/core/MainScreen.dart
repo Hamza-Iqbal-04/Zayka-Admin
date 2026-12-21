@@ -2337,7 +2337,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         width: math.max(constraints.maxWidth, 720.0),
                         height: 72,
                         child: _buildAppBar(
-                          'Zayka Sales Portal',
+                          'Qore Sales Portal',
                           statusService,
                           isMobile: false,
                           backgroundColor: colors.surface,
@@ -4850,15 +4850,12 @@ class _HomeScreenState extends State<HomeScreen> {
       _buildSidebarLogoutButton(authService),
     ];
 
-    final Widget utilityRow = Row(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        for (int index = 0; index < utilityButtons.length; index++) ...[
-          if (index > 0) SizedBox(width: compactLarge ? 6 : 8),
-          utilityButtons[index],
-        ],
-      ],
+    final Widget utilityRow = Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: compactLarge ? 6 : 8,
+      runSpacing: compactLarge ? 6 : 8,
+      children: utilityButtons,
     );
 
     final double collapsedGridWidth = compactLarge ? 68 : 72;

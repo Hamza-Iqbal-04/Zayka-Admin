@@ -39,7 +39,6 @@ import 'firebase_options.dart';
 import 'constants.dart'; // ✅ Added
 import 'Widgets/BranchFilterService.dart'; // ✅ Branch filter for multi-branch users
 import 'Widgets/Permissions.dart';
-import 'Widgets/ProfessionalErrorWidget.dart';
 import 'services/core/dashboard_theme_service.dart'; // ✅ Added for Dashboard Dark/Light Theme
 import 'services/pos/pos_service.dart';
 import 'services/pos/offline_pos_sync_service.dart';
@@ -431,10 +430,6 @@ void main() async {
           error: errorDetails.exception,
           stackTrace: errorDetails.stack,
         );
-        AppErrorDialog.showGlobal(
-          errorDetails.exception,
-          stackTrace: errorDetails.stack,
-        );
       };
 
       PlatformDispatcher.instance.onError = (error, stack) {
@@ -450,7 +445,6 @@ void main() async {
           error: error,
           stackTrace: stack,
         );
-        AppErrorDialog.showGlobal(error, stackTrace: stack);
         return true;
       };
 
@@ -458,17 +452,12 @@ void main() async {
         if (_isDropdownValueAssertion(details.exception)) {
           return const SizedBox.shrink();
         }
-        return Material(
-          child: ProfessionalErrorWidget(
-            title: 'Something went wrong',
-            message:
-                'This area could not update safely. The app will retry automatically; use refresh only if it keeps happening.',
-            icon: Icons.error_outline_rounded,
-            onRetry: () {
-              debugPrint('🔄 [ErrorWidget] Manual retry triggered from ErrorWidget.builder');
-            },
-          ),
+        AppLogger.error(
+          'ErrorWidget: ${details.exceptionAsString()}',
+          error: details.exception,
+          stackTrace: details.stack,
         );
+        return const SizedBox.shrink();
       };
       FirebaseMessaging.onBackgroundMessage(
         _firebaseMessagingBackgroundHandler,
@@ -514,10 +503,6 @@ void main() async {
       AppLogger.error(
         'Unhandled async error: $error',
         error: error,
-        stackTrace: stackTrace,
-      );
-      AppErrorDialog.showGlobal(
-        error,
         stackTrace: stackTrace,
       );
     },
