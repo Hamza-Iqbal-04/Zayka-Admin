@@ -418,8 +418,10 @@ class ExpenseExportService {
       _hasArabic = false;
     }
 
-    // Summary Calculations
+    // Summary Calculations — track paid cash outflow separately from unpaid bills
     double totalSpent = 0;
+    double paidTotal = 0;
+    double unpaidBillTotal = 0;
     double recurringTotal = 0;
     double oneTimeTotal = 0;
     int transactionCount = 0;
@@ -433,12 +435,16 @@ class ExpenseExportService {
       if (e.paymentHistory.isNotEmpty) {
         for (var p in e.paymentHistory) {
           if (_isInRange(p.paidAt, rangeStart, rangeEnd)) {
-            spentOnThis += p.amount * proration;
+            final amt = p.amount * proration;
+            spentOnThis += amt;
+            paidTotal += amt;
             transactionCount++;
           }
         }
       } else if (_isInRange(e.startDate, rangeStart, rangeEnd)) {
-        spentOnThis += e.amount * proration;
+        final amt = e.amount * proration;
+        spentOnThis += amt;
+        unpaidBillTotal += amt;
         transactionCount++;
       }
       if (spentOnThis <= 0) continue;
@@ -471,6 +477,20 @@ class ExpenseExportService {
         build: (context) => [
           _buildSummarySection(
               totalSpent, recurringTotal, oneTimeTotal, transactionCount),
+          if (unpaidBillTotal > 0) ...[
+            pw.SizedBox(height: 8),
+            pw.Container(
+              padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: pw.BoxDecoration(
+                color: PdfColors.amber50,
+                borderRadius: pw.BorderRadius.circular(4),
+              ),
+              child: pw.Text(
+                'Note: Total includes QAR ${paidTotal.toStringAsFixed(2)} paid transactions and QAR ${unpaidBillTotal.toStringAsFixed(2)} unpaid recorded bills.',
+                style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey800),
+              ),
+            ),
+          ],
           pw.SizedBox(height: 24),
           _buildCategoryBreakdown(categoryBreakdown),
           pw.SizedBox(height: 24),
@@ -596,7 +616,7 @@ class ExpenseExportService {
           data: sortedEntries.map((e) {
             final total = breakdown.values.fold(0.0, (runningSum, val) => runningSum + val);
             final pct =
-                total > 0 ? (e.value / total * 100).toStringAsFixed(3) : '0';
+                total > 0 ? (e.value / total * 100).toStringAsFixed(1) : '0.0';
             return [
               _capitalize(e.key.name),
               'QAR ${e.value.toStringAsFixed(2)}',

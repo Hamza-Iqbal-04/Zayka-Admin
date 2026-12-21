@@ -15,6 +15,24 @@ import '../utils/web_download_stub.dart'
     if (dart.library.js_interop) '../utils/web_download_web.dart';
 
 class CsvExportService {
+  /// Neutralize spreadsheet formula injection (CWE-1236) on string cells
+  /// while preserving numeric values as-is.
+  static dynamic _sanitizeCsvCell(dynamic value) {
+    if (value is num || value is bool || value == null) return value;
+    final text = value.toString();
+    if (text.isEmpty) return text;
+    final first = text[0];
+    if (first == '=' ||
+        first == '+' ||
+        first == '-' ||
+        first == '@' ||
+        first == '\t' ||
+        first == '\r') {
+      return "'$text";
+    }
+    return text;
+  }
+
   /// General wrapper to generate CSV, save it, and trigger a share dialog or mailto
   static Future<void> _exportAndShare(BuildContext context, String fileName,
       List<List<dynamic>> csvData) async {
@@ -27,7 +45,10 @@ class CsvExportService {
         ),
       );
 
-      final String csvString = const ListToCsvConverter().convert(csvData);
+      final sanitized = csvData
+          .map((row) => row.map(_sanitizeCsvCell).toList())
+          .toList();
+      final String csvString = const ListToCsvConverter().convert(sanitized);
 
       // Web download using BLOBs
       if (kIsWeb) {

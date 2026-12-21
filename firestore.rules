@@ -2686,6 +2686,11 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    match /report_export_jobs/{jobId} {
+      allow read: if isSuperAdmin() || (isStaff() && resource.data.createdByUid == request.auth.uid);
+      allow write: if false;
+    }
+
     // =========================================================================
     // 15. WILDCARD DEFAULT: SUPER ADMIN ACCESS FOR UNLISTED COLLECTIONS ONLY
     // Explicitly governed collections above enforce their own strict boundaries
@@ -2722,7 +2727,8 @@ service cloud.firestore {
         'qr_tokens', 'qr_sessions', 'qr_order_operations', 'qr_service_requests',
         'kiosk_devices', 'kiosk_pending_transactions',
         'financial_statement_cache', 'DashboardStats', 'ai_cache', 'audit_logs',
-        'audit_trail', 'changeLogs', 'inventory_audit_events', 'rafeeq_diagnostics_logs'
+        'audit_trail', 'changeLogs', 'inventory_audit_events', 'rafeeq_diagnostics_logs',
+        'report_export_jobs'
       ];
     }
 

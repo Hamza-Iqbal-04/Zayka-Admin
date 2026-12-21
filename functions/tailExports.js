@@ -1384,15 +1384,6 @@ require("./companyWalletFunctions").registerCompanyWalletFunctions(exports, {
     normalizeStaffRole,
 });
 
-// --- STAFF CLAIMS SYNC FUNCTION ---
-registerStaffClaimsFunctions(exports, {
-    onCall,
-    HttpsError,
-    GCP_LOCATION,
-    admin,
-    loadCallableStaffData,
-});
-
 // --- STAFF ROLE NORMALIZATION TRIGGER ---
 exports.normalizeStaffRoleOnWrite = onDocumentWritten(
     {
@@ -1499,6 +1490,15 @@ require("./posForceClearPin").registerForceClearPinFunctions(exports, {
     FieldValue,
     loadCallableStaffData,
     requireServerFunctionFeature,
+});
+
+// --- STAFF CLAIMS SYNC FUNCTION ---
+registerStaffClaimsFunctions(exports, {
+    onCall,
+    HttpsError,
+    GCP_LOCATION,
+    admin,
+    loadCallableStaffData,
 });
 
 // --- POS INVENTORY OUTBOX FUNCTIONS (POS-02 / INV-02 / INV-03 / INV-04) ---

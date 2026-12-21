@@ -683,7 +683,7 @@ exports.backfillDashboardStats = onCall(async (request) => {
     const staffDoc = await db.collection('staff').doc(callerUid).get();
     const staffData = staffDoc.exists ? staffDoc.data() : (request.auth.token || {});
     const role = (staffData.role || '').toLowerCase();
-    const isSuperAdmin = role === 'superadmin' || role === 'admin' || request.auth.token?.admin === true;
+    const isSuperAdmin = role === 'super_admin' || role === 'superadmin' || role === 'admin' || request.auth.token?.admin === true;
 
     if (!isSuperAdmin) {
         throw new HttpsError('permission-denied', 'Only administrators can backfill dashboard statistics.');
@@ -745,7 +745,7 @@ exports.getDashboardStats = onCall(async (request) => {
     const staffDoc = await db.collection('staff').doc(callerUid).get();
     const staffData = staffDoc.exists ? staffDoc.data() : (request.auth.token || {});
     const role = (staffData.role || '').toLowerCase();
-    const isSuperAdmin = role === 'superadmin' || role === 'admin' || request.auth.token?.admin === true;
+    const isSuperAdmin = role === 'super_admin' || role === 'superadmin' || role === 'admin' || request.auth.token?.admin === true;
 
     const branchId = (branchIds.length === 1) ? branchIds[0] : 'all';
 

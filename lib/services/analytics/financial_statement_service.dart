@@ -226,14 +226,25 @@ class FinancialStatementService {
       final cacheRef = _db.collection('financial_statement_cache').doc(cacheId);
 
       if (isCompleted) {
-        final cacheSnap = await cacheRef.get();
-        if (cacheSnap.exists) {
-          final data = cacheSnap.data()!;
-          return FinancialStatementSnapshot(
-            incomeStatement: ProfitLossSnapshot.fromMap(data['incomeStatement'] as Map<String, dynamic>),
-            cashFlow: cashFlowFromMap(data['cashFlow'] as Map<String, dynamic>),
-            balanceSheet: balanceSheetFromMap(data['balanceSheet'] as Map<String, dynamic>),
-          );
+        try {
+          final cacheSnap = await cacheRef.get();
+          if (cacheSnap.exists) {
+            final data = cacheSnap.data()!;
+            final inc = data['incomeStatement'];
+            final cf = data['cashFlow'];
+            final bs = data['balanceSheet'];
+            if (inc is Map && cf is Map && bs is Map) {
+              return FinancialStatementSnapshot(
+                incomeStatement: ProfitLossSnapshot.fromMap(
+                    Map<String, dynamic>.from(inc)),
+                cashFlow: cashFlowFromMap(Map<String, dynamic>.from(cf)),
+                balanceSheet:
+                    balanceSheetFromMap(Map<String, dynamic>.from(bs)),
+              );
+            }
+          }
+        } catch (e) {
+          debugPrint('FinancialStatementService cache read skipped: $e');
         }
       }
 
@@ -281,13 +292,17 @@ class FinancialStatementService {
       );
 
       if (isCompleted) {
-        await cacheRef.set({
-          'incomeStatement': pnl.toMap(),
-          'cashFlow': cashFlowToMap(cashFlow),
-          'balanceSheet': balanceSheetToMap(balanceSheet),
-          'cachedAt': FieldValue.serverTimestamp(),
-          'isCompleted': true,
-        });
+        try {
+          await cacheRef.set({
+            'incomeStatement': pnl.toMap(),
+            'cashFlow': cashFlowToMap(cashFlow),
+            'balanceSheet': balanceSheetToMap(balanceSheet),
+            'cachedAt': FieldValue.serverTimestamp(),
+            'isCompleted': true,
+          });
+        } catch (e) {
+          debugPrint('FinancialStatementService cache write skipped: $e');
+        }
       }
 
       return snapshot;
@@ -597,71 +612,62 @@ class FinancialStatementService {
       double aggregatorReceivable = 0;
       int openInvoiceCount = 0;
 
-      // Paginate through all orders without a hard limit.
-      // Each page fetches up to 5000 docs; we continue until exhausted.
-      DocumentSnapshot? lastDoc;
-      var hasMore = true;
-      while (hasMore) {
-        Query<Map<String, dynamic>> query = _db
-            .collection(AppConstants.collectionOrders)
-            .where('timestamp',
-                isLessThanOrEqualTo: Timestamp.fromDate(asOf))
-            .orderBy('timestamp', descending: true)
-            .limit(5000);
-        if (lastDoc != null) {
-          query = query.startAfterDocument(lastDoc);
-        }
-
-        List<QueryDocumentSnapshot<Map<String, dynamic>>> pageDocs;
-        if (normalized.isEmpty) {
-          final snap = await query.get();
-          pageDocs = snap.docs;
-        } else {
-          final docsById =
-              <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
-          for (var i = 0; i < normalized.length; i += 10) {
-            final chunk = normalized.sublist(
-              i,
-              (i + 10).clamp(0, normalized.length),
-            );
-            final snap = await query
-                .where('branchIds', arrayContainsAny: chunk)
-                .get();
-            for (final doc in snap.docs) {
-              docsById[doc.id] = doc;
-            }
-          }
-          pageDocs = docsById.values.toList();
-        }
-
-        if (pageDocs.isEmpty) {
-          hasMore = false;
-          break;
-        }
-        lastDoc = pageDocs.last;
-
-        for (final doc in pageDocs) {
-          final data = <String, dynamic>{'docId': doc.id, ...doc.data()};
-          if (!_isRevenueOrder(data)) continue;
-          final charge = AggregatorService.calculateOrderCharge(
-            data,
-            configs: configs,
+      // Paginate each query chunk independently so >10 branches never lose
+      // cursor ordering across merged arrayContainsAny pages.
+      final seenDocIds = <String>{};
+      final queries = <Query<Map<String, dynamic>>>[];
+      final base = _db
+          .collection(AppConstants.collectionOrders)
+          .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(asOf))
+          .orderBy('timestamp', descending: true);
+      if (normalized.isEmpty) {
+        queries.add(base);
+      } else {
+        for (var i = 0; i < normalized.length; i += 10) {
+          final chunk = normalized.sublist(
+            i,
+            (i + 10).clamp(0, normalized.length),
           );
-          if (charge.isAggregator) {
-            if (!_isAggregatorSettled(data)) {
-              aggregatorReceivable += charge.netReceivableFromAggregator;
+          queries.add(base.where('branchIds', arrayContainsAny: chunk));
+        }
+      }
+
+      for (final chunkQuery in queries) {
+        DocumentSnapshot? lastDoc;
+        var hasMore = true;
+        while (hasMore) {
+          var pageQuery = chunkQuery.limit(5000);
+          if (lastDoc != null) {
+            pageQuery = pageQuery.startAfterDocument(lastDoc);
+          }
+          final snap = await pageQuery.get();
+          if (snap.docs.isEmpty) break;
+          lastDoc = snap.docs.last;
+
+          for (final doc in snap.docs) {
+            if (!seenDocIds.add(doc.id)) continue;
+            final data = <String, dynamic>{'docId': doc.id, ...doc.data()};
+            if (!_isRevenueOrder(data)) continue;
+            final charge = AggregatorService.calculateOrderCharge(
+              data,
+              configs: configs,
+            );
+            if (charge.isAggregator) {
+              if (!_isAggregatorSettled(data)) {
+                aggregatorReceivable += charge.netReceivableFromAggregator;
+                openInvoiceCount++;
+              }
+              continue;
+            }
+            final outstanding = _orderOutstandingAmount(data);
+            if (outstanding > 0) {
+              customerReceivable += outstanding;
               openInvoiceCount++;
             }
-            continue;
           }
-          final outstanding = _orderOutstandingAmount(data);
-          if (outstanding > 0) {
-            customerReceivable += outstanding;
-            openInvoiceCount++;
-          }
-        }
 
-        if (pageDocs.length < 5000) hasMore = false;
+          if (snap.docs.length < 5000) hasMore = false;
+        }
       }
 
       return _ReceivableResult(
@@ -696,13 +702,21 @@ class FinancialStatementService {
         1,
       );
 
-      // Short-circuit: determine earliest order/activity date to avoid querying empty years
+      // Short-circuit: determine earliest order/activity date scoped to branches
+      final normalizedForEarliest = ExpenseService.normalizeBranchIds(branchIds);
       try {
-        final earliestOrderSnap = await _db
+        Query<Map<String, dynamic>> earliestQuery = _db
             .collection(AppConstants.collectionOrders)
             .orderBy('timestamp', descending: false)
-            .limit(1)
-            .get();
+            .limit(1);
+        if (normalizedForEarliest.isNotEmpty &&
+            normalizedForEarliest.length <= 10) {
+          earliestQuery = earliestQuery.where(
+            'branchIds',
+            arrayContainsAny: normalizedForEarliest,
+          );
+        }
+        final earliestOrderSnap = await earliestQuery.get();
         if (earliestOrderSnap.docs.isNotEmpty) {
           final ts = earliestOrderSnap.docs.first.data()['timestamp'];
           final orderDate = ts is Timestamp
@@ -844,30 +858,34 @@ class FinancialStatementService {
   Future<double> _cashBalanceAsOf(DateTime asOf, List<String> branchIds) async {
     try {
       final docs = await _fetchRegisterDocs(branchIds: branchIds, end: asOf);
-      final latestByBranch = <String, Map<String, dynamic>>{};
+      final latestByBranch = <String, ({String docId, Map<String, dynamic> data})>{};
       for (final doc in docs) {
         final data = doc.data();
         final ids = _branchIdsFromData(data);
         final openedAt = _date(data['openedAt']) ?? DateTime(0);
-        for (final branchId in ids.isEmpty ? ['__all__'] : ids) {
-          final existing = latestByBranch[branchId];
-          final existingOpened = _date(existing?['openedAt']) ?? DateTime(0);
-          if (existing == null || openedAt.isAfter(existingOpened)) {
-            latestByBranch[branchId] = data;
-          }
+        // Key shared multi-branch registers by their sorted scope to prevent
+        // double-counting the same physical drawer across multiple branches.
+        final scopeKey = ids.isEmpty ? '__all__' : ids.join('|');
+        final existing = latestByBranch[scopeKey];
+        final existingOpened = _date(existing?.data['openedAt']) ?? DateTime(0);
+        if (existing == null || openedAt.isAfter(existingOpened)) {
+          latestByBranch[scopeKey] = (docId: doc.id, data: data);
         }
       }
 
       double total = 0;
-      for (final data in latestByBranch.values) {
+      final countedDocIds = <String>{};
+      for (final entry in latestByBranch.values) {
+        if (!countedDocIds.add(entry.docId)) continue;
+        final data = entry.data;
         final closedAt = _date(data['closedAt']);
         if (closedAt != null && !closedAt.isAfter(asOf)) {
           total += _safeDouble(data['closingBalance']);
           continue;
         }
-        final expectedCash = _safeDouble(data['expectedCashBalance']);
-        if (expectedCash > 0) {
-          total += expectedCash;
+        if (data.containsKey('expectedCashBalance') &&
+            data['expectedCashBalance'] != null) {
+          total += _safeDouble(data['expectedCashBalance']);
           continue;
         }
         total += _safeDouble(data['openingBalance']);
@@ -905,6 +923,7 @@ class FinancialStatementService {
         collections.cash += payments.cash;
         collections.card += payments.card;
         collections.online += payments.online;
+        collections.wallet += payments.wallet;
         collections.aggregator += payments.aggregator;
         collections.other += payments.other;
       }
@@ -950,23 +969,25 @@ class FinancialStatementService {
         branchIds: branchIds,
         end: asOf,
       );
-      final firstByBranch = <String, Map<String, dynamic>>{};
+      final firstByBranch = <String, ({String docId, Map<String, dynamic> data})>{};
       for (final doc in docs) {
         final data = doc.data();
         final openedAt = _date(data['openedAt']) ?? DateTime(9999);
         final ids = _branchIdsFromData(data);
-        for (final branchId in ids.isEmpty ? ['__all__'] : ids) {
-          final existing = firstByBranch[branchId];
-          final existingOpened = _date(existing?['openedAt']) ?? DateTime(9999);
-          if (existing == null || openedAt.isBefore(existingOpened)) {
-            firstByBranch[branchId] = data;
-          }
+        final scopeKey = ids.isEmpty ? '__all__' : ids.join('|');
+        final existing = firstByBranch[scopeKey];
+        final existingOpened =
+            _date(existing?.data['openedAt']) ?? DateTime(9999);
+        if (existing == null || openedAt.isBefore(existingOpened)) {
+          firstByBranch[scopeKey] = (docId: doc.id, data: data);
         }
       }
 
       double total = 0;
-      for (final data in firstByBranch.values) {
-        total += _safeDouble(data['openingBalance']);
+      final countedDocIds = <String>{};
+      for (final entry in firstByBranch.values) {
+        if (!countedDocIds.add(entry.docId)) continue;
+        total += _safeDouble(entry.data['openingBalance']);
       }
       return _roundMoney(total);
     } catch (e) {

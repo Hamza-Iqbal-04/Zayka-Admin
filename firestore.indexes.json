@@ -97,6 +97,20 @@
       "queryScope": "COLLECTION",
       "fields": [
         {
+          "fieldPath": "branchIds",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "createdAt",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "stock_transfers",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
           "fieldPath": "sourceBranchId",
           "order": "ASCENDING"
         },
