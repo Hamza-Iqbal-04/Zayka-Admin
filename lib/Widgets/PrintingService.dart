@@ -2339,21 +2339,39 @@ class PrintingService {
               : rawKey;
       if (lines.isNotEmpty) {
         _ReceiptPayment? matchedPayment;
+        final cleanPerson = personName.toLowerCase();
+        final cleanKey = rawKey.toLowerCase();
+        // Pass 1: exact match on full key or person name (prevents 'Alice' matching 'Alice (#2)')
         for (final p in payments) {
           final cleanLabel = p.label.trim().toLowerCase();
-          final cleanPerson = personName.toLowerCase();
-          final cleanKey = rawKey.toLowerCase();
           if (cleanLabel.isNotEmpty &&
-              (cleanLabel == cleanPerson ||
-                  cleanLabel.startsWith(cleanPerson) ||
-                  cleanPerson.startsWith(cleanLabel) ||
-                  cleanLabel == cleanKey)) {
+              (cleanLabel == cleanKey || cleanLabel == cleanPerson)) {
             matchedPayment = p;
             break;
           }
         }
+        // Pass 2: prefix fallback for legacy labels
+        if (matchedPayment == null) {
+          for (final p in payments) {
+            final cleanLabel = p.label.trim().toLowerCase();
+            if (cleanLabel.isNotEmpty &&
+                (cleanLabel.startsWith(cleanPerson) ||
+                    cleanPerson.startsWith(cleanLabel))) {
+              matchedPayment = p;
+              break;
+            }
+          }
+        }
 
-        result[personName] = _ReceiptSplitAssignment(
+        // Disambiguate duplicate resolved person names so entries never overwrite
+        var resultKey = personName;
+        var dupIdx = 2;
+        while (result.containsKey(resultKey)) {
+          resultKey = '$personName (#$dupIdx)';
+          dupIdx++;
+        }
+
+        result[resultKey] = _ReceiptSplitAssignment(
           lines: lines,
           total: total,
           personName: personName,

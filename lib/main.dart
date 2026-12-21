@@ -361,11 +361,46 @@ void main() async {
       // credential mixing. Falls back to compiled options for local dev.
       // On mobile: always uses the compiled DefaultFirebaseOptions (unchanged).
       if (Firebase.apps.isEmpty) {
-        final FirebaseOptions? dynamicOptions =
-            await _fetchHostingFirebaseConfig();
-        await Firebase.initializeApp(
-          options: dynamicOptions ?? DefaultFirebaseOptions.currentPlatform,
-        );
+        try {
+          final FirebaseOptions? dynamicOptions =
+              await _fetchHostingFirebaseConfig();
+          await Firebase.initializeApp(
+            options: dynamicOptions ?? DefaultFirebaseOptions.currentPlatform,
+          );
+        } catch (configErr) {
+          debugPrint('❌ [Firebase] Config load failed: $configErr');
+          runApp(
+            MaterialApp(
+              debugShowCheckedModeBanner: false,
+              home: Scaffold(
+                body: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.wifi_off_rounded, size: 48, color: Colors.red),
+                        const SizedBox(height: 16),
+                        const Text(
+                          'Could not load restaurant configuration.',
+                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          configErr.toString(),
+                          style: const TextStyle(fontSize: 13, color: Colors.grey),
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          return;
+        }
       }
       debugPrint('🚀 [DIAGNOSTIC] Firebase initialized');
       await _configureFirestoreOfflinePersistence();

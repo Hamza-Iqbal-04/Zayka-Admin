@@ -76,7 +76,12 @@ function registerStaffClaimsFunctions(exportsTarget, {
           'No staff profile is linked to this account.',
         );
       }
-      if (staffMatch.data.isActive !== true) {
+      const rawActive = staffMatch.data.isActive;
+      const isActiveTruthy =
+        rawActive === true ||
+        (typeof rawActive === 'number' && rawActive !== 0) ||
+        (typeof rawActive === 'string' && /^(true|yes|1)$/i.test(rawActive.trim()));
+      if (!isActiveTruthy) {
         throw new HttpsError(
           'permission-denied',
           'This staff profile is inactive.',

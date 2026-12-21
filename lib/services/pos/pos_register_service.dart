@@ -602,6 +602,7 @@ class PosRegisterService {
         'void',
         'voided',
         'rejected',
+        'refunded',
         'failed',
         'force_cleared',
         'forcecleared',
