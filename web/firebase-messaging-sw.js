@@ -3,12 +3,18 @@ importScripts('https://www.gstatic.com/firebasejs/9.10.0/firebase-app-compat.js'
 importScripts('https://www.gstatic.com/firebasejs/9.10.0/firebase-messaging-compat.js');
 
 // Initialize from Firebase Hosting auto-config (/__/firebase/init.js) so one build
-// works across every client project (chowking-qa, mddprod-2954f, etc.).
+// works across every client project (qa-chowking, mddprod-2954f, etc.).
 try {
     importScripts('/__/firebase/init.js');
-} catch (_) {}
+} catch (e) {
+    console.error('[firebase-messaging-sw.js] Failed to load /__/firebase/init.js:', e);
+}
 
-if (!firebase.apps.length) {
+const _isLocalSw =
+    self.location &&
+    (self.location.hostname === 'localhost' || self.location.hostname === '127.0.0.1');
+
+if (!firebase.apps.length && _isLocalSw) {
     firebase.initializeApp({
         apiKey: "AIzaSyBtS42vOJrBfLUxGF5viQ4GJLXBvwaf-hU",
         authDomain: "mddprod-2954f.firebaseapp.com",
@@ -20,32 +26,36 @@ if (!firebase.apps.length) {
     });
 }
 
-const messaging = firebase.messaging();
+if (firebase.apps.length) {
+    const messaging = firebase.messaging();
 
-messaging.onBackgroundMessage((payload) => {
-    console.log('[firebase-messaging-sw.js] Received background message ', payload);
-    const data = payload.data || {};
-    const notification = payload.notification || {};
-    const orderId = data.orderId || data.order_id || '';
-    const notificationTitle =
-        notification.title || data.title || 'New order received';
-    const body =
-        notification.body || data.body || data.message || 'Open Zayka Admin to review it.';
-    const notificationOptions = {
-        body,
-        icon: notification.icon || '/favicon.png',
-        badge: '/icons/Icon-192.png',
-        tag: orderId ? `order-${orderId}` : 'zayka-admin-order',
-        renotify: true,
-        requireInteraction: data.requireInteraction !== 'false',
-        data: {
-            ...data,
-            url: data.clickUrl || data.link || '/'
-        }
-    };
+    messaging.onBackgroundMessage((payload) => {
+        console.log('[firebase-messaging-sw.js] Received background message ', payload);
+        const data = payload.data || {};
+        const notification = payload.notification || {};
+        const orderId = data.orderId || data.order_id || '';
+        const notificationTitle =
+            notification.title || data.title || 'New order received';
+        const body =
+            notification.body || data.body || data.message || 'Open Qore Admin to review it.';
+        const notificationOptions = {
+            body,
+            icon: notification.icon || '/favicon.png',
+            badge: '/icons/Icon-192.png',
+            tag: orderId ? `order-${orderId}` : 'qore-admin-order',
+            renotify: true,
+            requireInteraction: data.requireInteraction !== 'false',
+            data: {
+                ...data,
+                url: data.clickUrl || data.link || '/'
+            }
+        };
 
-    self.registration.showNotification(notificationTitle, notificationOptions);
-});
+        self.registration.showNotification(notificationTitle, notificationOptions);
+    });
+} else {
+    console.warn('[firebase-messaging-sw.js] Firebase not initialized; refusing fallback to prod on non-localhost host.');
+}
 
 self.addEventListener('notificationclick', (event) => {
     event.notification.close();

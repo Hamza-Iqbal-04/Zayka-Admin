@@ -424,6 +424,7 @@ class PosPayment {
   /// Per-person item breakdown for split bills.
   /// Keys are person names, values are lists of {name, qty, amount} maps.
   final Map<String, List<Map<String, dynamic>>>? itemAssignments;
+  final List<String>? paidLineIds;
   final DateTime timestamp;
 
   PosPayment({
@@ -441,6 +442,7 @@ class PosPayment {
     this.taxAmount,
     this.taxRate,
     this.itemAssignments,
+    this.paidLineIds,
     DateTime? timestamp,
   })  : appliedAmount = appliedAmount ??
             (PosMoney.fromDouble(amount) - PosMoney.fromDouble(change))
@@ -464,39 +466,80 @@ class PosPayment {
       if (taxAmount != null) 'taxAmount': taxAmount,
       if (taxRate != null) 'taxRate': taxRate,
       if (itemAssignments != null) 'itemAssignments': itemAssignments,
+      if (paidLineIds != null && paidLineIds!.isNotEmpty)
+        'paidLineIds': paidLineIds,
       'timestamp': timestamp.toIso8601String(),
     };
   }
 
+  static int? _safeInt(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    return int.tryParse(raw.toString().trim());
+  }
+
+  static DateTime _safeDateTime(dynamic raw) {
+    if (raw is DateTime) return raw;
+    if (raw is String) return DateTime.tryParse(raw) ?? DateTime.now();
+    if (raw is num) return DateTime.fromMillisecondsSinceEpoch(raw.toInt());
+    try {
+      final dynamic converted = (raw as dynamic)?.toDate?.call();
+      if (converted is DateTime) return converted;
+    } catch (_) {}
+    return DateTime.now();
+  }
+
   factory PosPayment.fromMap(Map<String, dynamic> map) {
+    Map<String, List<Map<String, dynamic>>>? parsedAssignments;
+    final rawAssignments = map['itemAssignments'];
+    if (rawAssignments is Map) {
+      parsedAssignments = {};
+      rawAssignments.forEach((key, value) {
+        if (value is List) {
+          parsedAssignments![key.toString()] = value
+              .whereType<Map>()
+              .map((item) => Map<String, dynamic>.from(item))
+              .toList();
+        }
+      });
+    }
+
+    final rawSplits = map['splits'];
+    final parsedSplits = rawSplits is List
+        ? rawSplits
+            .whereType<Map>()
+            .map((s) => PosPayment.fromMap(Map<String, dynamic>.from(s)))
+            .toList()
+        : <PosPayment>[];
+
+    final rawPaidLines = map['paidLineIds'];
+    final parsedPaidLines = rawPaidLines is List
+        ? rawPaidLines
+            .map((e) => e?.toString().trim() ?? '')
+            .where((e) => e.isNotEmpty)
+            .toList()
+        : null;
+
     return PosPayment(
-      method: map['method'] ?? 'cash',
-      label: map['label'],
+      method: map['method']?.toString() ?? 'cash',
+      label: map['label']?.toString(),
       amount: (map['amount'] as num?)?.toDouble() ?? 0.0,
       change: (map['change'] as num?)?.toDouble() ?? 0.0,
       appliedAmount: (map['appliedAmount'] as num?)?.toDouble(),
-      splits: (map['splits'] as List<dynamic>?)
-              ?.map((s) => PosPayment.fromMap(s as Map<String, dynamic>))
-              .toList() ??
-          [],
-      walletHoldId: map['walletHoldId'] as String?,
-      walletAccountId: map['walletAccountId'] as String?,
-      walletPoints: map['walletPoints'] as int?,
-      walletValueMinor: map['walletValueMinor'] as int?,
-      walletRateVersion: map['walletRateVersion'] as int?,
+      splits: parsedSplits,
+      walletHoldId: map['walletHoldId']?.toString(),
+      walletAccountId: map['walletAccountId']?.toString(),
+      walletPoints: _safeInt(map['walletPoints']),
+      walletValueMinor: _safeInt(map['walletValueMinor']),
+      walletRateVersion: _safeInt(map['walletRateVersion']),
       taxAmount: (map['taxAmount'] as num?)?.toDouble(),
       taxRate: (map['taxRate'] as num?)?.toDouble(),
-      itemAssignments: (map['itemAssignments'] as Map<String, dynamic>?)?.map(
-        (key, value) => MapEntry(
-          key,
-          (value as List<dynamic>)
-              .map((item) => item as Map<String, dynamic>)
-              .toList(),
-        ),
-      ),
-      timestamp: map['timestamp'] != null
-          ? DateTime.tryParse(map['timestamp']) ?? DateTime.now()
-          : DateTime.now(),
+      itemAssignments: parsedAssignments,
+      paidLineIds: (parsedPaidLines != null && parsedPaidLines.isNotEmpty)
+          ? parsedPaidLines
+          : null,
+      timestamp: _safeDateTime(map['timestamp'] ?? map['recordedAt']),
     );
   }
 

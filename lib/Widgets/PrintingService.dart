@@ -2310,13 +2310,16 @@ class PrintingService {
 
     final result = <String, _ReceiptSplitAssignment>{};
     raw.forEach((key, value) {
-      final personName = key.toString().trim();
-      if (personName.isEmpty) return;
+      final rawKey = key.toString().trim();
+      if (rawKey.isEmpty) return;
       final lines = <_ReceiptSplitLine>[];
+      String? innerPersonName;
       double total = 0;
       for (final rawLine in _safeList(value)) {
         final map = _safeMap(rawLine);
         if (map.isEmpty) continue;
+        innerPersonName ??= _firstNonEmpty([map['personName']]);
+        if (innerPersonName.isEmpty) innerPersonName = null;
         final amount = _firstPositiveDouble(
             [map['amount'], map['total'], map['lineTotal']]);
         total += amount;
@@ -2330,15 +2333,21 @@ class PrintingService {
           amount: amount,
         ));
       }
+      final personName =
+          (innerPersonName != null && innerPersonName.trim().isNotEmpty)
+              ? innerPersonName.trim()
+              : rawKey;
       if (lines.isNotEmpty) {
         _ReceiptPayment? matchedPayment;
         for (final p in payments) {
           final cleanLabel = p.label.trim().toLowerCase();
           final cleanPerson = personName.toLowerCase();
+          final cleanKey = rawKey.toLowerCase();
           if (cleanLabel.isNotEmpty &&
               (cleanLabel == cleanPerson ||
                   cleanLabel.startsWith(cleanPerson) ||
-                  cleanPerson.startsWith(cleanLabel))) {
+                  cleanPerson.startsWith(cleanLabel) ||
+                  cleanLabel == cleanKey)) {
             matchedPayment = p;
             break;
           }

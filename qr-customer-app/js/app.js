@@ -180,6 +180,7 @@ function getUrlParams() {
     let tableId = params.get('t');
     let branchId = params.get('b');
     let rotationKey = params.get('r');
+    let sessionId = params.get('session');
 
     // Parse path parameters for clean RESTful URLs: /scan/<branchId>/<tableId>
     const path = window.location.pathname;
@@ -195,6 +196,7 @@ function getUrlParams() {
         tableId: tableId,
         branchIds: branchId ? [branchId] : [],
         rotationKey: rotationKey,
+        sessionId: sessionId,
     };
 }
 
@@ -479,11 +481,29 @@ async function _init() {
         console.warn('[QR] Could not verify subscription:', err);
     }
 
-    // ── Step 3: Validate URL params
-    let { token, tableId } = window.AppState.params;
+    // ── Step 3: Validate URL params (also resolve legacy /order?session=<id> links)
+    let { token, tableId, sessionId } = window.AppState.params;
     let branchIds = Array.isArray(window.AppState.params.branchIds)
         ? window.AppState.params.branchIds : [];
     let branchId = branchIds[0] || '';
+
+    if ((!token || !tableId || !branchId) && sessionId && typeof db !== 'undefined') {
+        try {
+            const sessSnap = await db.collection('qr_sessions').doc(sessionId).get();
+            if (sessSnap.exists) {
+                const sess = sessSnap.data() || {};
+                const sBranch = (Array.isArray(sess.branchIds) && sess.branchIds[0]) || sess.branchId || '';
+                const sTable = sess.tableId || sess.tableNumber || '';
+                const sToken = sess.token || sess.qrToken || '';
+                if (!branchId && sBranch) { branchId = String(sBranch); branchIds = [branchId]; }
+                if (!tableId && sTable) tableId = String(sTable);
+                if (!token && sToken) token = String(sToken);
+                window.AppState.params = { ...window.AppState.params, token, tableId, branchIds };
+            }
+        } catch (sessErr) {
+            console.warn('[QR] Legacy session link lookup failed:', sessErr);
+        }
+    }
 
     const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
     if (isLocal && (!token || !tableId || !branchId)) {

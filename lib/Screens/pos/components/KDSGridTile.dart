@@ -57,6 +57,7 @@ class KDSGridTile extends StatelessWidget {
     final addOnRound = KdsData.intValue(data['addOnRound']);
     final hasActiveAddOns = data['hasActiveAddOns'] == true;
     final orderNotes = data['notes']?.toString() ?? data['specialInstructions']?.toString() ?? '';
+    final returnReason = data['returnReason']?.toString().trim() ?? '';
 
     final tileColor = KDSConfig.getGridTileColor(elapsed);
     final statusLabel = _statusLabel(status);
@@ -250,6 +251,27 @@ class KDSGridTile extends StatelessWidget {
                                 fontSize: 10,
                                 fontWeight: FontWeight.bold,
                                 color: Colors.amber[900],
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    if (returnReason.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Icon(Icons.replay_rounded, size: 12, color: Colors.red[600]),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              'Returned: $returnReason',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.red[700],
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,

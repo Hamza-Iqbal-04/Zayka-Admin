@@ -374,13 +374,22 @@
       });
     })();
 
-    // ✅ Clear service workers immediately on page load to bypass stale PWA caching loops in Safari
+    // ✅ Clear only stale Flutter PWA service workers; preserve firebase-messaging-sw.js for background push.
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.getRegistrations().then(function(registrations) {
         for (var i = 0; i < registrations.length; i++) {
-          registrations[i].unregister().then(function(success) {
-            if (success) console.log('[Boot] Unregistered stale service worker.');
-          });
+          var reg = registrations[i];
+          var scriptUrl = (reg.active && reg.active.scriptURL) ||
+            (reg.installing && reg.installing.scriptURL) ||
+            (reg.waiting && reg.waiting.scriptURL) || '';
+          if (scriptUrl.indexOf('firebase-messaging-sw.js') !== -1) {
+            continue;
+          }
+          if (scriptUrl.indexOf('flutter_service_worker.js') !== -1) {
+            reg.unregister().then(function(success) {
+              if (success) console.log('[Boot] Unregistered stale Flutter service worker.');
+            });
+          }
         }
       }).catch(function(e) {
         console.warn('[Boot] Service worker unregistration failed:', e);

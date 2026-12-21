@@ -19,30 +19,58 @@ function registerAttendanceFunctions(exports, deps) {
         maxInstances: 20,
     });
 
-    function getCallerStaff(request) {
+    function isTruthyFlag(val) {
+        if (val === true) return true;
+        if (typeof val === "number") return val !== 0;
+        if (typeof val === "string") {
+            return /^(true|yes|1)$/i.test(val.trim());
+        }
+        return false;
+    }
+
+    function getStaffBranchList(data = {}) {
+        const ids = new Set();
+        for (const field of ["branchIds", "assignedBranchIds", "branchId"]) {
+            const raw = data[field];
+            const values = Array.isArray(raw) ? raw : [raw];
+            for (const v of values) {
+                const s = String(v ?? "").trim();
+                if (s) ids.add(s);
+            }
+        }
+        return [...ids];
+    }
+
+    function getStaffRoleNormalized(data = {}) {
+        return normalizeStaffRole(data.role || data.roleNormalized || data.staffType);
+    }
+
+    async function getCallerStaff(request) {
         if (!request.auth) {
             throw new HttpsError("unauthenticated", "Authentication is required.");
         }
-        return loadCallableStaffData(request.auth);
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff || !staff.data || !isTruthyFlag(staff.data.isActive)) {
+            throw new HttpsError("permission-denied", "Staff profile is inactive or not found.");
+        }
+        return staff;
     }
 
     function isCallerSuperAdmin(staff) {
         if (!staff || !staff.data) return false;
-        const role = normalizeStaffRole(staff.data.role);
-        return ["super_admin", "superadmin", "dev_admin"].includes(role);
+        const role = getStaffRoleNormalized(staff.data);
+        return ["super_admin", "superadmin", "dev_admin", "devadmin", "admin", "developer", "master"].includes(role);
     }
 
     function isCallerBranchManager(staff, branchId) {
         if (!staff || !staff.data) return false;
         if (isCallerSuperAdmin(staff)) return true;
-        const role = normalizeStaffRole(staff.data.role);
-        const isManagerRole = ["branch_admin", "manager", "admin"].includes(role);
+        const role = getStaffRoleNormalized(staff.data);
+        const isManagerRole = ["branch_admin", "branchadmin", "branch_manager", "branchmanager", "manager", "admin"].includes(role);
         const hasPerm = hasTruthyPermission(staff.data, ["canManageAttendance", "canManageStaff"]);
         if (!isManagerRole && !hasPerm) return false;
 
-        const branchIds = Array.isArray(staff.data.branchIds)
-            ? staff.data.branchIds.map(String)
-            : [];
+        const branchIds = getStaffBranchList(staff.data);
         if (branchIds.includes("all") || branchIds.includes("*")) return true;
         return branchId ? branchIds.includes(String(branchId)) : false;
     }
@@ -115,9 +143,7 @@ function registerAttendanceFunctions(exports, deps) {
             targetStaffData = snap.data() || {};
         }
 
-        const staffBranchIds = Array.isArray(targetStaffData.branchIds)
-            ? targetStaffData.branchIds.map(String)
-            : [];
+        const staffBranchIds = getStaffBranchList(targetStaffData);
         if (
             !staffBranchIds.includes(requestedBranchId) &&
             !staffBranchIds.includes("all") &&
@@ -155,12 +181,19 @@ function registerAttendanceFunctions(exports, deps) {
             logger.warn("[attendanceClockIn] Failed to load config, using fallbacks:", err);
         }
 
-        // Geofencing verification
-        const lat = typeof data.latitude === "number" ? data.latitude : null;
-        const lng = typeof data.longitude === "number" ? data.longitude : null;
+        // Geofencing verification (accept both latitude/longitude and legacy lat/lng)
+        const lat = typeof data.latitude === "number"
+            ? data.latitude
+            : (typeof data.lat === "number" ? data.lat : null);
+        const lng = typeof data.longitude === "number"
+            ? data.longitude
+            : (typeof data.lng === "number" ? data.lng : null);
         let locationAudit = null;
 
         if (cfg.geofence_validation_mode === "strict" || cfg.geofence_validation_mode === "strict_geofence") {
+            if (data.isMocked === true) {
+                throw new HttpsError("failed-precondition", "Mock location detected. Attendance action blocked.");
+            }
             if (lat === null || lng === null) {
                 throw new HttpsError("failed-precondition", "Geolocation is strictly required to clock in at this branch. Please enable GPS permissions.");
             }
@@ -503,6 +536,12 @@ function registerAttendanceFunctions(exports, deps) {
                 }
             }
 
+            const outLat = typeof data.latitude === "number"
+                ? data.latitude
+                : (typeof data.lat === "number" ? data.lat : null);
+            const outLng = typeof data.longitude === "number"
+                ? data.longitude
+                : (typeof data.lng === "number" ? data.lng : null);
             const updates = {
                 clockOut: FieldValue.serverTimestamp(),
                 totalHoursWorked: Math.round(netHours * 100) / 100,
@@ -514,7 +553,16 @@ function registerAttendanceFunctions(exports, deps) {
                 earlyLeaveMinutes,
                 overtimeMinutes,
                 status: isSuspicious ? "suspicious" : updatedStatus,
-                isSuspicious,
+                ...(outLat !== null && outLng !== null
+                    ? {
+                          lastClockOutLocation: {
+                              lat: outLat,
+                              lng: outLng,
+                              accuracy: typeof data.accuracy === "number" ? data.accuracy : null,
+                              validatedAt: FieldValue.serverTimestamp(),
+                          },
+                      }
+                    : {}),
                 lastUpdated: FieldValue.serverTimestamp(),
                 updatedAt: FieldValue.serverTimestamp(),
             };

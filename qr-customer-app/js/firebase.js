@@ -5,19 +5,34 @@ let app, db, auth, functions;
 
 async function initFirebase() {
     // ── 1. Load Firebase config from hosting reserved endpoint ──────────────
-    // The /__/firebase/init.json endpoint is served by Firebase Hosting and
-    // never hits the ** rewrite rule. If it fails (local dev, network issue)
-    // we fall back to the hardcoded project config — no secrets involved.
+    // Retry transient network issues. On non-localhost origins, refuse to fall
+    // back to production mddprod-2954f so QA scans never hit live prod data.
+    const isLocalHost =
+        window.location.hostname === 'localhost' ||
+        window.location.hostname === '127.0.0.1';
     let firebaseConfig = null;
-    try {
-        const ac = new AbortController();
-        const timeout = setTimeout(() => ac.abort(), 3000);
-        const response = await fetch('/__/firebase/init.json', { signal: ac.signal });
-        clearTimeout(timeout);
-        if (!response.ok) throw new Error('Hosting config not OK: ' + response.status);
-        firebaseConfig = await response.json();
-    } catch (e) {
-        console.warn('[QR] firebase/init.json unavailable:', e.message, '— using fallback config');
+    let lastCfgErr = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+            const ac = new AbortController();
+            const timeout = setTimeout(() => ac.abort(), 6000);
+            const response = await fetch('/__/firebase/init.json', { signal: ac.signal });
+            clearTimeout(timeout);
+            if (!response.ok) throw new Error('Hosting config not OK: ' + response.status);
+            firebaseConfig = await response.json();
+            break;
+        } catch (e) {
+            lastCfgErr = e;
+            console.warn('[QR] firebase/init.json attempt', attempt, 'failed:', e.message);
+            if (attempt < 2) await new Promise((r) => setTimeout(r, 500));
+        }
+    }
+
+    if (!firebaseConfig && !isLocalHost) {
+        throw new Error(
+            'Unable to load restaurant configuration (/__/firebase/init.json): ' +
+            (lastCfgErr?.message || 'network error')
+        );
     }
 
     // Guard: don't re-initialize if Firebase SDK already has an app
