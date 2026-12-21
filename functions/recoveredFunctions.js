@@ -956,12 +956,24 @@ async function processReportJob(ctx, jobId) {
             .where("timestamp", "<=", ctx.admin.firestore.Timestamp.fromDate(end))
             .limit(5000)
             .get();
+        const orderTypeFilter = lower(job.orderTypeFilter || "all");
+        const statusFilter = lower(job.statusFilter || "all");
         const orders = orderSnap.docs
             .map((doc) => ({ id: doc.id, ...doc.data() }))
             .filter((order) => {
                 if (!branchIds.length) return true;
                 const orderBranches = ctx.normalizeIdList(order.branchIds);
                 return orderBranches.some((branchId) => branchIds.includes(branchId));
+            })
+            .filter((order) => {
+                if (!orderTypeFilter || orderTypeFilter === "all") return true;
+                const type = lower(order.orderType || order.Order_type || order.type).replace(/[-\s]+/g, "_");
+                return type === orderTypeFilter.replace(/[-\s]+/g, "_");
+            })
+            .filter((order) => {
+                if (!statusFilter || statusFilter === "all") return true;
+                const st = lower(order.status || order.orderStatus).replace(/[-\s]+/g, "_");
+                return st === statusFilter.replace(/[-\s]+/g, "_");
             });
 
         const format = lower(job.format) === "xlsx" || lower(job.format) === "excel" ? "xlsx" : "pdf";

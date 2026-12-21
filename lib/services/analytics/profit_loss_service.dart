@@ -17,6 +17,10 @@ import '../aggregators/aggregator_service.dart';
 class ProfitLossSnapshot {
   // ── Revenue ────────────────────────────────────────────────────────────────
   final double totalRevenue;
+  final double grossSales;
+  final double totalDiscounts;
+  final double totalTax;
+  final double totalRefunds;
 
   // ── COGS (Cost of Goods Sold from dish costs) ──────────────────────────────
   final double totalCogs;
@@ -59,6 +63,10 @@ class ProfitLossSnapshot {
 
   const ProfitLossSnapshot({
     required this.totalRevenue,
+    this.grossSales = 0,
+    this.totalDiscounts = 0,
+    this.totalTax = 0,
+    this.totalRefunds = 0,
     required this.totalCogs,
     this.wasteLoss = 0,
     this.interBranchTransferCredit = 0,
@@ -91,6 +99,10 @@ class ProfitLossSnapshot {
 
   factory ProfitLossSnapshot.empty({String? errorMessage}) => ProfitLossSnapshot(
         totalRevenue: 0,
+        grossSales: 0,
+        totalDiscounts: 0,
+        totalTax: 0,
+        totalRefunds: 0,
         totalCogs: 0,
         wasteLoss: 0,
         interBranchTransferCredit: 0,
@@ -118,6 +130,10 @@ class ProfitLossSnapshot {
 
   factory ProfitLossSnapshot.fromMap(Map<String, dynamic> map) => ProfitLossSnapshot(
         totalRevenue: (map['totalRevenue'] as num?)?.toDouble() ?? 0,
+        grossSales: (map['grossSales'] as num?)?.toDouble() ?? 0,
+        totalDiscounts: (map['totalDiscounts'] as num?)?.toDouble() ?? 0,
+        totalTax: (map['totalTax'] as num?)?.toDouble() ?? 0,
+        totalRefunds: (map['totalRefunds'] as num?)?.toDouble() ?? 0,
         totalCogs: (map['totalCogs'] as num?)?.toDouble() ?? 0,
         wasteLoss: (map['wasteLoss'] as num?)?.toDouble() ?? 0,
         interBranchTransferCredit: (map['interBranchTransferCredit'] as num?)?.toDouble() ?? 0,
@@ -145,6 +161,10 @@ class ProfitLossSnapshot {
 
   Map<String, dynamic> toMap() => {
         'totalRevenue': totalRevenue,
+        'grossSales': grossSales,
+        'totalDiscounts': totalDiscounts,
+        'totalTax': totalTax,
+        'totalRefunds': totalRefunds,
         'totalCogs': totalCogs,
         'wasteLoss': wasteLoss,
         'interBranchTransferCredit': interBranchTransferCredit,
@@ -202,12 +222,22 @@ class ProfitLossService {
 
       final startOfDay = TimeUtils.startOfRestaurantDay(start);
       final endOfDay = TimeUtils.endOfRestaurantDay(end);
-      
+      final sortedBranchIds = List<String>.from(normalizedBranchIds)..sort();
+      final cacheScope =
+          sortedBranchIds.isEmpty ? 'all' : sortedBranchIds.join('_');
+      final cacheId =
+          'mtd_cache_v3_${cacheScope}_${_dateStr(start)}_${_dateStr(end)}';
+
       final now = DateTime.now();
-      if (useCache && startOfDay.day == 1 && startOfDay.month == endOfDay.month && startOfDay.year == endOfDay.year) {
-        final cacheId = 'mtd_cache_v2_${normalizedBranchIds.isEmpty ? "all" : normalizedBranchIds.join('_')}_${startOfDay.year}_${startOfDay.month}';
+      final isFullCurrentMtd = useCache &&
+          start.day == 1 &&
+          start.month == end.month &&
+          start.year == end.year &&
+          end.year == now.year &&
+          end.month == now.month;
+      if (isFullCurrentMtd) {
         final cacheRef = _db.collection('financial_statement_cache').doc(cacheId);
-        
+
         try {
           final cacheSnap = await cacheRef.get();
           if (cacheSnap.exists) {
@@ -219,9 +249,14 @@ class ProfitLossService {
             } else if (cachedAtRaw is String) {
               cachedAt = DateTime.tryParse(cachedAtRaw);
             }
-            
-            if (cachedAt != null && now.difference(cachedAt).inHours < 2) {
-              return ProfitLossSnapshot.fromMap(data['incomeStatement'] as Map<String, dynamic>);
+
+            final inc = data['incomeStatement'];
+            if (inc is Map &&
+                cachedAt != null &&
+                now.difference(cachedAt).inHours < 2) {
+              return ProfitLossSnapshot.fromMap(
+                Map<String, dynamic>.from(inc),
+              );
             }
           }
         } catch (e) {
@@ -229,7 +264,12 @@ class ProfitLossService {
         }
       }
 
-      final rangeDays = endOfDay.difference(startOfDay).inDays + 1;
+      // Use calendar-day difference so restaurant-day rollovers across midnight
+      // do not inflate rangeDays by +1.
+      final rangeDays = DateTime(end.year, end.month, end.day)
+              .difference(DateTime(start.year, start.month, start.day))
+              .inDays +
+          1;
 
       // ── 1. Revenue + COGS from completed orders ───────────────────────────
       // Reuse already-fetched orders from AnalyticsCacheService when supplied
@@ -238,6 +278,9 @@ class ProfitLossService {
           await _fetchOrders(normalizedBranchIds, startOfDay, endOfDay);
 
       double totalRevenue = 0.0;
+      double totalDiscounts = 0.0;
+      double totalTax = 0.0;
+      double totalRefunds = 0.0;
       double pointsRevenue = 0.0;
       double realMoneyRevenue = 0.0;
       final billableOrderData = <Map<String, dynamic>>[];
@@ -245,9 +288,25 @@ class ProfitLossService {
         final orderData = orderDoc.data();
         final isBillable = AppConstants.isRevenueOrder(orderData);
         if (isBillable) {
-          final amt = _doubleFromValue(orderData['totalAmount'] ??
+          final rawAmt = _doubleFromValue(orderData['totalAmount'] ??
               orderData['grandTotal'] ??
               orderData['amount']);
+          final orderRefund = _doubleFromValue(
+            orderData['refundAmount'] ?? orderData['refundedAmount'],
+          ).clamp(0.0, rawAmt);
+          final amt = (rawAmt - orderRefund).clamp(0.0, double.infinity);
+          totalRefunds += orderRefund;
+          totalDiscounts += _firstPositive([
+            orderData['discountAmount'],
+            orderData['promoDiscount'],
+            orderData['discount'],
+            orderData['couponDiscount'],
+          ]);
+          totalTax += _firstPositive([
+            orderData['taxAmount'],
+            orderData['vatAmount'],
+            orderData['tax'],
+          ]);
           totalRevenue += amt;
           
           // Calculate Points vs Real Money Revenue
@@ -397,7 +456,13 @@ class ProfitLossService {
       final aggregatorConfigs = parallelResults[3] as List<AggregatorConfig>;
 
       // COGS is calculated from completed POS sales + waste loss minus transfer-out credits
-      final effectiveCogs = (totalCogs + wasteLoss - transferOutCredit)
+      final rawEffectiveCogs = totalCogs + wasteLoss - transferOutCredit;
+      if (rawEffectiveCogs < 0) {
+        warnings.add(
+          'Inter-branch transfer-out credits (${transferOutCredit.toStringAsFixed(2)}) exceed sales COGS + waste (${(totalCogs + wasteLoss).toStringAsFixed(2)}); COGS floored at 0.00.',
+        );
+      }
+      final effectiveCogs = rawEffectiveCogs
           .clamp(0.0, double.infinity)
           .toDouble();
       final grossProfit = totalRevenue - effectiveCogs;
@@ -657,8 +722,8 @@ class ProfitLossService {
               staffRole: sd['role'] ?? '',
               salary: salary,
               records: staffRecords,
-              startDate: DateTime(year, month, 1),
-              endDate: DateTime(year, month + 1, 0),
+              startDate: overlapStart,
+              endDate: overlapEnd,
               config: staffConfig,
               branchIds: payrollBranchIds.isNotEmpty
                   ? payrollBranchIds
@@ -689,8 +754,13 @@ class ProfitLossService {
       final pointsProfit = _roundMoney(pointsRevenue - (totalCosts * pointsFraction));
       final realMoneyProfit = _roundMoney(realMoneyRevenue - (totalCosts * realMoneyFraction));
 
+      final grossSales = totalRevenue + totalDiscounts + totalRefunds;
       final snapshot = ProfitLossSnapshot(
         totalRevenue: totalRevenue,
+        grossSales: grossSales,
+        totalDiscounts: totalDiscounts,
+        totalTax: totalTax,
+        totalRefunds: totalRefunds,
         realMoneyRevenue: realMoneyRevenue,
         pointsRevenue: pointsRevenue,
         realMoneyProfit: realMoneyProfit,
@@ -716,8 +786,7 @@ class ProfitLossService {
         labourCostFromSavedRun: labourFromSavedRun,
       );
 
-      if (useCache && startOfDay.day == 1 && startOfDay.month == endOfDay.month && startOfDay.year == endOfDay.year) {
-        final cacheId = 'mtd_cache_v2_${normalizedBranchIds.isEmpty ? "all" : normalizedBranchIds.join('_')}_${startOfDay.year}_${startOfDay.month}';
+      if (isFullCurrentMtd) {
         final cacheRef = _db.collection('financial_statement_cache').doc(cacheId);
         try {
           await cacheRef.set({
@@ -755,7 +824,7 @@ class ProfitLossService {
     final rows = <Map<String, dynamic>>[];
     for (final doc in expenseDocs) {
       final expense = ExpenseModel.fromFirestore(doc);
-      if (expense.category == ExpenseCategory.salaries) continue;
+      if (_isPayrollExpense(expense)) continue;
       if (_isInventoryPurchaseExpense(expense)) continue;
       if (ExpenseService.isCancelledOrVoided(expense)) continue;
       final proration = normalizedBranchIds.isEmpty
@@ -893,6 +962,28 @@ class ProfitLossService {
     return docsById.values.toList();
   }
 
+  bool _isPayrollExpense(ExpenseModel expense) {
+    final sourceType =
+        expense.extraFields['sourceType']?.toString().toLowerCase() ?? '';
+    return sourceType == 'payroll' ||
+        expense.category == ExpenseCategory.salaries ||
+        expense.tags.any((tag) => tag.toLowerCase() == 'payroll') ||
+        (expense.extraFields['linkedPayrollRunId']?.toString().isNotEmpty ??
+            false) ||
+        expense.id.startsWith('payroll_');
+  }
+
+  bool _isVoidPayrollRun(Map<String, dynamic> data) {
+    final status = (data['status'] ?? '').toString().toLowerCase().trim();
+    return status == 'cancelled' ||
+        status == 'canceled' ||
+        status == 'void' ||
+        status == 'voided' ||
+        status == 'deleted' ||
+        status == 'draft' ||
+        status == 'rejected';
+  }
+
   bool _isInventoryPurchaseExpense(ExpenseModel expense) {
     final tags = expense.tags.map((tag) => tag.toLowerCase()).toSet();
     final sourceType =
@@ -937,6 +1028,7 @@ class ProfitLossService {
       final latestAtByScope = <String, DateTime>{};
       for (final doc in snap.docs) {
         final data = doc.data();
+        if (_isVoidPayrollRun(data)) continue;
         final runBranches = ExpenseService.normalizeBranchIds(
             (data['branchIds'] as List? ?? []).map((id) => id.toString()));
         final scopeKey = data['scopeKey']?.toString() ??
@@ -1009,7 +1101,8 @@ class ProfitLossService {
       final deterministicDoc =
           await _db.collection('payroll_runs').doc(deterministicId).get();
       if (deterministicDoc.exists) {
-        return deterministicDoc.data() as Map<String, dynamic>;
+        final detData = deterministicDoc.data() as Map<String, dynamic>;
+        if (!_isVoidPayrollRun(detData)) return detData;
       }
 
       try {
@@ -1019,10 +1112,11 @@ class ProfitLossService {
             .where('year', isEqualTo: year)
             .where('scopeKey', isEqualTo: targetScopeKey)
             .orderBy('runAt', descending: true)
-            .limit(1)
+            .limit(5)
             .get();
-        if (exactSnap.docs.isNotEmpty) {
-          return exactSnap.docs.first.data();
+        for (final doc in exactSnap.docs) {
+          final data = doc.data();
+          if (!_isVoidPayrollRun(data)) return data;
         }
       } catch (_) {}
 
@@ -1035,6 +1129,7 @@ class ProfitLossService {
           .get();
       for (final doc in fallback.docs) {
         final data = doc.data();
+        if (_isVoidPayrollRun(data)) continue;
         final sk = data['scopeKey'] as String? ??
             PayrollService.buildScopeKey(ExpenseService.normalizeBranchIds(
                 (data['branchIds'] as List? ?? []).map((id) => id.toString())));
@@ -1186,10 +1281,22 @@ class ProfitLossService {
       double total = 0;
       for (final doc in docsById.values) {
         final data = doc.data();
+        final wasteStatus =
+            (data['status'] ?? '').toString().toLowerCase().trim();
+        if (wasteStatus == 'cancelled' ||
+            wasteStatus == 'canceled' ||
+            wasteStatus == 'void' ||
+            wasteStatus == 'voided' ||
+            wasteStatus == 'deleted' ||
+            wasteStatus == 'reversed') {
+          continue;
+        }
         if (branchIds.isNotEmpty) {
-          final wasteBranches = ExpenseService.normalizeBranchIds(
-              (data['branchIds'] as List? ?? const [])
-                  .map((id) => id.toString()));
+          final wasteBranches = ExpenseService.normalizeBranchIds([
+            ...(data['branchIds'] as List? ?? const [])
+                .map((id) => id.toString()),
+            if (data['branchId'] != null) data['branchId'].toString(),
+          ]);
           if (wasteBranches.isEmpty || !wasteBranches.any(branchIds.contains)) {
             continue;
           }
@@ -1223,21 +1330,32 @@ class ProfitLossService {
     final normalized = ExpenseService.normalizeBranchIds(branchIds);
     if (normalized.isEmpty) return 0.0;
     try {
-      final snap = await _db
-          .collection(AppConstants.collectionStockTransfers)
-          .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
-          .where('createdAt', isLessThanOrEqualTo: Timestamp.fromDate(end))
-          .get();
+      final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      for (var i = 0; i < normalized.length; i += 10) {
+        final chunk = normalized.sublist(
+          i,
+          (i + 10).clamp(0, normalized.length),
+        );
+        final snap = await _db
+            .collection(AppConstants.collectionStockTransfers)
+            .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+            .where('createdAt', isLessThanOrEqualTo: Timestamp.fromDate(end))
+            .where('branchIds', arrayContainsAny: chunk)
+            .get();
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+      }
 
       double credit = 0.0;
-      for (final doc in snap.docs) {
+      for (final doc in docsById.values) {
         final data = doc.data();
         final status = (data['status'] ?? '').toString().toLowerCase();
         if (status == 'cancelled' || status == 'rejected' || status == 'draft') {
           continue;
         }
-        final source = (data['sourceBranchId'] ?? '').toString().trim();
-        final dest = (data['destinationBranchId'] ?? '').toString().trim();
+        final source = (data['sourceBranchId'] ?? data['fromBranchId'] ?? '').toString().trim();
+        final dest = (data['destinationBranchId'] ?? data['toBranchId'] ?? '').toString().trim();
 
         if (normalized.contains(source) && !normalized.contains(dest)) {
           final rawItems = data['items'];

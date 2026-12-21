@@ -11,6 +11,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import '../../constants.dart';
+import '../../Models/expense_model.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../expenses/expense_service.dart';
 
@@ -148,7 +149,8 @@ class LedgerSummary {
       }
     }
 
-    final net = rev - (waste + exp + po + pay);
+    // Exclude non-cash waste from net cash flow calculation.
+    final net = rev - (exp + po + pay);
 
     return LedgerSummary(
       totalRevenue: rev,
@@ -232,43 +234,55 @@ class LedgerService {
     DateTime end,
   ) async {
     try {
-      final snap = await _db
+      final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      final base = _db
           .collection(AppConstants.collectionOrders)
           .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
-          .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(end))
-          .get();
+          .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(end));
+
+      if (branchIds.isEmpty) {
+        final snap = await base.get();
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+      } else {
+        for (var i = 0; i < branchIds.length; i += 10) {
+          final chunk =
+              branchIds.sublist(i, (i + 10).clamp(0, branchIds.length));
+          final snap =
+              await base.where('branchIds', arrayContainsAny: chunk).get();
+          for (final doc in snap.docs) {
+            docsById[doc.id] = doc;
+          }
+        }
+      }
 
       final entries = <LedgerEntry>[];
-      const terminalStatuses = {
-        'delivered',
-        'paid',
-        'completed',
-        'collected',
-        'done',
-        'served',
-        'pickedup'
-      };
 
-      for (final doc in snap.docs) {
+      for (final doc in docsById.values) {
         final data = doc.data();
-        final docBranches = ExpenseService.normalizeBranchIds(
-            (data['branchIds'] as List? ?? []).map((e) => e.toString()));
+        final docBranches = ExpenseService.normalizeBranchIds([
+          ...(data['branchIds'] as List? ?? []).map((e) => e.toString()),
+          if (data['branchId'] != null) data['branchId'].toString(),
+        ]);
 
         if (branchIds.isNotEmpty &&
             !docBranches.any((b) => branchIds.contains(b))) {
           continue;
         }
 
-        final status = (data['status'] ?? '').toString().toLowerCase();
-        final isExchange = data['isExchange'] == true;
-        final isBillable = terminalStatuses.contains(status) ||
-            (isExchange && status == AppConstants.statusPreparing);
+        if (!AppConstants.isRevenueOrder(data)) continue;
 
-        if (!isBillable) continue;
-
-        final amount = _doubleFromValue(data['totalAmount'] ??
+        final status = (data['status'] ?? data['orderStatus'] ?? '')
+            .toString()
+            .toLowerCase();
+        final rawAmount = _doubleFromValue(data['totalAmount'] ??
             data['grandTotal'] ??
             data['amount']);
+        final refunded = _doubleFromValue(
+          data['refundAmount'] ?? data['refundedAmount'],
+        ).clamp(0.0, rawAmount);
+        final amount = (rawAmount - refunded).clamp(0.0, double.infinity);
         if (amount <= 0) continue;
 
         final timestamp = _timestampToDate(data['timestamp']) ?? start;
@@ -307,17 +321,45 @@ class LedgerService {
     DateTime end,
   ) async {
     try {
-      final snap = await _db
+      final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      final base = _db
           .collection(AppConstants.collectionWasteEntries)
           .where('wasteDate', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
-          .where('wasteDate', isLessThanOrEqualTo: Timestamp.fromDate(end))
-          .get();
+          .where('wasteDate', isLessThanOrEqualTo: Timestamp.fromDate(end));
+
+      if (branchIds.isEmpty) {
+        final snap = await base.get();
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+      } else {
+        for (var i = 0; i < branchIds.length; i += 10) {
+          final chunk =
+              branchIds.sublist(i, (i + 10).clamp(0, branchIds.length));
+          final snap =
+              await base.where('branchIds', arrayContainsAny: chunk).get();
+          for (final doc in snap.docs) {
+            docsById[doc.id] = doc;
+          }
+        }
+      }
 
       final entries = <LedgerEntry>[];
-      for (final doc in snap.docs) {
+      for (final doc in docsById.values) {
         final data = doc.data();
-        final docBranches = ExpenseService.normalizeBranchIds(
-            (data['branchIds'] as List? ?? []).map((e) => e.toString()));
+        final status = (data['status'] ?? '').toString().toLowerCase().trim();
+        if (status == 'cancelled' ||
+            status == 'canceled' ||
+            status == 'void' ||
+            status == 'voided' ||
+            status == 'deleted' ||
+            status == 'reversed') {
+          continue;
+        }
+        final docBranches = ExpenseService.normalizeBranchIds([
+          ...(data['branchIds'] as List? ?? []).map((e) => e.toString()),
+          if (data['branchId'] != null) data['branchId'].toString(),
+        ]);
 
         if (branchIds.isNotEmpty &&
             !docBranches.any((b) => branchIds.contains(b))) {
@@ -366,48 +408,98 @@ class LedgerService {
     DateTime end,
   ) async {
     try {
-      final snap = await _db.collection(AppConstants.collectionExpenses).get();
+      final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      if (branchIds.isEmpty) {
+        final snap = await _db.collection(AppConstants.collectionExpenses).get();
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+      } else {
+        for (var i = 0; i < branchIds.length; i += 10) {
+          final chunk =
+              branchIds.sublist(i, (i + 10).clamp(0, branchIds.length));
+          final snap = await _db
+              .collection(AppConstants.collectionExpenses)
+              .where('branchIds', arrayContainsAny: chunk)
+              .get();
+          for (final doc in snap.docs) {
+            docsById[doc.id] = doc;
+          }
+        }
+      }
+
       final entries = <LedgerEntry>[];
+      for (final doc in docsById.values) {
+        final expense = ExpenseModel.fromFirestore(doc);
+        if (ExpenseService.isCancelledOrVoided(expense)) continue;
+        final sourceType =
+            expense.extraFields['sourceType']?.toString().toLowerCase() ?? '';
+        final isPayroll = sourceType == 'payroll' ||
+            expense.category == ExpenseCategory.salaries ||
+            expense.tags.any((t) => t.toLowerCase() == 'payroll') ||
+            expense.id.startsWith('payroll_');
+        if (isPayroll) continue; // Handled in payroll
 
-      for (final doc in snap.docs) {
+        final proration = branchIds.isEmpty
+            ? 1.0
+            : ExpenseService.prorationFactorForBranches(
+                expense.branchIds,
+                branchIds,
+              );
+        if (proration <= 0) continue;
+
         final data = doc.data();
-        final docBranches = ExpenseService.normalizeBranchIds(
-            (data['branchIds'] as List? ?? []).map((e) => e.toString()));
-
-        if (branchIds.isNotEmpty &&
-            !docBranches.any((b) => branchIds.contains(b))) {
+        if (expense.paymentHistory.isNotEmpty) {
+          for (final payment in expense.paymentHistory) {
+            if (payment.paidAt.isBefore(start) || payment.paidAt.isAfter(end)) {
+              continue;
+            }
+            final amt = payment.amount * proration;
+            if (amt <= 0) continue;
+            entries.add(LedgerEntry(
+              id: 'exp_${doc.id}_${payment.id}',
+              timestamp: payment.paidAt,
+              type: LedgerEntryType.expense,
+              title: expense.title,
+              description:
+                  expense.description ?? 'Category: ${expense.category.name}',
+              amount: amt,
+              isDebit: true,
+              branchId: expense.branchIds.isNotEmpty
+                  ? expense.branchIds.first
+                  : null,
+              sourceCollection: AppConstants.collectionExpenses,
+              sourceDocId: doc.id,
+              status: expense.status.name,
+              category: expense.category.name,
+              rawDetails: data,
+            ));
+          }
           continue;
         }
 
-        final startDate = _timestampToDate(data['startDate'] ?? data['date']);
-        if (startDate == null) continue;
-
-        final category = data['category']?.toString() ?? 'other';
-        if (category == 'salaries') continue; // Handled in payroll
-
-        final amount = _doubleFromValue(data['amount']);
+        if (expense.startDate.isBefore(start) ||
+            expense.startDate.isAfter(end)) {
+          continue;
+        }
+        final amount = expense.amount * proration;
         if (amount <= 0) continue;
-
-        // Check if date falls in range
-        if (startDate.isBefore(start) || startDate.isAfter(end)) continue;
-
-        final title = data['title'] ?? 'Operating Expense';
-        final description = data['description'] ?? 'Category: $category';
-        final status = data['status'] ?? 'paid';
 
         entries.add(LedgerEntry(
           id: 'exp_${doc.id}',
-          timestamp: startDate,
+          timestamp: expense.startDate,
           type: LedgerEntryType.expense,
-          title: title.toString(),
-          description: description.toString(),
+          title: expense.title,
+          description:
+              expense.description ?? 'Category: ${expense.category.name}',
           amount: amount,
-          isDebit: true, // Debit / Expense
-          branchId: docBranches.isNotEmpty ? docBranches.first : null,
+          isDebit: true,
+          branchId:
+              expense.branchIds.isNotEmpty ? expense.branchIds.first : null,
           sourceCollection: AppConstants.collectionExpenses,
           sourceDocId: doc.id,
-          status: status.toString(),
-          category: category,
+          status: expense.status.name,
+          category: expense.category.name,
           rawDetails: data,
         ));
       }
@@ -425,30 +517,65 @@ class LedgerService {
     DateTime end,
   ) async {
     try {
-      final snap = await _db
+      final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      final base = _db
           .collection(AppConstants.collectionPurchaseOrders)
           .where('orderDate', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
-          .where('orderDate', isLessThanOrEqualTo: Timestamp.fromDate(end))
-          .get();
+          .where('orderDate', isLessThanOrEqualTo: Timestamp.fromDate(end));
+
+      if (branchIds.isEmpty) {
+        final snap = await base.get();
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+      } else {
+        for (var i = 0; i < branchIds.length; i += 10) {
+          final chunk =
+              branchIds.sublist(i, (i + 10).clamp(0, branchIds.length));
+          final snap =
+              await base.where('branchIds', arrayContainsAny: chunk).get();
+          for (final doc in snap.docs) {
+            docsById[doc.id] = doc;
+          }
+        }
+      }
 
       final entries = <LedgerEntry>[];
-      for (final doc in snap.docs) {
+      for (final doc in docsById.values) {
         final data = doc.data();
-        final docBranches = ExpenseService.normalizeBranchIds(
-            (data['branchIds'] as List? ?? []).map((e) => e.toString()));
+        final status = (data['status'] ?? '').toString().toLowerCase().trim();
+        if (status == 'draft' ||
+            status == 'cancelled' ||
+            status == 'canceled' ||
+            status == 'deleted' ||
+            status == 'rejected' ||
+            status == 'request_pending' ||
+            status == 'request_rejected') {
+          continue;
+        }
+        final docBranches = ExpenseService.normalizeBranchIds([
+          ...(data['branchIds'] as List? ?? []).map((e) => e.toString()),
+          if (data['branchId'] != null) data['branchId'].toString(),
+        ]);
 
         if (branchIds.isNotEmpty &&
             !docBranches.any((b) => branchIds.contains(b))) {
           continue;
         }
 
-        final amount = _doubleFromValue(data['totalAmount'] ?? data['amount']);
+        final proration = branchIds.isEmpty
+            ? 1.0
+            : ExpenseService.prorationFactorForBranches(
+                docBranches,
+                branchIds,
+              );
+        final amount = _doubleFromValue(data['totalAmount'] ?? data['amount']) *
+            proration;
         if (amount <= 0) continue;
 
         final timestamp = _timestampToDate(data['orderDate']) ?? start;
         final poNum = data['poNumber'] ?? data['orderNumber'] ?? doc.id;
         final supplierName = data['supplierName'] ?? 'Supplier Procurement';
-        final status = data['status'] ?? 'completed';
 
         entries.add(LedgerEntry(
           id: 'po_${doc.id}',
@@ -461,7 +588,7 @@ class LedgerService {
           branchId: docBranches.isNotEmpty ? docBranches.first : null,
           sourceCollection: AppConstants.collectionPurchaseOrders,
           sourceDocId: doc.id,
-          status: status.toString(),
+          status: status,
           category: 'Procurement',
           rawDetails: data,
         ));
@@ -488,7 +615,13 @@ class LedgerService {
 
         // Status filter: Only approved or paid payroll runs belong on the activity ledger
         final status = (data['status'] ?? '').toString().toLowerCase().trim();
-        if (status == 'cancelled' || status == 'draft') {
+        if (status == 'cancelled' ||
+            status == 'canceled' ||
+            status == 'void' ||
+            status == 'voided' ||
+            status == 'deleted' ||
+            status == 'rejected' ||
+            status == 'draft') {
           continue;
         }
 
@@ -547,20 +680,42 @@ class LedgerService {
     DateTime end,
   ) async {
     try {
-      final snap = await _db
+      final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      final base = _db
           .collection(AppConstants.collectionStockTransfers)
-          .get();
+          .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+          .where('createdAt', isLessThanOrEqualTo: Timestamp.fromDate(end));
+
+      if (branchIds.isEmpty) {
+        final snap = await base.get();
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+      } else {
+        for (var i = 0; i < branchIds.length; i += 10) {
+          final chunk =
+              branchIds.sublist(i, (i + 10).clamp(0, branchIds.length));
+          final snap =
+              await base.where('branchIds', arrayContainsAny: chunk).get();
+          for (final doc in snap.docs) {
+            docsById[doc.id] = doc;
+          }
+        }
+      }
 
       final entries = <LedgerEntry>[];
-      for (final doc in snap.docs) {
+      for (final doc in docsById.values) {
         final data = doc.data();
         final createdAt = _timestampToDate(data['createdAt'] ?? data['transferDate']);
         if (createdAt == null) continue;
 
         if (createdAt.isBefore(start) || createdAt.isAfter(end)) continue;
 
-        final fromBranch = data['fromBranchId'] ?? '';
-        final toBranch = data['toBranchId'] ?? '';
+        final fromBranch =
+            (data['sourceBranchId'] ?? data['fromBranchId'] ?? '').toString();
+        final toBranch =
+            (data['destinationBranchId'] ?? data['toBranchId'] ?? '')
+                .toString();
 
         if (branchIds.isNotEmpty &&
             !branchIds.contains(fromBranch) &&
@@ -568,9 +723,30 @@ class LedgerService {
           continue;
         }
 
-        final amount = _doubleFromValue(data['totalValue'] ?? data['cost']);
+        double itemsTotal = 0;
+        final rawItems = data['items'];
+        if (rawItems is List) {
+          for (final raw in rawItems) {
+            if (raw is! Map) continue;
+            final qty = _doubleFromValue(raw['quantity']);
+            final unitCost = _doubleFromValue(
+              raw['costPerUnit'] ?? raw['unitCost'] ?? raw['cost'],
+            );
+            itemsTotal += qty * unitCost;
+          }
+        }
+        final amount = _doubleFromValue(
+                data['totalCost'] ?? data['totalValue'] ?? data['cost']) >
+            0
+            ? _doubleFromValue(
+                data['totalCost'] ?? data['totalValue'] ?? data['cost'])
+            : itemsTotal;
         final transferNum = data['transferNumber'] ?? doc.id;
-        final itemName = data['itemName'] ?? data['ingredientName'] ?? 'Stock Items';
+        final itemName = data['itemName'] ??
+            data['ingredientName'] ??
+            (rawItems is List && rawItems.isNotEmpty
+                ? '${rawItems.length} item(s)'
+                : 'Stock Items');
 
         entries.add(LedgerEntry(
           id: 'transfer_${doc.id}',

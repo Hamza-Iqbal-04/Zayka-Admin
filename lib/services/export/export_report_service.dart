@@ -39,9 +39,14 @@ class ExportReportArtifact {
   });
 
   Future<void> save() {
+    final ext = format.trim().toLowerCase() == 'excel' ? 'xlsx' : 'pdf';
+    final baseName = fileName.toLowerCase().endsWith('.$ext')
+        ? fileName.substring(0, fileName.length - ext.length - 1)
+        : fileName;
     return FileSaver.instance.saveFile(
-      name: fileName,
+      name: baseName,
       bytes: bytes,
+      fileExtension: ext,
       mimeType: mimeType,
     );
   }
@@ -190,7 +195,8 @@ class ExportReportService {
           await _fetchSupplierPurchaseData(safeRange, effectiveBranchIds);
     }
     // Fetch formal financial statements for income statement, cash flow, and
-    // balance sheet. This keeps export and analytics on the same numbers.
+    // balance sheet. Also compute P&L snapshot when only profit_margin is selected.
+    final exportWarnings = <String>[];
     if (normalizedSections.contains('cash_flow') ||
         normalizedSections.contains('balance_sheet')) {
       financialSnapshot =
@@ -200,6 +206,37 @@ class ExportReportService {
         safeRange.end,
       );
       pnlSnapshot = financialSnapshot.incomeStatement;
+      if (financialSnapshot.hasError) {
+        exportWarnings.add(
+          financialSnapshot.errorMessage ?? 'Financial statements could not be loaded.',
+        );
+      }
+      exportWarnings.addAll(pnlSnapshot.warnings);
+    } else if (normalizedSections.contains('profit_margin')) {
+      pnlSnapshot = await ProfitLossService().getPnLSnapshot(
+        effectiveBranchIds,
+        safeRange.start,
+        safeRange.end,
+      );
+      if (pnlSnapshot.hasError) {
+        exportWarnings.add(
+          pnlSnapshot.errorMessage ?? 'Profit & Loss snapshot could not be loaded.',
+        );
+      }
+      exportWarnings.addAll(pnlSnapshot.warnings);
+    }
+    if (normalizedSections.contains('supplier_summary') &&
+        supplierData.length >= 5000) {
+      exportWarnings.add(
+        'Supplier purchases reached the 5,000-row query limit; narrow the date range for complete data.',
+      );
+    }
+    if (normalizedSections.contains('order_details') &&
+        safeFormat == 'pdf' &&
+        orders.length > 100) {
+      exportWarnings.add(
+        'PDF Order Details shows the first 100 of ${orders.length} orders. Export as Excel for the full list.',
+      );
     }
     List<Map<String, dynamic>> transferData = [];
     if (normalizedSections.contains('ck_transfers')) {
@@ -228,7 +265,8 @@ class ExportReportService {
           pnlSnapshot,
           financialSnapshot,
           aggregatorConfigs,
-          userScope);
+          userScope,
+          exportWarnings);
       return ExportReportArtifact(
         fileName:
             'Business_Report_${DateFormat('yyyyMMdd').format(TimeUtils.nowQatar())}.pdf',
@@ -257,7 +295,8 @@ class ExportReportService {
           transferData,
           pnlSnapshot,
           financialSnapshot,
-          aggregatorConfigs);
+          aggregatorConfigs,
+          exportWarnings);
       return ExportReportArtifact(
         fileName:
             'Business_Report_${DateFormat('yyyyMMdd').format(TimeUtils.nowQatar())}.xlsx',
@@ -1614,8 +1653,8 @@ class ExportReportService {
           'title',
         ]);
         final name = itemName.isNotEmpty ? itemName : 'Unknown';
-        final qty = _safeInt(item['quantity'] ?? item['qty'], fallback: 1);
-        if (qty <= 0) continue;
+        final qty = _safeDouble(item['quantity'] ?? item['qty']);
+        final safeQty = qty > 0 ? qty : 1.0;
         final lineTotal = _firstPositiveDouble([
           item['lineTotal'],
           item['totalPrice'],
@@ -1629,17 +1668,17 @@ class ExportReportService {
           item['unitPrice'],
           item['price'],
         ]);
-        final itemRevenue = lineTotal > 0 ? lineTotal : unitPrice * qty;
+        final itemRevenue = lineTotal > 0 ? lineTotal : unitPrice * safeQty;
         if (!itemSales.containsKey(name)) {
           itemSales[name] = {
             'name': name,
-            'quantity': 0,
+            'quantity': 0.0,
             'revenue': 0.0,
             'menuItemId': item['menuItemId'] ?? item['itemId'] ?? ''
           };
         }
         itemSales[name]!['quantity'] =
-            (itemSales[name]!['quantity'] as int) + qty;
+            _safeDouble(itemSales[name]!['quantity']) + safeQty;
         itemSales[name]!['revenue'] =
             (itemSales[name]!['revenue'] as double) + itemRevenue;
       }
@@ -1659,9 +1698,9 @@ class ExportReportService {
     });
 
     // Items per order
-    int totalItems = 0;
+    double totalItems = 0.0;
     for (final item in itemSales.values) {
-      totalItems += item['quantity'] as int;
+      totalItems += _safeDouble(item['quantity']);
     }
     final avgItemsPerOrder =
         completedOrders > 0 ? totalItems / completedOrders : 0.0;
@@ -1700,8 +1739,8 @@ class ExportReportService {
       'dineInGuests': dineInGuests,
       'avgSpendPerGuest': dineInGuests > 0 ? dineInRevenue / dineInGuests : 0.0,
       'itemSales': itemSales.values.toList()
-        ..sort(
-            (a, b) => (b['quantity'] as int).compareTo(a['quantity'] as int)),
+        ..sort((a, b) =>
+            _safeDouble(b['quantity']).compareTo(_safeDouble(a['quantity']))),
     };
   }
 
@@ -1726,8 +1765,9 @@ class ExportReportService {
     ProfitLossSnapshot? pnlSnapshot,
     FinancialStatementSnapshot? financialSnapshot,
     List<AggregatorConfig> aggregatorConfigs,
-    UserScopeService userScope,
-  ) async {
+    UserScopeService userScope, [
+    List<String> exportWarnings = const [],
+  ]) async {
     final pdf = pw.Document();
     final dateFmt = DateFormat('MMM dd, yyyy');
     final dateStr =
@@ -1839,7 +1879,8 @@ class ExportReportService {
         transferData,
         pnlSnapshot,
         financialSnapshot,
-        aggregatorConfigs);
+        aggregatorConfigs,
+        exportWarnings);
 
     for (final sectionWidgets in sections) {
       if (sectionWidgets.isEmpty) continue;
@@ -1875,9 +1916,37 @@ class ExportReportService {
     List<Map<String, dynamic>> transferData,
     ProfitLossSnapshot? pnlSnapshot,
     FinancialStatementSnapshot? financialSnapshot,
-    List<AggregatorConfig> aggregatorConfigs,
-  ) {
+    List<AggregatorConfig> aggregatorConfigs, [
+    List<String> exportWarnings = const [],
+  ]) {
     final sections = <List<pw.Widget>>[];
+
+    if (exportWarnings.isNotEmpty) {
+      sections.add([
+        pw.Container(
+          padding: const pw.EdgeInsets.all(10),
+          decoration: pw.BoxDecoration(
+            color: PdfColors.amber50,
+            borderRadius: pw.BorderRadius.circular(6),
+            border: pw.Border.all(color: PdfColors.amber400, width: 0.6),
+          ),
+          child: pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              pw.Text('Report Warnings / Notes',
+                  style: pw.TextStyle(
+                      fontSize: 9,
+                      fontWeight: pw.FontWeight.bold,
+                      color: PdfColors.amber900)),
+              pw.SizedBox(height: 3),
+              ...exportWarnings.map((w) => pw.Text('• $w',
+                  style: const pw.TextStyle(
+                      fontSize: 8, color: PdfColors.grey800))),
+            ],
+          ),
+        ),
+      ]);
+    }
 
     // Always show summary KPIs
     sections.add([
@@ -1892,15 +1961,15 @@ class ExportReportService {
             _pdfKpi('Total Orders', '${stats['totalOrders']}', PdfColors.blue),
             _pdfKpi(
                 'Revenue',
-                'QAR ${(stats['totalRevenue'] as double).toStringAsFixed(0)}',
+                '$_currency ${(stats['totalRevenue'] as double).toStringAsFixed(0)}',
                 PdfColors.green),
             _pdfKpi(
                 'Avg Order',
-                'QAR ${(stats['avgOrderValue'] as double).toStringAsFixed(0)}',
+                '$_currency ${(stats['avgOrderValue'] as double).toStringAsFixed(0)}',
                 PdfColors.orange),
             _pdfKpi(
                 'Cancel Rate',
-                '${(stats['cancellationRate'] as double).toStringAsFixed(3)}%',
+                '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%',
                 PdfColors.red),
             _pdfKpi('Aggregator Orders', '${stats['aggregatorOrders'] ?? 0}',
                 PdfColors.teal),
@@ -1914,6 +1983,9 @@ class ExportReportService {
       sections
           .add(_buildPnlStatementSection(financialSnapshot.incomeStatement));
       sections.add(_buildCashFlowSection(financialSnapshot.cashFlow));
+    } else if (selectedSections.contains('profit_margin') &&
+        pnlSnapshot != null) {
+      sections.add(_buildPnlStatementSection(pnlSnapshot));
     }
 
     if (selectedSections.contains('balance_sheet') &&
@@ -2390,11 +2462,14 @@ class ExportReportService {
         headers: ['#', 'Item', 'Qty Sold', 'Revenue'],
         data: items.take(30).toList().asMap().entries.map((e) {
           final item = e.value;
+          final qty = _safeDouble(item['quantity']);
+          final qtyText =
+              qty % 1 == 0 ? qty.toInt().toString() : qty.toStringAsFixed(2);
           return [
             '${e.key + 1}',
             item['name'],
-            '${item['quantity']}',
-            'QAR ${(item['revenue'] as double).toStringAsFixed(2)}',
+            qtyText,
+            '$_currency ${(item['revenue'] as double).toStringAsFixed(2)}',
           ];
         }).toList(),
       ),
@@ -2840,7 +2915,7 @@ class ExportReportService {
 
   // ─── Cash Flow Statement Section ─────────────────────────────────────────
   static List<pw.Widget> _buildCashFlowSection(CashFlowStatement cashFlow) {
-    String _qar(double v) => 'QAR ${v.toStringAsFixed(2)}';
+    String _qar(double v) => '$_currency ${v.toStringAsFixed(2)}';
 
     return [
       _pdfSection('Cash Flow Statement'),
@@ -2921,7 +2996,8 @@ class ExportReportService {
           'Aggregator deductions withheld: ${_qar(cashFlow.aggregatorDeductionsWithheld)}. '
           'Aggregator receivable created but not yet settled: ${_qar(cashFlow.aggregatorReceivableCreated)}. '
           'Register cash balance: ${_qar(cashFlow.registerCashBalance)}. '
-          'Closed-register cash variance in this period: ${_qar(cashFlow.registerVariance)}.',
+          'Closed-register cash variance in this period: ${_qar(cashFlow.registerVariance)}.'
+          '${cashFlow.reconciliationDiscrepancy.abs() >= 0.01 ? ' Reconciliation discrepancy: ${_qar(cashFlow.reconciliationDiscrepancy)}.' : ''}',
           style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey800),
         ),
       ),
@@ -2932,7 +3008,7 @@ class ExportReportService {
   static List<pw.Widget> _buildBalanceSheetSection(
     BalanceSheetStatement balance,
   ) {
-    String _qar(double v) => 'QAR ${v.toStringAsFixed(2)}';
+    String _qar(double v) => '$_currency ${v.toStringAsFixed(2)}';
 
     pw.Widget _table(String title, List<List<String>> rows, PdfColor color) {
       return pw.Column(
@@ -3021,8 +3097,8 @@ class ExportReportService {
 
   // ─── P&L Statement Section ────────────────────────────────────────────────
   static List<pw.Widget> _buildPnlStatementSection(ProfitLossSnapshot pnl) {
-    String _qar(double v) => 'QAR ${v.toStringAsFixed(2)}';
-    String _pct(double v) => '${v.toStringAsFixed(3)}%';
+    String _qar(double v) => '$_currency ${v.toStringAsFixed(2)}';
+    String _pct(double v) => '${v.toStringAsFixed(1)}%';
     final rev = pnl.totalRevenue;
 
     // Row builder: [label, amount, pct of revenue]
@@ -3102,13 +3178,40 @@ class ExportReportService {
       // Revenue
       _row('Revenue (Completed Orders)', pnl.totalRevenue,
           bold: true, color: PdfColors.blue800),
+      if (pnl.totalDiscounts > 0)
+        _row('Discounts & Promos Given', pnl.totalDiscounts,
+            indent: 1, color: PdfColors.grey700),
+      if (pnl.totalRefunds > 0)
+        _row('Partial Refunds Deducted', pnl.totalRefunds,
+            indent: 1, color: PdfColors.red700),
+      if (pnl.totalTax > 0)
+        _row('Tax / VAT Recorded in Orders', pnl.totalTax,
+            indent: 1, color: PdfColors.indigo700),
+      if (pnl.pointsRevenue > 0) ...[
+        _row('Real Money Revenue', pnl.realMoneyRevenue,
+            indent: 1, color: PdfColors.blue700),
+        _row('Loyalty / Points Revenue', pnl.pointsRevenue,
+            indent: 1, color: PdfColors.amber800),
+      ],
       _dividerRow(),
 
       // COGS
       _row('(−) Cost of Goods Sold (COGS)', pnl.totalCogs,
           deduction: true, indent: 1, color: PdfColors.orange900),
-      _row('   Food Cost %: ${_pct(pnl.foodCostPct)}', 0,
-          indent: 2, color: PdfColors.grey600),
+      if (pnl.wasteLoss > 0)
+        _row('Includes Waste & Spoilage Loss', pnl.wasteLoss,
+            indent: 2, color: PdfColors.grey700),
+      if (pnl.interBranchTransferCredit > 0)
+        _row('Less: Inter-branch Transfer-out Credit',
+            pnl.interBranchTransferCredit,
+            indent: 2, color: PdfColors.teal700),
+      pw.Padding(
+        padding: const pw.EdgeInsets.only(left: 40, bottom: 4),
+        child: pw.Text(
+          'Food Cost %: ${_pct(pnl.foodCostPct)}',
+          style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600),
+        ),
+      ),
       _dividerRow(),
 
       // Gross Profit
@@ -3747,8 +3850,9 @@ class ExportReportService {
     List<Map<String, dynamic>> transferData,
     ProfitLossSnapshot? pnlSnapshot,
     FinancialStatementSnapshot? financialSnapshot,
-    List<AggregatorConfig> aggregatorConfigs,
-  ) async {
+    List<AggregatorConfig> aggregatorConfigs, [
+    List<String> exportWarnings = const [],
+  ]) async {
     final excel = xl.Excel.createExcel();
     final dateFmt = DateFormat('MMM dd, yyyy');
     final dateStr =
@@ -3777,7 +3881,7 @@ class ExportReportService {
     summarySheet.appendRow([
       xl.TextCellValue('Cancellation Rate'),
       xl.TextCellValue(
-          '${(stats['cancellationRate'] as double).toStringAsFixed(3)}%')
+          '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%')
     ]);
     summarySheet.appendRow([
       xl.TextCellValue('Total Revenue ($_currency)'),
@@ -3812,10 +3916,26 @@ class ExportReportService {
       xl.TextCellValue(
           '${stats['peakHour']}:00 (${stats['peakHourOrders']} orders)')
     ]);
+    if (exportWarnings.isNotEmpty) {
+      summarySheet.appendRow([xl.TextCellValue('')]);
+      summarySheet.appendRow([
+        xl.TextCellValue('WARNINGS / NOTES'),
+        xl.TextCellValue('Details'),
+      ]);
+      for (final warning in exportWarnings) {
+        summarySheet.appendRow([
+          xl.TextCellValue('Warning'),
+          xl.TextCellValue(warning),
+        ]);
+      }
+    }
 
     // ─── Income Statement + Cash Flow Statement ──────────────────────
-    if (selectedSections.contains('cash_flow') && financialSnapshot != null) {
-      final pnl = financialSnapshot.incomeStatement;
+    final exportPnl = financialSnapshot?.incomeStatement ?? pnlSnapshot;
+    if ((selectedSections.contains('cash_flow') ||
+            selectedSections.contains('profit_margin')) &&
+        exportPnl != null) {
+      final pnl = exportPnl;
       final pnlSheet = excel['Income Statement'];
       final rev = pnl.totalRevenue;
 
@@ -3825,7 +3945,7 @@ class ExportReportService {
           xl.TextCellValue(type),
           xl.DoubleCellValue(amount),
           xl.TextCellValue(
-              rev > 0 ? '${((amount / rev) * 100).toStringAsFixed(3)}%' : '-'),
+              rev > 0 ? '${((amount / rev) * 100).toStringAsFixed(1)}%' : '-'),
         ]);
       }
 
@@ -3838,10 +3958,30 @@ class ExportReportService {
 
       // Revenue
       _addPnlRow('Revenue (Completed Orders)', pnl.totalRevenue, 'Income');
+      if (pnl.totalDiscounts > 0) {
+        _addPnlRow('  Discounts & Promos Given', pnl.totalDiscounts, 'Memo');
+      }
+      if (pnl.totalRefunds > 0) {
+        _addPnlRow('  Partial Refunds Deducted', pnl.totalRefunds, 'Memo');
+      }
+      if (pnl.totalTax > 0) {
+        _addPnlRow('  Tax / VAT Recorded in Orders', pnl.totalTax, 'Memo');
+      }
+      if (pnl.pointsRevenue > 0) {
+        _addPnlRow('  Real Money Revenue', pnl.realMoneyRevenue, 'Memo');
+        _addPnlRow('  Loyalty / Points Revenue', pnl.pointsRevenue, 'Memo');
+      }
       pnlSheet.appendRow([xl.TextCellValue('')]);
 
       // COGS
       _addPnlRow('Cost of Goods Sold (COGS)', pnl.totalCogs, 'Deduction');
+      if (pnl.wasteLoss > 0) {
+        _addPnlRow('  Includes Waste & Spoilage', pnl.wasteLoss, 'Memo');
+      }
+      if (pnl.interBranchTransferCredit > 0) {
+        _addPnlRow('  Less: Transfer-out Credit',
+            pnl.interBranchTransferCredit, 'Credit');
+      }
 
       // Gross
       pnlSheet.appendRow([xl.TextCellValue('')]);
@@ -3879,8 +4019,11 @@ class ExportReportService {
 
       // Labour
       if (pnl.totalLabourCost > 0) {
+        final basis = pnl.labourCostFromSavedRun
+            ? 'locked payroll'
+            : 'projected';
         _addPnlRow(
-            'Labour Cost (${pnl.staffCount} staff, prorated ${pnl.rangeDays} days)',
+            'Labour Cost (${pnl.staffCount} staff, ${pnl.rangeDays}d, $basis)',
             pnl.totalLabourCost,
             'Deduction');
         pnlSheet.appendRow([xl.TextCellValue('')]);
@@ -3889,7 +4032,9 @@ class ExportReportService {
       // Net
       _addPnlRow('NET PROFIT', pnl.netProfit, 'Total');
       _applyColumnWidths(pnlSheet, const [44.0, 16.0, 18.0, 16.0]);
+    }
 
+    if (selectedSections.contains('cash_flow') && financialSnapshot != null) {
       final cf = financialSnapshot.cashFlow;
       final cfSheet = excel['Cash Flow Statement'];
       cfSheet.appendRow(
@@ -3903,6 +4048,7 @@ class ExportReportService {
       addCf('Cash collections', cf.cashCollections);
       addCf('Card collections', cf.cardCollections);
       addCf('Online / bank collections', cf.onlineCollections);
+      addCf('Wallet / loyalty collections', cf.walletCollections);
       addCf('Aggregator remittances received', cf.aggregatorCollections);
       addCf('Other collections', cf.otherCollections);
       addCf('Total operating cash inflow', cf.totalOperatingCashInflow);
@@ -3915,6 +4061,7 @@ class ExportReportService {
           cf.netCashFromFinancing);
       addCf('Net change in cash', cf.netChangeInCash);
       addCf('Ending cash and equivalents', cf.endingCashBalance);
+      addCf('Reconciliation discrepancy', cf.reconciliationDiscrepancy);
       addCf('Register cash balance', cf.registerCashBalance);
       addCf('Closed-register cash variance', cf.registerVariance);
       addCf('Aggregator deductions withheld', cf.aggregatorDeductionsWithheld);
@@ -4258,7 +4405,7 @@ class ExportReportService {
       for (final item in items) {
         itemSheet.appendRow([
           xl.TextCellValue(item['name']?.toString() ?? ''),
-          xl.IntCellValue(_safeInt(item['quantity'])),
+          xl.DoubleCellValue(_safeDouble(item['quantity'])),
           xl.DoubleCellValue(_safeDouble(item['revenue']))
         ]);
       }

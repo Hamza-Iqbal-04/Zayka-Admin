@@ -7,7 +7,7 @@ import 'qore_shimmer.dart';
 import 'package:intl/intl.dart';
 import '../services/analytics/ledger_service.dart';
 import '../utils/currency_formatter.dart';
-import '../services/CsvExportService.dart';
+import '../services/export/csv_export_service.dart';
 
 class BusinessActivityLedger extends StatefulWidget {
   final List<String> branchIds;
@@ -100,7 +100,9 @@ class _BusinessActivityLedgerState extends State<BusinessActivityLedger> {
           ]),
     ];
 
-    CsvExportService.exportStocktakeFromRows(context, rows);
+    final fileName =
+        'Business_Activity_Ledger_${DateFormat('yyyyMMdd_HHmm').format(DateTime.now())}.csv';
+    CsvExportService.exportCustomRows(context, fileName, rows);
   }
 
   @override
@@ -254,12 +256,25 @@ class _BusinessActivityLedgerState extends State<BusinessActivityLedger> {
         final cards = [
           _kpiTile('Total Sales', CurrencyFormatter.format(summary.totalRevenue),
               Icons.payments_outlined, const Color(0xFF22C55E)),
-          _kpiTile('Waste Loss', CurrencyFormatter.format(summary.totalWasteLoss),
-              Icons.delete_outline, const Color(0xFFEF4444)),
           _kpiTile('Operating Expenses',
-              CurrencyFormatter.format(summary.totalExpenses), Icons.receipt_long_outlined, Colors.orange),
-          _kpiTile('Net Cash Impact', CurrencyFormatter.format(summary.netCashFlow),
-              Icons.bar_chart_rounded, summary.netCashFlow >= 0 ? const Color(0xFF22C55E) : const Color(0xFFEF4444)),
+              CurrencyFormatter.format(summary.totalExpenses),
+              Icons.receipt_long_outlined, Colors.orange),
+          _kpiTile('Purchases (POs)',
+              CurrencyFormatter.format(summary.totalPurchases),
+              Icons.inventory_2_outlined, const Color(0xFF3B82F6)),
+          _kpiTile('Payroll',
+              CurrencyFormatter.format(summary.totalPayroll),
+              Icons.engineering_outlined, const Color(0xFF8B5CF6)),
+          _kpiTile('Waste (Non-Cash)',
+              CurrencyFormatter.format(summary.totalWasteLoss),
+              Icons.delete_outline, const Color(0xFFEF4444)),
+          _kpiTile(
+              'Net Cash Flow',
+              '${summary.netCashFlow < 0 ? '−' : ''}${CurrencyFormatter.format(summary.netCashFlow.abs())}',
+              Icons.bar_chart_rounded,
+              summary.netCashFlow >= 0
+                  ? const Color(0xFF22C55E)
+                  : const Color(0xFFEF4444)),
         ];
 
         if (compact) {
@@ -273,13 +288,15 @@ class _BusinessActivityLedgerState extends State<BusinessActivityLedger> {
           );
         }
 
-        return Row(
-          children: [
-            for (int i = 0; i < cards.length; i++) ...[
-              Expanded(child: cards[i]),
-              if (i != cards.length - 1) const SizedBox(width: 12),
-            ],
-          ],
+        return Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: cards
+              .map((c) => SizedBox(
+                    width: ((constraints.maxWidth - 24) / 3).clamp(180, 360),
+                    child: c,
+                  ))
+              .toList(),
         );
       },
     );

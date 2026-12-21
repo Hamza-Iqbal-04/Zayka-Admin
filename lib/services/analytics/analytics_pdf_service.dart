@@ -6,6 +6,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:flutter/material.dart';
 import '../../Widgets/TimeUtils.dart';
+import '../../constants.dart';
 
 class AnalyticsPdfService {
   /// Generates and previews/downloads an industry-grade PDF report.
@@ -77,9 +78,14 @@ class AnalyticsPdfService {
         }
         if (dt != null) {
           final dayKey = DateFormat('MMM dd').format(dt);
-          final amount = (order['totalAmount'] as num?)?.toDouble() ?? 0.0;
-          final status = order['status']?.toString().toLowerCase() ?? '';
-          if (!['cancelled', 'refunded'].contains(status)) {
+          final rawAmount = (order['totalAmount'] as num?)?.toDouble() ??
+              (order['grandTotal'] as num?)?.toDouble() ??
+              0.0;
+          final refunded = (order['refundAmount'] as num?)?.toDouble() ??
+              (order['refundedAmount'] as num?)?.toDouble() ??
+              0.0;
+          final amount = (rawAmount - refunded).clamp(0.0, double.infinity);
+          if (AppConstants.isRevenueOrder(order)) {
             revenueByDay[dayKey] = (revenueByDay[dayKey] ?? 0) + amount;
             countByDay[dayKey] = (countByDay[dayKey] ?? 0) + 1;
           }
@@ -97,7 +103,10 @@ class AnalyticsPdfService {
       }
     });
 
-    final netRevenue = totalRevenue - totalDiscount;
+    // Order totalAmount is already post-discount, so netRevenue equals totalRevenue
+    // and grossBeforeDiscounts adds totalDiscount back instead of double-deducting.
+    final netRevenue = totalRevenue;
+    final grossBeforeDiscounts = totalRevenue + totalDiscount;
 
     // ── Build PDF ──────────────────────────────────────────────────────────
     pdf.addPage(
@@ -171,7 +180,8 @@ class AnalyticsPdfService {
           // ── KPI Row 1: Core Sales ─────────────────────────────────────
           w.add(_kpiRow([
             _kpiCard('Total Orders', totalOrders.toString(), PdfColors.blue700),
-            _kpiCard('Gross Revenue', 'QAR ${totalRevenue.toStringAsFixed(2)}',
+            _kpiCard('Gross (Pre-Disc.)',
+                'QAR ${grossBeforeDiscounts.toStringAsFixed(2)}',
                 PdfColors.green700),
             _kpiCard('Avg Order Value',
                 'QAR ${avgOrderValue.toStringAsFixed(2)}', PdfColors.orange700),
@@ -188,7 +198,7 @@ class AnalyticsPdfService {
             _kpiCard(
                 'Problem Rate',
                 totalOrders > 0
-                    ? '${((cancelledCount + refundedCount) / totalOrders * 100).toStringAsFixed(3)}%'
+                    ? '${((cancelledCount + refundedCount) / totalOrders * 100).toStringAsFixed(1)}%'
                     : '0%',
                 PdfColors.amber),
           ]));
@@ -231,7 +241,7 @@ class AnalyticsPdfService {
                 final rev = revenueByDay[day]!;
                 final cnt = countByDay[day] ?? 0;
                 final pct = totalRevenue > 0
-                    ? (rev / totalRevenue * 100).toStringAsFixed(3)
+                    ? (rev / totalRevenue * 100).toStringAsFixed(1)
                     : '0.0';
                 return [day, cnt.toString(), rev.toStringAsFixed(2), '$pct%'];
               }).toList(),
@@ -278,7 +288,7 @@ class AnalyticsPdfService {
               headers: ['Order Type', 'Count', '% of Total'],
               data: orderTypeDistribution.entries.map((e) {
                 final pct =
-                    tot > 0 ? (e.value / tot * 100).toStringAsFixed(3) : '0.0';
+                    tot > 0 ? (e.value / tot * 100).toStringAsFixed(1) : '0.0';
                 return [_fmtType(e.key), e.value.toString(), '$pct%'];
               }).toList(),
             ));
@@ -418,6 +428,19 @@ class AnalyticsPdfService {
                 ];
               }).toList(),
             ));
+            if (rawOrders.length > 150) {
+              w.add(pw.SizedBox(height: 4));
+              w.add(
+                pw.Text(
+                  'Showing first 150 of ${rawOrders.length} orders. Use Excel export for the full order listing.',
+                  style: pw.TextStyle(
+                    fontSize: 8,
+                    fontStyle: pw.FontStyle.italic,
+                    color: PdfColors.grey700,
+                  ),
+                ),
+              );
+            }
             w.add(pw.SizedBox(height: 20));
           }
 

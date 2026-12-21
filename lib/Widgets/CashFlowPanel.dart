@@ -150,7 +150,10 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
                       )
                     : snapshot.hasError && _lastData == null
                         ? _errorRow('Failed to load financial statements.')
-                        : _buildStatements(_lastData ?? snapshot.data!),
+                        : (_lastData ?? snapshot.data!).hasError
+                            ? _errorRow((_lastData ?? snapshot.data!).errorMessage ??
+                                'Failed to load financial statements.')
+                            : _buildStatements(_lastData ?? snapshot.data!),
               ),
             ],
           ),
@@ -160,9 +163,65 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
   }
 
   Widget _buildStatements(FinancialStatementSnapshot statement) {
+    final cf = statement.cashFlow;
+    final hasDiscrepancy = cf.reconciliationDiscrepancy.abs() >= 0.01;
+    final warnings = statement.incomeStatement.warnings;
     return Column(
       children: [
         _statementKpis(statement),
+        if (hasDiscrepancy) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF59E0B).withOpacity(0.1),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                  color: const Color(0xFFF59E0B).withOpacity(0.35)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.info_outline_rounded,
+                    color: Color(0xFFF59E0B), size: 18),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Cash reconciliation discrepancy: ${cf.reconciliationDiscrepancy < 0 ? '−' : '+'}${CurrencyFormatter.format(cf.reconciliationDiscrepancy.abs())}. Review register floats, cash drops, or manual adjustments.',
+                    style: const TextStyle(
+                      color: Color(0xFFB45309),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (warnings.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF59E0B).withOpacity(0.08),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                  color: const Color(0xFFF59E0B).withOpacity(0.25)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: warnings
+                  .map((w) => Text(
+                        '• $w',
+                        style: TextStyle(
+                          color: widget.appTextVariant.withOpacity(0.85),
+                          fontSize: 11,
+                        ),
+                      ))
+                  .toList(),
+            ),
+          ),
+        ],
         const SizedBox(height: 18),
         _buildWaterfall(statement.incomeStatement),
       ],
@@ -334,6 +393,46 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
           isPositive: true,
           isHeader: true,
         ),
+        if (pnl.totalDiscounts > 0 || pnl.totalRefunds > 0 || pnl.totalTax > 0) ...[
+          if (pnl.grossSales > pnl.totalRevenue)
+            _subtotalRow(
+              label: '→ Gross Sales (before discounts/refunds)',
+              amount: pnl.grossSales,
+              pct: pnl.totalRevenue > 0
+                  ? (pnl.grossSales / pnl.totalRevenue) * 100
+                  : 0,
+              colorOverride: const Color(0xFF64748B),
+              isAddition: true,
+            ),
+          if (pnl.totalDiscounts > 0)
+            _subtotalRow(
+              label: '→ Discounts & Promos Given',
+              amount: pnl.totalDiscounts,
+              pct: pnl.totalRevenue > 0
+                  ? (pnl.totalDiscounts / pnl.totalRevenue) * 100
+                  : 0,
+              colorOverride: const Color(0xFFF59E0B),
+            ),
+          if (pnl.totalRefunds > 0)
+            _subtotalRow(
+              label: '→ Partial Refunds Deducted',
+              amount: pnl.totalRefunds,
+              pct: pnl.totalRevenue > 0
+                  ? (pnl.totalRefunds / pnl.totalRevenue) * 100
+                  : 0,
+              colorOverride: const Color(0xFFEF4444),
+            ),
+          if (pnl.totalTax > 0)
+            _subtotalRow(
+              label: '→ Tax / VAT Recorded in Orders',
+              amount: pnl.totalTax,
+              pct: pnl.totalRevenue > 0
+                  ? (pnl.totalTax / pnl.totalRevenue) * 100
+                  : 0,
+              colorOverride: const Color(0xFF6366F1),
+              isAddition: true,
+            ),
+        ],
         if (pnl.pointsRevenue > 0) ...[
           _subtotalRow(
             label: '→ Real Money (Cash, Card, Online)',
@@ -355,9 +454,17 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
         // ── COGS ────────────────────────────────────────────────────────────
         _waterfallRow(
           label: 'Cost of Goods Sold (COGS)',
-          subtitle: pnl.wasteLoss > 0
-              ? 'Dish costs × quantities sold + ${CurrencyFormatter.format(pnl.wasteLoss)} waste loss'
-              : 'Dish costs × quantities sold',
+          subtitle: () {
+            final parts = <String>['Dish costs × quantities sold'];
+            if (pnl.wasteLoss > 0) {
+              parts.add('+ ${CurrencyFormatter.format(pnl.wasteLoss)} waste');
+            }
+            if (pnl.interBranchTransferCredit > 0) {
+              parts.add(
+                  '− ${CurrencyFormatter.format(pnl.interBranchTransferCredit)} transfer-out credit');
+            }
+            return parts.join(' ');
+          }(),
           icon: Icons.restaurant_rounded,
           amount: pnl.totalCogs,
           pct: pnl.foodCostPct,
@@ -476,19 +583,27 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
           subtitle: 'After COGS, expenses & labour costs',
         ),
 
-        if (pnl.pointsProfit > 0) ...[
+        if (pnl.pointsRevenue > 0 || pnl.pointsProfit != 0) ...[
           _subtotalRow(
-            label: '→ Real Money Profit',
+            label: '→ Real Money Net Profit',
             amount: pnl.realMoneyProfit,
-            pct: pnl.totalRevenue > 0 ? (pnl.realMoneyProfit / pnl.totalRevenue) * 100 : 0,
-            colorOverride: const Color(0xFF3B82F6),
+            pct: pnl.totalRevenue > 0
+                ? (pnl.realMoneyProfit / pnl.totalRevenue) * 100
+                : 0,
+            colorOverride: pnl.realMoneyProfit >= 0
+                ? const Color(0xFF3B82F6)
+                : const Color(0xFFEF4444),
             isAddition: true,
           ),
           _subtotalRow(
-            label: '→ Points Profit (Liability)',
+            label: '→ Loyalty / Points Net Margin',
             amount: pnl.pointsProfit,
-            pct: pnl.totalRevenue > 0 ? (pnl.pointsProfit / pnl.totalRevenue) * 100 : 0,
-            colorOverride: const Color(0xFFF59E0B),
+            pct: pnl.totalRevenue > 0
+                ? (pnl.pointsProfit / pnl.totalRevenue) * 100
+                : 0,
+            colorOverride: pnl.pointsProfit >= 0
+                ? const Color(0xFFF59E0B)
+                : const Color(0xFFEF4444),
             isAddition: true,
           ),
         ],
@@ -547,13 +662,13 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Text(
-                CurrencyFormatter.format(amount.abs()),
+                '${amount < 0 ? '−' : ''}${CurrencyFormatter.format(amount.abs())}',
                 style: TextStyle(
                     fontSize: isNetProfit ? 18 : 16,
                     fontWeight: FontWeight.w900,
                     color: color),
               ),
-              Text('${pct.abs().toStringAsFixed(3)}% of revenue',
+              Text('${pct.toStringAsFixed(1)}% of revenue',
                   style: TextStyle(
                       fontSize: 10,
                       color: widget.appTextVariant.withOpacity(0.6))),
@@ -643,7 +758,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
                           color: color)),
                 ],
               ),
-              Text('${pct.toStringAsFixed(3)}%',
+              Text('${pct.toStringAsFixed(1)}%',
                   style: TextStyle(
                       fontSize: 10,
                       color: widget.appTextVariant.withOpacity(0.5))),
@@ -662,7 +777,9 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
     bool isAddition = false,
   }) {
     final color = colorOverride ?? const Color(0xFFEF4444);
-    final sign = isAddition ? '' : '− ';
+    final sign = isAddition
+        ? (amount < 0 ? '−' : '')
+        : '− ';
     return Container(
       margin: const EdgeInsets.only(top: 4, left: 4, right: 4),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -681,13 +798,13 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
                     fontWeight: FontWeight.w700,
                     color: widget.appText)),
           ),
-          Text('$sign${CurrencyFormatter.format(amount)}',
+          Text('$sign${CurrencyFormatter.format(amount.abs())}',
               style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w800,
                   color: color)),
           const SizedBox(width: 8),
-          Text('${pct.toStringAsFixed(3)}%',
+          Text('${pct.toStringAsFixed(1)}%',
               style: TextStyle(
                   fontSize: 10, color: widget.appTextVariant.withOpacity(0.5))),
         ],
@@ -741,8 +858,8 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
     if (pnl.totalRevenue == 0) {
       message = 'No revenue recorded for this period.';
     } else if (pnl.netProfit >= 0) {
-      message = 'Net margin is ${pnl.netMarginPct.toStringAsFixed(3)}%. '
-          'Food cost ${pnl.foodCostPct.toStringAsFixed(3)}% + expenses ${pnl.totalRevenue > 0 ? ((pnl.totalOperatingExpenses / pnl.totalRevenue) * 100).toStringAsFixed(3) : 0}% + labour ${pnl.totalRevenue > 0 ? ((pnl.totalLabourCost / pnl.totalRevenue) * 100).toStringAsFixed(3) : 0}% of revenue. '
+      message = 'Net margin is ${pnl.netMarginPct.toStringAsFixed(1)}%. '
+          'Food cost ${pnl.foodCostPct.toStringAsFixed(1)}% + expenses ${pnl.totalRevenue > 0 ? ((pnl.totalOperatingExpenses / pnl.totalRevenue) * 100).toStringAsFixed(1) : '0.0'}% + labour ${pnl.totalRevenue > 0 ? ((pnl.totalLabourCost / pnl.totalRevenue) * 100).toStringAsFixed(1) : '0.0'}% of revenue. '
           'Aggregator deductions: ${CurrencyFormatter.format(pnl.aggregatorDeductions)} across ${pnl.aggregatorOrderCount} orders.';
     } else {
       message =
