@@ -161,15 +161,6 @@ class PrintingService {
         return false;
       }
       await printReceipt(context, targetDoc);
-      if (showFeedback && context.mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          const SnackBar(
-            content: Text('Customer bill printed automatically'),
-            duration: Duration(seconds: 2),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
       return true;
     } catch (e) {
       debugPrint('⚠️ [PrintingService] Auto-print receipt after payment failed: $e');

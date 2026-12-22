@@ -121,16 +121,6 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
       }
       if (result.success) {
         _drawerOpenedForSession = true;
-        if (!silentOnSuccess && mounted) {
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-            const SnackBar(
-              content: Text('Cash drawer opened.'),
-              backgroundColor: Colors.green,
-              behavior: SnackBarBehavior.floating,
-              duration: Duration(seconds: 2),
-            ),
-          );
-        }
       } else if (mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           SnackBar(
@@ -678,14 +668,6 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
       );
       if (mounted) {
         setState(() => _staleSession = null);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-                'Previous register session was successfully force-closed.'),
-            backgroundColor: Colors.green,
-            duration: Duration(seconds: 3),
-          ),
-        );
       }
     } catch (e) {
       if (mounted) {

@@ -576,19 +576,14 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     if (next) {
       final played = await _playNewOrderSound(force: true);
       if (!mounted) return;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
-        content: Text(played
-            ? 'KDS sound enabled.'
-            : 'KDS sound is enabled. Tap again if your browser blocks audio.'),
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 2),
-      ));
-    } else {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
-        content: Text('KDS sound muted.'),
-        behavior: SnackBarBehavior.floating,
-        duration: Duration(seconds: 1),
-      ));
+      if (!played) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+          content: Text(
+              'KDS sound is enabled. Tap again if your browser blocks audio.'),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 3),
+        ));
+      }
     }
   }
 
@@ -2205,14 +2200,6 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
             _lastCacheKey = '';
             _ensureStreamTarget(userScope, branchFilter, force: true, clearTracking: true);
           });
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-            SnackBar(
-              content: const Text('KDS connection hard refreshed.'),
-              behavior: SnackBarBehavior.floating,
-              duration: const Duration(seconds: 1),
-              backgroundColor: colors.primary,
-            ),
-          );
         },
       ),
     );
@@ -2987,15 +2974,6 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
             mounted) {
           unawaited(_autoPrintKotForKdsOrder(orderId, orderData));
         }
-        _activeMessenger(primary: dialogMessenger, fallback: rootMessenger)
-            ?.showSnackBar(SnackBar(
-          content: Text(isPreCooked
-              ? 'Pre-cooked order moved to Ready tab!'
-              : '🔥 Order fired to active kitchen queue!'),
-          backgroundColor: Colors.deepOrange.shade700,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 2),
-        ));
         writeSucceeded = true;
         return true;
       }
@@ -3030,18 +3008,6 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         final currentStage = PosService.getOrderStatus(orderData ?? {});
         if (currentStage == AppConstants.statusCancelled ||
             currentStage == 'completed') {
-          if (mounted) {
-            final messengerCtx =
-                (feedbackContext != null && feedbackContext.mounted)
-                    ? feedbackContext
-                    : context;
-            ScaffoldMessenger.maybeOf(messengerCtx)?.showSnackBar(const SnackBar(
-              content: Text('Order was already resolved on another device.'),
-              backgroundColor: Colors.green,
-              behavior: SnackBarBehavior.floating,
-              duration: Duration(seconds: 2),
-            ));
-          }
           return true;
         }
 
@@ -3186,22 +3152,22 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
           }());
         }
 
-        final displayMessage = isBulk && isActualCancellation
-            ? 'Bulk Order cancelled. Stock and table holds released.'
-            : successMessage;
-
-        _activeMessenger(primary: dialogMessenger, fallback: rootMessenger)
-            ?.showSnackBar(SnackBar(
-          content: Text(displayMessage),
-          backgroundColor: isActualCancellation
-              ? Colors.red.shade700
-              : (requestCancellationOnly ||
-                      newStatus == _kdsRejectCancellationAction)
-                  ? Colors.orange.shade700
-                  : Colors.green.shade700,
-          behavior: SnackBarBehavior.floating,
-          duration: Duration(seconds: isBulk && isActualCancellation ? 3 : 2),
-        ));
+        if (isActualCancellation ||
+            requestCancellationOnly ||
+            newStatus == _kdsRejectCancellationAction) {
+          final displayMessage = isBulk && isActualCancellation
+              ? 'Bulk Order cancelled. Stock and table holds released.'
+              : successMessage;
+          _activeMessenger(primary: dialogMessenger, fallback: rootMessenger)
+              ?.showSnackBar(SnackBar(
+            content: Text(displayMessage),
+            backgroundColor: isActualCancellation
+                ? Colors.red.shade700
+                : Colors.orange.shade700,
+            behavior: SnackBarBehavior.floating,
+            duration: Duration(seconds: isBulk && isActualCancellation ? 3 : 2),
+          ));
+        }
       }
       writeSucceeded = true;
       return true;
@@ -4661,17 +4627,8 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                             forceReprint: true,
                           );
                           if (!mounted) return;
-                          final messenger = ScaffoldMessenger.maybeOf(context);
-                          if (printed) {
-                            messenger?.hideCurrentSnackBar();
-                            messenger?.showSnackBar(
-                              const SnackBar(
-                                content: Text('KOT sent to printer'),
-                                backgroundColor: Colors.green,
-                                duration: Duration(seconds: 1),
-                              ),
-                            );
-                          } else {
+                          if (!printed) {
+                            final messenger = ScaffoldMessenger.maybeOf(context);
                             messenger?.hideCurrentSnackBar();
                             messenger?.showSnackBar(
                               const SnackBar(

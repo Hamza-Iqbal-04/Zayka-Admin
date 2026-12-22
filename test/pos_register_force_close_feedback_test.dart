@@ -34,7 +34,7 @@ void main() {
     expect(find.text('Force Close Previous Register'), findsNothing);
     expect(
         find.text('Previous register session was successfully force-closed.'),
-        findsOneWidget);
+        findsNothing);
     expect(tester.takeException(), isNull);
   });
 

@@ -1042,13 +1042,6 @@ class _PosScreenState extends State<PosScreen> {
         _lastCategoryId = null;
         _lastMissingCategoryNoticeId = selectedId;
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Selected category is no longer available. Showing All Items.',
-          ),
-        ),
-      );
     });
   }
 
@@ -3568,33 +3561,6 @@ class _PosScreenState extends State<PosScreen> {
   Future<void> _printReceiptWithSnackBar(String orderId) async {
     if (!mounted) return;
     final scaffoldMessenger = ScaffoldMessenger.of(context);
-    scaffoldMessenger.hideCurrentSnackBar();
-
-    // Small loading in snackbar for printing receipt (optimistic UI)
-    scaffoldMessenger.showSnackBar(
-      SnackBar(
-        content: const Row(
-          children: [
-            SizedBox(
-              width: 14,
-              height: 14,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-              ),
-            ),
-            SizedBox(width: 10),
-            Text(
-              'Printing receipt...',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-            ),
-          ],
-        ),
-        duration: const Duration(seconds: 10),
-        behavior: SnackBarBehavior.floating,
-        backgroundColor: const Color(0xFF1E293B),
-      ),
-    );
 
     try {
       DocumentSnapshot? orderDoc;
@@ -3613,23 +3579,6 @@ class _PosScreenState extends State<PosScreen> {
 
       if (orderDoc != null && orderDoc.exists && mounted) {
         await PrintingService.printReceipt(context, orderDoc);
-        if (mounted) {
-          scaffoldMessenger.hideCurrentSnackBar();
-          scaffoldMessenger.showSnackBar(
-            const SnackBar(
-              content: Row(
-                children: [
-                  Icon(Icons.check_circle_rounded, color: Colors.greenAccent, size: 16),
-                  SizedBox(width: 8),
-                  Text('Receipt printed successfully', style: TextStyle(fontSize: 13)),
-                ],
-              ),
-              duration: Duration(seconds: 2),
-              behavior: SnackBarBehavior.floating,
-              backgroundColor: Color(0xFF1E293B),
-            ),
-          );
-        }
       } else {
         if (mounted) {
           scaffoldMessenger.hideCurrentSnackBar();

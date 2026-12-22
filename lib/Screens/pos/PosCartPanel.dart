@@ -1155,16 +1155,6 @@ class _PosCartPanelState extends State<PosCartPanel> {
       }
 
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            approve
-                ? 'Cancellation approved and order cancelled.'
-                : 'Cancellation request rejected.',
-          ),
-          backgroundColor: approve ? Colors.green : Colors.orange,
-        ),
-      );
     } catch (e) {
       debugPrint('PosCartPanel: cancellation review failed: $e');
       final message = PosService.displayTableActionError(e);
@@ -2044,7 +2034,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                       // migration, QR session/service request transfer,
                       // and table status updates happen atomically on the
                       // Firestore transfer keeps all active table state together.
-                      final result = await PosService.transferTable(
+                      await PosService.transferTable(
                         branchId: branchId,
                         sourceTableId: currentTableId,
                         sourceTableName: currentTableName,
@@ -2061,15 +2051,6 @@ class _PosCartPanelState extends State<PosCartPanel> {
 
                       if (context.mounted) {
                         Navigator.pop(context); // close loading
-                        final msg = result['message']?.toString() ??
-                            'Transferred to $tName';
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(msg),
-                            backgroundColor: Colors.green,
-                            duration: const Duration(seconds: 2),
-                          ),
-                        );
                       }
                     } catch (e) {
                       debugPrint('PosCartPanel: table transfer failed: $e');
@@ -2291,14 +2272,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
         if (cancelledCount > 0 && requestedCount == 0) {
           pos.clearCart();
         }
-        if (context.mounted) {
-          final message = requestedCount > 0
-              ? 'Cancellation request sent for manager approval.'
-              : 'Order cancelled successfully.';
+        if (context.mounted && requestedCount > 0) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(message),
-              backgroundColor: requestedCount > 0 ? Colors.orange : Colors.green,
+            const SnackBar(
+              content: Text('Cancellation request sent for manager approval.'),
+              backgroundColor: Colors.orange,
             ),
           );
         }
@@ -2628,13 +2606,6 @@ class _OngoingOrderItemTile extends StatelessWidget {
                     pos.activeBranchId!.trim(),
                 ],
         );
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-                content: Text('Item removed successfully'),
-                backgroundColor: Colors.green),
-          );
-        }
       } catch (e) {
         if (context.mounted) {
           showAppErrorDialog(
@@ -3633,16 +3604,6 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
         tableName: tableName,
       );
       if (result == null) return;
-
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              formatForceClearSummary(result, tableName: tableName),
-            ),
-          ),
-        );
-      }
     } catch (e) {
       if (context.mounted) {
         showAppErrorDialog(
@@ -4050,11 +4011,6 @@ class _FloorPlanTable extends StatelessWidget {
                       branchIds: [branchId],
                       tableId: tableId,
                     );
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Table $tableName released.')),
-                      );
-                    }
                   } catch (e) {
                     if (context.mounted) {
                       showAppErrorDialog(
