@@ -67,6 +67,7 @@ class ZReportService {
     await _loadFonts();
     final config = PrinterConfigService.instance;
     final pageFormat = format ?? config.pdfPageFormat;
+    final is58 = pageFormat.width < 58.0 * PdfPageFormat.mm;
 
     Uint8List? logoBytes;
     try {
@@ -93,12 +94,12 @@ class ZReportService {
       );
     }
 
-    final fontTitle = fontStyle(size: 10.0, bold: true);
-    final fontSubtitle = fontStyle(size: 7.8, bold: true);
-    final fontBody = fontStyle(size: 7.0, bold: false);
-    final fontBold = fontStyle(size: 7.0, bold: true);
-    final fontSmall = fontStyle(size: 6.4, bold: false);
-    final fontSmallBold = fontStyle(size: 6.4, bold: true);
+    final fontTitle = fontStyle(size: 10.5, bold: true);
+    final fontSubtitle = fontStyle(size: 8.0, bold: true);
+    final fontBody = fontStyle(size: 7.2, bold: false);
+    final fontBold = fontStyle(size: 7.2, bold: true);
+    final fontSmall = fontStyle(size: 6.5, bold: false);
+    final fontSmallBold = fontStyle(size: 6.5, bold: true);
     final currency = AppConstants.currencySymbol.trim();
     final dp = CurrencyFormatter.decimalPlaces;
     String money(double amount) => '$currency ${amount.toStringAsFixed(dp)}';
@@ -110,7 +111,7 @@ class ZReportService {
       PdfColor? color,
     }) {
       return pw.Padding(
-        padding: const pw.EdgeInsets.symmetric(vertical: 0.45),
+        padding: const pw.EdgeInsets.symmetric(vertical: 0.40),
         child: pw.Row(
           mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
           crossAxisAlignment: pw.CrossAxisAlignment.start,
@@ -134,13 +135,57 @@ class ZReportService {
       );
     }
 
+    String numOnly(double amount) => amount.toStringAsFixed(dp);
+
+    pw.Widget pairRow(
+      String leftLabel,
+      String leftVal,
+      String rightLabel,
+      String rightVal,
+    ) {
+      if (is58) {
+        return pw.Column(
+          children: [
+            row(leftLabel, leftVal),
+            row(rightLabel, rightVal),
+          ],
+        );
+      }
+      return pw.Padding(
+        padding: const pw.EdgeInsets.symmetric(vertical: 0.4),
+        child: pw.Row(
+          children: [
+            pw.Expanded(
+              child: pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Text(leftLabel, style: fontSmall),
+                  pw.Text(leftVal, style: fontSmallBold),
+                ],
+              ),
+            ),
+            pw.SizedBox(width: 8),
+            pw.Expanded(
+              child: pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Text(rightLabel, style: fontSmall),
+                  pw.Text(rightVal, style: fontSmallBold),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     pw.Widget sectionHeader(String title) => pw.Padding(
           padding: const pw.EdgeInsets.only(top: 0.8, bottom: 0.8),
           child: pw.Text(title, style: fontBold),
         );
 
     pw.Widget divider({bool dashed = false}) => pw.Padding(
-          padding: const pw.EdgeInsets.symmetric(vertical: 1.5),
+          padding: const pw.EdgeInsets.symmetric(vertical: 1.15),
           child: dashed
               ? pw.Divider(
                   thickness: 0.5,
@@ -443,110 +488,135 @@ class ZReportService {
         row('MOD Approved:', effectiveMod.trim(), bold: true),
       divider(),
 
-      // 1. Industry-standard sales waterfall
+      // 1. Industry-standard sales waterfall (all lines always shown for audit completeness)
       sectionHeader('SALES SUMMARY (POS)'),
       row('Gross Sales (Items):', money(grossItems)),
-      if (m.totalDiscounts > 0.009)
-        row('- Discounts / Comps:', money(m.totalDiscounts),
-            color: PdfColors.red900),
+      row('- Discounts / Comps:', money(m.totalDiscounts),
+          color: m.totalDiscounts > 0.009 ? PdfColors.red900 : PdfColors.black),
       row('= Net Sales:', money(netSales), bold: true),
-      if (m.totalTax > 0.009) row('+ Tax / VAT:', money(m.totalTax)),
-      if (m.totalServiceCharge > 0.009)
-        row('+ Service Charge:', money(m.totalServiceCharge)),
-      if (m.totalDeliveryFees > 0.009)
-        row('+ Delivery Fees:', money(m.totalDeliveryFees)),
+      pairRow('+ Tax / VAT:', numOnly(m.totalTax), '+ Service:',
+          numOnly(m.totalServiceCharge)),
+      pairRow('+ Delivery Fees:', numOnly(m.totalDeliveryFees), 'Tips (Sep.):',
+          numOnly(m.totalTips)),
       divider(dashed: true),
       row('TOTAL COLLECTED (POS):', money(totalCollectedPos), bold: true),
-      if (m.totalTips > 0.009) row('Tips (Separate):', money(m.totalTips)),
-      row('Completed Orders:', '${m.totalOrders}'),
-      if (m.totalOrders > 0)
-        row('Average Ticket:', money(m.averageTicket)),
-      if (m.totalCancelled > 0)
-        row('Cancelled / Voided:', '${m.totalCancelled}', bold: true),
-      if (m.totalRefundedOrders > 0)
-        row('Refunded Orders:', '${m.totalRefundedOrders}', bold: true),
+      pairRow('Orders:', '${m.totalOrders}', 'Avg Ticket:',
+          numOnly(m.averageTicket)),
+      pairRow('Cancelled:', '${m.totalCancelled}', 'Refunded:',
+          '${m.totalRefundedOrders}'),
       divider(),
 
-      // 2. Tender breakdown
+      // 2. Tender breakdown (explicit 0.00 lines confirm audit check)
       sectionHeader('PAYMENT TENDERS (POS)'),
-      row('Cash Sales:', money(m.totalCashSales)),
-      row('Card Sales:', money(m.totalCardSales)),
-      if (m.totalOnlineSales > 0.009)
-        row('Online / Web:', money(m.totalOnlineSales)),
-      if (m.totalWalletSales > 0.009)
-        row('Wallet / Points:', money(m.totalWalletSales)),
-      if (effectiveCashRefunds > 0.009)
-        row('Cash Refunds:', '-${money(effectiveCashRefunds)}',
-            color: PdfColors.red900),
-      if (effectiveNonCashRefunds > 0.009)
-        row('Non-Cash Refunds:', '-${money(effectiveNonCashRefunds)}',
-            color: PdfColors.red900),
+      pairRow('Cash:', numOnly(m.totalCashSales), 'Card:',
+          numOnly(m.totalCardSales)),
+      pairRow('Online / Web:', numOnly(m.totalOnlineSales), 'Wallet / Pts:',
+          numOnly(m.totalWalletSales)),
+      pairRow('Cash Refund:', '-${numOnly(effectiveCashRefunds)}',
+          'Non-Cash Ref:', '-${numOnly(effectiveNonCashRefunds)}'),
 
-      // 3. Channel breakdown (POS channels)
-      if (m.channelBreakdown.isNotEmpty) ...[
-        divider(),
-        sectionHeader('SALES BY CHANNEL'),
-        for (final entry in m.channelBreakdown.entries)
-          if (entry.value > 0.009)
-            row(prettyLabel(entry.key), money(entry.value)),
-      ],
+      // 3. Sales by channel (always show core channels compactly)
+      divider(),
+      sectionHeader('SALES BY CHANNEL ($currency)'),
+      pairRow(
+        'Dine-In:',
+        numOnly(m.channelBreakdown['dine_in'] ?? 0.0),
+        'Takeaway:',
+        numOnly(m.channelBreakdown['takeaway'] ?? 0.0),
+      ),
+      pairRow(
+        'Delivery:',
+        numOnly(m.channelBreakdown['delivery'] ?? 0.0),
+        'Kiosk / Web:',
+        numOnly((m.channelBreakdown['kiosk'] ?? 0.0) +
+            (m.channelBreakdown['web'] ?? 0.0) +
+            (m.channelBreakdown['whatsapp'] ?? 0.0)),
+      ),
+      for (final entry in m.channelBreakdown.entries)
+        if (!const {'dine_in', 'takeaway', 'delivery', 'kiosk', 'web', 'whatsapp'}
+                .contains(entry.key.toLowerCase()) &&
+            entry.value > 0.009)
+          row(prettyLabel(entry.key), money(entry.value)),
 
-      // 4. Separate Aggregators section (excluded from Expected Cash)
-      if (m.aggregatorSales.isNotEmpty) ...[
-        divider(),
-        sectionHeader('AGGREGATORS (NOT IN TILL)'),
-        for (final entry in m.aggregatorSales.entries)
-          if (entry.value > 0.009)
-            row(prettyLabel(entry.key), money(entry.value)),
-        divider(dashed: true),
-        row('Aggregator Total:', money(m.totalAggregatorSales), bold: true),
-      ],
+      // 4. Separate Aggregators section (always shown, excluded from Expected Cash)
+      divider(),
+      sectionHeader('AGGREGATORS — NOT IN TILL ($currency)'),
+      pairRow(
+        'Talabat:',
+        numOnly(m.aggregatorSales['talabat'] ?? 0.0),
+        'Snoonu:',
+        numOnly(m.aggregatorSales['snoonu'] ?? 0.0),
+      ),
+      pairRow(
+        'Keeta:',
+        numOnly(m.aggregatorSales['keeta'] ?? 0.0),
+        'Rafeeq:',
+        numOnly(m.aggregatorSales['rafeeq'] ?? 0.0),
+      ),
+      for (final entry in m.aggregatorSales.entries)
+        if (!const {'talabat', 'snoonu', 'keeta', 'rafeeq'}
+                .contains(entry.key.toLowerCase()) &&
+            entry.value > 0.009)
+          row(prettyLabel(entry.key), money(entry.value)),
+      divider(dashed: true),
+      row('Aggregator Total:', money(m.totalAggregatorSales), bold: true),
+      row('TOTAL BUSINESS (POS+AGG):',
+          money(totalCollectedPos + m.totalAggregatorSales),
+          bold: true),
 
-      // 5. Cash drawer reconciliation
+      // 5. Cash drawer reconciliation (all audit lines always visible)
       divider(),
       sectionHeader('CASH TILL RECONCILIATION'),
       row('Opening Float:', money(session.openingBalance)),
       row('+ Cash Sales:', money(m.totalCashSales)),
-      if (effectivePaidIns > 0.009)
-        row('+ Paid Ins:', money(effectivePaidIns)),
-      if (effectiveDrops > 0.009)
-        row('- Cash Drops (Safe):', money(effectiveDrops),
-            color: PdfColors.red900),
-      if (effectivePaidOuts > 0.009)
-        row('- Paid Outs (Petty):', money(effectivePaidOuts),
-            color: PdfColors.red900),
-      if (effectiveCashRefunds > 0.009)
-        row('- Cash Refunds:', money(effectiveCashRefunds),
-            color: PdfColors.red900),
+      row('+ Paid Ins:', money(effectivePaidIns)),
+      row('- Cash Drops (Safe):', money(effectiveDrops),
+          color: effectiveDrops > 0.009 ? PdfColors.red900 : PdfColors.black),
+      row('- Paid Outs (Petty):', money(effectivePaidOuts),
+          color: effectivePaidOuts > 0.009 ? PdfColors.red900 : PdfColors.black),
+      row('- Cash Refunds:', money(effectiveCashRefunds),
+          color: effectiveCashRefunds > 0.009
+              ? PdfColors.red900
+              : PdfColors.black),
       divider(dashed: true),
       row('Expected Cash in Till:', money(expectedCashBalance), bold: true),
       if (!isXReport) ...[
         row('Counted Physical Cash:', money(closingBalance), bold: true),
         divider(dashed: true),
         row(
-          variance >= 0 ? 'OVER (Surplus):' : 'SHORT (Shortage):',
+          variance.abs() <= 0.05
+              ? 'BALANCED (Variance):'
+              : (variance >= 0 ? 'OVER (Surplus):' : 'SHORT (Shortage):'),
           money(variance.abs()),
           bold: true,
           color: variance.abs() > 0.05
               ? (variance < 0 ? PdfColors.red900 : PdfColors.green900)
               : PdfColors.black,
         ),
-        if (expectedCashBalance > 0 && variance.abs() > 0.05)
-          row(
-            'Variance %:',
-            '${((variance / expectedCashBalance) * 100).toStringAsFixed(1)}%',
-            color: variance < 0 ? PdfColors.red900 : PdfColors.green900,
-          ),
+        row(
+          'Variance %:',
+          expectedCashBalance > 0
+              ? '${((variance / expectedCashBalance) * 100).toStringAsFixed(1)}%'
+              : '0.0%',
+          color: variance.abs() > 0.05
+              ? (variance < 0 ? PdfColors.red900 : PdfColors.green900)
+              : PdfColors.black,
+        ),
       ],
 
       // 6. Mid-shift cash movements log
       if (effectiveMovements.isNotEmpty) ...[
         divider(),
-        sectionHeader('CASH MOVEMENTS LOG'),
-        for (final mv in effectiveMovements)
+        sectionHeader('CASH MOVEMENTS LOG (${effectiveMovements.length})'),
+        for (final mv in effectiveMovements.take(6))
           row(
-            '${DateFormat('HH:mm').format(mv.timestamp)} ${mv.type.replaceAll('_', ' ').toUpperCase()} (${mv.reason.isNotEmpty ? mv.reason : mv.category})',
+            '${DateFormat('HH:mm').format(mv.timestamp)} ${mv.type.replaceAll('_', ' ').toUpperCase()}${mv.reason.isNotEmpty ? " (${mv.reason})" : (mv.category.isNotEmpty ? " (${mv.category})" : "")}',
             mv.type == 'paid_in' ? '+${money(mv.amount)}' : '-${money(mv.amount)}',
+          ),
+        if (effectiveMovements.length > 6)
+          pw.Text(
+            '+ ${effectiveMovements.length - 6} more movement(s) in Shift History',
+            style: fontSmall,
           ),
       ],
 
@@ -568,21 +638,36 @@ class ZReportService {
         ],
       ],
 
-      if (voidedItemsCount > 0) ...[
-        divider(),
-        row('Post-KOT Voids:', '$voidedItemsCount items',
-            bold: true, color: PdfColors.red900),
-        row('Voided Revenue:', money(voidedItemsTotal),
-            bold: true, color: PdfColors.red900),
-      ],
-      if (notes != null && notes.trim().isNotEmpty) ...[
-        divider(),
-        pw.Text('Notes: ${notes.trim()}', style: fontSmall),
+      // 7b. Net Deposit Summary (super useful for daily bank bag reconciliation)
+      if (!isXReport) ...[
+        divider(dashed: true),
+        row(
+          'Cash to Deposit (Count - Float):',
+          money((closingBalance - session.openingBalance)
+              .clamp(0.0, double.infinity)),
+          bold: true,
+        ),
       ],
 
-      // 8. Spacious physical signature block (no digital drawn signature)
       divider(),
-      pw.SizedBox(height: 12),
+      pairRow(
+        'Post-KOT Voids:',
+        '$voidedItemsCount items',
+        'Void Amt:',
+        money(voidedItemsTotal),
+      ),
+      pw.Padding(
+        padding: const pw.EdgeInsets.only(top: 1),
+        child: pw.Text(
+          'Notes: ${(notes != null && notes.trim().isNotEmpty) ? notes.trim() : "-"}',
+          style: fontSmall,
+          maxLines: 2,
+        ),
+      ),
+
+      // 8. Generous physical signature block (no digital drawn signature)
+      divider(),
+      pw.SizedBox(height: 38),
       pw.Row(
         mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
         children: [
@@ -590,8 +675,8 @@ class ZReportService {
             child: pw.Column(
               crossAxisAlignment: pw.CrossAxisAlignment.center,
               children: [
-                pw.Container(height: 1, color: PdfColors.black),
-                pw.SizedBox(height: 3),
+                pw.Container(height: 0.9, color: PdfColors.black),
+                pw.SizedBox(height: 2.5),
                 pw.Text('Cashier Signature', style: fontSmallBold),
                 pw.Text(
                   isXReport ? session.openedBy : closedBy,
@@ -606,8 +691,8 @@ class ZReportService {
             child: pw.Column(
               crossAxisAlignment: pw.CrossAxisAlignment.center,
               children: [
-                pw.Container(height: 1, color: PdfColors.black),
-                pw.SizedBox(height: 3),
+                pw.Container(height: 0.9, color: PdfColors.black),
+                pw.SizedBox(height: 2.5),
                 pw.Text('MOD Signature', style: fontSmallBold),
                 pw.Text(
                   (effectiveMod != null && effectiveMod.trim().isNotEmpty)
@@ -619,6 +704,14 @@ class ZReportService {
               ],
             ),
           ),
+        ],
+      ),
+      pw.SizedBox(height: 6),
+      pw.Row(
+        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+        children: [
+          pw.Text('Date: ____ / ____ / ______', style: fontSmall),
+          pw.Text('Time: ____ : ____', style: fontSmall),
         ],
       ),
       pw.SizedBox(height: 6),

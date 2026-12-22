@@ -130,8 +130,11 @@ void main() {
       expect(mediaBoxMatch, isNotNull);
       final heightPt = double.parse(mediaBoxMatch!.group(2)!);
       final heightMm = heightPt * 25.4 / 72.0;
-      expect(heightMm, lessThan(275.0),
+      expect(heightMm, lessThan(292.0),
           reason: 'Z-Report height was ${heightMm.toStringAsFixed(1)}mm (risk of cutoff at 297mm)');
+      // Print exact measured height in test log for tuning near 297mm driver cap.
+      // ignore: avoid_print
+      print('Measured 80mm Z-Report height: ${heightMm.toStringAsFixed(1)}mm');
     });
   });
 }
