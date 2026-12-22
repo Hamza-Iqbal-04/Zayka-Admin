@@ -103,6 +103,15 @@ class OrderNotificationService with ChangeNotifier {
   // concurrent timers from running for the same order across restarts.
   static final Map<String, Timer> _activePosTimers = {};
 
+  // ✅ Suppresses new-order popups & alarms ONLY on the device currently
+  // displaying CustomerKioskScreen (POS terminals continue alerting normally).
+  static bool _isCustomerKioskActive = false;
+  static bool get isCustomerKioskActive => _isCustomerKioskActive;
+
+  static void setCustomerKioskActive(bool active) {
+    _isCustomerKioskActive = active;
+  }
+
   /// Cancels an in-flight auto-accept timer for the given orderId
   static void cancelPosAutoAcceptTimer(String orderId) {
     final cleanId = orderId.trim();
@@ -491,6 +500,14 @@ class OrderNotificationService with ChangeNotifier {
         if (_seenOrderIds.contains(orderId)) continue;
 
         if (orderId != _currentOrderId && !_orderQueue.contains(orderId)) {
+          // ✅ Mark seen without queuing/alerting while THIS device runs Kiosk.
+          if (_isCustomerKioskActive) {
+            if (_seenOrderIds.length >= _maxSeenIds) {
+              _seenOrderIds.remove(_seenOrderIds.first);
+            }
+            _seenOrderIds.add(orderId);
+            continue;
+          }
           debugPrint("📥 Backup Listener queuing order: $orderId");
           // ✅ Evict oldest IDs when cap is reached
           if (_seenOrderIds.length >= _maxSeenIds) {
@@ -506,6 +523,19 @@ class OrderNotificationService with ChangeNotifier {
 
   void handleFCMOrder(Map<String, dynamic> data, UserScopeService scope) {
     if (_isDisposed) return;
+    if (_isCustomerKioskActive) {
+      final skippedId = data['orderId']?.toString() ??
+          data['id']?.toString() ??
+          data['order_id']?.toString();
+      if (skippedId != null && skippedId.isNotEmpty) {
+        if (_seenOrderIds.length >= _maxSeenIds) {
+          _seenOrderIds.remove(_seenOrderIds.first);
+        }
+        _seenOrderIds.add(skippedId);
+      }
+      _orderQueue.clear();
+      return;
+    }
     if (!_orderAlertsEnabled(scope)) {
       debugPrint("⏭️ FCM order ignored because order alerts are disabled.");
       return;
@@ -536,6 +566,10 @@ class OrderNotificationService with ChangeNotifier {
 
   void _processOrderQueue(UserScopeService scopeService) async {
     if (_isDisposed) return;
+    if (_isCustomerKioskActive) {
+      _orderQueue.clear();
+      return;
+    }
     // ✅ Mutex: prevent concurrent queue processing (race condition fix)
     if (_isDialogOpen || _orderQueue.isEmpty || _isProcessingQueue) return;
     if (!_orderAlertsEnabled(scopeService)) {

@@ -1753,6 +1753,7 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
       orderId: widget.orderId,
     );
     final customerName = widget.data['customerName']?.toString() ?? 'Customer';
+    final customerPhone = widget.data['customerPhone']?.toString().trim() ?? '';
     final totalAmount = _numberOrZero(widget.data['totalAmount']);
     final tableNum = widget.data['tableNumber']?.toString() ??
         widget.data['tableName']?.toString();
@@ -1842,6 +1843,29 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
                     ],
                   ],
                 ),
+                if (customerPhone.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Row(
+                      children: [
+                        Icon(Icons.phone_rounded,
+                            size: 12, color: colors.textMuted),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            customerPhone,
+                            style: TextStyle(
+                              color: colors.textSecondary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 if (RafeeqDeliveryService.isRafeeqOrder(
                   widget.data,
                   configs: widget.aggregatorConfigs,
@@ -3726,6 +3750,7 @@ class _DeliveryOrderGridCard extends StatelessWidget {
       orderId: orderId,
     );
     final customerName = data['customerName']?.toString() ?? 'Customer';
+    final customerPhone = data['customerPhone']?.toString().trim() ?? '';
     final totalAmount = _numberOrZero(data['totalAmount']);
     final tableNum =
         data['tableNumber']?.toString() ?? data['tableName']?.toString();
@@ -3821,6 +3846,28 @@ class _DeliveryOrderGridCard extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
+          if (customerPhone.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 1.5),
+              child: Row(
+                children: [
+                  Icon(Icons.phone_rounded, size: 11, color: colors.textMuted),
+                  const SizedBox(width: 3),
+                  Flexible(
+                    child: Text(
+                      customerPhone,
+                      style: TextStyle(
+                        color: colors.textSecondary,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           if (timeLabel.isNotEmpty) ...[
             const SizedBox(height: 2),
             Text(

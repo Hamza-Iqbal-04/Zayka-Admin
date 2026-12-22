@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../../providers/customer_kiosk_provider.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
 import '../../services/kiosk/kiosk_image_cache_manager.dart';
+import '../../utils/qatar_phone_validator.dart';
 import 'kiosk_payment_dialog.dart';
 import 'kiosk_table_picker_sheet.dart';
 
@@ -22,14 +23,55 @@ class KioskCartScreen extends StatefulWidget {
 
 class _KioskCartScreenState extends State<KioskCartScreen> {
   final TextEditingController _tableController = TextEditingController();
+  String _phoneDigits = '';
+  String? _phoneError;
 
   @override
   void initState() {
     super.initState();
-    final currentTable = context.read<CustomerKioskProvider>().tableNumber;
+    final kiosk = context.read<CustomerKioskProvider>();
+    final currentTable = kiosk.tableNumber;
     if (currentTable != null) {
       _tableController.text = currentTable;
     }
+    _phoneDigits = QatarPhoneValidator.digitsOnly(kiosk.customerPhone);
+    if (_phoneDigits.length > 8) {
+      _phoneDigits = _phoneDigits.substring(0, 8);
+    }
+  }
+
+  Future<void> _openPhonePad() async {
+    final kiosk = context.read<CustomerKioskProvider>();
+    final isAr = kiosk.isArabic;
+    final entered = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _KioskQatarPhonePadSheet(
+        initialDigits: _phoneDigits,
+        isArabic: isAr,
+      ),
+    );
+    if (entered == null || !mounted) return;
+    final clean = QatarPhoneValidator.digitsOnly(entered);
+    final clipped = clean.length > 8 ? clean.substring(0, 8) : clean;
+    setState(() {
+      _phoneDigits = clipped;
+      _phoneError = QatarPhoneValidator.isValidQatarMobile(clipped)
+          ? null
+          : (clipped.isEmpty
+              ? (isAr
+                  ? 'رقم الجوال القطري مطلوب للمتابعة'
+                  : 'Qatar mobile number is required to continue.')
+              : (isAr
+                  ? 'أدخل رقم جوال قطري صحيح مكون من 8 أرقام (يبدأ بـ 3 أو 5 أو 6 أو 7)'
+                  : 'Enter a valid 8-digit Qatar mobile (starts with 3, 5, 6, or 7).'));
+    });
+    kiosk.setCustomerPhone(
+      QatarPhoneValidator.isValidQatarMobile(clipped)
+          ? QatarPhoneValidator.formatInternational(clipped)
+          : '',
+    );
   }
 
   @override
@@ -97,10 +139,10 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
     final kiosk = context.read<CustomerKioskProvider>();
     if (kiosk.isEmpty) return;
 
+    final isAr = kiosk.isArabic;
     final isDineIn = kiosk.orderType == KioskOrderType.dineIn;
     final hasRealTable = (kiosk.selectedTableId?.isNotEmpty ?? false);
     if (isDineIn && widget.settings.requireTableNumberForDineIn && !hasRealTable) {
-      final isAr = kiosk.isArabic;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: const Color(0xFFDC2626),
@@ -126,6 +168,23 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
       return;
     }
 
+    if (!QatarPhoneValidator.isValidQatarMobile(_phoneDigits)) {
+      setState(() {
+        _phoneError = _phoneDigits.isEmpty
+            ? (isAr
+                ? 'رقم الجوال القطري مطلوب للمتابعة'
+                : 'Qatar mobile number is required to continue.')
+            : (isAr
+                ? 'أدخل رقم جوال قطري صحيح مكون من 8 أرقام (يبدأ بـ 3 أو 5 أو 6 أو 7)'
+                : 'Enter a valid 8-digit Qatar mobile (starts with 3, 5, 6, or 7).');
+      });
+      await _openPhonePad();
+      if (!QatarPhoneValidator.isValidQatarMobile(_phoneDigits)) {
+        return;
+      }
+    }
+
+    kiosk.setCustomerPhone(QatarPhoneValidator.formatInternational(_phoneDigits));
     if (!context.mounted) return;
     KioskPaymentDialog.show(context, widget.settings);
   }
@@ -487,6 +546,111 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
             ),
           ],
 
+          const SizedBox(height: 16),
+
+          // Required Qatar Mobile Number (+974 0000 0000)
+          InkWell(
+            onTap: _openPhonePad,
+            borderRadius: BorderRadius.circular(16),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF9FAFB),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: _phoneError != null
+                      ? const Color(0xFFDC2626)
+                      : (QatarPhoneValidator.isValidQatarMobile(_phoneDigits)
+                          ? const Color(0xFF16A34A)
+                          : const Color(0xFFE5E7EB)),
+                  width: _phoneError != null ||
+                          QatarPhoneValidator.isValidQatarMobile(_phoneDigits)
+                      ? 1.6
+                      : 1,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.phone_rounded,
+                          size: 16, color: Color(0xFF6B7280)),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          isAr ? 'رقم الجوال (مطلوب)' : 'Mobile Number (Required)',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF6B7280),
+                          ),
+                        ),
+                      ),
+                      if (QatarPhoneValidator.isValidQatarMobile(_phoneDigits))
+                        const Icon(Icons.check_circle_rounded,
+                            size: 18, color: Color(0xFF16A34A)),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF3F4F6),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0xFFE5E7EB)),
+                          ),
+                          child: const Text(
+                            '+974',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w900,
+                              color: Color(0xFF111827),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _phoneDigits.isEmpty
+                                ? '0000 0000'
+                                : QatarPhoneValidator.formatLocal(_phoneDigits),
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 1.0,
+                              color: _phoneDigits.isEmpty
+                                  ? const Color(0xFF9CA3AF)
+                                  : const Color(0xFF111827),
+                            ),
+                          ),
+                        ),
+                        const Icon(Icons.dialpad_rounded,
+                            size: 20, color: Color(0xFF6B7280)),
+                      ],
+                    ),
+                  ),
+                  if (_phoneError != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      _phoneError!,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFFDC2626),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+
           const SizedBox(height: 20),
 
           // Price Breakdown
@@ -828,6 +992,265 @@ class _CartItemRow extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _KioskQatarPhonePadSheet extends StatefulWidget {
+  final String initialDigits;
+  final bool isArabic;
+
+  const _KioskQatarPhonePadSheet({
+    required this.initialDigits,
+    required this.isArabic,
+  });
+
+  @override
+  State<_KioskQatarPhonePadSheet> createState() =>
+      _KioskQatarPhonePadSheetState();
+}
+
+class _KioskQatarPhonePadSheetState extends State<_KioskQatarPhonePadSheet> {
+  late String _digits;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _digits = QatarPhoneValidator.digitsOnly(widget.initialDigits);
+    if (_digits.length > 8) _digits = _digits.substring(0, 8);
+  }
+
+  void _onDigit(String d) {
+    if (_digits.length >= 8) return;
+    setState(() {
+      _digits += d;
+      _error = null;
+    });
+  }
+
+  void _onBackspace() {
+    if (_digits.isEmpty) return;
+    setState(() {
+      _digits = _digits.substring(0, _digits.length - 1);
+      _error = null;
+    });
+  }
+
+  void _onClear() {
+    setState(() {
+      _digits = '';
+      _error = null;
+    });
+  }
+
+  void _submit() {
+    if (!QatarPhoneValidator.isValidQatarMobile(_digits)) {
+      setState(() {
+        _error = widget.isArabic
+            ? 'أدخل 8 أرقام تبدأ بـ 3 أو 5 أو 6 أو 7'
+            : 'Enter 8 digits starting with 3, 5, 6, or 7';
+      });
+      return;
+    }
+    Navigator.of(context).pop(_digits);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isAr = widget.isArabic;
+    final isValid = QatarPhoneValidator.isValidQatarMobile(_digits);
+    final keys = const ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', '<'];
+
+    return SafeArea(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Container(
+            margin: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(24),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.18),
+                  blurRadius: 24,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        isAr ? 'أدخل رقم الجوال القطري' : 'Enter Qatar Mobile Number',
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w900,
+                          color: Color(0xFF111827),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Directionality(
+                  textDirection: TextDirection.ltr,
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF9FAFB),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: _error != null
+                            ? const Color(0xFFDC2626)
+                            : (isValid
+                                ? const Color(0xFF16A34A)
+                                : const Color(0xFFD1D5DB)),
+                        width: 1.5,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Text(
+                          '+974',
+                          style: TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w900,
+                            color: Color(0xFF111827),
+                            fontFamily: 'Roboto',
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            _digits.isEmpty
+                                ? '0000 0000'
+                                : QatarPhoneValidator.formatLocal(_digits),
+                            style: TextStyle(
+                              fontSize: 24,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 1.5,
+                              fontFamily: 'Roboto',
+                              color: _digits.isEmpty
+                                  ? const Color(0xFF9CA3AF)
+                                  : const Color(0xFF111827),
+                            ),
+                          ),
+                        ),
+                        if (isValid)
+                          const Icon(Icons.check_circle_rounded,
+                              color: Color(0xFF16A34A), size: 24),
+                      ],
+                    ),
+                  ),
+                ),
+                if (_error != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _error!,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFDC2626),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                Directionality(
+                  textDirection: TextDirection.ltr,
+                  child: GridView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 3,
+                      mainAxisSpacing: 10,
+                      crossAxisSpacing: 10,
+                      childAspectRatio: 1.9,
+                    ),
+                    itemCount: keys.length,
+                    itemBuilder: (_, idx) {
+                      final key = keys[idx];
+                      final isAction = key == 'C' || key == '<';
+                      return Material(
+                        color: isAction
+                            ? const Color(0xFFF3F4F6)
+                            : const Color(0xFFF9FAFB),
+                        borderRadius: BorderRadius.circular(14),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () {
+                            if (key == 'C') {
+                              _onClear();
+                            } else if (key == '<') {
+                              _onBackspace();
+                            } else {
+                              _onDigit(key);
+                            }
+                          },
+                          child: Center(
+                            child: key == '<'
+                                ? const Icon(Icons.backspace_outlined,
+                                    color: Color(0xFF374151), size: 22)
+                                : Text(
+                                    key == 'C' ? (isAr ? 'مسح' : 'Clear') : key,
+                                    style: TextStyle(
+                                      inherit: false,
+                                      fontFamily: 'Roboto',
+                                      fontSize: key == 'C' ? 14 : 22,
+                                      fontWeight: FontWeight.w800,
+                                      color: key == 'C'
+                                          ? const Color(0xFFDC2626)
+                                          : const Color(0xFF111827),
+                                    ),
+                                  ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  height: 52,
+                  child: ElevatedButton(
+                    onPressed: _submit,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: isValid
+                          ? const Color(0xFFFFBC0D)
+                          : const Color(0xFFE5E7EB),
+                      foregroundColor: const Color(0xFF121212),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      elevation: 0,
+                    ),
+                    child: Text(
+                      isAr ? 'تأكيد الرقم' : 'CONFIRM NUMBER',
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

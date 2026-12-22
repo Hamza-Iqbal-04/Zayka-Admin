@@ -13,6 +13,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../providers/customer_kiosk_provider.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
+import '../../Widgets/notification.dart';
 import 'kiosk_attract_screen.dart';
 import 'kiosk_cart_screen.dart';
 import 'kiosk_confirmation_screen.dart';
@@ -41,6 +42,7 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
   @override
   void initState() {
     super.initState();
+    OrderNotificationService.setCustomerKioskActive(true);
     WidgetsBinding.instance.addObserver(this);
     _enterImmersiveMode();
     _enableWakelock();
@@ -49,6 +51,7 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
 
   @override
   void dispose() {
+    OrderNotificationService.setCustomerKioskActive(false);
     _inactivityTimer?.cancel();
     _warningCountdownTimer?.cancel();
     _universalManagerTapTimer?.cancel();

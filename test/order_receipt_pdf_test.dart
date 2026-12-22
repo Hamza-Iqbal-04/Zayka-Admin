@@ -132,7 +132,32 @@ void main() {
         paperSize: ThermalPaperSize.roll80,
       );
 
-      for (final bytes in [dineIn80, dineIn58Dup, split80, agg80]) {
+      final kioskOrder = <String, dynamic>{
+        'orderNumber': '1045',
+        'Order_type': 'takeaway',
+        'source': 'kiosk',
+        'orderSource': 'kiosk',
+        'branchName': 'Chowking Al Meera',
+        'createdAt': DateTime(2026, 12, 22, 20, 30),
+        'customerName': 'Kiosk Customer',
+        'customerPhone': '+974 5512 3456',
+        'items': [
+          {'name': 'Beef Chaofan', 'quantity': 1, 'price': 26.0},
+        ],
+        'subtotal': 26.0,
+        'totalAmount': 26.0,
+        'amountPaid': 26.0,
+        'paymentMethod': 'Card',
+        'paymentStatus': 'paid',
+      };
+      final kiosk80 = await PrintingService.buildOrderReceiptPdfBytes(
+        order: kioskOrder,
+        orderId: 'ord_1045',
+        branchData: branchData,
+        paperSize: ThermalPaperSize.roll80,
+      );
+
+      for (final bytes in [dineIn80, dineIn58Dup, split80, agg80, kiosk80]) {
         expect(bytes.length, greaterThan(1000));
         expect(String.fromCharCodes(bytes.take(4)), '%PDF');
       }
