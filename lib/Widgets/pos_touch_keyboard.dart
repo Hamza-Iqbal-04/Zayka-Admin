@@ -108,6 +108,14 @@ class PosTouchNumpad extends StatelessWidget {
     final double keyHeight = compact ? 44 : 52;
     final double gap = compact ? 6 : 8;
 
+    final media = MediaQuery.of(context);
+    final clampedMedia = media.copyWith(
+      textScaler: media.textScaler.clamp(
+        minScaleFactor: 0.85,
+        maxScaleFactor: 1.25,
+      ),
+    );
+
     Widget buildKey(
       String label, {
       IconData? icon,
@@ -119,9 +127,16 @@ class PosTouchNumpad extends StatelessWidget {
       final effectiveBg = isPrimary
           ? colors.primary
           : bg ?? (isDark ? colors.surfaceRaised : colors.surface);
-      final effectiveFg = isPrimary
+      final rawFg = isPrimary
           ? colors.onPrimary
           : fg ?? colors.textPrimary;
+      final bgBrightness = ThemeData.estimateBrightnessForColor(effectiveBg);
+      final fgBrightness = ThemeData.estimateBrightnessForColor(rawFg);
+      final effectiveFg = bgBrightness == fgBrightness
+          ? (bgBrightness == Brightness.dark
+              ? Colors.white
+              : const Color(0xFF111827))
+          : rawFg;
 
       return Expanded(
         child: Material(
@@ -141,12 +156,28 @@ class PosTouchNumpad extends StatelessWidget {
               ),
               child: icon != null
                   ? Icon(icon, size: compact ? 18 : 20, color: effectiveFg)
-                  : Text(
-                      label,
-                      style: TextStyle(
-                        fontSize: compact ? 16 : 19,
-                        fontWeight: FontWeight.w700,
-                        color: effectiveFg,
+                  : Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          softWrap: false,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            inherit: false,
+                            fontFamily: 'Roboto',
+                            fontFamilyFallback: const [
+                              'NotoSansArabic',
+                              'sans-serif',
+                            ],
+                            fontSize: compact ? 16 : 19,
+                            fontWeight: FontWeight.w700,
+                            height: 1.1,
+                            color: effectiveFg,
+                          ),
+                        ),
                       ),
                     ),
             ),
@@ -171,14 +202,18 @@ class PosTouchNumpad extends StatelessWidget {
                 fg: colors.textSecondary,
               ));
 
-    return Container(
-      padding: EdgeInsets.all(compact ? 8 : 10),
-      decoration: BoxDecoration(
-        color: colors.surfaceSubtle,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: colors.border),
-      ),
-      child: Column(
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: MediaQuery(
+        data: clampedMedia,
+        child: Container(
+          padding: EdgeInsets.all(compact ? 8 : 10),
+          decoration: BoxDecoration(
+            color: colors.surfaceSubtle,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: colors.border),
+          ),
+          child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (presets.isNotEmpty) ...[
@@ -278,6 +313,8 @@ class PosTouchNumpad extends StatelessWidget {
             ),
           ],
         ],
+      ),
+        ),
       ),
     );
   }

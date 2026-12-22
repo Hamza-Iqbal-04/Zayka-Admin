@@ -6,6 +6,7 @@ import 'package:mdd/Widgets/CancellationDialog.dart';
 import 'package:mdd/Widgets/pos_touch_keyboard.dart';
 import 'package:mdd/services/pos/pos_register_service.dart';
 import 'package:mdd/theme/app_theme_tokens.dart';
+import 'package:mdd/utils/responsive_helper.dart';
 
 Widget _wrapAt1024x768(Widget child) {
   return MaterialApp(
@@ -322,6 +323,133 @@ void main() {
       expect(find.text('650.00'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+      'PosTouchNumpad keeps digits 0-9 visible, LTR, and bundled Roboto in light/dark/RTL/high textScale',
+      (tester) async {
+        final ctrl = TextEditingController();
+        addTearDown(ctrl.dispose);
+
+        for (final isDark in [false, true]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: ThemeData.light().copyWith(
+                extensions: [AppThemeColors.light(Colors.blue)],
+              ),
+              darkTheme: ThemeData.dark().copyWith(
+                extensions: [AppThemeColors.dark(Colors.blue)],
+              ),
+              themeMode: isDark ? ThemeMode.dark : ThemeMode.light,
+              home: AppDisplayScaler(
+                uiScale: 1.0,
+                textScale: 2.0,
+                autoScale: false,
+                child: Directionality(
+                  textDirection: TextDirection.rtl,
+                  child: Scaffold(
+                    body: Center(
+                      child: SizedBox(
+                        width: 320,
+                        child: PosTouchNumpad(
+                          controller: ctrl,
+                          allowDecimal: false,
+                          maxLength: 6,
+                          replaceDefaultZero: false,
+                          hideDotInIntMode: true,
+                          compact: true,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          for (final d in ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']) {
+            final widget = tester.widget<Text>(find.text(d));
+            expect(widget.style?.fontFamily, 'Roboto');
+            expect(widget.style?.inherit, isFalse);
+            expect(widget.style?.color, isNotNull);
+            expect(widget.style?.color?.a, greaterThan(0.9));
+          }
+
+          final pos1 = tester.getCenter(find.text('1'));
+          final pos3 = tester.getCenter(find.text('3'));
+          expect(pos1.dx, lessThan(pos3.dx));
+          expect(tester.takeException(), isNull);
+        }
+      },
+    );
+
+    testWidgets(
+      'TouchDialogKeyboardHost supports password field and suffix icon in light and dark modes',
+      (tester) async {
+        final ctrl = TextEditingController();
+        addTearDown(ctrl.dispose);
+
+        for (final isDark in [false, true]) {
+          ctrl.clear();
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: ThemeData.light().copyWith(
+                extensions: [AppThemeColors.light(const Color(0xFF4F8EF7))],
+              ),
+              darkTheme: ThemeData.dark().copyWith(
+                extensions: [AppThemeColors.dark(const Color(0xFF4F8EF7))],
+              ),
+              themeMode: isDark ? ThemeMode.dark : ThemeMode.light,
+              home: Scaffold(
+                body: Dialog(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 460),
+                    child: TouchDialogKeyboardHost(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(24),
+                        child: Builder(
+                          builder: (fieldContext) => TextField(
+                            controller: ctrl,
+                            obscureText: true,
+                            onTap: () => TouchKeyboardScope.openFor(
+                              fieldContext,
+                              ctrl,
+                              label: 'Manager Password',
+                            ),
+                            decoration: InputDecoration(
+                              suffixIcon: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  TouchKeyboardSuffixButton(
+                                    textController: ctrl,
+                                    label: 'Manager Password',
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          await tester.tap(find.byType(TouchKeyboardSuffixButton));
+          await tester.pumpAndSettle();
+          expect(find.byType(PosTouchQwertyKeyboard), findsOneWidget);
+
+          await tester.tap(find.text('a'));
+          await tester.tap(find.text('b'));
+          await tester.pump();
+          expect(ctrl.text, 'ab');
+          expect(tester.takeException(), isNull);
+        }
+      },
+    );
   });
 }
 

@@ -193,27 +193,6 @@ class KioskUpsellSheet extends StatelessWidget {
                         dishCost: item.dishCost,
                       );
                       kiosk.addItem(cartItem);
-
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          duration: const Duration(seconds: 1),
-                          backgroundColor: const Color(0xFF111827),
-                          content: Row(
-                            children: [
-                              const Icon(Icons.check_circle_rounded,
-                                  color: Color(0xFFFFBC0D), size: 18),
-                              const SizedBox(width: 8),
-                              Text(
-                                isAr
-                                    ? 'تمت إضافة $displayName'
-                                    : 'Added $displayName',
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w700),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
                     },
                   );
                 },

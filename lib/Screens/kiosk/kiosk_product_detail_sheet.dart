@@ -154,26 +154,6 @@ class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
 
     context.read<CustomerKioskProvider>().addItem(cartItem);
     Navigator.of(context).pop();
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        duration: const Duration(seconds: 2),
-        backgroundColor: const Color(0xFF1E1E1E),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        content: Row(
-          children: [
-            const Icon(Icons.check_circle_rounded,
-                color: Color(0xFFFFBC0D), size: 22),
-            const SizedBox(width: 12),
-            Text(
-              isAr ? 'تمت الإضافة إلى طلبك!' : 'Added to your order!',
-              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
-            ),
-          ],
-        ),
-      ),
-    );
   }
 
   @override

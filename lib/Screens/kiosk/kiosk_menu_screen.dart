@@ -901,19 +901,6 @@ class _ActiveCombosStrip extends StatelessWidget {
                                 notes: '[Combo Deal]',
                               ),
                             );
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            duration: const Duration(seconds: 2),
-                            backgroundColor: const Color(0xFF1E1E1E),
-                            behavior: SnackBarBehavior.floating,
-                            content: Text(
-                              isAr
-                                  ? 'تمت إضافة عرض الكومبو!'
-                                  : 'Combo added to your order!',
-                              style: const TextStyle(fontWeight: FontWeight.w800),
-                            ),
-                          ),
-                        );
                       },
                       child: Container(
                         width: 250,

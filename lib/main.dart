@@ -78,34 +78,39 @@ final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 bool firestoreOfflinePersistenceAvailable = true;
 const Color _darkNavBar = Color(0xFF1A1A1A);
 TextTheme _adminTextTheme(TextTheme base, AppThemeColors colors) {
-  return base.copyWith(
-    displayLarge: base.displayLarge?.copyWith(color: colors.textPrimary),
-    displayMedium: base.displayMedium?.copyWith(color: colors.textPrimary),
-    displaySmall: base.displaySmall?.copyWith(color: colors.textPrimary),
-    headlineLarge: base.headlineLarge?.copyWith(color: colors.textPrimary),
-    headlineMedium: base.headlineMedium?.copyWith(color: colors.textPrimary),
-    headlineSmall: base.headlineSmall?.copyWith(color: colors.textPrimary),
-    titleLarge: base.titleLarge?.copyWith(
+  final fontBase = base.apply(
+    fontFamily: 'Roboto',
+    fontFamilyFallback: const ['NotoSansArabic'],
+  );
+  return fontBase.copyWith(
+    displayLarge: fontBase.displayLarge?.copyWith(color: colors.textPrimary),
+    displayMedium: fontBase.displayMedium?.copyWith(color: colors.textPrimary),
+    displaySmall: fontBase.displaySmall?.copyWith(color: colors.textPrimary),
+    headlineLarge: fontBase.headlineLarge?.copyWith(color: colors.textPrimary),
+    headlineMedium:
+        fontBase.headlineMedium?.copyWith(color: colors.textPrimary),
+    headlineSmall: fontBase.headlineSmall?.copyWith(color: colors.textPrimary),
+    titleLarge: fontBase.titleLarge?.copyWith(
       color: colors.textPrimary,
       fontWeight: FontWeight.w700,
     ),
-    titleMedium: base.titleMedium?.copyWith(
+    titleMedium: fontBase.titleMedium?.copyWith(
       color: colors.textPrimary,
       fontWeight: FontWeight.w600,
     ),
-    titleSmall: base.titleSmall?.copyWith(
+    titleSmall: fontBase.titleSmall?.copyWith(
       color: colors.textPrimary,
       fontWeight: FontWeight.w600,
     ),
-    bodyLarge: base.bodyLarge?.copyWith(color: colors.textPrimary),
-    bodyMedium: base.bodyMedium?.copyWith(color: colors.textSecondary),
-    bodySmall: base.bodySmall?.copyWith(color: colors.textMuted),
-    labelLarge: base.labelLarge?.copyWith(
+    bodyLarge: fontBase.bodyLarge?.copyWith(color: colors.textPrimary),
+    bodyMedium: fontBase.bodyMedium?.copyWith(color: colors.textSecondary),
+    bodySmall: fontBase.bodySmall?.copyWith(color: colors.textMuted),
+    labelLarge: fontBase.labelLarge?.copyWith(
       color: colors.textPrimary,
       fontWeight: FontWeight.w700,
     ),
-    labelMedium: base.labelMedium?.copyWith(color: colors.textSecondary),
-    labelSmall: base.labelSmall?.copyWith(color: colors.textMuted),
+    labelMedium: fontBase.labelMedium?.copyWith(color: colors.textSecondary),
+    labelSmall: fontBase.labelSmall?.copyWith(color: colors.textMuted),
   );
 }
 
