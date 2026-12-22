@@ -2,55 +2,137 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mdd/services/pos/pos_register_service.dart';
 
 void main() {
-  group('POS Register Cash Drawer & Variance Calculation Audit', () {
-    test('Expected cash balance isolates physical cash sales and cash refunds from card and online payments', () {
-      final metrics = RegisterSessionMetrics(
-        totalOrders: 42,
-        totalCancelled: 1,
-        totalSales: 13000.0,
+  group('POS Register Cash Drawer & Z-Report Reconciliation Audit', () {
+    test('Expected cash isolates cash sales and cash refunds from card, online, and non-cash refunds', () {
+      final session = PosRegisterSession(
+        id: 'reg_1',
+        branchIds: const ['b1'],
+        openedBy: 'cashier@chowking.qa',
+        openingBalance: 100.0,
+        openedAt: DateTime(2026, 12, 22, 8),
         totalCashSales: 500.0,
         totalCardSales: 10000.0,
         totalOnlineSales: 2500.0,
-        totalRefunds: 50.0,
+        totalWalletSales: 200.0,
+        totalCashRefunds: 50.0,
+        totalNonCashRefunds: 300.0,
+        totalRefunds: 350.0,
+        totalCashDrops: 200.0,
+        totalPaidOuts: 25.0,
+        totalPaidIns: 100.0,
       );
 
-      const double openingBalance = 100.0;
+      // 100 + 500 + 100 - 200 - 25 - 50 = 425.00 (card refund of 300 MUST NOT subtract!)
+      expect(session.calculatedExpectedCash, equals(425.0));
+      expect(session.totalSales, equals(13200.0));
+    });
 
-      // Expected cash in drawer must strictly be openingBalance + cashSales - cashRefunds
-      final double expectedCash = openingBalance + metrics.totalCashSales - metrics.totalRefunds;
-      expect(expectedCash, equals(550.0));
+    test('computeMetricsFromOrders separates completed, cancelled, refunded, and aggregator orders accurately', () {
+      final metrics = PosRegisterService.computeMetricsFromOrders(
+        orders: [
+          // 1. Completed POS cash order with discount, tax, delivery fee, tip
+          {
+            'status': 'completed',
+            'source': 'pos',
+            'orderType': 'delivery',
+            'subtotal': 100.0,
+            'discount': 10.0,
+            'taxAmount': 5.0,
+            'deliveryFee': 10.0,
+            'tipAmount': 5.0,
+            'totalAmount': 105.0,
+            'payments': [
+              {'method': 'cash', 'appliedAmount': 105.0},
+            ],
+          },
+          // 2. Completed POS card order
+          {
+            'status': 'paid',
+            'source': 'pos',
+            'orderType': 'dine_in',
+            'subtotal': 200.0,
+            'totalAmount': 200.0,
+            'payments': [
+              {'method': 'card', 'appliedAmount': 200.0},
+            ],
+          },
+          // 3. Cancelled order — must NOT count as completed or revenue
+          {
+            'status': 'cancelled',
+            'source': 'pos',
+            'totalAmount': 500.0,
+          },
+          // 4. Fully refunded CASH order — must record cash refund & NOT inflate completed sales
+          {
+            'status': 'refunded',
+            'source': 'pos',
+            'totalAmount': 40.0,
+            'refundedAmount': 40.0,
+            'refundMethod': 'cash',
+          },
+          // 5. Partially refunded CARD order — must go to nonCashRefunds ONLY
+          {
+            'status': 'completed',
+            'source': 'pos',
+            'orderType': 'takeaway',
+            'subtotal': 60.0,
+            'totalAmount': 60.0,
+            'refundedAmount': 20.0,
+            'refundMethod': 'card',
+            'payments': [
+              {'method': 'card', 'appliedAmount': 60.0},
+            ],
+          },
+          // 6. Aggregator order (Snoonu) — isolated from POS till cash & completed count
+          {
+            'status': 'completed',
+            'source': 'snoonu',
+            'totalAmount': 150.0,
+            'payments': [
+              {'method': 'online', 'appliedAmount': 150.0},
+            ],
+          },
+        ],
+        movements: [
+          PosCashMovement(
+            id: 'm1',
+            registerSessionId: 'reg_1',
+            branchId: 'b1',
+            type: 'cash_drop',
+            amount: 50.0,
+            reason: 'Safe drop',
+            category: 'bank_drop',
+            performedBy: 'cashier',
+            timestamp: DateTime(2026, 12, 22, 12),
+          ),
+        ],
+      );
 
-      // Flawed calculation would have added card & online sales
-      final double flawedExpected = openingBalance +
-          (metrics.totalCashSales + metrics.totalCardSales + metrics.totalOnlineSales) -
-          metrics.totalRefunds;
-      expect(flawedExpected, equals(13050.0));
-
-      // With physical count = 550 QAR:
-      const double actualClosingCash = 550.0;
-      final double cleanVariance = actualClosingCash - expectedCash;
-      expect(cleanVariance, equals(0.0));
-
-      // Flawed variance would falsely penalize cashier with a 12,500 QAR deficit:
-      final double flawedVariance = actualClosingCash - flawedExpected;
-      expect(flawedVariance, equals(-12500.0));
+      expect(metrics.totalOrders, 3); // orders 1, 2, 5 only
+      expect(metrics.totalCancelled, 1); // order 3
+      expect(metrics.totalRefundedOrders, 2); // orders 4, 5
+      expect(metrics.totalCashSales, 105.0);
+      expect(metrics.totalCardSales, 260.0);
+      expect(metrics.totalOnlineSales, 0.0); // Snoonu isolated!
+      expect(metrics.totalAggregatorSales, 150.0);
+      expect(metrics.aggregatorSales['snoonu'], 150.0);
+      expect(metrics.totalCashRefunds, 40.0);
+      expect(metrics.totalNonCashRefunds, 20.0);
+      expect(metrics.effectiveCashRefunds, 40.0);
+      expect(metrics.grossSales, 360.0);
+      expect(metrics.totalDiscounts, 10.0);
+      expect(metrics.netSales, 350.0);
+      expect(metrics.totalTax, 5.0);
+      expect(metrics.totalDeliveryFees, 10.0);
+      expect(metrics.totalTips, 5.0);
+      expect(metrics.totalCashDrops, 50.0);
     });
 
     test('Large variance detection triggers based on cash drawer balance rather than total omnichannel sales', () {
       const double expectedCashBalance = 100.0;
-      const double totalOmnichannelSales = 10000.0;
-
-      const double countedCash = 90.0; // 10 QAR short in physical till
-      final double variance = countedCash - expectedCashBalance; // -10.0
-      final double absVariance = variance.abs(); // 10.0
-
-      // In the till, 10 QAR short on 100 QAR expected is 10% (should trigger >5% warning)
-      final bool cashBasedCheck = expectedCashBalance > 0 && (absVariance / expectedCashBalance) > 0.05;
-      expect(cashBasedCheck, isTrue);
-
-      // Flawed check against total sales (10 / 10000 = 0.1%) would have suppressed the warning:
-      final bool flawedCheck = totalOmnichannelSales > 0 && (absVariance / totalOmnichannelSales) > 0.05;
-      expect(flawedCheck, isFalse);
+      const double countedCash = 90.0;
+      final double variance = countedCash - expectedCashBalance;
+      expect(expectedCashBalance > 0 && (variance.abs() / expectedCashBalance) > 0.05, isTrue);
     });
   });
 }

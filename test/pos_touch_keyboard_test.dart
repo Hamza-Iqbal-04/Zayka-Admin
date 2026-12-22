@@ -244,7 +244,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('PosRegisterOpeningDialog enters float with touch numpad at 1024x768',
+    testWidgets('PosRegisterOpeningDialog counts QAR notes and supports Total toggle at 1024x768',
         (tester) async {
       tester.view.physicalSize = const Size(1024, 768);
       tester.view.devicePixelRatio = 1.0;
@@ -264,19 +264,28 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Preset touch chip sets float without hardware keyboard
+      // Default mode shows Pack No = Cash fund and all QAR denominations
+      expect(find.text('Cash fund'), findsWidgets);
+      expect(find.text('500'), findsOneWidget);
+      expect(find.text('0.25'), findsOneWidget);
+
+      // Tap numpad digit 2 for selected 100 QAR note -> 200.00
+      await tester.tap(
+        find.descendant(of: find.byType(PosTouchNumpad), matching: find.text('2')),
+      );
+      await tester.pump();
+      expect(find.text('200.00'), findsWidgets);
+
+      // Switch to Quick Total mode and tap QAR 500 preset
+      await tester.tap(find.text('Total'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('QAR 500'));
       await tester.pump();
       expect(find.text('500'), findsWidgets);
-
-      // Tap notes field to open touch keyboard at 1024x768 -> zero overflow
-      await tester.tap(find.byIcon(Icons.keyboard_alt_outlined));
-      await tester.pumpAndSettle();
-      expect(find.text('Typing: Register Notes'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('PosRegisterClosingDialog renders touch numpad & Match preset at 1024x768',
+    testWidgets('PosRegisterClosingDialog performs blind count before revealing Expected Cash at 1024x768',
         (tester) async {
       tester.view.physicalSize = const Size(1024, 768);
       tester.view.devicePixelRatio = 1.0;
@@ -298,6 +307,7 @@ void main() {
             userEmail: 'cashier@chowking.qa',
             registerService: fakeRegister,
             totalSales: 250.0,
+            autoPrintOnClose: false,
             metrics: const RegisterSessionMetrics(
               totalOrders: 5,
               totalCancelled: 0,
@@ -312,15 +322,24 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Embedded numpad should contain the expected cash preset (500 + 150 = 650.00)
-      final expectedPresetFinder = find.descendant(
-        of: find.byType(PosTouchNumpad),
-        matching: find.text('QAR 650.00'),
+      // Step 1 (Blind Count): Expected Cash (650.00) must NOT be visible yet
+      expect(find.text('Step 1 of 2'), findsOneWidget);
+      expect(find.textContaining('650.00'), findsNothing);
+      expect(find.text('VERIFY COUNT'), findsOneWidget);
+
+      // Count 6 x 100 QAR notes = 600.00
+      await tester.tap(
+        find.descendant(of: find.byType(PosTouchNumpad), matching: find.text('6')),
       );
-      expect(expectedPresetFinder, findsOneWidget);
-      await tester.tap(expectedPresetFinder);
       await tester.pump();
-      expect(find.text('650.00'), findsWidgets);
+      expect(find.text('600.00'), findsWidgets);
+
+      // Advance to Step 2 -> Expected Cash (650.00), Short (50.00), and MOD PIN button appear
+      await tester.tap(find.text('VERIFY COUNT'));
+      await tester.pumpAndSettle();
+      expect(find.text('Step 2 of 2'), findsOneWidget);
+      expect(find.textContaining('650.00'), findsWidgets);
+      expect(find.text('MOD PIN & CLOSE'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 

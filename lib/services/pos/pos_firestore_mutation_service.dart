@@ -26,6 +26,44 @@ List<String> _stringList(dynamic value) =>
 List<String> _normalizeIds(Iterable<String> ids) =>
     PosFirestoreMutationService._normalizeIds(ids);
 
+class ManagerPinApproval {
+  final String? uid;
+  final String? name;
+  final String? email;
+  final int? verifiedAtMs;
+
+  const ManagerPinApproval({
+    this.uid,
+    this.name,
+    this.email,
+    this.verifiedAtMs,
+  });
+
+  String get displayLabel {
+    final cleanName = (name ?? '').trim();
+    final cleanEmail = (email ?? '').trim();
+    if (cleanName.isNotEmpty && cleanEmail.isNotEmpty) {
+      return '$cleanName ($cleanEmail)';
+    }
+    if (cleanName.isNotEmpty) return cleanName;
+    if (cleanEmail.isNotEmpty) return cleanEmail;
+    return 'Verified MOD (PIN)';
+  }
+
+  factory ManagerPinApproval.fromMap(Map<String, dynamic> data) {
+    final uid = data['approverUid']?.toString().trim();
+    final name = data['approverName']?.toString().trim();
+    final email = data['approverEmail']?.toString().trim();
+    final verifiedAt = (data['verifiedAtMs'] as num?)?.toInt();
+    return ManagerPinApproval(
+      uid: (uid != null && uid.isNotEmpty) ? uid : null,
+      name: (name != null && name.isNotEmpty) ? name : null,
+      email: (email != null && email.isNotEmpty) ? email : null,
+      verifiedAtMs: verifiedAt,
+    );
+  }
+}
+
 class PosSubmitResult {
   final String orderId;
   final List<String> orderIds;
@@ -3793,22 +3831,23 @@ class PosFirestoreMutationService {
     }
   }
 
-  Future<void> verifyManagerPin({
+  Future<ManagerPinApproval> verifyManagerPin({
     required String branchId,
     String tableId = 'pos_override',
     required String managerPin,
     required PosMutationActor actor,
   }) async {
     final cleanTableId = _cleanId(tableId);
-    await _verifyForceClearPin(
+    final data = await _verifyForceClearPin(
       branchId: branchId,
       tableId: cleanTableId.isEmpty ? 'pos_override' : cleanTableId,
       managerPin: managerPin,
       actor: actor,
     );
+    return ManagerPinApproval.fromMap(data);
   }
 
-  Future<void> _verifyForceClearPin({
+  Future<Map<String, dynamic>> _verifyForceClearPin({
     required String branchId,
     required String tableId,
     required String managerPin,
@@ -3867,6 +3906,7 @@ class PosFirestoreMutationService {
           message: msg,
         );
       }
+      return data;
     } on PosTableActionException {
       rethrow;
     } on FirebaseFunctionsException catch (fe) {
@@ -3890,6 +3930,8 @@ class PosFirestoreMutationService {
     required String openedBy,
     required double openingBalance,
     String? notes,
+    String? openingPackNo,
+    Map<String, dynamic>? openingDenominations,
     required String operationId,
     required PosMutationActor actor,
   }) async {
@@ -3920,6 +3962,8 @@ class PosFirestoreMutationService {
         openedBy: openedBy,
         openingBalance: openingBalance,
         notes: notes,
+        openingPackNo: openingPackNo,
+        openingDenominations: openingDenominations,
         operationId: operationId,
         offline: true,
       );
@@ -3987,6 +4031,8 @@ class PosFirestoreMutationService {
         openedBy: openedBy,
         openingBalance: openingBalance,
         notes: notes,
+        openingPackNo: openingPackNo,
+        openingDenominations: openingDenominations,
         operationId: operationId,
         offline: false,
       );
@@ -4015,6 +4061,11 @@ class PosFirestoreMutationService {
     required double expectedBalance,
     required String closedBy,
     String? notes,
+    String? closingPackNo,
+    Map<String, dynamic>? closingDenominations,
+    String? zReportNumber,
+    String? modApprovedBy,
+    String? modApprovedUid,
     required Map<String, dynamic> metrics,
     bool isForceClosed = false,
     String? overriddenBy,
@@ -4063,6 +4114,16 @@ class PosFirestoreMutationService {
         'variance': _roundMoney(closingBalance - expectedBalance),
         'closedBy': closedBy.trim().isNotEmpty ? closedBy.trim() : actor.id,
         if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+        if (closingPackNo != null && closingPackNo.trim().isNotEmpty)
+          'closingPackNo': closingPackNo.trim(),
+        if (closingDenominations != null && closingDenominations.isNotEmpty)
+          'closingDenominations': closingDenominations,
+        if (zReportNumber != null && zReportNumber.trim().isNotEmpty)
+          'zReportNumber': zReportNumber.trim(),
+        if (modApprovedBy != null && modApprovedBy.trim().isNotEmpty)
+          'modApprovedBy': modApprovedBy.trim(),
+        if (modApprovedUid != null && modApprovedUid.trim().isNotEmpty)
+          'modApprovedUid': modApprovedUid.trim(),
         'isForceClosed': isForceClosed,
         if (overriddenBy != null && overriddenBy.trim().isNotEmpty)
           'overriddenBy': overriddenBy.trim(),
@@ -5440,6 +5501,8 @@ class PosFirestoreMutationService {
     required String openedBy,
     required double openingBalance,
     String? notes,
+    String? openingPackNo,
+    Map<String, dynamic>? openingDenominations,
     required String operationId,
     required bool offline,
   }) {
@@ -5453,6 +5516,10 @@ class PosFirestoreMutationService {
       'openedAt': offline ? now : FieldValue.serverTimestamp(),
       'lastRegisterOperationId': _operationDocId(operationId),
       if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+      if (openingPackNo != null && openingPackNo.trim().isNotEmpty)
+        'openingPackNo': openingPackNo.trim(),
+      if (openingDenominations != null && openingDenominations.isNotEmpty)
+        'openingDenominations': openingDenominations,
       'closedAt': null,
       'offlineUpdated': offline,
       'offlineSyncStatus': offline ? 'pending_upload' : 'synced',

@@ -1013,6 +1013,13 @@ service cloud.firestore {
       return hasBranch &&
         (!('openedBy' in data) || data.openedBy == null || isValidStringField(data.openedBy, 254)) &&
         (!('notes' in data) || data.notes == null || isValidStringField(data.notes, 1000)) &&
+        (!('openingPackNo' in data) || data.openingPackNo == null || isValidStringField(data.openingPackNo, 100)) &&
+        (!('closingPackNo' in data) || data.closingPackNo == null || isValidStringField(data.closingPackNo, 100)) &&
+        (!('zReportNumber' in data) || data.zReportNumber == null || isValidStringField(data.zReportNumber, 64)) &&
+        (!('modApprovedBy' in data) || data.modApprovedBy == null || isValidStringField(data.modApprovedBy, 254)) &&
+        (!('modApprovedUid' in data) || data.modApprovedUid == null || isValidStringField(data.modApprovedUid, 200)) &&
+        (!('openingDenominations' in data) || data.openingDenominations == null || (data.openingDenominations is map && data.openingDenominations.size() <= 20)) &&
+        (!('closingDenominations' in data) || data.closingDenominations == null || (data.closingDenominations is map && data.closingDenominations.size() <= 20)) &&
         (!('openingBalance' in data) || data.openingBalance == null || isValidNumber(data.openingBalance, 0, 999999.99)) &&
         (!('closingBalance' in data) || data.closingBalance == null || isValidNumber(data.closingBalance, 0, 999999.99)) &&
         (!('expectedBalance' in data) || data.expectedBalance == null || isValidNumber(data.expectedBalance, -999999.99, 999999.99));
@@ -1652,7 +1659,8 @@ service cloud.firestore {
       allow get: if resource == null ? isStaff() : hasDocBranchAccess(resource.data);
       allow list: if isStaff();
       allow create: if hasDocBranchAccess(request.resource.data) && isValidPosRegisterData(request.resource.data);
-      allow update: if hasDocBranchUpdateAccess(resource.data, request.resource.data) &&
+      allow update: if (!('closedAt' in resource.data) || resource.data.closedAt == null) &&
+        hasDocBranchUpdateAccess(resource.data, request.resource.data) &&
         isValidPosRegisterData(request.resource.data);
       allow delete: if isSuperAdmin();
     }

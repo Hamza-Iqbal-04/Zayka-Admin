@@ -1,0 +1,113 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mdd/Models/pos/cash_denomination_breakdown.dart';
+import 'package:mdd/services/pos/pos_register_service.dart';
+import 'package:mdd/services/pos/z_report_service.dart';
+import 'package:pdf/pdf.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('ZReportService PDF generation', () {
+    final openDenoms = CashDenominationBreakdown.fromCounts({
+      '100': 2,
+      '50': 14,
+      '10': 7,
+      '5': 3,
+      '1': 15,
+    }); // 1,000.00 QAR
+
+    final closeDenoms = CashDenominationBreakdown.fromCounts({
+      '500': 2,
+      '100': 4,
+      '50': 1,
+      '0.50': 1,
+    }); // 1,450.50 QAR
+
+    final session = PosRegisterSession(
+      id: 'b1_2026-12-22_12345',
+      branchIds: const ['b1'],
+      openedBy: 'rahmath@chowking.qa',
+      openingBalance: 1000.0,
+      openedAt: DateTime(2026, 12, 22, 8, 0),
+      closedAt: DateTime(2026, 12, 22, 22, 0),
+      zReportNumber: 'Z-20261222-01',
+      openingPackNo: 'Cash fund',
+      closingPackNo: 'Pack #104',
+      openingDenominations: openDenoms,
+      closingDenominations: closeDenoms,
+      modApprovedBy: 'Manager Ali',
+    );
+
+    final metrics = RegisterSessionMetrics(
+      totalOrders: 42,
+      totalCancelled: 2,
+      totalRefundedOrders: 1,
+      totalCashSales: 700.0,
+      totalCardSales: 1200.0,
+      totalOnlineSales: 300.0,
+      totalWalletSales: 50.0,
+      totalRefunds: 50.0,
+      totalCashRefunds: 20.0,
+      totalNonCashRefunds: 30.0,
+      grossSales: 2350.0,
+      totalDiscounts: 100.0,
+      totalTax: 0.0,
+      totalServiceCharge: 0.0,
+      totalDeliveryFees: 40.0,
+      totalTips: 25.0,
+      aggregatorSales: const {'talabat': 450.0, 'snoonu': 320.0},
+      channelBreakdown: const {'dine_in': 1200.0, 'takeaway': 600.0, 'delivery': 450.0},
+      totalCashDrops: 200.0,
+      totalPaidOuts: 30.0,
+      totalPaidIns: 0.0,
+      totalSales: 2250.0,
+      cashMovements: [
+        PosCashMovement(
+          id: 'mv1',
+          registerSessionId: session.id,
+          branchId: 'b1',
+          type: 'cash_drop',
+          amount: 200.0,
+          reason: 'Pack #103 safe drop',
+          category: 'bank_drop',
+          performedBy: 'rahmath@chowking.qa',
+          timestamp: DateTime(2026, 12, 22, 16, 0),
+        ),
+      ],
+    );
+
+    test('Generates combined Z-Report + Cashier Breakdown PDF bytes (80mm & 58mm)', () async {
+      final bytes80 = await ZReportService.buildZReportPdfBytes(
+        session: session,
+        metrics: metrics,
+        closingBalance: 1450.50,
+        expectedCashBalance: 1450.0,
+        variance: 0.50,
+        closedBy: 'rahmath@chowking.qa',
+        zReportNumber: 'Z-20261222-01',
+        openingPackNo: 'Cash fund',
+        closingPackNo: 'Pack #104',
+        openingDenominations: openDenoms,
+        closingDenominations: closeDenoms,
+        managerPinApprovedBy: 'Manager Ali',
+        format: PdfPageFormat(72.0 * PdfPageFormat.mm, double.infinity),
+      );
+
+      final bytes58 = await ZReportService.buildZReportPdfBytes(
+        session: session,
+        metrics: metrics,
+        closingBalance: 1450.50,
+        expectedCashBalance: 1450.0,
+        variance: 0.50,
+        closedBy: 'rahmath@chowking.qa',
+        isXReport: true,
+        format: PdfPageFormat(48.0 * PdfPageFormat.mm, double.infinity),
+      );
+
+      expect(bytes80.length, greaterThan(1000));
+      expect(String.fromCharCodes(bytes80.take(4)), '%PDF');
+      expect(bytes58.length, greaterThan(1000));
+      expect(String.fromCharCodes(bytes58.take(4)), '%PDF');
+    });
+  });
+}

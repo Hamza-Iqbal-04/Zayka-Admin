@@ -7,6 +7,7 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../../constants.dart';
+import '../../Models/pos/cash_denomination_breakdown.dart';
 import '../../Widgets/TimeUtils.dart';
 import 'pos_order_query_service.dart';
 import 'pos_firestore_mutation_service.dart';
@@ -25,12 +26,31 @@ class PosRegisterSession {
   final String? closedBy;
   final String? notes;
   // ── Enriched session metrics (populated at close time) ──
+  final String? zReportNumber;
+  final String? openingPackNo;
+  final String? closingPackNo;
+  final CashDenominationBreakdown? openingDenominations;
+  final CashDenominationBreakdown? closingDenominations;
+  final String? modApprovedBy;
+  final String? modApprovedUid;
   final int totalOrders;
   final int totalCancelled;
+  final int totalRefundedOrders;
   final double totalCashSales;
   final double totalCardSales;
   final double totalOnlineSales;
+  final double totalWalletSales;
   final double totalRefunds;
+  final double totalCashRefunds;
+  final double totalNonCashRefunds;
+  final double grossSales;
+  final double totalDiscounts;
+  final double totalTax;
+  final double totalServiceCharge;
+  final double totalDeliveryFees;
+  final double totalTips;
+  final Map<String, double> aggregatorSales;
+  final Map<String, double> channelBreakdown;
   final double totalCashDrops;
   final double totalPaidOuts;
   final double totalPaidIns;
@@ -50,12 +70,31 @@ class PosRegisterSession {
     this.expectedBalance,
     this.closedBy,
     this.notes,
+    this.zReportNumber,
+    this.openingPackNo,
+    this.closingPackNo,
+    this.openingDenominations,
+    this.closingDenominations,
+    this.modApprovedBy,
+    this.modApprovedUid,
     this.totalOrders = 0,
     this.totalCancelled = 0,
+    this.totalRefundedOrders = 0,
     this.totalCashSales = 0.0,
     this.totalCardSales = 0.0,
     this.totalOnlineSales = 0.0,
+    this.totalWalletSales = 0.0,
     this.totalRefunds = 0.0,
+    this.totalCashRefunds = 0.0,
+    this.totalNonCashRefunds = 0.0,
+    this.grossSales = 0.0,
+    this.totalDiscounts = 0.0,
+    this.totalTax = 0.0,
+    this.totalServiceCharge = 0.0,
+    this.totalDeliveryFees = 0.0,
+    this.totalTips = 0.0,
+    this.aggregatorSales = const {},
+    this.channelBreakdown = const {},
     this.totalCashDrops = 0.0,
     this.totalPaidOuts = 0.0,
     this.totalPaidIns = 0.0,
@@ -67,17 +106,36 @@ class PosRegisterSession {
 
   bool get isOpen => closedAt == null;
 
-  double get totalSales => totalCashSales + totalCardSales + totalOnlineSales;
+  double get totalSales =>
+      totalCashSales + totalCardSales + totalOnlineSales + totalWalletSales;
 
-  /// Petpooja & Toast Enterprise Benchmark Formula:
+  double get totalAggregatorSales =>
+      aggregatorSales.values.fold(0.0, (acc, v) => acc + v);
+
+  double get netSales =>
+      (PosMoney.fromDouble(grossSales > 0 ? grossSales : totalSales) -
+              PosMoney.fromDouble(totalDiscounts))
+          .clampZero()
+          .toDouble();
+
+  double get effectiveCashRefunds =>
+      (totalCashRefunds > 0 || totalNonCashRefunds > 0)
+          ? totalCashRefunds
+          : totalRefunds;
+
+  double get averageTicket =>
+      totalOrders > 0 ? totalSales / totalOrders : 0.0;
+
+  /// Industry-Standard Cash Reconciliation Formula:
   /// Expected Cash = Opening Float + Cash Sales + Paid Ins - Cash Drops - Paid Outs - Cash Refunds
+  /// Non-cash refunds (card/online/wallet) NEVER subtract from physical till cash.
   double get calculatedExpectedCash {
     final net = PosMoney.fromDouble(openingBalance) +
         PosMoney.fromDouble(totalCashSales) +
         PosMoney.fromDouble(totalPaidIns) -
         PosMoney.fromDouble(totalCashDrops) -
         PosMoney.fromDouble(totalPaidOuts) -
-        PosMoney.fromDouble(totalRefunds);
+        PosMoney.fromDouble(effectiveCashRefunds);
     return net.toDouble();
   }
 
@@ -132,12 +190,35 @@ class PosRegisterSession {
       expectedBalance: (data['expectedBalance'] as num?)?.toDouble(),
       closedBy: data['closedBy'],
       notes: data['notes'],
+      zReportNumber: data['zReportNumber']?.toString(),
+      openingPackNo: data['openingPackNo']?.toString(),
+      closingPackNo: data['closingPackNo']?.toString(),
+      openingDenominations:
+          CashDenominationBreakdown.fromMap(data['openingDenominations']),
+      closingDenominations:
+          CashDenominationBreakdown.fromMap(data['closingDenominations']),
+      modApprovedBy: data['modApprovedBy']?.toString(),
+      modApprovedUid: data['modApprovedUid']?.toString(),
       totalOrders: (data['totalOrders'] as num?)?.toInt() ?? 0,
       totalCancelled: (data['totalCancelled'] as num?)?.toInt() ?? 0,
+      totalRefundedOrders: (data['totalRefundedOrders'] as num?)?.toInt() ?? 0,
       totalCashSales: (data['totalCashSales'] as num?)?.toDouble() ?? 0.0,
       totalCardSales: (data['totalCardSales'] as num?)?.toDouble() ?? 0.0,
       totalOnlineSales: (data['totalOnlineSales'] as num?)?.toDouble() ?? 0.0,
+      totalWalletSales: (data['totalWalletSales'] as num?)?.toDouble() ?? 0.0,
       totalRefunds: (data['totalRefunds'] as num?)?.toDouble() ?? 0.0,
+      totalCashRefunds: (data['totalCashRefunds'] as num?)?.toDouble() ?? 0.0,
+      totalNonCashRefunds:
+          (data['totalNonCashRefunds'] as num?)?.toDouble() ?? 0.0,
+      grossSales: (data['grossSales'] as num?)?.toDouble() ?? 0.0,
+      totalDiscounts: (data['totalDiscounts'] as num?)?.toDouble() ?? 0.0,
+      totalTax: (data['totalTax'] as num?)?.toDouble() ?? 0.0,
+      totalServiceCharge:
+          (data['totalServiceCharge'] as num?)?.toDouble() ?? 0.0,
+      totalDeliveryFees: (data['totalDeliveryFees'] as num?)?.toDouble() ?? 0.0,
+      totalTips: (data['totalTips'] as num?)?.toDouble() ?? 0.0,
+      aggregatorSales: _parseDoubleMap(data['aggregatorSales']),
+      channelBreakdown: _parseDoubleMap(data['channelBreakdown']),
       totalCashDrops: (data['totalCashDrops'] as num?)?.toDouble() ?? 0.0,
       totalPaidOuts: (data['totalPaidOuts'] as num?)?.toDouble() ?? 0.0,
       totalPaidIns: (data['totalPaidIns'] as num?)?.toDouble() ?? 0.0,
@@ -148,6 +229,46 @@ class PosRegisterSession {
       activeOrdersAtClose: (data['activeOrdersAtClose'] as num?)?.toInt() ?? 0,
     );
   }
+
+  static Map<String, double> _parseDoubleMap(dynamic raw) {
+    if (raw is! Map) return const {};
+    final out = <String, double>{};
+    raw.forEach((k, v) {
+      final key = k?.toString().trim() ?? '';
+      if (key.isEmpty) return;
+      final numVal =
+          v is num ? v.toDouble() : double.tryParse(v?.toString() ?? '');
+      if (numVal != null && numVal.isFinite) {
+        out[key] = numVal;
+      }
+    });
+    return out;
+  }
+
+  RegisterSessionMetrics toMetrics() => RegisterSessionMetrics(
+        totalOrders: totalOrders,
+        totalCancelled: totalCancelled,
+        totalRefundedOrders: totalRefundedOrders,
+        totalCashSales: totalCashSales,
+        totalCardSales: totalCardSales,
+        totalOnlineSales: totalOnlineSales,
+        totalWalletSales: totalWalletSales,
+        totalRefunds: totalRefunds,
+        totalCashRefunds: totalCashRefunds,
+        totalNonCashRefunds: totalNonCashRefunds,
+        grossSales: grossSales,
+        totalDiscounts: totalDiscounts,
+        totalTax: totalTax,
+        totalServiceCharge: totalServiceCharge,
+        totalDeliveryFees: totalDeliveryFees,
+        totalTips: totalTips,
+        aggregatorSales: aggregatorSales,
+        channelBreakdown: channelBreakdown,
+        totalCashDrops: totalCashDrops,
+        totalPaidOuts: totalPaidOuts,
+        totalPaidIns: totalPaidIns,
+        totalSales: totalSales,
+      );
 }
 
 /// Movement of cash into or out of till (Drops, Paid Outs, Injections)
@@ -208,45 +329,123 @@ class PosCashMovement {
 
 /// Breakdown of session sales and cash movements
 class RegisterSessionMetrics {
-  final int totalOrders;
+  final int totalOrders; // Completed/paid POS orders (excludes cancelled/voided)
   final int totalCancelled;
+  final int totalRefundedOrders;
   final double totalCashSales;
   final double totalCardSales;
   final double totalOnlineSales;
   final double totalWalletSales;
   final double totalRefunds;
+  final double totalCashRefunds;
+  final double totalNonCashRefunds;
+  final double grossSales;
+  final double totalDiscounts;
+  final double totalTax;
+  final double totalServiceCharge;
+  final double totalDeliveryFees;
+  final double totalTips;
+  final Map<String, double> aggregatorSales;
+  final Map<String, double> channelBreakdown;
   final double totalCashDrops;
   final double totalPaidOuts;
   final double totalPaidIns;
   final double totalSales;
+  final List<PosCashMovement> cashMovements;
 
   const RegisterSessionMetrics({
     required this.totalOrders,
     required this.totalCancelled,
+    this.totalRefundedOrders = 0,
     required this.totalCashSales,
     required this.totalCardSales,
     required this.totalOnlineSales,
     this.totalWalletSales = 0.0,
     required this.totalRefunds,
+    this.totalCashRefunds = 0.0,
+    this.totalNonCashRefunds = 0.0,
+    this.grossSales = 0.0,
+    this.totalDiscounts = 0.0,
+    this.totalTax = 0.0,
+    this.totalServiceCharge = 0.0,
+    this.totalDeliveryFees = 0.0,
+    this.totalTips = 0.0,
+    this.aggregatorSales = const {},
+    this.channelBreakdown = const {},
     this.totalCashDrops = 0.0,
     this.totalPaidOuts = 0.0,
     this.totalPaidIns = 0.0,
     required this.totalSales,
+    this.cashMovements = const [],
   });
+
+  /// Physical cash refunds only (falls back to legacy totalRefunds when split isn't populated).
+  double get effectiveCashRefunds =>
+      (totalCashRefunds > 0 || totalNonCashRefunds > 0)
+          ? totalCashRefunds
+          : totalRefunds;
+
+  double get netSales =>
+      (PosMoney.fromDouble(grossSales > 0 ? grossSales : totalSales) -
+              PosMoney.fromDouble(totalDiscounts))
+          .clampZero()
+          .toDouble();
+
+  double get totalAggregatorSales =>
+      aggregatorSales.values.fold(0.0, (acc, v) => acc + v);
+
+  double get averageTicket =>
+      totalOrders > 0 ? totalSales / totalOrders : 0.0;
 
   factory RegisterSessionMetrics.empty() => const RegisterSessionMetrics(
         totalOrders: 0,
         totalCancelled: 0,
+        totalRefundedOrders: 0,
         totalCashSales: 0,
         totalCardSales: 0,
         totalOnlineSales: 0,
         totalWalletSales: 0,
         totalRefunds: 0,
+        totalCashRefunds: 0,
+        totalNonCashRefunds: 0,
+        grossSales: 0,
+        totalDiscounts: 0,
+        totalTax: 0,
+        totalServiceCharge: 0,
+        totalDeliveryFees: 0,
+        totalTips: 0,
+        aggregatorSales: {},
+        channelBreakdown: {},
         totalCashDrops: 0,
         totalPaidOuts: 0,
         totalPaidIns: 0,
         totalSales: 0,
+        cashMovements: [],
       );
+
+  Map<String, dynamic> toPersistMap() => {
+        'totalOrders': totalOrders,
+        'totalCancelled': totalCancelled,
+        'totalRefundedOrders': totalRefundedOrders,
+        'totalCashSales': totalCashSales,
+        'totalCardSales': totalCardSales,
+        'totalOnlineSales': totalOnlineSales,
+        'totalWalletSales': totalWalletSales,
+        'totalRefunds': totalRefunds,
+        'totalCashRefunds': totalCashRefunds,
+        'totalNonCashRefunds': totalNonCashRefunds,
+        'grossSales': grossSales,
+        'totalDiscounts': totalDiscounts,
+        'totalTax': totalTax,
+        'totalServiceCharge': totalServiceCharge,
+        'totalDeliveryFees': totalDeliveryFees,
+        'totalTips': totalTips,
+        'aggregatorSales': aggregatorSales,
+        'channelBreakdown': channelBreakdown,
+        'totalCashDrops': totalCashDrops,
+        'totalPaidOuts': totalPaidOuts,
+        'totalPaidIns': totalPaidIns,
+      };
 }
 
 class PosRegisterService {
@@ -481,6 +680,8 @@ class PosRegisterService {
     required String openedBy,
     required double openingBalance,
     String? notes,
+    String? openingPackNo,
+    CashDenominationBreakdown? openingDenominations,
   }) async {
     // Validate inputs
     if (branchId.isEmpty) {
@@ -499,6 +700,8 @@ class PosRegisterService {
         openedBy: openedBy,
         openingBalance: openingBalance,
         notes: notes,
+        openingPackNo: openingPackNo,
+        openingDenominations: openingDenominations?.toMap(),
         operationId: _operationId('open_register_$branchId'),
         actor: PosMutationActor.current(
           fallbackId: openedBy,
@@ -579,58 +782,218 @@ class PosRegisterService {
       docsById[doc.id] = doc;
     }
 
-    int totalOrders = 0;
+    return computeMetricsFromOrders(
+      orders: docsById.values.map((doc) => doc.data()).toList(),
+      movements: await _fetchCashMovements(branchId, sessionId),
+    );
+  }
+
+  Future<List<PosCashMovement>> _fetchCashMovements(
+    String branchId,
+    String? sessionId,
+  ) async {
+    if (sessionId == null || sessionId.isEmpty) return const [];
+    final movementsSnap = await _db
+        .collection('pos_cash_movements')
+        .where('branchId', isEqualTo: branchId)
+        .where('registerSessionId', isEqualTo: sessionId)
+        .get();
+    final movements = movementsSnap.docs
+        .map((doc) => PosCashMovement.fromFirestore(doc))
+        .toList()
+      ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    return movements;
+  }
+
+  /// Fetches cash movements for a session (used by X-Report / Z-Report reprint).
+  Future<List<PosCashMovement>> getSessionMovements(
+    String branchId,
+    String sessionId,
+  ) =>
+      _fetchCashMovements(branchId, sessionId);
+
+  /// Generates a sequential Z-Report number per branch per day (e.g. `Z-20261222-01`).
+  Future<String> generateNextZReportNumber(String branchId) async {
+    final now = TimeUtils.nowQatar();
+    final dateCompact =
+        '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
+    final today = _todayString();
+    try {
+      final snap = await _db
+          .collection('pos_registers')
+          .where('branchId', isEqualTo: branchId)
+          .where('date', isEqualTo: today)
+          .get();
+      int closedCount = 0;
+      for (final doc in snap.docs) {
+        if (doc.data()['closedAt'] != null) closedCount++;
+      }
+      final seq = (closedCount + 1).toString().padLeft(2, '0');
+      return 'Z-$dateCompact-$seq';
+    } catch (_) {
+      final fallback =
+          (now.millisecondsSinceEpoch % 10000).toString().padLeft(4, '0');
+      return 'Z-$dateCompact-$fallback';
+    }
+  }
+
+  /// Pure, unit-testable industry-standard Z-Report & shift reconciliation engine.
+  ///
+  /// Key invariants:
+  /// - Cancelled/voided orders never inflate completed order counts or sales.
+  /// - Fully refunded orders (`status == 'refunded'`) still record their refund amount.
+  /// - Non-cash refunds (card/online/wallet) NEVER subtract from Expected Cash in Drawer.
+  /// - Aggregator orders (Talabat, Snoonu, Keeta, Rafeeq) are isolated in `aggregatorSales`
+  ///   and NEVER affect POS till cash.
+  /// - `grossSales` = pre-discount item subtotal; `netSales` = `grossSales - totalDiscounts`.
+  static RegisterSessionMetrics computeMetricsFromOrders({
+    required List<Map<String, dynamic>> orders,
+    List<PosCashMovement> movements = const [],
+  }) {
+    int totalCompletedOrders = 0;
     int totalCancelled = 0;
+    int totalRefundedOrders = 0;
     double totalCash = 0;
     double totalCard = 0;
     double totalOnline = 0;
     double totalWallet = 0;
-    double totalRefunds = 0;
+    double totalCashRefunds = 0;
+    double totalNonCashRefunds = 0;
+    double grossSales = 0;
+    double totalDiscounts = 0;
+    double totalTax = 0;
+    double totalServiceCharge = 0;
+    double totalDeliveryFees = 0;
+    double totalTips = 0;
+    final aggregatorSales = <String, double>{};
+    final channelBreakdown = <String, double>{};
 
-    for (final doc in docsById.values) {
-      final data = doc.data();
-      totalOrders++;
+    const cancelledStates = {
+      'cancelled',
+      'canceled',
+      'void',
+      'voided',
+      'rejected',
+      'failed',
+      'force_cleared',
+      'forcecleared',
+      'dismiss_cancelled',
+      'acknowledge_cancelled',
+    };
+    const paidStates = {
+      'paid',
+      'delivered',
+      'collected',
+      'served',
+      'completed',
+    };
 
+    for (final data in orders) {
       final status = (data['status'] ?? data['orderStatus'] ?? '')
           .toString()
           .trim()
           .toLowerCase();
-      final orderStatus = (data['orderStatus'] ?? '').toString().trim().toLowerCase();
-      const cancelledStates = {
-        'cancelled',
-        'canceled',
-        'void',
-        'voided',
-        'rejected',
-        'refunded',
-        'failed',
-        'force_cleared',
-        'forcecleared',
-        'dismiss_cancelled',
-        'acknowledge_cancelled',
-      };
-      if (cancelledStates.contains(status) ||
-          cancelledStates.contains(orderStatus)) {
+      final orderStatus =
+          (data['orderStatus'] ?? '').toString().trim().toLowerCase();
+
+      final isRefundedStatus =
+          status == 'refunded' || orderStatus == 'refunded';
+      final isCancelled = cancelledStates.contains(status) ||
+          cancelledStates.contains(orderStatus);
+
+      if (isCancelled) {
         totalCancelled++;
         continue;
       }
 
-      final refundedAmt = (data['refundedAmount'] as num?)?.toDouble() ?? 0.0;
+      final aggregatorName = _detectAggregatorName(data);
+      final isAggregatorOrder = aggregatorName != null;
+
+      // Always extract refunds — even when status == 'refunded'
+      final explicitRefundAmt =
+          (data['refundedAmount'] as num?)?.toDouble() ?? 0.0;
+      final orderTotal = (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
+      final refundedAmt = explicitRefundAmt > 0
+          ? explicitRefundAmt
+          : (isRefundedStatus ? orderTotal : 0.0);
+
       if (refundedAmt > 0) {
-        totalRefunds += refundedAmt;
+        totalRefundedOrders++;
+        if (isAggregatorOrder) {
+          totalNonCashRefunds += refundedAmt;
+        } else {
+          final cashShare = _estimateCashRefundAmount(data, refundedAmt);
+          totalCashRefunds += cashShare;
+          totalNonCashRefunds += (refundedAmt - cashShare).clamp(0.0, refundedAmt);
+        }
       }
 
-      // Parse payments array for method-level breakdown
+      if (isRefundedStatus) {
+        // Fully refunded orders do not count as completed sales revenue
+        continue;
+      }
+
+      // Check payment presence
       final payments = data['payments'] as List<dynamic>? ?? [];
+      final isPaid = payments.isNotEmpty ||
+          paidStates.contains(status) ||
+          data['isPaid'] == true ||
+          data['paymentStatus']?.toString().toLowerCase() == 'paid';
+      if (!isPaid) {
+        continue;
+      }
+
+      // Aggregator orders are tracked separately and excluded from POS till cash
+      if (isAggregatorOrder) {
+        aggregatorSales[aggregatorName] =
+            _round((aggregatorSales[aggregatorName] ?? 0.0) + orderTotal);
+        channelBreakdown[aggregatorName] =
+            _round((channelBreakdown[aggregatorName] ?? 0.0) + orderTotal);
+        continue;
+      }
+
+      totalCompletedOrders++;
+
+      // Waterfall components
+      final discount = (data['discount'] as num?)?.toDouble() ??
+          (data['discountAmount'] as num?)?.toDouble() ??
+          0.0;
+      final tax = (data['taxAmount'] as num?)?.toDouble() ??
+          (data['tax'] as num?)?.toDouble() ??
+          0.0;
+      final serviceCharge =
+          (data['serviceCharge'] as num?)?.toDouble() ?? 0.0;
+      final deliveryFee = (data['deliveryFee'] as num?)?.toDouble() ?? 0.0;
+      final tip = (data['tipAmount'] as num?)?.toDouble() ??
+          (data['tip'] as num?)?.toDouble() ??
+          0.0;
+      final rawSubtotal = (data['subtotal'] as num?)?.toDouble() ?? 0.0;
+      final itemSubtotal = rawSubtotal > 0
+          ? rawSubtotal
+          : (orderTotal - tax - serviceCharge - deliveryFee + discount)
+              .clamp(0.0, double.infinity);
+
+      grossSales += itemSubtotal;
+      totalDiscounts += discount;
+      totalTax += tax;
+      totalServiceCharge += serviceCharge;
+      totalDeliveryFees += deliveryFee;
+      totalTips += tip;
+
+      // Channel breakdown
+      final channel = _detectChannelName(data);
+      channelBreakdown[channel] =
+          _round((channelBreakdown[channel] ?? 0.0) + orderTotal);
+
+      // Tender breakdown
       if (payments.isNotEmpty) {
         for (final p in payments) {
           if (p is! Map) continue;
           final method = (p['method'] ?? '').toString().toLowerCase();
           final applied = (p['appliedAmount'] as num?)?.toDouble() ?? 0.0;
 
-          // Check for nested split payments
-          final nestedPayments =
-              (p['payments'] as List<dynamic>?) ?? (p['splits'] as List<dynamic>?);
+          final nestedPayments = (p['payments'] as List<dynamic>?) ??
+              (p['splits'] as List<dynamic>?);
           if (nestedPayments != null && nestedPayments.isNotEmpty) {
             for (final np in nestedPayments) {
               if (np is! Map) continue;
@@ -653,19 +1016,12 @@ class PosRegisterService {
           }
         }
       } else {
-        // Fallback: use paymentMethod field + totalAmount
         final method = (data['paymentMethod'] ?? '').toString().toLowerCase();
-        final amount = (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
-        final isPaid = ['paid', 'delivered', 'collected', 'served', 'completed'].contains(status) ||
-            data['isPaid'] == true ||
-            data['paymentStatus'] == 'paid';
-        if (isPaid) {
-          _addToMethod(method, amount,
-              cashRef: (v) => totalCash += v,
-              cardRef: (v) => totalCard += v,
-              onlineRef: (v) => totalOnline += v,
-              walletRef: (v) => totalWallet += v);
-        }
+        _addToMethod(method, orderTotal,
+            cashRef: (v) => totalCash += v,
+            cardRef: (v) => totalCard += v,
+            onlineRef: (v) => totalOnline += v,
+            walletRef: (v) => totalWallet += v);
       }
     }
 
@@ -673,41 +1029,127 @@ class PosRegisterService {
     double totalPaidOuts = 0;
     double totalPaidIns = 0;
 
-    if (sessionId != null && sessionId.isNotEmpty) {
-      final movementsSnap = await _db
-          .collection('pos_cash_movements')
-          .where('branchId', isEqualTo: branchId)
-          .where('registerSessionId', isEqualTo: sessionId)
-          .get();
-      for (final doc in movementsSnap.docs) {
-        final mData = doc.data();
-        final type = mData['type']?.toString().toLowerCase();
-        final amt = (mData['amount'] as num?)?.toDouble() ?? 0.0;
-        if (type == 'cash_drop') {
-          totalCashDrops += amt;
-        } else if (type == 'paid_out') {
-          totalPaidOuts += amt;
-        } else if (type == 'paid_in') {
-          totalPaidIns += amt;
-        } else if (type == 'refund' || type == 'cash_refund') {
-          totalRefunds += amt;
-        }
+    for (final m in movements) {
+      final type = m.type.toLowerCase();
+      if (type == 'cash_drop') {
+        totalCashDrops += m.amount;
+      } else if (type == 'paid_out') {
+        totalPaidOuts += m.amount;
+      } else if (type == 'paid_in') {
+        totalPaidIns += m.amount;
+      } else if (type == 'refund' || type == 'cash_refund') {
+        totalCashRefunds += m.amount;
       }
     }
 
+    final totalRefunds = _round(totalCashRefunds + totalNonCashRefunds);
     return RegisterSessionMetrics(
-      totalOrders: totalOrders,
+      totalOrders: totalCompletedOrders,
       totalCancelled: totalCancelled,
+      totalRefundedOrders: totalRefundedOrders,
       totalCashSales: _round(totalCash),
       totalCardSales: _round(totalCard),
       totalOnlineSales: _round(totalOnline),
       totalWalletSales: _round(totalWallet),
-      totalRefunds: _round(totalRefunds),
+      totalRefunds: totalRefunds,
+      totalCashRefunds: _round(totalCashRefunds),
+      totalNonCashRefunds: _round(totalNonCashRefunds),
+      grossSales: _round(grossSales),
+      totalDiscounts: _round(totalDiscounts),
+      totalTax: _round(totalTax),
+      totalServiceCharge: _round(totalServiceCharge),
+      totalDeliveryFees: _round(totalDeliveryFees),
+      totalTips: _round(totalTips),
+      aggregatorSales: aggregatorSales,
+      channelBreakdown: channelBreakdown,
       totalCashDrops: _round(totalCashDrops),
       totalPaidOuts: _round(totalPaidOuts),
       totalPaidIns: _round(totalPaidIns),
       totalSales: _round(totalCash + totalCard + totalOnline + totalWallet),
+      cashMovements: movements,
     );
+  }
+
+  static String? _detectAggregatorName(Map<String, dynamic> data) {
+    final candidates = [
+      data['aggregator'],
+      data['aggregatorName'],
+      data['platform'],
+      data['source'],
+      data['channel'],
+    ];
+    for (final raw in candidates) {
+      final val = (raw ?? '').toString().trim().toLowerCase();
+      if (val.isEmpty) continue;
+      if (val.contains('talabat')) return 'talabat';
+      if (val.contains('snoonu')) return 'snoonu';
+      if (val.contains('keeta')) return 'keeta';
+      if (val.contains('rafeeq')) return 'rafeeq';
+    }
+    return null;
+  }
+
+  static String _detectChannelName(Map<String, dynamic> data) {
+    final source = (data['source'] ?? '').toString().trim().toLowerCase();
+    if (source.contains('kiosk')) return 'kiosk';
+    if (source.contains('whatsapp')) return 'whatsapp';
+    if (source.contains('web') || source.contains('qr')) return 'web';
+
+    final orderType = (data['orderType'] ?? data['Order_type'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    if (orderType.contains('dine') || orderType.contains('table')) {
+      return 'dine_in';
+    }
+    if (orderType.contains('take') || orderType.contains('pickup')) {
+      return 'takeaway';
+    }
+    if (orderType.contains('deliver')) return 'delivery';
+    return 'pos';
+  }
+
+  static double _estimateCashRefundAmount(
+    Map<String, dynamic> data,
+    double refundedAmt,
+  ) {
+    final explicitMethod =
+        (data['refundMethod'] ?? '').toString().trim().toLowerCase();
+    if (explicitMethod.isNotEmpty) {
+      return explicitMethod == 'cash' ? refundedAmt : 0.0;
+    }
+
+    final payments = data['payments'] as List<dynamic>? ?? [];
+    if (payments.isNotEmpty) {
+      double cashPaid = 0.0;
+      double totalPaid = 0.0;
+      for (final p in payments) {
+        if (p is! Map) continue;
+        final nested = (p['payments'] as List<dynamic>?) ??
+            (p['splits'] as List<dynamic>?);
+        if (nested != null && nested.isNotEmpty) {
+          for (final np in nested) {
+            if (np is! Map) continue;
+            final amt = (np['appliedAmount'] as num?)?.toDouble() ?? 0.0;
+            final m = (np['method'] ?? '').toString().trim().toLowerCase();
+            totalPaid += amt;
+            if (m == 'cash') cashPaid += amt;
+          }
+        } else {
+          final amt = (p['appliedAmount'] as num?)?.toDouble() ?? 0.0;
+          final m = (p['method'] ?? '').toString().trim().toLowerCase();
+          totalPaid += amt;
+          if (m == 'cash') cashPaid += amt;
+        }
+      }
+      if (totalPaid > 0) {
+        return _round(refundedAmt * (cashPaid / totalPaid));
+      }
+    }
+
+    final fallbackMethod =
+        (data['paymentMethod'] ?? '').toString().trim().toLowerCase();
+    return fallbackMethod == 'cash' ? refundedAmt : 0.0;
   }
 
   /// Records a cash drop (safe drop) from till to back-office safe
@@ -784,13 +1226,18 @@ class PosRegisterService {
     await _db.collection('pos_cash_movements').doc(movement.id).set(movement.toMap());
   }
 
-  /// Closes register with mandatory manager PIN override verification if discrepancy exceeds threshold
+  /// Closes register with mandatory manager PIN override verification (MOD sign-off)
   Future<void> closeRegisterWithAudit({
     required String sessionId,
     required double closingBalance,
     required double expectedBalance,
     required String closedBy,
     String? managerPinOverride,
+    String? modApprovedBy,
+    String? modApprovedUid,
+    String? closingPackNo,
+    CashDenominationBreakdown? closingDenominations,
+    String? zReportNumber,
     String? notes,
     RegisterSessionMetrics? metrics,
     bool isForceClosed = false,
@@ -801,7 +1248,8 @@ class PosRegisterService {
     const allowedDiscrepancy = 2.0;
 
     if (variance.abs() > allowedDiscrepancy) {
-      if (managerPinOverride == null || managerPinOverride.trim().isEmpty) {
+      if ((managerPinOverride == null || managerPinOverride.trim().isEmpty) &&
+          (modApprovedBy == null || modApprovedBy.trim().isEmpty)) {
         throw StateError(
           'Cash discrepancy of ${variance.toStringAsFixed(2)} exceeds allowed threshold. '
           'Manager PIN override is strictly required to close the register.',
@@ -815,15 +1263,20 @@ class PosRegisterService {
       expectedBalance: expectedBalance,
       closedBy: closedBy,
       notes: notes,
+      closingPackNo: closingPackNo,
+      closingDenominations: closingDenominations,
+      zReportNumber: zReportNumber,
+      modApprovedBy: modApprovedBy ?? managerPinOverride,
+      modApprovedUid: modApprovedUid,
       metrics: metrics,
       isForceClosed: isForceClosed,
-      overriddenBy: managerPinOverride,
+      overriddenBy: managerPinOverride ?? modApprovedBy,
       activeOrdersAtClose: activeOrdersAtClose,
       sessionDurationMinutes: sessionDurationMinutes,
     );
   }
 
-  void _addToMethod(
+  static void _addToMethod(
     String method,
     double amount, {
     required void Function(double) cashRef,
@@ -851,6 +1304,11 @@ class PosRegisterService {
     required double expectedBalance,
     required String closedBy,
     String? notes,
+    String? closingPackNo,
+    CashDenominationBreakdown? closingDenominations,
+    String? zReportNumber,
+    String? modApprovedBy,
+    String? modApprovedUid,
     RegisterSessionMetrics? metrics,
     bool isForceClosed = false,
     String? overriddenBy,
@@ -864,23 +1322,18 @@ class PosRegisterService {
         expectedBalance: expectedBalance,
         closedBy: closedBy,
         notes: notes,
+        closingPackNo: closingPackNo,
+        closingDenominations: closingDenominations?.toMap(),
+        zReportNumber: zReportNumber,
+        modApprovedBy: modApprovedBy,
+        modApprovedUid: modApprovedUid,
         isForceClosed: isForceClosed,
         overriddenBy: overriddenBy,
         activeOrdersAtClose: activeOrdersAtClose,
         sessionDurationMinutes: sessionDurationMinutes,
         metrics: metrics == null
             ? const <String, dynamic>{}
-            : {
-                'totalOrders': metrics.totalOrders,
-                'totalCancelled': metrics.totalCancelled,
-                'totalCashSales': metrics.totalCashSales,
-                'totalCardSales': metrics.totalCardSales,
-                'totalOnlineSales': metrics.totalOnlineSales,
-                'totalRefunds': metrics.totalRefunds,
-                'totalCashDrops': metrics.totalCashDrops,
-                'totalPaidOuts': metrics.totalPaidOuts,
-                'totalPaidIns': metrics.totalPaidIns,
-              },
+            : metrics.toPersistMap(),
         operationId: _operationId('close_register_$sessionId'),
         actor: PosMutationActor.current(fallbackId: closedBy),
       );
@@ -1030,6 +1483,15 @@ class PosRegisterService {
       expectedBalance: (data['expectedBalance'] as num?)?.toDouble(),
       closedBy: data['closedBy']?.toString(),
       notes: data['notes']?.toString(),
+      openingPackNo: data['openingPackNo']?.toString(),
+      closingPackNo: data['closingPackNo']?.toString(),
+      openingDenominations:
+          CashDenominationBreakdown.fromMap(data['openingDenominations']),
+      closingDenominations:
+          CashDenominationBreakdown.fromMap(data['closingDenominations']),
+      zReportNumber: data['zReportNumber']?.toString(),
+      modApprovedBy: data['modApprovedBy']?.toString(),
+      modApprovedUid: data['modApprovedUid']?.toString(),
       totalOrders: (data['totalOrders'] as num?)?.toInt() ?? 0,
       totalCancelled: (data['totalCancelled'] as num?)?.toInt() ?? 0,
       totalCashSales: (data['totalCashSales'] as num?)?.toDouble() ?? 0.0,

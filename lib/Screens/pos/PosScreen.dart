@@ -34,6 +34,7 @@ import 'PosCartPanel.dart';
 import '../settings/PrinterSettingsDialog.dart';
 import 'pos_payment_dialog.dart';
 import 'pos_register_dialog.dart';
+import 'components/pos_cash_management_dialog.dart';
 import 'DeliveryOrdersPanel.dart';
 import 'DineInFloorPlanPanel.dart';
 import 'components/VariantSelectionDialog.dart';
@@ -1688,7 +1689,6 @@ class _PosScreenState extends State<PosScreen> {
   }
 
   Future<void> _showManualCashDrawerDialog(BuildContext context) async {
-    final colors = context.appColors;
     final userScope = context.read<UserScopeService>();
     final pos = context.read<PosService>();
     final branchId = pos.activeBranchId ??
@@ -1697,229 +1697,25 @@ class _PosScreenState extends State<PosScreen> {
             .effectiveSelectedBranchId(userScope.branchIds) ??
         '';
 
-    final reasons = [
-      'Making Change',
-      'Till Inspection / Audit',
-      'Cash Drop / Float Addition',
-      'Other',
-    ];
-    String selectedReason = reasons.first;
-    final notesController = TextEditingController();
-    bool isKicking = false;
+    final branchName = branchId.isNotEmpty
+        ? context.read<BranchFilterService>().getBranchName(branchId)
+        : 'Branch';
+    final actorName = userScope.userEmail.isNotEmpty
+        ? userScope.userEmail
+        : userScope.displayName;
 
     await showDialog<void>(
       context: context,
       barrierDismissible: true,
-      builder: (dialogCtx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: colors.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-            side: BorderSide(color: colors.border),
-          ),
-          title: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: colors.primary.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(Icons.point_of_sale_rounded,
-                    color: colors.primary, size: 20),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'Open Cash Drawer (No Sale)',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: colors.textPrimary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 460),
-            child: TouchDialogKeyboardHost(
-              child: SingleChildScrollView(
-                child: Builder(
-                  builder: (drawerCtx) => Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Select a reason for manually opening the till. This will be recorded in the audit log.',
-                        style: TextStyle(
-                            fontSize: 12, color: colors.textSecondary),
-                      ),
-                      const SizedBox(height: 16),
-                      DropdownButtonFormField<String>(
-                        value: selectedReason,
-                        dropdownColor: colors.surfaceRaised,
-                        decoration: InputDecoration(
-                          labelText: 'Reason',
-                          labelStyle: TextStyle(
-                              color: colors.textSecondary, fontSize: 13),
-                          border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12)),
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 12),
-                        ),
-                        items: reasons
-                            .map((r) => DropdownMenuItem(
-                                value: r,
-                                child: Text(r,
-                                    style: TextStyle(
-                                        fontSize: 13,
-                                        color: colors.textPrimary))))
-                            .toList(),
-                        onChanged: (val) {
-                          if (val != null) {
-                            setDialogState(() => selectedReason = val);
-                          }
-                        },
-                      ),
-                      const SizedBox(height: 14),
-                      TextField(
-                        controller: notesController,
-                        onTap: () {
-                          TouchKeyboardScope.openFor(
-                            drawerCtx,
-                            notesController,
-                            label: 'Drawer Notes',
-                          );
-                        },
-                        style:
-                            TextStyle(color: colors.textPrimary, fontSize: 13),
-                        decoration: InputDecoration(
-                          labelText: 'Notes (Optional)',
-                          labelStyle: TextStyle(
-                              color: colors.textSecondary, fontSize: 13),
-                          hintText: 'e.g. exchanged QAR 100 for small notes',
-                          hintStyle:
-                              TextStyle(color: colors.textMuted, fontSize: 12),
-                          border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12)),
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 12),
-                          suffixIcon: TouchKeyboardSuffixButton(
-                            textController: notesController,
-                            label: 'Drawer Notes',
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: isKicking ? null : () => Navigator.pop(dialogCtx),
-              child:
-                  Text('Cancel', style: TextStyle(color: colors.textSecondary)),
-            ),
-            ElevatedButton.icon(
-              onPressed: isKicking
-                  ? null
-                  : () async {
-                      setDialogState(() => isKicking = true);
-                      final finalReason = selectedReason == 'Other' &&
-                              notesController.text.trim().isNotEmpty
-                          ? notesController.text.trim()
-                          : (notesController.text.trim().isNotEmpty
-                              ? '$selectedReason - ${notesController.text.trim()}'
-                              : selectedReason);
-
-                      try {
-                        final config = PrinterConfigService.instance;
-                        var kickResult = await config.kickCashDrawerDetailed();
-                        if (!kickResult.success) {
-                          // Automatically retry pulsing both pins when the default pin fails
-                          // (handles paper-out error state or Pin 2 vs Pin 5 RJ11 wiring).
-                          kickResult = await config.kickCashDrawerDetailed(
-                            pulseBothPins: true,
-                          );
-                        }
-
-                        if (context.mounted) {
-                          unawaited(
-                            _registerService.logCashDrawerEvent(
-                              branchId: branchId,
-                              registerSessionId: _currentRegisterSession?.id,
-                              openedBy: userScope.userEmail.isNotEmpty
-                                  ? userScope.userEmail
-                                  : userScope.displayName,
-                              trigger: 'manual_no_sale',
-                              reason: finalReason,
-                            ),
-                          );
-                        }
-
-                        if (dialogCtx.mounted) Navigator.pop(dialogCtx);
-
-                        if (context.mounted) {
-                          if (kickResult.success) {
-                            _showPosMessage('Cash drawer opened.');
-                          } else {
-                            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                              SnackBar(
-                                content: Text(kickResult.message),
-                                backgroundColor: Colors.red.shade700,
-                                duration: const Duration(seconds: 6),
-                                action: SnackBarAction(
-                                  label: 'Retry Both Pins',
-                                  textColor: Colors.white,
-                                  onPressed: () {
-                                    unawaited(
-                                      config.kickCashDrawerDetailed(
-                                        pulseBothPins: true,
-                                      ),
-                                    );
-                                  },
-                                ),
-                              ),
-                            );
-                          }
-                        }
-                      } catch (e) {
-                        if (dialogCtx.mounted) {
-                          setDialogState(() => isKicking = false);
-                        }
-                        if (context.mounted) {
-                          _showPosMessage(
-                            'Failed to open cash drawer: $e',
-                            isError: true,
-                          );
-                        }
-                      }
-                    },
-              icon: isKicking
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: Colors.white),
-                    )
-                  : const Icon(Icons.bolt_rounded, size: 16),
-              label: const Text('Open Drawer'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: colors.primary,
-                foregroundColor: Colors.white,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10)),
-              ),
-            ),
-          ],
-        ),
+      builder: (_) => PosCashManagementDialog(
+        branchId: branchId,
+        branchName: branchName.isNotEmpty ? branchName : 'Branch',
+        actorName: actorName,
+        session: _currentRegisterSession,
+        registerService: _registerService,
       ),
-    ).whenComplete(notesController.dispose);
+    );
+    return;
   }
 
   // Register session check is now handled by StreamBuilder in _buildBranchCheckWrapper
