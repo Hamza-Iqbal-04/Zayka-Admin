@@ -120,6 +120,18 @@ void main() {
       expect(String.fromCharCodes(bytes58.take(4)), '%PDF');
       expect(bytesDefault.length, greaterThan(1000));
       expect(String.fromCharCodes(bytesDefault.take(4)), '%PDF');
+
+      // Ensure full Z-Report + combined Open/Close denomination table + signatures
+      // stays comfortably below the 297mm (841.9pt) thermal/Windows driver page cut limit.
+      final latin = String.fromCharCodes(bytes80);
+      final mediaBoxMatch = RegExp(
+        r'/MediaBox\s*\[\s*[\d.]+\s+[\d.]+\s+([\d.]+)\s+([\d.]+)\s*\]',
+      ).firstMatch(latin);
+      expect(mediaBoxMatch, isNotNull);
+      final heightPt = double.parse(mediaBoxMatch!.group(2)!);
+      final heightMm = heightPt * 25.4 / 72.0;
+      expect(heightMm, lessThan(275.0),
+          reason: 'Z-Report height was ${heightMm.toStringAsFixed(1)}mm (risk of cutoff at 297mm)');
     });
   });
 }

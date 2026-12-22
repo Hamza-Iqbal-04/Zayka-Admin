@@ -1757,28 +1757,40 @@ class PrintingService {
                   align: pw.TextAlign.center,
                 ),
               if (receipt.qrPayload.isNotEmpty) ...[
-                pw.SizedBox(height: 5),
-                pw.Center(
-                  child: pw.Container(
-                    height: is58 ? 38 : 44,
-                    width: is58 ? 38 : 44,
-                    child: pw.BarcodeWidget(
-                      barcode: pw.Barcode.qrCode(),
-                      data: receipt.qrPayload,
-                      drawText: false,
-                    ),
-                  ),
-                ),
-                pw.SizedBox(height: 2),
-                t(
-                  receipt.qrPayload
+                (() {
+                  final rawQr = receipt.qrPayload.trim();
+                  final qrUrl = rawQr.startsWith('http://') ||
+                          rawQr.startsWith('https://')
+                      ? rawQr
+                      : 'https://$rawQr';
+                  final displayUrl = qrUrl
                       .replaceFirst(RegExp(r'^https?:\/\/'), '')
-                      .replaceAll(RegExp(r'\/$'), ''),
-                  size: is58 ? 6.0 : 6.6,
-                  weight: 400,
-                  color: PdfColors.grey800,
-                  align: pw.TextAlign.center,
-                ),
+                      .replaceAll(RegExp(r'\/$'), '');
+                  return pw.Column(
+                    children: [
+                      pw.SizedBox(height: 5),
+                      pw.Center(
+                        child: pw.Container(
+                          height: is58 ? 40 : 48,
+                          width: is58 ? 40 : 48,
+                          child: pw.BarcodeWidget(
+                            barcode: pw.Barcode.qrCode(),
+                            data: qrUrl,
+                            drawText: false,
+                          ),
+                        ),
+                      ),
+                      pw.SizedBox(height: 2),
+                      t(
+                        displayUrl,
+                        size: is58 ? 6.2 : 6.9,
+                        weight: 500,
+                        color: PdfColors.black,
+                        align: pw.TextAlign.center,
+                      ),
+                    ],
+                  );
+                })(),
               ],
               pw.SizedBox(height: 5),
               t(
@@ -2075,7 +2087,7 @@ class PrintingService {
         branchData?['url'],
         order['websiteUrl'],
         order['website'],
-      ], fallback: ''),
+      ], fallback: 'https://chowking-order.web.app'),
       taxAmount: taxAmount,
       taxPercent: taxPercent,
       tokenNumber: tokenNumber,

@@ -93,12 +93,12 @@ class ZReportService {
       );
     }
 
-    final fontTitle = fontStyle(size: 11.5, bold: true);
-    final fontSubtitle = fontStyle(size: 8.5, bold: true);
-    final fontBody = fontStyle(size: 8.0, bold: false);
-    final fontBold = fontStyle(size: 8.0, bold: true);
-    final fontSmall = fontStyle(size: 7.0, bold: false);
-    final fontSmallBold = fontStyle(size: 7.0, bold: true);
+    final fontTitle = fontStyle(size: 10.0, bold: true);
+    final fontSubtitle = fontStyle(size: 7.8, bold: true);
+    final fontBody = fontStyle(size: 7.0, bold: false);
+    final fontBold = fontStyle(size: 7.0, bold: true);
+    final fontSmall = fontStyle(size: 6.4, bold: false);
+    final fontSmallBold = fontStyle(size: 6.4, bold: true);
     final currency = AppConstants.currencySymbol.trim();
     final dp = CurrencyFormatter.decimalPlaces;
     String money(double amount) => '$currency ${amount.toStringAsFixed(dp)}';
@@ -110,7 +110,7 @@ class ZReportService {
       PdfColor? color,
     }) {
       return pw.Padding(
-        padding: const pw.EdgeInsets.symmetric(vertical: 1.2),
+        padding: const pw.EdgeInsets.symmetric(vertical: 0.45),
         child: pw.Row(
           mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
           crossAxisAlignment: pw.CrossAxisAlignment.start,
@@ -135,19 +135,24 @@ class ZReportService {
     }
 
     pw.Widget sectionHeader(String title) => pw.Padding(
-          padding: const pw.EdgeInsets.only(top: 2, bottom: 2),
+          padding: const pw.EdgeInsets.only(top: 0.8, bottom: 0.8),
           child: pw.Text(title, style: fontBold),
         );
 
     pw.Widget divider({bool dashed = false}) => pw.Padding(
-          padding: const pw.EdgeInsets.symmetric(vertical: 3),
+          padding: const pw.EdgeInsets.symmetric(vertical: 1.5),
           child: dashed
               ? pw.Divider(
                   thickness: 0.5,
+                  height: 0.5,
                   color: PdfColors.grey700,
                   borderStyle: pw.BorderStyle.dashed,
                 )
-              : pw.Divider(thickness: 0.8, color: PdfColors.black),
+              : pw.Divider(
+                  thickness: 0.8,
+                  height: 0.8,
+                  color: PdfColors.black,
+                ),
         );
 
     pw.Widget buildDenomTable(
@@ -177,7 +182,7 @@ class ZReportService {
           divider(dashed: true),
           for (final entry in entries)
             pw.Padding(
-              padding: const pw.EdgeInsets.symmetric(vertical: 0.8),
+              padding: const pw.EdgeInsets.symmetric(vertical: 0.4),
               child: pw.Row(
                 children: [
                   pw.Expanded(
@@ -212,6 +217,99 @@ class ZReportService {
           row(
             'Total (${breakdown.totalPieces} pcs):',
             money(breakdown.grandTotal),
+            bold: true,
+          ),
+        ],
+      );
+    }
+
+    // Combined side-by-side Opening vs. Closing breakdown cuts vertical height
+    // roughly in half so the full Z-Report + signatures fit comfortably below
+    // Windows/thermal drivers' 297mm single-page height limit.
+    pw.Widget buildCombinedDenomTable(
+      CashDenominationBreakdown openBreakdown,
+      CashDenominationBreakdown closeBreakdown,
+    ) {
+      final keys = closeBreakdown.orderedEntries.map((e) => e.key).toList();
+      return pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+        children: [
+          sectionHeader("CASHIER'S BREAKDOWN (OPEN / CLOSE)"),
+          pw.Row(
+            children: [
+              pw.Expanded(flex: 3, child: pw.Text('Denom', style: fontSmallBold)),
+              pw.Expanded(
+                flex: 2,
+                child: pw.Text('Open',
+                    textAlign: pw.TextAlign.center, style: fontSmallBold),
+              ),
+              pw.Expanded(
+                flex: 2,
+                child: pw.Text('Close',
+                    textAlign: pw.TextAlign.center, style: fontSmallBold),
+              ),
+              pw.Expanded(
+                flex: 4,
+                child: pw.Text('Close Amt',
+                    textAlign: pw.TextAlign.right, style: fontSmallBold),
+              ),
+            ],
+          ),
+          divider(dashed: true),
+          for (final key in keys) ...[
+            (() {
+              final openQty = openBreakdown.countFor(key);
+              final closeQty = closeBreakdown.countFor(key);
+              return pw.Padding(
+                padding: const pw.EdgeInsets.symmetric(vertical: 0.4),
+                child: pw.Row(
+                  children: [
+                    pw.Expanded(
+                      flex: 3,
+                      child: pw.Text(
+                        CashDenominationBreakdown.labelFor(key),
+                        style: fontSmall,
+                      ),
+                    ),
+                    pw.Expanded(
+                      flex: 2,
+                      child: pw.Text(
+                        openQty > 0 ? '$openQty' : '-',
+                        textAlign: pw.TextAlign.center,
+                        style: openQty > 0 ? fontSmallBold : fontSmall,
+                      ),
+                    ),
+                    pw.Expanded(
+                      flex: 2,
+                      child: pw.Text(
+                        closeQty > 0 ? '$closeQty' : '-',
+                        textAlign: pw.TextAlign.center,
+                        style: closeQty > 0 ? fontSmallBold : fontSmall,
+                      ),
+                    ),
+                    pw.Expanded(
+                      flex: 4,
+                      child: pw.Text(
+                        closeQty > 0
+                            ? closeBreakdown.lineTotal(key).toStringAsFixed(dp)
+                            : '-',
+                        textAlign: pw.TextAlign.right,
+                        style: closeQty > 0 ? fontSmallBold : fontSmall,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            })(),
+          ],
+          divider(dashed: true),
+          row(
+            'Open Float (${openBreakdown.totalPieces} pcs):',
+            money(openBreakdown.grandTotal),
+          ),
+          row(
+            'Close Count (${closeBreakdown.totalPieces} pcs):',
+            money(closeBreakdown.grandTotal),
             bold: true,
           ),
         ],
@@ -283,9 +381,9 @@ class ZReportService {
       if (logoBytes != null)
         pw.Center(
           child: pw.Container(
-            height: 36,
-            width: 36,
-            margin: const pw.EdgeInsets.only(bottom: 4),
+            height: 26,
+            width: 26,
+            margin: const pw.EdgeInsets.only(bottom: 2),
             child: pw.Image(pw.MemoryImage(logoBytes), fit: pw.BoxFit.contain),
           ),
         ),
@@ -311,19 +409,14 @@ class ZReportService {
           style: fontSmall,
         ),
       ),
-      pw.SizedBox(height: 2),
+      pw.SizedBox(height: 1),
       pw.Center(
         child: pw.Text(
           isXReport
-              ? 'Shift ID: ${session.id}'
-              : 'Z-No: $effectiveZNo',
+              ? 'Shift: ${session.id}  •  ${DateFormat('yyyy-MM-dd').format(openedAt)}'
+              : 'Z-No: $effectiveZNo  •  ${DateFormat('yyyy-MM-dd').format(openedAt)}',
           style: fontSubtitle,
-        ),
-      ),
-      pw.Center(
-        child: pw.Text(
-          'Date: ${DateFormat('yyyy-MM-dd').format(openedAt)}',
-          style: fontSmall,
+          textAlign: pw.TextAlign.center,
         ),
       ),
       if (isXReport)
@@ -457,14 +550,22 @@ class ZReportService {
           ),
       ],
 
-      // 7. Denomination breakdowns (Chowking Cashier's Breakdown slip)
-      if (!isXReport && effectiveCloseDenoms != null) ...[
+      // 7. Denomination breakdowns (compact side-by-side Open / Close table)
+      if (!isXReport &&
+          effectiveCloseDenoms != null &&
+          effectiveOpenDenoms != null &&
+          !effectiveOpenDenoms.isEmpty) ...[
         divider(),
-        buildDenomTable("CLOSING CASHIER'S BREAKDOWN", effectiveCloseDenoms),
-      ],
-      if (effectiveOpenDenoms != null && !effectiveOpenDenoms.isEmpty) ...[
-        divider(),
-        buildDenomTable('OPENING FLOAT BREAKDOWN', effectiveOpenDenoms),
+        buildCombinedDenomTable(effectiveOpenDenoms, effectiveCloseDenoms),
+      ] else ...[
+        if (!isXReport && effectiveCloseDenoms != null) ...[
+          divider(),
+          buildDenomTable("CLOSING CASHIER'S BREAKDOWN", effectiveCloseDenoms),
+        ],
+        if (effectiveOpenDenoms != null && !effectiveOpenDenoms.isEmpty) ...[
+          divider(),
+          buildDenomTable('OPENING FLOAT BREAKDOWN', effectiveOpenDenoms),
+        ],
       ],
 
       if (voidedItemsCount > 0) ...[
@@ -481,7 +582,7 @@ class ZReportService {
 
       // 8. Spacious physical signature block (no digital drawn signature)
       divider(),
-      pw.SizedBox(height: 18),
+      pw.SizedBox(height: 12),
       pw.Row(
         mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
         children: [
@@ -520,14 +621,14 @@ class ZReportService {
           ),
         ],
       ),
-      pw.SizedBox(height: 10),
+      pw.SizedBox(height: 6),
       pw.Center(
         child: pw.Text(
           isXReport ? '*** END OF X-REPORT ***' : '*** END OF Z-REPORT ***',
           style: fontSmallBold,
         ),
       ),
-      pw.SizedBox(height: 3),
+      pw.SizedBox(height: 1.5),
       pw.Center(
         child: pw.Text(
           'Powered by QORE ERP',
