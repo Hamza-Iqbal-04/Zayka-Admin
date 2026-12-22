@@ -177,10 +177,10 @@ Persona: Calm, professional restaurant operations manager in Qatar.
 Today: ${DateTime.now().toIso8601String().split('T')[0]}.
 Scope: $scopeDescription.
 Data: Orders: ${yesterday['orders']}, Revenue: ${yesterday['revenue']} QAR, Top: ${yesterday['topItems']}.
-Health: Trend ${health['revenueChangePercent'].toStringAsFixed(3)}% vs 7-day avg. Outliers: ${health['outliers']}.
+Health: Trend ${health['revenueChangePercent'].toStringAsFixed(1)}% vs 7-day avg. Outliers: ${health['outliers']}.
 
 Task: Write two sections.
-### Briefing: A concise operational summary of yesterday in under 45 words${normalizedBranchIds.length > 1 ? " covering all branches" : ""}.
+### Briefing: A concise operational summary of yesterday in under 45 words${normalizedBranchIds.length > 1 ? " covering all branches" : ""}. Write plain sentences only (no markdown headings or bullet points inside this section).
 ### Alerts: List detected outliers or critical issues. Format each line exactly as:
 - Type | Severity | Title | Description | Action
 
@@ -198,24 +198,27 @@ Rules:
       if (aiResponse == "THROTTLED") {
         isThrottled = true;
         if (briefingText == null) {
-          briefingError = "Service is throttled. Please try again later.";
+          briefingError = geminiService.lastErrorMessage ??
+              "Service is throttled. Please try again later.";
         }
       } else if (aiResponse.isNotEmpty) {
-        briefingText = aiResponse;
         await cacheService.setBriefing(
             cacheKeyBase, "unified_$today", aiResponse);
         _parseAndApplyUnifiedResponse(aiResponse);
         briefingError = null;
       } else {
         if (briefingText == null) {
-          briefingError = "Failed to load briefing insights.";
+          briefingError = geminiService.lastErrorMessage ??
+              "Failed to load briefing insights.";
         }
       }
     } catch (e) {
       briefingError = e.toString();
     } finally {
-      briefingLastUpdated = DateTime.now();
-      _briefingLoadedForBranchKey = cacheKeyBase;
+      if (briefingError == null) {
+        briefingLastUpdated = DateTime.now();
+        _briefingLoadedForBranchKey = cacheKeyBase;
+      }
       isBriefingLoading = false;
       isAnomalyLoading = false;
       Future.microtask(() => notifyListeners());
@@ -224,41 +227,100 @@ Rules:
 
   void _parseAndApplyUnifiedResponse(String response) {
     try {
-      final parts = response.split('###');
-      for (var part in parts) {
-        if (part.toLowerCase().contains('briefing:')) {
-          briefingText = part.split('Briefing:').last.trim();
-        } else if (part.toLowerCase().contains('alerts:')) {
-          final alertsText = part.split('Alerts:').last.trim();
-          final lines = alertsText
-              .split('\n')
-              .where((l) => l.trim().startsWith('-'))
-              .toList();
+      String? parsedBriefing;
+      final List<AnomalyAlert> parsedAlerts = [];
 
-          List<AnomalyAlert> parsedAlerts = [];
-          for (var line in lines) {
-            final content = line.replaceFirst('-', '').trim();
-            final segments =
-                content.split('|').map((s) => _cleanAiField(s.trim())).toList();
-            if (segments.length >= 4) {
-              parsedAlerts.add(AnomalyAlert(
-                type: segments[0].toLowerCase(),
-                severity: segments[1].toLowerCase(),
-                title: segments[2],
-                description: segments[3],
-                suggestedAction:
-                    segments.length > 4 ? segments[4] : "Monitor closely",
-                detectedAt: DateTime.now(),
-                isResolved: false,
-              ));
-            }
+      // Split on markdown heading markers (`### Briefing`, `### Briefing:`, `**Briefing:**`, etc.)
+      final normalized = response.replaceAll('\r\n', '\n').trim();
+      final sectionRegex = RegExp(
+        r'(?:^|\n)\s*(?:#{1,6}\s*|\*{2}\s*)(briefing|alerts)\s*:?\s*(?:\*{2})?\s*:?',
+        caseSensitive: false,
+      );
+      final matches = sectionRegex.allMatches(normalized).toList();
+
+      if (matches.isNotEmpty) {
+        for (var i = 0; i < matches.length; i++) {
+          final m = matches[i];
+          final sectionName = (m.group(1) ?? '').toLowerCase();
+          final contentStart = m.end;
+          final contentEnd =
+              (i + 1 < matches.length) ? matches[i + 1].start : normalized.length;
+          final sectionBody =
+              normalized.substring(contentStart, contentEnd).trim();
+
+          if (sectionName == 'briefing') {
+            parsedBriefing = _cleanBriefingText(sectionBody);
+          } else if (sectionName == 'alerts') {
+            parsedAlerts.addAll(_parseAlertLines(sectionBody));
           }
-          anomalyAlerts = parsedAlerts;
+        }
+      } else {
+        // Fallback: strip any stray inline heading/alert pipe lines so raw formatting never leaks.
+        final alertStart = normalized.indexOf(
+          RegExp(r'(?:^|\n)\s*-\s*[^|\n]+\|[^|\n]+\|'),
+        );
+        final summaryPart =
+            alertStart >= 0 ? normalized.substring(0, alertStart) : normalized;
+        parsedBriefing = _cleanBriefingText(summaryPart);
+        if (alertStart >= 0) {
+          parsedAlerts
+              .addAll(_parseAlertLines(normalized.substring(alertStart)));
         }
       }
+
+      if (parsedBriefing != null && parsedBriefing.isNotEmpty) {
+        briefingText = parsedBriefing;
+      }
+      anomalyAlerts = parsedAlerts;
     } catch (e) {
       debugPrint("Error parsing unified response: $e");
     }
+  }
+
+  String _cleanBriefingText(String raw) {
+    final cleanedLines = raw
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) =>
+            line.isNotEmpty &&
+            !RegExp(r'^(?:#+\s*)?(briefing|alerts)\s*:?$',
+                    caseSensitive: false)
+                .hasMatch(line) &&
+            !RegExp(r'^-\s*[^|]+\|[^|]+\|').hasMatch(line))
+        .map((line) => line
+            .replaceAll(RegExp(r'^\*{1,2}|\*{1,2}$'), '')
+            .replaceAll('**', '')
+            .trim())
+        .toList();
+    return cleanedLines.join(' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  List<AnomalyAlert> _parseAlertLines(String alertsText) {
+    final lines = alertsText
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.startsWith('-') && l.contains('|'))
+        .toList();
+
+    final parsed = <AnomalyAlert>[];
+    for (final line in lines) {
+      final content = line.replaceFirst(RegExp(r'^-\s*'), '').trim();
+      final segments =
+          content.split('|').map((s) => _cleanAiField(s.trim())).toList();
+      if (segments.length >= 4) {
+        parsed.add(AnomalyAlert(
+          type: segments[0].toLowerCase(),
+          severity: segments[1].toLowerCase(),
+          title: segments[2],
+          description: segments[3],
+          suggestedAction:
+              segments.length > 4 ? segments[4] : "Monitor closely",
+          detectedAt: DateTime.now(),
+          isResolved: false,
+        ));
+      }
+    }
+    return parsed;
   }
 
   String _cleanAiField(String value) {

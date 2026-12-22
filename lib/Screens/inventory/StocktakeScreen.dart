@@ -56,6 +56,27 @@ class _StocktakeScreenState extends State<StocktakeScreen>
   Timer? _searchDebounce;
   String _searchQuery = '';
   String _selectedCategory = 'All';
+  String _selectedStatus = 'All';
+  static const List<String> _statusFilters = [
+    'All',
+    'Available',
+    'Low Stock',
+    'Out of Stock',
+  ];
+
+  bool _matchesStatusFilter(IngredientModel item, String branchId) {
+    switch (_selectedStatus) {
+      case 'Available':
+        return item.getAvailable(branchId) > 0;
+      case 'Low Stock':
+        return item.isLowStock(branchId);
+      case 'Out of Stock':
+        return item.isOutOfStock(branchId);
+      case 'All':
+      default:
+        return true;
+    }
+  }
   bool _isSavingDraft = false;
   bool _isConfirming = false;
   bool _blindCountMode = false;
@@ -397,6 +418,7 @@ class _StocktakeScreenState extends State<StocktakeScreen>
       List<IngredientModel> allItems, String draftKey, List<String> branchIds) {
     _ensureState(allItems, branchIds);
 
+    final branchId = _stocktakeBranchId(branchIds);
     final filteredItems = allItems.where((item) {
       final matchesSearch =
           item.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
@@ -405,7 +427,8 @@ class _StocktakeScreenState extends State<StocktakeScreen>
       final matchesCategory = _selectedCategory == 'All' ||
           item.category == _selectedCategory ||
           IngredientModel.categoryLabel(item.category) == _selectedCategory;
-      return matchesSearch && matchesCategory;
+      final matchesStatus = _matchesStatusFilter(item, branchId);
+      return matchesSearch && matchesCategory && matchesStatus;
     }).toList();
 
     final horizontalPad = ResponsiveHelper.isCompactWithinLarge(context) ? 16.0 : 32.0;
@@ -1311,6 +1334,76 @@ class _StocktakeScreenState extends State<StocktakeScreen>
                           style: const TextStyle(
                               fontSize: 14, fontWeight: FontWeight.bold)),
                     ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('STATUS',
+                            style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.color
+                                    ?.withOpacity(0.6),
+                                letterSpacing: 1)),
+                        const SizedBox(height: 4),
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: _statusFilters.map((status) {
+                              final isSelected = _selectedStatus == status;
+                              final Color activeColor = switch (status) {
+                                'Available' => const Color(0xFF10B981),
+                                'Low Stock' => const Color(0xFFF59E0B),
+                                'Out of Stock' => const Color(0xFFEF4444),
+                                _ => Theme.of(context).colorScheme.primary,
+                              };
+                              return Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: () =>
+                                      setState(() => _selectedStatus = status),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 12, vertical: 8),
+                                    decoration: BoxDecoration(
+                                      color: isSelected
+                                          ? activeColor
+                                          : activeColor.withOpacity(0.14),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                        color: isSelected
+                                            ? activeColor
+                                            : activeColor.withOpacity(0.35),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      status,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                        color: isSelected
+                                            ? Colors.white
+                                            : activeColor,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),

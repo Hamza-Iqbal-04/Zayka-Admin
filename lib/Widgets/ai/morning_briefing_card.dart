@@ -64,9 +64,12 @@ class _MorningBriefingCardState extends State<MorningBriefingCard> {
         final theme = Theme.of(context);
         final colors = context.appColors;
         final primary = theme.colorScheme.primary;
-        const foreground = Colors.white;
-        final foregroundMuted = foreground.withValues(alpha: 0.78);
-        final foregroundSubtle = foreground.withValues(alpha: 0.16);
+        final isLightPrimary =
+            ThemeData.estimateBrightnessForColor(primary) == Brightness.light;
+        final foreground =
+            isLightPrimary ? const Color(0xFF0F172A) : Colors.white;
+        final foregroundMuted = foreground.withValues(alpha: 0.72);
+        final foregroundSubtle = foreground.withValues(alpha: isLightPrimary ? 0.10 : 0.16);
 
         return Container(
           margin: widget.margin ??
@@ -172,8 +175,9 @@ class _MorningBriefingCardState extends State<MorningBriefingCard> {
                   aiService.briefingText!,
                   style: GoogleFonts.inter(
                     color: foreground,
-                    fontSize: 14,
-                    height: 1.5,
+                    fontSize: 14.5,
+                    height: 1.55,
+                    letterSpacing: 0.1,
                   ),
                 )
               else if (aiService.briefingError != null)
