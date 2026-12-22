@@ -3,11 +3,11 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
-import 'package:printing/printing.dart';
 
 import '../../constants.dart';
 import '../../Models/pos/cash_denomination_breakdown.dart';
 import '../../utils/currency_formatter.dart';
+import '../../Widgets/PrintingService.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../services/print/printer_config_service.dart';
 import 'pos_register_service.dart';
@@ -66,9 +66,7 @@ class ZReportService {
   }) async {
     await _loadFonts();
     final config = PrinterConfigService.instance;
-    final is58 = config.paperSize == ThermalPaperSize.roll58;
-    final rollWidth = (is58 ? 48.0 : 72.0) * PdfPageFormat.mm;
-    final pageFormat = format ?? PdfPageFormat(rollWidth, double.infinity);
+    final pageFormat = format ?? config.pdfPageFormat;
 
     Uint8List? logoBytes;
     try {
@@ -564,7 +562,12 @@ class ZReportService {
   }
 
   /// Print or preview the combined Z-Report / X-Report + Cashier's Breakdown.
-  static Future<void> printZReport({
+  /// Routes through [PrintingService.printReceiptDocument] so QoreHardware Agent
+  /// silent thermal printing on Web, desktop direct print, FIFO queueing, and
+  /// offline printer fallback behave identically to order receipts.
+  ///
+  /// Returns `true` when the print job completed successfully.
+  static Future<bool> printZReport({
     required BuildContext context,
     required PosRegisterSession session,
     required RegisterSessionMetrics? metrics,
@@ -588,9 +591,9 @@ class ZReportService {
     List<PosCashMovement>? cashMovements,
   }) async {
     final config = PrinterConfigService.instance;
-    final is58 = config.paperSize == ThermalPaperSize.roll58;
-    final rollWidth = (is58 ? 48.0 : 72.0) * PdfPageFormat.mm;
-    final pageFormat = PdfPageFormat(rollWidth, double.infinity);
+    if (!config.isAgentConnected) {
+      await config.checkAgentHealth();
+    }
 
     final prefix = isXReport ? 'XReport' : 'ZReport';
     final idTag = (zReportNumber ?? session.id)
@@ -622,19 +625,11 @@ class ZReportService {
           format: format,
         );
 
-    final targetPrinter = await config.resolvePrinter(PrinterSlot.receipt);
-    if (config.silentPrintReceipt && targetPrinter != null) {
-      await Printing.directPrintPdf(
-        printer: targetPrinter,
-        onLayout: layoutBuilder,
-        name: jobName,
-      );
-    } else {
-      await Printing.layoutPdf(
-        name: jobName,
-        onLayout: layoutBuilder,
-        format: pageFormat,
-      );
-    }
+    return PrintingService.printReceiptDocument(
+      context: context.mounted ? context : null,
+      jobName: jobName,
+      slot: PrinterSlot.receipt,
+      onLayout: layoutBuilder,
+    );
   }
 }

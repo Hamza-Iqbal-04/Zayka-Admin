@@ -852,6 +852,8 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
 
   bool _isClosing = false;
   bool _isPrintingZReport = false;
+  bool? _printSucceeded;
+  String? _printStatusMessage;
   bool _succeeded = false;
   String? _closeErrorMessage;
   String? _assignedZNo;
@@ -1014,7 +1016,70 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                   style: TextStyle(fontSize: 12.5, color: colors.textSecondary),
                   textAlign: TextAlign.center,
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 12),
+                if (_isPrintingZReport || _printStatusMessage != null) ...[
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: _isPrintingZReport
+                          ? colors.surfaceSubtle
+                          : (_printSucceeded == true
+                              ? Colors.green.withValues(alpha: 0.12)
+                              : Colors.orange.withValues(alpha: 0.14)),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: _isPrintingZReport
+                            ? colors.border
+                            : (_printSucceeded == true
+                                ? Colors.green.withValues(alpha: 0.45)
+                                : Colors.orange.withValues(alpha: 0.5)),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (_isPrintingZReport)
+                          const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        else
+                          Icon(
+                            _printSucceeded == true
+                                ? Icons.check_circle_outline_rounded
+                                : Icons.print_disabled_rounded,
+                            size: 16,
+                            color: _printSucceeded == true
+                                ? Colors.green.shade700
+                                : Colors.orange.shade800,
+                          ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            _isPrintingZReport
+                                ? 'Sending Z-Report to printer...'
+                                : (_printStatusMessage ?? ''),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: _isPrintingZReport
+                                  ? colors.textSecondary
+                                  : (_printSucceeded == true
+                                      ? Colors.green.shade800
+                                      : Colors.orange.shade900),
+                            ),
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ] else
+                  const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
@@ -1024,10 +1089,16 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                             : () => _printCombinedZReport(
                                   zNo: _assignedZNo,
                                   modLabel: _modLabel,
+                                  isManual: true,
                                 ),
                         icon: const Icon(Icons.print, size: 16),
                         label: Text(
-                            _isPrintingZReport ? 'Printing...' : 'Reprint Slip'),
+                          _isPrintingZReport
+                              ? 'Printing...'
+                              : (_printSucceeded == true
+                                  ? 'Reprint Z-Report'
+                                  : 'Print Z-Report'),
+                        ),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -1724,11 +1795,18 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
     bool isXReport = false,
     String? zNo,
     String? modLabel,
+    bool isManual = false,
   }) async {
     if (_isPrintingZReport) return;
-    setState(() => _isPrintingZReport = true);
+    setState(() {
+      _isPrintingZReport = true;
+      if (!isXReport) {
+        _printSucceeded = null;
+        _printStatusMessage = 'Sending Z-Report to printer...';
+      }
+    });
     try {
-      await ZReportService.printZReport(
+      final ok = await ZReportService.printZReport(
         context: context,
         session: widget.session,
         metrics: widget.metrics,
@@ -1746,14 +1824,30 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
         notes: _notesController.text.trim(),
         cashMovements: widget.metrics?.cashMovements,
       );
+      if (mounted && !isXReport) {
+        setState(() {
+          _printSucceeded = ok;
+          _printStatusMessage = ok
+              ? 'Z-Report sent to printer'
+              : 'Auto-print did not finish — tap Print Z-Report';
+        });
+      }
     } catch (_) {
       if (mounted) {
-        showAppErrorDialog(
-          context,
-          Exception(
-            'Failed to print ${isXReport ? "X-Report" : "Z-Report"}. Please check printer settings.',
-          ),
-        );
+        if (!isXReport) {
+          setState(() {
+            _printSucceeded = false;
+            _printStatusMessage = 'Print failed — tap Print Z-Report to retry';
+          });
+        }
+        if (isManual || isXReport) {
+          showAppErrorDialog(
+            context,
+            Exception(
+              'Failed to print ${isXReport ? "X-Report" : "Z-Report"}. Please check printer settings.',
+            ),
+          );
+        }
       }
     } finally {
       if (mounted) setState(() => _isPrintingZReport = false);
@@ -1849,7 +1943,10 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
       if (!mounted) return;
       _assignedZNo = zReportNumber;
       _modLabel = modLabel;
-      setState(() => _succeeded = true);
+      setState(() {
+        _isClosing = false;
+        _succeeded = true;
+      });
       _successAnim.forward();
 
       if (widget.autoPrintOnClose) {
@@ -1857,6 +1954,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
           _printCombinedZReport(
             zNo: zReportNumber,
             modLabel: modLabel,
+            isManual: false,
           ),
         );
       }

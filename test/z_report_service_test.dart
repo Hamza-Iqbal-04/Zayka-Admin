@@ -104,10 +104,22 @@ void main() {
         format: PdfPageFormat(48.0 * PdfPageFormat.mm, double.infinity),
       );
 
+      final bytesDefault = await ZReportService.buildZReportPdfBytes(
+        session: session,
+        metrics: metrics,
+        closingBalance: 1450.50,
+        expectedCashBalance: 1450.0,
+        variance: 0.50,
+        closedBy: 'rahmath@chowking.qa',
+        zReportNumber: 'Z-20261222-01',
+      );
+
       expect(bytes80.length, greaterThan(1000));
       expect(String.fromCharCodes(bytes80.take(4)), '%PDF');
       expect(bytes58.length, greaterThan(1000));
       expect(String.fromCharCodes(bytes58.take(4)), '%PDF');
+      expect(bytesDefault.length, greaterThan(1000));
+      expect(String.fromCharCodes(bytesDefault.take(4)), '%PDF');
     });
   });
 }
