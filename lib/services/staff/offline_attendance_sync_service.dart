@@ -22,12 +22,34 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
         _mutationService = mutationService ?? AttendanceMutationService();
 
   Timer? _debounce;
+  bool _disposed = false;
   bool _isReconciling = false;
   DateTime? _lastRunAt;
   int _lastSyncedCount = 0;
   int _lastFailedCount = 0;
   int _pendingCount = 0;
   bool _justSynced = false;
+
+  void _safeNotify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  static int _operationSortOrder(String type) {
+    switch (type.trim()) {
+      case 'attendance.clock_in':
+        return 0;
+      case 'attendance.start_break':
+        return 1;
+      case 'attendance.end_break':
+        return 2;
+      case 'attendance.clock_out':
+        return 3;
+      default:
+        return 99;
+    }
+  }
 
   bool get isReconciling => _isReconciling;
   DateTime? get lastRunAt => _lastRunAt;
@@ -135,19 +157,22 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
     required List<String> branchIds,
     required String performedBy,
   }) async {
-    if (_isReconciling) return;
+    if (_isReconciling || _disposed) return;
     if (!await ConnectionUtils.hasInternetConnection()) return;
 
     _isReconciling = true;
-    notifyListeners();
+    _safeNotify();
 
     var synced = 0;
     var failed = 0;
+    var remainingPending = 0;
     try {
       // [OFF-01] Ensure any locally saved SharedPreferences queue items are synced to Firestore
       await OfflineAttendanceQueue.syncLocalQueueToFirestore();
 
-      final allowedBranches = branchIds.toSet();
+      final allowedBranches =
+          OfflineAttendanceQueue.normalizeBranchIds(branchIds).toSet();
+      final caller = performedBy.trim().toLowerCase();
       final snap = await _db
           .collection(OfflineAttendanceQueue.collection)
           .where('status', isEqualTo: OfflineAttendanceQueue.pending)
@@ -157,39 +182,49 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
         ..sort((a, b) {
           final da = HrSafety.date(a.data()['createdAt']) ?? DateTime(0);
           final db = HrSafety.date(b.data()['createdAt']) ?? DateTime(0);
-          return da.compareTo(db);
+          final cmp = da.compareTo(db);
+          if (cmp != 0) return cmp;
+          return _operationSortOrder(_str(a.data()['type']))
+              .compareTo(_operationSortOrder(_str(b.data()['type'])));
         });
 
       _pendingCount = docs.length;
-      notifyListeners();
+      remainingPending = docs.length;
+      _safeNotify();
 
       for (final doc in docs) {
         final data = doc.data();
         final opBranches =
             OfflineAttendanceQueue.normalizeBranchIds(data['branchIds'] ?? []);
-        if (opBranches.isNotEmpty &&
-            !opBranches.any(allowedBranches.contains)) {
-          await _markSkipped(
-            doc.reference,
-            status: OfflineAttendanceQueue.skippedBranchDenied,
-            message:
-                'Queued attendance work belongs to a branch outside the current scope.',
-            reason: 'branch_denied',
-          );
-          synced++;
+        final createdBy = _str(data['createdBy']).trim().toLowerCase();
+
+        // Never delete or mark skipped foreign-branch or other-user operations.
+        if (opBranches.isNotEmpty) {
+          if (!opBranches.any(allowedBranches.contains)) {
+            continue;
+          }
+        } else if (createdBy.isNotEmpty && caller.isNotEmpty && createdBy != caller) {
           continue;
         }
 
-        final ok = await _processOperation(
+        final outcome = await _processOperation(
           doc.reference,
           data,
           operationId: doc.id,
           performedBy: performedBy,
         );
-        if (ok) {
-          synced++;
-        } else {
-          failed++;
+        switch (outcome) {
+          case _ReplayOutcome.synced:
+            synced++;
+            remainingPending--;
+            break;
+          case _ReplayOutcome.terminalFailed:
+            failed++;
+            remainingPending--;
+            break;
+          case _ReplayOutcome.retryPending:
+            failed++;
+            break;
         }
       }
 
@@ -202,20 +237,21 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
       _lastRunAt = TimeUtils.nowQatar();
       _lastSyncedCount = synced;
       _lastFailedCount = failed;
-      _pendingCount = 0;
+      _pendingCount = remainingPending < 0 ? 0 : remainingPending;
       _isReconciling = false;
       if (synced > 0) {
         _justSynced = true;
         Future.delayed(const Duration(seconds: 3), () {
+          if (_disposed) return;
           _justSynced = false;
-          notifyListeners();
+          _safeNotify();
         });
       }
-      notifyListeners();
+      _safeNotify();
     }
   }
 
-  Future<bool> _processOperation(
+  Future<_ReplayOutcome> _processOperation(
     DocumentReference<Map<String, dynamic>> ref,
     Map<String, dynamic> data, {
     required String operationId,
@@ -231,7 +267,7 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
       // BE-06 / OFF-02: Check exponential retry backoff timestamp
       final nextRetryAt = HrSafety.date(data['nextRetryAt']);
       if (nextRetryAt != null && nextRetryAt.isAfter(TimeUtils.nowQatar())) {
-        return false;
+        return _ReplayOutcome.retryPending;
       }
 
       final type = data['type']?.toString() ?? '';
@@ -247,23 +283,23 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
           message: shape.message,
           reason: shape.reason ?? 'payload_invalid',
         );
-        return true;
+        return _ReplayOutcome.synced;
       }
       if (await _markSkippedIfFeatureDisabled(ref, data)) {
-        return true;
+        return _ReplayOutcome.synced;
       }
       if (await _markSkippedIfDuplicateOperation(
         ref,
         data,
         operationId: operationId,
       )) {
-        return true;
+        return _ReplayOutcome.synced;
       }
       if (await _markSkippedIfPayrollLocked(ref, data)) {
-        return true;
+        return _ReplayOutcome.synced;
       }
       if (await _markSkippedIfStaffInactive(ref, data)) {
-        return true;
+        return _ReplayOutcome.synced;
       }
       await ref.update({
         'status': OfflineAttendanceQueue.processing,
@@ -288,7 +324,7 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
         'lastError': null,
       });
       await OfflineAttendanceQueue.removeFromLocalQueue(ref.id);
-      return true;
+      return _ReplayOutcome.synced;
     } catch (e, stack) {
       debugPrint(
           '⚠️ Offline attendance operation ${ref.id} failed: $e\n$stack');
@@ -307,7 +343,11 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
         'failedAt': shouldRetry ? null : FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
-      return false;
+      if (!shouldRetry) {
+        await OfflineAttendanceQueue.removeFromLocalQueue(ref.id);
+        return _ReplayOutcome.terminalFailed;
+      }
+      return _ReplayOutcome.retryPending;
     }
   }
 
@@ -532,6 +572,17 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
             );
             usedCloudFunction = true;
           } catch (funcErr) {
+            final errText = funcErr.toString().toLowerCase();
+            final isAuthOrPerm = (funcErr is FirebaseException &&
+                    const {'permission-denied', 'unauthenticated'}
+                        .contains(funcErr.code)) ||
+                errText.contains('permission-denied') ||
+                errText.contains('permission denied') ||
+                errText.contains('unauthenticated') ||
+                errText.contains('missing or insufficient permissions');
+            if (isAuthOrPerm) {
+              rethrow;
+            }
             debugPrint('ℹ️ [OfflineSync] Cloud Function clock-in fallback to StaffService: $funcErr');
           }
 
@@ -575,15 +626,43 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
           return;
         }
         try {
-          await _staffService.startBreak(
-            startBreakDocId,
-            breakType: _str(payload['breakType']).isNotEmpty
-                ? _str(payload['breakType'])
-                : 'meal',
-            note: _optionalStr(payload['note']),
-          );
+          bool usedCloudFunction = false;
+          final breakStartPunch = _dateTamperProof(payload['breakStartAt']);
+          try {
+            await _mutationService.startBreak(
+              attendanceDocId: startBreakDocId,
+              breakType: _str(payload['breakType']).isNotEmpty
+                  ? _str(payload['breakType'])
+                  : 'meal',
+              note: _optionalStr(payload['note']),
+              offlineQueuedPunchTime: breakStartPunch,
+            );
+            usedCloudFunction = true;
+          } catch (funcErr) {
+            final errText = funcErr.toString().toLowerCase();
+            final isAuthOrPerm = (funcErr is FirebaseException &&
+                    const {'permission-denied', 'unauthenticated'}
+                        .contains(funcErr.code)) ||
+                errText.contains('permission-denied') ||
+                errText.contains('permission denied') ||
+                errText.contains('unauthenticated') ||
+                errText.contains('already on break') ||
+                errText.contains('already clocked out');
+            if (isAuthOrPerm) rethrow;
+            debugPrint('ℹ️ [OfflineSync] Cloud Function startBreak fallback: $funcErr');
+          }
+          if (!usedCloudFunction) {
+            await _staffService.startBreak(
+              startBreakDocId,
+              breakType: _str(payload['breakType']).isNotEmpty
+                  ? _str(payload['breakType'])
+                  : 'meal',
+              note: _optionalStr(payload['note']),
+            );
+          }
         } catch (e) {
-          if (e.toString().contains('already on a break')) {
+          if (e.toString().contains('already on a break') ||
+              e.toString().contains('already on break')) {
             debugPrint('ℹ️ [OfflineSync] Staff $startBreakDocId already on break, treating as synced.');
           } else {
             rethrow;
@@ -607,7 +686,29 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
           return;
         }
         try {
-          await _staffService.endBreak(endBreakDocId);
+          bool usedCloudFunction = false;
+          final breakEndPunch = _dateTamperProof(payload['breakEndAt']);
+          try {
+            await _mutationService.endBreak(
+              attendanceDocId: endBreakDocId,
+              offlineQueuedPunchTime: breakEndPunch,
+            );
+            usedCloudFunction = true;
+          } catch (funcErr) {
+            final errText = funcErr.toString().toLowerCase();
+            final isAuthOrPerm = (funcErr is FirebaseException &&
+                    const {'permission-denied', 'unauthenticated'}
+                        .contains(funcErr.code)) ||
+                errText.contains('permission-denied') ||
+                errText.contains('permission denied') ||
+                errText.contains('unauthenticated') ||
+                errText.contains('not currently on a break');
+            if (isAuthOrPerm) rethrow;
+            debugPrint('ℹ️ [OfflineSync] Cloud Function endBreak fallback: $funcErr');
+          }
+          if (!usedCloudFunction) {
+            await _staffService.endBreak(endBreakDocId);
+          }
         } catch (e) {
           if (e.toString().contains('not currently on a break')) {
             debugPrint('ℹ️ [OfflineSync] Break for $endBreakDocId was already ended, treating as synced.');
@@ -621,23 +722,56 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
         );
         return;
       case 'attendance.clock_out':
+        final clockOutDocId = _str(payload['attendanceDocId']);
         if (await _attendanceDocAlreadyHasOperation(
-          _str(payload['attendanceDocId']),
+          clockOutDocId,
           operationId,
         )) {
           await _markAttendanceSynced(
-            _str(payload['attendanceDocId']),
+            clockOutDocId,
             operationId: operationId,
           );
           return;
         }
-        await _staffService.clockOut(
-          _str(payload['attendanceDocId']),
-          notes: _optionalStr(payload['notes']),
-          overrideClockOutTime: _dateTamperProof(payload['clockOutAt']),
-        );
+        try {
+          bool usedCloudFunction = false;
+          final clockOutPunch = _dateTamperProof(payload['clockOutAt']);
+          try {
+            await _mutationService.clockOut(
+              attendanceDocId: clockOutDocId,
+              notes: _optionalStr(payload['notes']),
+              offlineQueuedPunchTime: clockOutPunch,
+            );
+            usedCloudFunction = true;
+          } catch (funcErr) {
+            final errText = funcErr.toString().toLowerCase();
+            final isAuthOrPerm = (funcErr is FirebaseException &&
+                    const {'permission-denied', 'unauthenticated'}
+                        .contains(funcErr.code)) ||
+                errText.contains('permission-denied') ||
+                errText.contains('permission denied') ||
+                errText.contains('unauthenticated') ||
+                errText.contains('locked by payroll') ||
+                errText.contains('already clocked out');
+            if (isAuthOrPerm) rethrow;
+            debugPrint('ℹ️ [OfflineSync] Cloud Function clockOut fallback: $funcErr');
+          }
+          if (!usedCloudFunction) {
+            await _staffService.clockOut(
+              clockOutDocId,
+              notes: _optionalStr(payload['notes']),
+              overrideClockOutTime: clockOutPunch,
+            );
+          }
+        } catch (e) {
+          if (e.toString().toLowerCase().contains('already clocked out')) {
+            debugPrint('ℹ️ [OfflineSync] Staff $clockOutDocId was already clocked out, treating as synced.');
+          } else {
+            rethrow;
+          }
+        }
         await _markAttendanceSynced(
-          _str(payload['attendanceDocId']),
+          clockOutDocId,
           operationId: operationId,
         );
         return;
@@ -654,10 +788,10 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
     final snap = await _db.collection('attendance').doc(docId).get();
     if (!snap.exists) return false;
     final data = snap.data() ?? {};
-    final clientOps = data['offlineClientOperationIds'];
+    // Only treat an operation as already applied when server/sync replay recorded it in
+    // offlineSyncedOperationIds — never skip solely on optimistic offlineClientOperationIds.
     final syncedOps = data['offlineSyncedOperationIds'];
     final allOps = <String>{
-      if (clientOps is Iterable) ...clientOps.map((e) => e.toString()),
       if (syncedOps is Iterable) ...syncedOps.map((e) => e.toString()),
     };
     return allOps.contains(operationId);
@@ -751,10 +885,13 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _debounce?.cancel();
     super.dispose();
   }
 }
+
+enum _ReplayOutcome { synced, retryPending, terminalFailed }
 
 class OfflineAttendanceReplayValidation {
   final bool allowed;
@@ -803,7 +940,7 @@ String? _optionalStr(dynamic value) {
   return text.isEmpty ? null : text;
 }
 
-DateTime _date(dynamic value) => _dateOrNull(value) ?? DateTime.now();
+DateTime _date(dynamic value) => _dateOrNull(value) ?? TimeUtils.nowQatar();
 
 DateTime? _dateOrNull(dynamic value) {
   if (value is Timestamp) return value.toDate();

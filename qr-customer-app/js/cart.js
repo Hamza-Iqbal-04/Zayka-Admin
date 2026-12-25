@@ -10,8 +10,6 @@ function debounce(fn, ms) {
 const debouncedSyncCart = debounce(_doSyncCart, 600);
 
 // ─── Local Cart Version (race condition prevention) ──────────────────────────
-// Increments on every LOCAL cart mutation. The session listener uses this to
-// avoid overwriting local changes with stale Firestore echoes.
 window._localCartVersion = 0;
 window._lastSyncedCartVersion = 0;
 window._lastRenderedCartJSON = '';
@@ -21,13 +19,45 @@ function calculateCartTotals() {
     let totalItems = 0;
     let totalPrice = 0;
 
-    window.AppState.cart.forEach(item => {
+    (window.AppState.cart || []).forEach(item => {
         totalItems += (item.quantity || 0);
-        const modTotal = (item.modifiers || []).reduce((s, m) => s + (m.price || 0), 0);
-        totalPrice += ((item.price || 0) + modTotal) * (item.quantity || 0);
+        const modTotal = (item.modifiers || []).reduce((s, m) => s + Number(m.price || 0), 0);
+        totalPrice += (window.effectiveItemPrice(item) + modTotal) * (item.quantity || 0);
     });
 
     return { totalItems, totalPrice };
+}
+
+function renderChargesBreakdownHtml(breakdown, currency, includeTotalRow) {
+    if (!breakdown || (breakdown.serviceAmount <= 0 && breakdown.taxAmount <= 0)) {
+        return '';
+    }
+    const esc = window.escapeHtml;
+    let html = '';
+    if (breakdown.serviceAmount > 0) {
+        const pct = Math.round(breakdown.serviceRate * 10000) / 100;
+        html += `
+            <div class="summary-row-sub">
+                <span>${esc(window.t('serviceChargeLabel'))} (${window.tNum(pct)}%)</span>
+                <span>${currency} ${window.tNum(breakdown.serviceAmount.toFixed(2))}</span>
+            </div>`;
+    }
+    if (breakdown.taxAmount > 0) {
+        const pct = Math.round(breakdown.taxRate * 10000) / 100;
+        html += `
+            <div class="summary-row-sub">
+                <span>${esc(window.t('taxLabel'))} (${window.tNum(pct)}%)</span>
+                <span>${currency} ${window.tNum(breakdown.taxAmount.toFixed(2))}</span>
+            </div>`;
+    }
+    if (includeTotalRow) {
+        html += `
+            <div class="summary-row-total">
+                <span>${esc(window.t('total'))}</span>
+                <span>${currency} ${window.tNum(breakdown.grandTotal.toFixed(2))}</span>
+            </div>`;
+    }
+    return html;
 }
 
 // ─── Immediate & Responsive UI Update ────────────────────────────────────────
@@ -35,7 +65,6 @@ function updateCartUI() {
     _doUpdateCartUI();
 }
 
-// Force-immediate version for critical paths (e.g., after order submission)
 function updateCartUIImmediate() {
     if (_pendingCartUIFrame) {
         cancelAnimationFrame(_pendingCartUIFrame);
@@ -47,37 +76,40 @@ function updateCartUIImmediate() {
 function _doUpdateCartUI() {
     _pendingCartUIFrame = null;
 
-    const cart     = window.AppState.cart;
     const currency = window.t((window.AppState.branchInfo || {}).currency || 'QAR');
     const countEl  = document.getElementById('cart-count');
     const fcb      = document.getElementById('floating-cart');
+    const fcbCount = document.getElementById('fcb-count');
     const ordBtn   = document.getElementById('view-orders-btn');
     const { totalItems, totalPrice } = calculateCartTotals();
+    const breakdown = window.calculateTaxAndService(totalPrice, window.AppState.branchInfo);
 
     // Cart badge + floating bar
-    if (totalItems > 0) {
-        countEl.textContent = totalItems > 99 ? window.tNum('+99') : window.tNum(totalItems);
-        countEl.style.display = 'flex';
-        countEl.classList.remove('bump');
-        void countEl.offsetWidth;
-        countEl.classList.add('bump');
-        const itemLabel = totalItems === 1 ? window.t('item') : window.t('items');
-        document.getElementById('fcb-count').textContent = `${window.tNum(totalItems)} ${itemLabel}`;
-        fcb.style.display = 'flex';
-    } else {
-        countEl.style.display = 'none';
-        fcb.style.display     = 'none';
+    if (countEl && fcb) {
+        if (totalItems > 0) {
+            countEl.textContent = totalItems > 99 ? window.tNum('+99') : window.tNum(totalItems);
+            countEl.style.display = 'flex';
+            countEl.classList.remove('bump');
+            void countEl.offsetWidth;
+            countEl.classList.add('bump');
+            const itemLabel = totalItems === 1 ? window.t('item') : window.t('items');
+            if (fcbCount) fcbCount.textContent = `${window.tNum(totalItems)} ${itemLabel}`;
+            fcb.style.display = 'flex';
+        } else {
+            countEl.style.display = 'none';
+            fcb.style.display     = 'none';
+        }
     }
 
     const fcbTotalEl = document.getElementById('fcb-total');
     if (fcbTotalEl) {
-        fcbTotalEl.textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`;
+        fcbTotalEl.textContent = `${currency} ${window.tNum(breakdown.grandTotal.toFixed(2))}`;
     }
 
     // Show "View Orders" only when session has past orders
     if (ordBtn) {
         const session   = window.AppState.session;
-        const hasOrders = session && session.orderIds && session.orderIds.length > 0;
+        const hasOrders = session && Array.isArray(session.orderIds) && session.orderIds.length > 0;
         ordBtn.style.display = hasOrders ? 'flex' : 'none';
     }
 
@@ -99,12 +131,15 @@ function renderCartScreen(currency, totalPrice) {
     const container  = document.getElementById('cart-items');
     const emptyState = document.getElementById('cart-empty');
     const footer     = document.getElementById('cart-footer');
+    const extraEl    = document.getElementById('cart-extra-charges');
+    const subtotalEl = document.getElementById('cart-subtotal');
     if (!container || !emptyState || !footer) return;
 
-    if (window.AppState.cart.length === 0) {
-        container.innerHTML  = '';
+    if ((window.AppState.cart || []).length === 0) {
+        container.innerHTML      = '';
         emptyState.style.display = 'flex';
         footer.style.display     = 'none';
+        if (extraEl) extraEl.innerHTML = '';
         window._lastRenderedCartJSON = '[]';
         return;
     }
@@ -113,37 +148,42 @@ function renderCartScreen(currency, totalPrice) {
     footer.style.display     = 'flex';
 
     window.AppState.cart.forEach((item) => {
-        if (!item.lineId) item.lineId = `line_${Math.random().toString(36).substr(2, 9)}`;
+        if (!item.lineId) {
+            item.lineId = `line_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+        }
     });
 
-    // Only rebuild DOM when cart data actually changed (prevents flicker)
-    const cartJSON = JSON.stringify(window.AppState.cart);
+    const breakdown = window.calculateTaxAndService(totalPrice, window.AppState.branchInfo);
+    if (subtotalEl) subtotalEl.textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`;
+    if (extraEl) extraEl.innerHTML = renderChargesBreakdownHtml(breakdown, currency, true);
+
+    // Only rebuild DOM when cart data or language actually changed (prevents flicker)
+    const cartJSON = JSON.stringify(window.AppState.cart) + '|' + (window.currentLang || 'en');
     if (cartJSON === window._lastRenderedCartJSON) {
-        // Just update the subtotal in case currency/lang changed
-        const subtotalEl = document.getElementById('cart-subtotal');
-        if (subtotalEl) subtotalEl.textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`;
         return;
     }
     window._lastRenderedCartJSON = cartJSON;
 
+    const esc = window.escapeHtml;
     let html = '';
-    window.AppState.cart.forEach((item, idx) => {
-        const modTotal  = (item.modifiers || []).reduce((s, m) => s + (m.price || 0), 0);
-        const itemTotal = ((item.price || 0) + modTotal) * (item.quantity || 0);
+    window.AppState.cart.forEach((item) => {
+        const modTotal  = (item.modifiers || []).reduce((s, m) => s + Number(m.price || 0), 0);
+        const itemTotal = (window.effectiveItemPrice(item) + modTotal) * (item.quantity || 0);
 
         const itemName  = window.currentLang === 'ar' && item.name_ar ? item.name_ar : item.name;
-        const safeName  = escapeHtml(itemName || 'Item');
-        const safeNotes = escapeHtml(item.specialInstructions || '');
+        const safeName  = esc(itemName || 'Item');
+        const safeNotes = esc(item.specialInstructions || '');
+        const safeLine  = esc(item.lineId);
         const safeMods  = (item.modifiers || []).map(m => {
             const mName = window.currentLang === 'ar' && m.name_ar ? m.name_ar : m.name;
-            return `+ ${escapeHtml(mName)}`;
+            return `+ ${esc(mName)}`;
         }).join(' · ');
 
         const modsHtml  = safeMods ? `<div class="cart-item-mods">${safeMods}</div>` : '';
         const notesHtml = safeNotes ? `<div class="cart-item-notes">📝 ${safeNotes}</div>` : '';
 
         html += `
-            <div class="cart-item">
+            <div class="cart-item" data-line-id="${safeLine}">
                 <div class="cart-item-details">
                     <div class="cart-item-name">${safeName}</div>
                     ${modsHtml}
@@ -152,60 +192,82 @@ function renderCartScreen(currency, totalPrice) {
                 </div>
                 <div class="cart-item-actions">
                     <div class="qty-control" style="padding:2px;">
-                        <button class="qty-btn" style="width:30px;height:30px;font-size:15px;"
-                            onclick="updateCartItemQtyByLine('${item.lineId}', -1)" aria-label="Decrease">−</button>
+                        <button type="button" class="qty-btn" style="width:30px;height:30px;font-size:15px;"
+                            data-action="dec" data-line-id="${safeLine}" aria-label="Decrease">−</button>
                         <span class="qty-value" style="width:28px;font-size:14px;">${window.tNum(item.quantity)}</span>
-                        <button class="qty-btn" style="width:30px;height:30px;font-size:15px;"
-                            onclick="updateCartItemQtyByLine('${item.lineId}', 1)" aria-label="Increase">+</button>
+                        <button type="button" class="qty-btn" style="width:30px;height:30px;font-size:15px;"
+                            data-action="inc" data-line-id="${safeLine}" aria-label="Increase">+</button>
                     </div>
-                    <button class="remove-btn" onclick="removeCartItemByLine('${item.lineId}')">${window.t('remove') || 'Remove'}</button>
+                    <button type="button" class="remove-btn" data-action="remove" data-line-id="${safeLine}">${esc(window.t('remove') || 'Remove')}</button>
                 </div>
             </div>`;
     });
 
     container.innerHTML = html;
-    const subtotalEl = document.getElementById('cart-subtotal');
-    if (subtotalEl) subtotalEl.textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`; // E3: null guard
 }
+
+// Delegated event listener for cart actions (no inline onclick handlers)
+document.getElementById('cart-items')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-action][data-line-id]');
+    if (!btn) return;
+    const action = btn.getAttribute('data-action');
+    const lineId = btn.getAttribute('data-line-id');
+    if (!lineId) return;
+
+    if (action === 'dec') {
+        window.updateCartItemQtyByLine(lineId, -1);
+    } else if (action === 'inc') {
+        window.updateCartItemQtyByLine(lineId, 1);
+    } else if (action === 'remove') {
+        window.removeCartItemByLine(lineId);
+    }
+});
 
 function renderCheckoutSummary() {
     const currency = window.t((window.AppState.branchInfo || {}).currency || 'QAR');
     const { totalItems, totalPrice } = calculateCartTotals();
+    const breakdown = window.calculateTaxAndService(totalPrice, window.AppState.branchInfo);
     const summaryLines = document.getElementById('checkout-summary-lines');
+    const extraEl = document.getElementById('checkout-extra-charges');
     const subtotalEl = document.getElementById('checkout-subtotal');
     const countEl = document.getElementById('checkout-item-count');
-    const tableEl = document.getElementById('checkout-table-name');
 
     if (countEl) {
         const itemLabel = totalItems === 1 ? window.t('item') : window.t('items');
         countEl.textContent = `${window.tNum(totalItems)} ${itemLabel}`;
     }
-    if (tableEl) {
-        const session = window.AppState.session || {};
-        const branchInfo = window.AppState.branchInfo || {};
-        let tName = session.tableName || branchInfo.tableName || window.AppState.params.tableId || 'Your table';
-        if (window.currentLang === 'ar' && branchInfo.tableName_ar) {
-            tName = branchInfo.tableName_ar;
-        }
-        tableEl.textContent = window.formatTableName(tName);
+    if (typeof window.updateDisplayedTableName === 'function') {
+        window.updateDisplayedTableName();
+    }
+    if (extraEl) {
+        const hasExtra = breakdown.serviceAmount > 0 || breakdown.taxAmount > 0;
+        extraEl.innerHTML = hasExtra
+            ? `<div class="checkout-extra-charges">
+                 <div class="summary-row-sub">
+                     <span>${window.escapeHtml(window.t('subtotal'))}</span>
+                     <span>${currency} ${window.tNum(breakdown.subtotal.toFixed(2))}</span>
+                 </div>
+                 ${renderChargesBreakdownHtml(breakdown, currency, false)}
+               </div>`
+            : '';
     }
     if (subtotalEl) {
-        subtotalEl.textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`;
+        subtotalEl.textContent = `${currency} ${window.tNum(breakdown.grandTotal.toFixed(2))}`;
     }
     if (!summaryLines) return;
 
-    if (window.AppState.cart.length === 0) {
-        summaryLines.innerHTML = '<div class="checkout-summary-empty">No items in your order.</div>';
+    if ((window.AppState.cart || []).length === 0) {
+        summaryLines.innerHTML = `<div class="checkout-summary-empty">${window.escapeHtml(window.t('noItemsInOrder'))}</div>`;
         return;
     }
 
     summaryLines.innerHTML = window.AppState.cart.map(item => {
-        const modTotal = (item.modifiers || []).reduce((s, m) => s + (m.price || 0), 0);
-        const itemTotal = ((item.price || 0) + modTotal) * (item.quantity || 0);
+        const modTotal = (item.modifiers || []).reduce((s, m) => s + Number(m.price || 0), 0);
+        const itemTotal = (window.effectiveItemPrice(item) + modTotal) * (item.quantity || 0);
         const itemName = window.currentLang === 'ar' && item.name_ar ? item.name_ar : item.name;
         return `
             <div class="checkout-summary-line">
-                <span>${window.tNum(item.quantity || 0)}x ${escapeHtml(itemName || 'Item')}</span>
+                <span>${window.tNum(item.quantity || 0)}× ${window.escapeHtml(itemName || 'Item')}</span>
                 <strong>${currency} ${window.tNum(itemTotal.toFixed(2))}</strong>
             </div>`;
     }).join('');
@@ -213,7 +275,7 @@ function renderCheckoutSummary() {
 
 window.updateCartItemQtyByLine = function(lineId, change) {
     if (_isSessionClosed()) return;
-    let index = window.AppState.cart.findIndex(c => c.lineId === lineId);
+    let index = (window.AppState.cart || []).findIndex(c => c.lineId === lineId);
     if (index === -1 && typeof lineId === 'number') {
         index = lineId;
     }
@@ -227,19 +289,19 @@ window.updateCartItemQtyByLine = function(lineId, change) {
         if (change > 0) {
             const { totalItems } = calculateCartTotals();
             if (totalItems + change > 50) {
-                if (typeof showToast === 'function') showToast(window.t('cartFullLimit') || 'Cart cannot exceed 50 items.', 'warning');
+                if (typeof showToast === 'function') showToast(window.t('cartFullLimit'), 'warning');
                 return;
             }
         }
         item.quantity = newQty;
         syncCart();
     } else {
-        if (typeof showToast === 'function') showToast(window.t('maxQtyReached') || 'Maximum 20 per item.', 'warning');
+        if (typeof showToast === 'function') showToast(window.t('maxQtyReached'), 'warning');
     }
 };
 
 window.removeCartItemByLine = function(lineId) {
-    let index = window.AppState.cart.findIndex(c => c.lineId === lineId);
+    let index = (window.AppState.cart || []).findIndex(c => c.lineId === lineId);
     if (index === -1 && typeof lineId === 'number') {
         index = lineId;
     }
@@ -255,7 +317,7 @@ function _isSessionClosed() {
     if (!session) return false;
     const status = String(session.status || '').toLowerCase();
     if (status === 'closed') {
-        showToast(window.t('sessionClosed') || 'This session has been closed. Please scan the QR code again.', 'error');
+        showToast(window.t('sessionClosed'), 'error');
         if (typeof showScreen === 'function') showScreen('closed');
         return true;
     }
@@ -264,16 +326,14 @@ function _isSessionClosed() {
 
 // Helper to persist local cart to localStorage
 function persistLocalCart() {
-    try {
-        const sessionId = window.AppState.session?.id || 'pending';
-        const payload = {
-            sessionId,
-            tableId: window.AppState.params?.tableId || '',
-            cart: window.AppState.cart || [],
-            ts: Date.now(),
-        };
-        localStorage.setItem('qr_cart_backup', JSON.stringify(payload));
-    } catch (e) {}
+    const sessionId = window.AppState.session?.id || 'pending';
+    const payload = {
+        sessionId,
+        tableId: window.AppState.params?.tableId || '',
+        cart: window.AppState.cart || [],
+        ts: Date.now(),
+    };
+    window.safeSetStorage('local', 'qr_cart_backup', JSON.stringify(payload));
 }
 
 // Public — called immediately (e.g. after adding item)
@@ -284,7 +344,7 @@ function syncCart() {
     updateCartUI();
     if (typeof getCurrentScreen === 'function' &&
         getCurrentScreen() === 'checkout' &&
-        window.AppState.cart.length === 0) {
+        (window.AppState.cart || []).length === 0) {
         showScreen('cart');
     }
     debouncedSyncCart();
@@ -317,7 +377,8 @@ async function _doSyncCart() {
 
     if (!navigator.onLine) {
         console.warn('[Cart] Offline — sync queued for reconnection');
-        showToast('⚠️ Offline — cart changes will sync when connected.', 'warning', 3000);
+        showToast(window.t('offlineSyncWarning'), 'warning', 3000);
+        _isSyncingCart = false;
         return;
     }
 
@@ -364,12 +425,10 @@ async function _doSyncCart() {
         if (err.code === 'not-found' || err.code === 'permission-denied') {
             showToast(window.t('expiredQr'), 'error');
         } else if (err.code === 'failed-precondition') {
-            // Session closed on server
-            showToast(window.t('sessionClosed') || 'Session closed. Please scan QR again.', 'error');
+            showToast(window.t('sessionClosedRescan'), 'error');
             if (typeof showScreen === 'function') showScreen('closed');
         } else {
-            showToast('⚠️ Cart not saved yet — please stay connected.', 'warning', 3000);
-            // Retry logic for transient failures (max 3 retries)
+            showToast(window.t('cartNotSavedWarning'), 'warning', 3000);
             if (_cartSyncRetryCount < 3) {
                 _cartSyncRetryCount++;
                 clearTimeout(_cartSyncRetryTimer);

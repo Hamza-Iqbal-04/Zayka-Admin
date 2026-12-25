@@ -41,16 +41,23 @@ class AttendanceMutationService {
         lower.contains('[object object]') ||
         lower.contains('nullrejectionexception') ||
         lower.contains('firebasefunctionsexception')) {
-      final match = RegExp(
-        r'(?:converted\s+future.*?:\s*|FirebaseFunctionsException\([^,]+,\s*[^,]+,\s*)(.*)$',
+      final fnPrefixMatch = RegExp(
+        r'FirebaseFunctionsException\([^,]+,\s*[^,]+,\s*(.*)$',
         caseSensitive: false,
       ).firstMatch(raw);
+      final convertedMatch = fnPrefixMatch == null
+          ? RegExp(
+              r'converted\s+future.*?:\s*(.*)$',
+              caseSensitive: false,
+            ).firstMatch(raw)
+          : null;
+      final match = fnPrefixMatch ?? convertedMatch;
       if (match != null && match.group(1) != null && match.group(1)!.trim().isNotEmpty) {
         var inner = match.group(1)!.trim();
         while (inner.startsWith('Exception: ')) {
           inner = inner.substring('Exception: '.length).trim();
         }
-        if (inner.endsWith(')')) {
+        if (fnPrefixMatch != null && inner.endsWith(')')) {
           inner = inner.substring(0, inner.length - 1).trim();
         }
         if (!inner.toLowerCase().contains('converted future') &&
@@ -72,7 +79,7 @@ class AttendanceMutationService {
     required String actionLabel,
   }) async {
     try {
-      final result = await callable.call(payload);
+      final result = await callable.call(payload).timeout(const Duration(seconds: 20));
       final data = result.data;
       if (data is Map) {
         return Map<String, dynamic>.from(data);
@@ -128,6 +135,7 @@ class AttendanceMutationService {
   Future<Map<String, dynamic>> clockOut({
     required String attendanceDocId,
     String? notes,
+    DateTime? offlineQueuedPunchTime,
   }) async {
     final callable = _functions.httpsCallable('attendanceClockOut');
     return await _call(
@@ -135,6 +143,8 @@ class AttendanceMutationService {
       {
         'attendanceDocId': attendanceDocId,
         if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+        if (offlineQueuedPunchTime != null)
+          'offlineQueuedPunchTime': offlineQueuedPunchTime.toIso8601String(),
       },
       actionLabel: 'clock out',
     );
@@ -145,6 +155,7 @@ class AttendanceMutationService {
     required String attendanceDocId,
     String breakType = 'meal',
     String? note,
+    DateTime? offlineQueuedPunchTime,
   }) async {
     final callable = _functions.httpsCallable('attendanceStartBreak');
     return await _call(
@@ -153,6 +164,8 @@ class AttendanceMutationService {
         'attendanceDocId': attendanceDocId,
         'breakType': breakType,
         if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+        if (offlineQueuedPunchTime != null)
+          'offlineQueuedPunchTime': offlineQueuedPunchTime.toIso8601String(),
       },
       actionLabel: 'start break',
     );
@@ -161,12 +174,15 @@ class AttendanceMutationService {
   /// Ends an active break on server
   Future<Map<String, dynamic>> endBreak({
     required String attendanceDocId,
+    DateTime? offlineQueuedPunchTime,
   }) async {
     final callable = _functions.httpsCallable('attendanceEndBreak');
     return await _call(
       callable,
       {
         'attendanceDocId': attendanceDocId,
+        if (offlineQueuedPunchTime != null)
+          'offlineQueuedPunchTime': offlineQueuedPunchTime.toIso8601String(),
       },
       actionLabel: 'end break',
     );
@@ -176,6 +192,9 @@ class AttendanceMutationService {
   Future<Map<String, dynamic>> approveUnscheduled({
     required String docId,
     String? note,
+    String? retroShiftStart,
+    String? retroShiftEnd,
+    String? retroShiftId,
   }) async {
     final callable = _functions.httpsCallable('attendanceApproveUnscheduled');
     return await _call(
@@ -183,6 +202,12 @@ class AttendanceMutationService {
       {
         'docId': docId,
         if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+        if (retroShiftStart != null && retroShiftStart.trim().isNotEmpty)
+          'retroShiftStart': retroShiftStart.trim(),
+        if (retroShiftEnd != null && retroShiftEnd.trim().isNotEmpty)
+          'retroShiftEnd': retroShiftEnd.trim(),
+        if (retroShiftId != null && retroShiftId.trim().isNotEmpty)
+          'retroShiftId': retroShiftId.trim(),
       },
       actionLabel: 'approve unscheduled attendance',
     );
@@ -213,6 +238,11 @@ class AttendanceMutationService {
     int? newOvertimeMinutes,
     int? newLateMinutes,
     String? newNote,
+    DateTime? newClockIn,
+    DateTime? newClockOut,
+    String? newScheduledStart,
+    String? newScheduledEnd,
+    bool clockOutNextDay = false,
   }) async {
     final callable = _functions.httpsCallable('attendanceRegularize');
     return await _call(
@@ -225,6 +255,13 @@ class AttendanceMutationService {
         if (newOvertimeMinutes != null) 'newOvertimeMinutes': newOvertimeMinutes,
         if (newLateMinutes != null) 'newLateMinutes': newLateMinutes,
         if (newNote != null) 'newNote': newNote.trim(),
+        if (newClockIn != null) 'newClockIn': newClockIn.toIso8601String(),
+        if (newClockOut != null) 'newClockOut': newClockOut.toIso8601String(),
+        if (newScheduledStart != null && newScheduledStart.trim().isNotEmpty)
+          'newScheduledStart': newScheduledStart.trim(),
+        if (newScheduledEnd != null && newScheduledEnd.trim().isNotEmpty)
+          'newScheduledEnd': newScheduledEnd.trim(),
+        'clockOutNextDay': clockOutNextDay,
       },
       actionLabel: 'regularize attendance record',
     );
@@ -239,7 +276,18 @@ class AttendanceMutationService {
     Map<String, dynamic>? configSnapshot,
     String? existingRunId,
     bool forceRegenerate = false,
+    int? month,
+    int? year,
+    String? scopeKey,
   }) async {
+    final parsedStart = DateTime.tryParse(startDate);
+    final resolvedMonth = month ?? parsedStart?.month;
+    final resolvedYear = year ?? parsedStart?.year;
+    final sortedBranches = [...branchIds]..sort();
+    final resolvedScopeKey = (scopeKey != null && scopeKey.trim().isNotEmpty)
+        ? scopeKey.trim()
+        : (sortedBranches.isNotEmpty ? sortedBranches.join('_') : 'all');
+
     final callable = _functions.httpsCallable('finalizePayrollRun');
     return await _call(
       callable,
@@ -248,6 +296,9 @@ class AttendanceMutationService {
         'endDate': endDate,
         'branchIds': branchIds,
         'summaries': summaries,
+        if (resolvedMonth != null) 'month': resolvedMonth,
+        if (resolvedYear != null) 'year': resolvedYear,
+        'scopeKey': resolvedScopeKey,
         if (configSnapshot != null) 'configSnapshot': configSnapshot,
         if (existingRunId != null) 'existingRunId': existingRunId,
         'forceRegenerate': forceRegenerate,
@@ -295,6 +346,7 @@ class AttendanceMutationService {
     required String type,
     required String label,
     required double amount,
+    String? operationId,
   }) async {
     final callable = _functions.httpsCallable('applyPayrollAdjustment');
     return await _call(
@@ -305,6 +357,8 @@ class AttendanceMutationService {
         'type': type,
         'label': label,
         'amount': amount,
+        if (operationId != null && operationId.trim().isNotEmpty)
+          'operationId': operationId.trim(),
       },
       actionLabel: 'apply payroll adjustment',
     );

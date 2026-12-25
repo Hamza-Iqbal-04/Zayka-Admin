@@ -546,18 +546,22 @@ class PosPayment {
   String get paymentMode => isSplit ? 'split_bill' : 'full_bill';
   bool get isSplit => splits.isNotEmpty;
 
-  /// Whether this payment includes a cash tender (full cash or split cash)
+  /// Whether this payment includes a positive cash tender (full cash or split cash).
+  /// Zero-amount cash legs never trigger the cash drawer.
   bool get includesCash {
-    if (method.trim().toLowerCase() == 'cash') return true;
-    return splits.any((s) => s.includesCash);
+    if (splits.isNotEmpty) {
+      return splits.any((s) => s.includesCash);
+    }
+    return method.trim().toLowerCase() == 'cash' &&
+        (amount > 0.005 || appliedAmount > 0.005);
   }
 
-  /// Total cash amount tendered across this payment or its splits
+  /// Total cash amount tendered across this payment or its splits.
   double get totalCashAmount {
     if (splits.isNotEmpty) {
       return splits.fold(0.0, (sum, s) => sum + s.totalCashAmount);
     }
-    return method.trim().toLowerCase() == 'cash' ? amount : 0.0;
+    return method.trim().toLowerCase() == 'cash' && amount > 0 ? amount : 0.0;
   }
 
   List<String> get walletHoldIds {

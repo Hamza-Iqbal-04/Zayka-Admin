@@ -109,6 +109,9 @@ class PrinterConfigService extends ChangeNotifier {
   List<String> _agentPrinters = [];
   final Map<String, bool> _agentPrinterOnlineStatus = {};
   Timer? _agentHealthTimer;
+  Future<bool>? _activeAgentCheck;
+  int _connectedHealthTicks = 0;
+  bool _isRefreshingAgentPrinters = false;
 
   PrinterConfigService() {
     _instance = this;
@@ -285,17 +288,63 @@ class PrinterConfigService extends ChangeNotifier {
 
       _isLoaded = true;
       notifyListeners();
-      unawaited(refreshPrinters());
-      unawaited(checkAgentHealth());
-
-      _agentHealthTimer?.cancel();
-      _agentHealthTimer = Timer.periodic(const Duration(seconds: 8), (_) {
-        checkAgentHealth();
-      });
+      unawaited(checkAgentHealth().then((connected) {
+        if (connected) {
+          unawaited(refreshAgentPrinters());
+        } else if (!kIsWeb) {
+          unawaited(refreshPrinters());
+        }
+      }));
+      _scheduleNextHealthCheck();
     } catch (e) {
       debugPrint('⚠️ [PrinterConfigService] Init error: $e');
       _isLoaded = true;
     }
+  }
+
+  /// Schedules adaptive health polling: reconnects quickly (3s) when offline
+  /// and polls gently (10s) once connected, never clearing saved settings.
+  void _scheduleNextHealthCheck() {
+    _agentHealthTimer?.cancel();
+    final delay = _isAgentConnected
+        ? const Duration(seconds: 10)
+        : const Duration(seconds: 3);
+    _agentHealthTimer = Timer(delay, () async {
+      await checkAgentHealth();
+      _scheduleNextHealthCheck();
+    });
+  }
+
+  /// Ensures we have a fresh agent connection check before critical print or
+  /// cash-drawer operations (e.g. right after page reload or PC wake).
+  Future<bool> ensureAgentConnected() async {
+    if (_isAgentConnected && _agentPrinters.isNotEmpty) return true;
+    final ok = await checkAgentHealth();
+    if (ok && _agentPrinters.isEmpty) {
+      await refreshAgentPrinters();
+    }
+    return ok;
+  }
+
+  /// Resolves the live Windows printer name matching the saved slot name
+  /// (exact -> case-insensitive -> substring). Never wipes the saved setting.
+  String? resolveAgentPrinterName(PrinterSlot slot) {
+    final saved = getPrinterName(slot)?.trim();
+    if (saved == null || saved.isEmpty) return null;
+    if (_agentPrinters.isEmpty) return saved;
+    for (final p in _agentPrinters) {
+      if (p == saved) return p;
+    }
+    final lower = saved.toLowerCase();
+    for (final p in _agentPrinters) {
+      if (p.toLowerCase() == lower) return p;
+    }
+    for (final p in _agentPrinters) {
+      if (p.toLowerCase().contains(lower) || lower.contains(p.toLowerCase())) {
+        return p;
+      }
+    }
+    return saved;
   }
 
   @override
@@ -306,35 +355,56 @@ class PrinterConfigService extends ChangeNotifier {
     super.dispose();
   }
 
-  /// Checks if QorePrint local agent is active on 127.0.0.1:18888
-  Future<bool> checkAgentHealth() async {
+  /// Checks if QorePrint local agent is active on 127.0.0.1:18888.
+  /// Coalesces concurrent calls and periodically refreshes printer online status.
+  Future<bool> checkAgentHealth() {
+    final inflight = _activeAgentCheck;
+    if (inflight != null) return inflight;
+    final future = _runAgentHealthCheck().whenComplete(() {
+      _activeAgentCheck = null;
+    });
+    _activeAgentCheck = future;
+    return future;
+  }
+
+  Future<bool> _runAgentHealthCheck() async {
     try {
       final response = await http
           .get(Uri.parse('$kDefaultAgentUrl/health'))
           .timeout(const Duration(seconds: 2));
 
       if (response.statusCode == 200) {
-        if (!_isAgentConnected) {
-          _isAgentConnected = true;
+        final wasDisconnected = !_isAgentConnected;
+        _isAgentConnected = true;
+        _connectedHealthTicks++;
+        if (wasDisconnected) {
+          _connectedHealthTicks = 0;
           notifyListeners();
           unawaited(refreshAgentPrinters());
           unawaited(refreshSerialPorts());
+          _scheduleNextHealthCheck();
+        } else if (_agentPrinters.isEmpty || _connectedHealthTicks % 3 == 0) {
+          unawaited(refreshAgentPrinters());
         }
         return true;
       }
     } catch (_) {
-      // Agent is offline or unreachable
+      // Agent is offline or unreachable — keep all saved printer settings intact!
     }
 
     if (_isAgentConnected) {
       _isAgentConnected = false;
+      _connectedHealthTicks = 0;
       notifyListeners();
+      _scheduleNextHealthCheck();
     }
     return false;
   }
 
   /// Fetches real Windows printer names from the local agent
   Future<List<String>> refreshAgentPrinters() async {
+    if (_isRefreshingAgentPrinters) return _agentPrinters;
+    _isRefreshingAgentPrinters = true;
     try {
       final response = await http
           .get(Uri.parse('$kDefaultAgentUrl/printers'))
@@ -358,12 +428,14 @@ class PrinterConfigService extends ChangeNotifier {
               final isOnline = item['isOnline'] == true;
               if (name.isNotEmpty) {
                 _agentPrinterOnlineStatus[name] = isOnline;
+                _agentPrinterOnlineStatus[name.toLowerCase()] = isOnline;
               }
             }
           }
         } else {
           for (final name in list) {
             _agentPrinterOnlineStatus[name] = true;
+            _agentPrinterOnlineStatus[name.toLowerCase()] = true;
           }
         }
 
@@ -373,16 +445,20 @@ class PrinterConfigService extends ChangeNotifier {
       }
     } catch (e) {
       debugPrint('⚠️ [PrinterConfigService] Agent printers error: $e');
+    } finally {
+      _isRefreshingAgentPrinters = false;
     }
     return _agentPrinters;
   }
 
-  /// Checks if a printer name is currently connected and ready (not offline/unplugged)
+  /// Checks if a printer name is currently connected and ready (case-insensitive)
   bool isPrinterOnline(String? printerName) {
     if (printerName == null || printerName.trim().isEmpty) return false;
     final clean = printerName.trim();
     if (_isAgentConnected) {
-      return _agentPrinterOnlineStatus[clean] ?? false;
+      return _agentPrinterOnlineStatus[clean] ??
+          _agentPrinterOnlineStatus[clean.toLowerCase()] ??
+          false;
     }
     return _printers.any((p) => p.name.trim().toLowerCase() == clean.toLowerCase());
   }
@@ -423,20 +499,61 @@ class PrinterConfigService extends ChangeNotifier {
     int? pinOverride,
     bool pulseBothPins = false,
   }) async {
+    final result = await kickCashDrawerWithRetry(
+      printerName: printerName,
+      pinOverride: pinOverride,
+      pulseBothPins: pulseBothPins,
+    );
+    return result.success;
+  }
+
+  /// Kicks the cash drawer and retries with both pins only when the printer
+  /// agent was reachable and responded (skips slow duplicate timeout when no
+  /// printer is configured or the print agent is unreachable).
+  Future<CashDrawerKickResult> kickCashDrawerWithRetry({
+    String? printerName,
+    int? pinOverride,
+    bool pulseBothPins = false,
+  }) async {
     final result = await kickCashDrawerDetailed(
       printerName: printerName,
       pinOverride: pinOverride,
       pulseBothPins: pulseBothPins,
     );
-    if (!result.success && !pulseBothPins) {
-      final retryResult = await kickCashDrawerDetailed(
+    if (!result.success && !pulseBothPins && _shouldRetryDrawerBothPins(result)) {
+      return kickCashDrawerDetailed(
         printerName: printerName,
         pinOverride: pinOverride,
         pulseBothPins: true,
       );
-      return retryResult.success;
     }
-    return result.success;
+    return result;
+  }
+
+  static bool _shouldRetryDrawerBothPins(CashDrawerKickResult result) {
+    final msg = result.message.toLowerCase();
+    if (msg.contains('no receipt printer configured')) return false;
+    if (msg.contains('could not reach qorehardware')) return false;
+    return true;
+  }
+
+  /// Opens the cash drawer if [payment] includes a positive cash tender and
+  /// `autoKickDrawerOnPayment` is enabled. Returns the kick result when
+  /// attempted, or `null` when skipped (non-cash, zero cash, or disabled).
+  Future<CashDrawerKickResult?> kickCashDrawerForPayment({
+    required bool includesCash,
+    required double cashAmount,
+    String? printerName,
+    Future<void> Function(CashDrawerKickResult result)? onAttempted,
+  }) async {
+    if (!includesCash || cashAmount <= 0.005 || !_autoKickDrawerOnPayment) {
+      return null;
+    }
+    final result = await kickCashDrawerWithRetry(printerName: printerName);
+    if (onAttempted != null) {
+      await onAttempted(result);
+    }
+    return result;
   }
 
   Future<CashDrawerKickResult> kickCashDrawerDetailed({
@@ -444,9 +561,12 @@ class PrinterConfigService extends ChangeNotifier {
     int? pinOverride,
     bool pulseBothPins = false,
   }) async {
+    if (!_isAgentConnected) {
+      await ensureAgentConnected();
+    }
     String? target = printerName?.trim();
     if (target == null || target.isEmpty) {
-      target = getPrinterName(PrinterSlot.receipt)?.trim();
+      target = resolveAgentPrinterName(PrinterSlot.receipt)?.trim();
     }
     if ((target == null || target.isEmpty) && _agentPrinters.length == 1) {
       target = _agentPrinters.first.trim();
@@ -523,24 +643,36 @@ class PrinterConfigService extends ChangeNotifier {
 
   Future<void> setCustomPrinterName(PrinterSlot slot, String? name) async {
     _prefs ??= await SharedPreferences.getInstance();
+    final trimmed = name?.trim();
+    final cleanName = (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
     switch (slot) {
       case PrinterSlot.receipt:
-        _receiptPrinterName = name;
+        _receiptPrinterName = cleanName;
         _receiptPrinterUrl = null;
-        if (name != null && name.trim().isNotEmpty) {
-          await _prefs?.setString(_keyReceiptName, name.trim());
+        if (cleanName != null) {
+          await _prefs?.setString(_keyReceiptName, cleanName);
           await _prefs?.remove(_keyReceiptUrl);
+          // Default silent printing ON when user first assigns a printer via
+          // QorePrint agent (unless they explicitly toggled it before).
+          if (_isAgentConnected && !(_prefs?.containsKey(_keySilentReceipt) ?? false)) {
+            _silentPrintReceipt = true;
+            await _prefs?.setBool(_keySilentReceipt, true);
+          }
         } else {
           await _prefs?.remove(_keyReceiptName);
           await _prefs?.remove(_keyReceiptUrl);
         }
         break;
       case PrinterSlot.kitchen:
-        _kitchenPrinterName = name;
+        _kitchenPrinterName = cleanName;
         _kitchenPrinterUrl = null;
-        if (name != null && name.trim().isNotEmpty) {
-          await _prefs?.setString(_keyKitchenName, name.trim());
+        if (cleanName != null) {
+          await _prefs?.setString(_keyKitchenName, cleanName);
           await _prefs?.remove(_keyKitchenUrl);
+          if (_isAgentConnected && !(_prefs?.containsKey(_keySilentKitchen) ?? false)) {
+            _silentPrintKitchen = true;
+            await _prefs?.setBool(_keySilentKitchen, true);
+          }
         } else {
           await _prefs?.remove(_keyKitchenName);
           await _prefs?.remove(_keyKitchenUrl);

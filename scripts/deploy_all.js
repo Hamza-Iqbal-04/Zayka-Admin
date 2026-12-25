@@ -66,6 +66,7 @@ function parseArgs(argv) {
     noBuild:         false,
     noCacheClear:    false,
     deployQr:        false,
+    deployKiosk:     false,
     deployFunctions: false,
     cacheOnly:       false,
     project:         null,       // deploy single project only
@@ -86,6 +87,7 @@ function parseArgs(argv) {
       case '--no-build':                 args.noBuild         = true; break;
       case '--no-cache-clear':           args.noCacheClear    = true; break;
       case '--deploy-qr':                args.deployQr        = true; break;
+      case '--deploy-kiosk':             args.deployKiosk     = true; break;
       case '--deploy-functions':         args.deployFunctions = true; break;
       case '--cache-only':               args.cacheOnly       = true; break;
       case '--project':                  args.project         = consume(); break;
@@ -114,6 +116,7 @@ ${C.bold}Options:${C.reset}
   --no-build           Skip flutter build (use existing build/web)
   --no-cache-clear     Skip writing force_update signal to Firestore
   --deploy-qr          Also deploy qr-customer-app hosting target
+  --deploy-kiosk       Also deploy standalone kiosk hosting target (build/kiosk_web)
   --deploy-functions   Deploy Cloud Functions to each client project
   --cache-only         Skip hosting deploy, write cache-clear signals only
   --concurrency <n>    Max parallel deploys (default: 3)
@@ -343,6 +346,7 @@ function runFlutterBuild(flutterBin, args) {
 function deployHosting(client, firebaseBin, args) {
   const targets = ['--only', 'hosting:admin'];
   if (args.deployQr) targets[1] += ',hosting:qr';
+  if (args.deployKiosk) targets[1] += ',hosting:kiosk';
 
   if (args.dryRun) {
     return { ok: true, msg: `[dry-run] Would deploy ${targets[1]} to ${client.projectId}` };

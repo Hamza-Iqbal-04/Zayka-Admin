@@ -1000,13 +1000,20 @@ class _CategoryDialogState extends State<CategoryDialog> {
     final filterService = context.watch<BranchFilterService>();
     final currentBranch = filterService.selectedBranchId ??
         (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '');
+    final effectiveBranchIds =
+        filterService.getFilterBranchIds(userScope.branchIds);
+    final isSuperAdminScope =
+        (userScope.isSuperAdmin || userScope.isDevAdmin) &&
+            effectiveBranchIds.isEmpty;
 
     return StreamBuilder<QuerySnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection('promoSales')
-          .where('isActive', isEqualTo: true)
-          .limit(20)
-          .snapshots(),
+      stream: BranchQuerySnapshotHelper.streamByBranches(
+        baseQuery: FirebaseFirestore.instance.collection('promoSales'),
+        branchIds: effectiveBranchIds,
+        isSuperAdmin: isSuperAdminScope,
+        filter: (doc) => doc.data()['isActive'] == true,
+        operation: 'MenuManagementWidgets.activePromoSales',
+      ),
       builder: (context, salesSnapshot) {
         if (salesSnapshot.connectionState == ConnectionState.waiting) {
           return Container(

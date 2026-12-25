@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:rxdart/rxdart.dart';
 import 'package:timezone/timezone.dart' as tz;
 import '../../Widgets/TimeUtils.dart';
 import '../../Screens/core/ConnectionUtils.dart';
@@ -44,11 +45,55 @@ class StaffService {
 
   static bool _isNetworkOrConnectionError(dynamic error) {
     if (error == null) return false;
-    // Business logic errors should never be treated as offline fallbacks
+    // Business logic errors should never be treated as offline fallbacks.
     if (_isBusinessLogicError(error)) return false;
-    // Any other error during online operations (network, timeout, JS converted Future,
-    // Firestore rules/unavailability, CORS) is an infrastructure failure that falls back seamlessly.
-    return true;
+
+    // Never fall back to offline queue/client writes on auth, permission,
+    // validation, or precondition errors.
+    if (error is FirebaseException) {
+      const networkCodes = <String>{
+        'unavailable',
+        'deadline-exceeded',
+        'aborted',
+        'resource-exhausted',
+      };
+      return networkCodes.contains(error.code.toLowerCase());
+    }
+    if (error is TimeoutException) return true;
+
+    final text = error.toString().toLowerCase();
+    const deniedTokens = <String>[
+      'permission-denied',
+      'permission denied',
+      'unauthenticated',
+      'unauthorized',
+      'invalid-argument',
+      'failed-precondition',
+      'already-exists',
+      'not-found',
+      'out-of-range',
+    ];
+    if (deniedTokens.any(text.contains)) return false;
+
+    const networkTokens = <String>[
+      'unavailable',
+      'deadline-exceeded',
+      'network-request-failed',
+      'network error',
+      'socketexception',
+      'failed host lookup',
+      'connection refused',
+      'connection reset',
+      'connection closed',
+      'timed out',
+      'timeoutexception',
+      'client is offline',
+      'offline',
+      'xmlhttprequest error',
+      'failed to fetch',
+      'err_internet_disconnected',
+    ];
+    return networkTokens.any(text.contains);
   }
 
   static String displayError(dynamic error) {
@@ -931,9 +976,26 @@ class StaffService {
 
       if (activeOpenSessions.isNotEmpty) {
         final openDoc = activeOpenSessions.first;
-        final openDate = openDoc.data()['date'] as String? ?? 'a prior date';
+        final openData = openDoc.data();
+        final openDate = openData['date'] as String? ?? 'a prior date';
         if (openDate == _dateString(now)) {
           throw Exception('$staffName is already clocked in.');
+        }
+        // Check whether the open session from yesterday is still inside an active overnight shift
+        final openClockIn = HrSafety.date(openData['activeClockIn'] ?? openData['clockIn']);
+        final openStart = (openData['scheduledStart'] as String?) ?? '';
+        final openEnd = (openData['scheduledEnd'] as String?) ?? '';
+        final openShiftEnd = (openClockIn != null && openEnd.isNotEmpty)
+            ? _shiftEndOnClockInDate(
+                clockInDate: openClockIn,
+                scheduledStart: openStart,
+                scheduledEnd: openEnd,
+              )
+            : null;
+        final stillInOvernightWindow = openShiftEnd != null &&
+            now.isBefore(openShiftEnd.add(const Duration(minutes: 180)));
+        if (stillInOvernightWindow) {
+          throw Exception('$staffName is already clocked in on an active overnight shift.');
         }
         // Resolve stale session from prior date inline instead of throwing and blocking the employee
         await _autoClockOutStaleSessionInline(staleDoc: openDoc, now: now);
@@ -951,15 +1013,10 @@ class StaffService {
           );
           return;
         } catch (e) {
-          final errText = e.toString().toLowerCase();
-          if (errText.contains('already clocked in') ||
-              errText.contains('geofence') ||
-              errText.contains('approved leave') ||
-              errText.contains('not scheduled') ||
-              errText.contains('locked by payroll')) {
+          if (!_isNetworkOrConnectionError(e)) {
             throw Exception(StaffService.displayError(e));
           }
-          debugPrint('ℹ️ [StaffService.clockIn] Cloud function fallback: $e');
+          debugPrint('ℹ️ [StaffService.clockIn] Cloud function offline fallback: $e');
         }
       }
 
@@ -1167,7 +1224,7 @@ class StaffService {
           'scheduledStart': schedule.scheduledStart ?? '',
           'scheduledEnd': schedule.scheduledEnd ?? '',
           'shiftId': schedule.shiftId,
-          'isApproved': schedule.hasSchedule,
+          'isApproved': false,
           'approvedBy': null,
           'note': '',
           'isAutoAbsent': false,
@@ -1430,7 +1487,7 @@ class StaffService {
         status = 'very_late';
         lateMinutes = diffMinutes - gracePeriod;
       }
-      isApproved = true;
+      isApproved = false;
     }
 
     final opId = await OfflineAttendanceQueue.queueOperation(
@@ -1502,8 +1559,6 @@ class StaffService {
         'offlineClientClockIn': nowTs,
         'offlineClientOperationIds': FieldValue.arrayUnion([opId]),
         if (locationAudit != null) 'clockInLocation': locationAudit,
-        if (locationAudit != null && locationAudit['isInsideGeofence'] == false)
-          'isSuspicious': true,
       }, SetOptions(merge: true)).timeout(const Duration(milliseconds: 1500));
     } catch (e) {
       debugPrint('ℹ️ [OfflineClockIn] Direct doc write non-fatal: $e');
@@ -1571,7 +1626,7 @@ class StaffService {
         'scheduledStart': scheduledStart ?? '',
         'scheduledEnd': scheduledEnd ?? '',
         'shiftId': shiftId,
-        'isApproved': true,
+        'isApproved': false,
         'approvedBy': null,
         'note': '',
         'isAutoAbsent': false,
@@ -1622,12 +1677,14 @@ class StaffService {
 
     /// Override the clock-out time (used by auto-force-close).
     DateTime? overrideClockOutTime,
+    bool isAutoClose = false,
   }) async {
     if (!await ConnectionUtils.hasInternetConnection()) {
       await _clockOutOffline(
         attendanceDocId,
         notes: notes,
         overrideClockOutTime: overrideClockOutTime,
+        isAutoClose: isAutoClose,
       );
       return;
     }
@@ -1635,7 +1692,9 @@ class StaffService {
     try {
       await _assertAttendanceFeatureEnabled(action: 'clock out');
 
-      if (overrideClockOutTime == null && (_mutationService != null || !kDebugMode)) {
+      if (!isAutoClose &&
+          overrideClockOutTime == null &&
+          (_mutationService != null || !kDebugMode)) {
         try {
           await _effectiveMutationService.clockOut(
             attendanceDocId: attendanceDocId,
@@ -1643,12 +1702,10 @@ class StaffService {
           );
           return;
         } catch (e) {
-          if (e.toString().contains('locked by payroll') ||
-              e.toString().contains('not found') ||
-              e.toString().contains('authorized')) {
+          if (!_isNetworkOrConnectionError(e)) {
             throw Exception(StaffService.displayError(e));
           }
-          debugPrint('ℹ️ [StaffService.clockOut] Cloud function fallback: $e');
+          debugPrint('ℹ️ [StaffService.clockOut] Cloud function offline fallback: $e');
         }
       }
 
@@ -1674,6 +1731,7 @@ class StaffService {
           notes: notes,
           useServerTimestamp: overrideClockOutTime == null,
           attendanceConfig: cfg,
+          isAutoClose: isAutoClose,
         );
 
         transaction.update(docRef, updateData);
@@ -1687,6 +1745,7 @@ class StaffService {
             attendanceDocId,
             notes: notes,
             overrideClockOutTime: overrideClockOutTime,
+            isAutoClose: isAutoClose,
           );
           return;
         } catch (offlineErr) {
@@ -1697,6 +1756,7 @@ class StaffService {
             attendanceDocId,
             notes: notes,
             overrideClockOutTime: overrideClockOutTime,
+            isAutoClose: isAutoClose,
           );
           return;
         }
@@ -1709,6 +1769,7 @@ class StaffService {
     String attendanceDocId, {
     String? notes,
     DateTime? overrideClockOutTime,
+    bool isAutoClose = false,
   }) async {
     final docRef = _db.collection('attendance').doc(attendanceDocId);
     final doc = await _cachedDoc(docRef, allowOnline: false);
@@ -1746,6 +1807,7 @@ class StaffService {
         clockOutAt: clockOutAt,
         notes: notes,
         useServerTimestamp: false,
+        isAutoClose: isAutoClose,
       );
     } else {
       updateData = {
@@ -1761,6 +1823,24 @@ class StaffService {
       'lastUpdated': Timestamp.fromDate(clockOutAt),
     });
 
+    // Strip manager-protected fields from optimistic self offline write so
+    // Firestore rules (canUpdateAttendanceDoc) do not reject it; the replay
+    // through attendanceClockOut recomputes authoritative totals on the server.
+    if (!isAutoClose) {
+      for (final protectedKey in const [
+        'isApproved',
+        'approvedBy',
+        'overtimeMinutes',
+        'totalHoursWorked',
+        'lateMinutes',
+        'regularizedBy',
+        'isSuspicious',
+        'netHoursWorked',
+      ]) {
+        updateData.remove(protectedKey);
+      }
+    }
+
     try {
       await docRef.set(updateData, SetOptions(merge: true)).timeout(const Duration(milliseconds: 1500));
     } catch (e) {
@@ -1772,6 +1852,7 @@ class StaffService {
     String attendanceDocId, {
     String? notes,
     DateTime? overrideClockOutTime,
+    bool isAutoClose = false,
   }) async {
     final clockOutAt = overrideClockOutTime ?? TimeUtils.nowQatar();
     final nowTs = Timestamp.fromDate(clockOutAt);
@@ -1792,7 +1873,14 @@ class StaffService {
     try {
       await _db.collection('attendance').doc(attendanceDocId).set({
         'clockOut': nowTs,
-        'status': 'present',
+        if (isAutoClose) ...{
+          'status': 'auto_closed',
+          'isAutoClosed': true,
+          'autoClosedAt': nowTs,
+          'autoCloseReason': notes ?? 'Auto force-closed stale session.',
+          'isSuspicious': true,
+          'requiresReview': true,
+        },
         if (notes != null && notes.isNotEmpty) 'clockOutNote': notes,
         'offlineUpdated': true,
         'offlineSyncStatus': 'pending_upload',
@@ -1810,6 +1898,7 @@ class StaffService {
     required String? notes,
     required bool useServerTimestamp,
     Map<String, dynamic>? attendanceConfig,
+    bool isAutoClose = false,
   }) async {
     final clockInDt = HrSafety.date(data['clockIn']);
     final activeClockInDt = HrSafety.date(data['activeClockIn']) ?? clockInDt;
@@ -2000,8 +2089,19 @@ class StaffService {
       'earlyLeaveMinutes': cumulativeEarlyLeaveMinutes,
       'overtimeMinutes': cumulativeOvertimeMinutes,
       'lateMinutes': cumulativeLateMinutes,
-      'status': isSuspicious ? 'suspicious' : updatedStatus,
-      'isSuspicious': isSuspicious,
+      'status': isAutoClose
+          ? 'auto_closed'
+          : (isSuspicious ? 'suspicious' : updatedStatus),
+      'isSuspicious': isSuspicious || isAutoClose,
+      if (isAutoClose) ...{
+        'isAutoClosed': true,
+        'autoClosedAt': useServerTimestamp
+            ? FieldValue.serverTimestamp()
+            : Timestamp.fromDate(clockOutAt),
+        'autoCloseReason':
+            notes ?? 'Auto force-closed: session remained open past threshold.',
+        'requiresReview': true,
+      },
       'isOnBreak': false,
       'currentBreakStart': FieldValue.delete(),
       'currentBreakType': FieldValue.delete(),
@@ -2441,6 +2541,7 @@ class StaffService {
           notes:
               'Auto force-closed: session open > $maxOpenHours h without clock-out.',
           overrideClockOutTime: autoClockOut,
+          isAutoClose: true,
         );
         closedCount++;
       } catch (e) {
@@ -2511,6 +2612,7 @@ class StaffService {
         staleDoc.id,
         notes: 'Auto force-closed inline: forgot to clock out yesterday.',
         overrideClockOutTime: autoClockOut,
+        isAutoClose: true,
       );
     } catch (e) {
       debugPrint(
@@ -2523,34 +2625,119 @@ class StaffService {
   // ---------------------------------------------------------------------------
 
   /// Stream today's attendance records, optionally filtered by branch.
-  Stream<QuerySnapshot> getTodayAttendanceStream(
-      {String? selectedBranchId, List<String>? branchIds, String? staffId}) {
-    final today = _todayString();
+  Stream<QuerySnapshot> getTodayAttendanceStream({
+    String? selectedBranchId,
+    List<String>? branchIds,
+    String? staffId,
+    String? staffEmail,
+  }) {
+    final nowQat = TimeUtils.nowQatar();
+    final today = _dateString(nowQat);
+    final yesterday = _dateString(nowQat.subtract(const Duration(days: 1)));
     final filterBranchIds = _scopeBranchIds(
       selectedBranchId: selectedBranchId,
       branchIds: branchIds ?? const [],
     );
-    if (staffId != null && staffId.isNotEmpty) {
-      return _shareStream(_withFirestoreIndexLogging(
+
+    if (staffId != null && staffId.trim().isNotEmpty) {
+      final cleanId = staffId.trim();
+      final cleanEmail = (staffEmail ?? '').trim().toLowerCase();
+      final staffStreams = <Stream<QuerySnapshot>>[
         _db
             .collection('attendance')
-            .where('staffId', isEqualTo: staffId)
-            .where('date', isEqualTo: today)
+            .where('staffId', isEqualTo: cleanId)
+            .where('date', whereIn: [yesterday, today])
             .snapshots(),
+        if (cleanEmail.isNotEmpty && cleanEmail != cleanId.toLowerCase())
+          _db
+              .collection('attendance')
+              .where('staffEmail', isEqualTo: cleanEmail)
+              .where('date', whereIn: [yesterday, today])
+              .snapshots()
+              .onErrorReturn(const SafeQuerySnapshot.empty()),
+      ];
+
+      final combined = staffStreams.length == 1
+          ? staffStreams.first.map<QuerySnapshot>((snap) {
+              final kept = snap.docs
+                  .where((d) {
+                    final m = d.data() as Map<String, dynamic>? ?? const {};
+                    return m['date']?.toString() == today ||
+                        (m['clockIn'] != null && m['clockOut'] == null);
+                  })
+                  .cast<QueryDocumentSnapshot<Map<String, dynamic>>>()
+                  .toList()
+                ..sort(_sortAttendanceByClockInDesc);
+              return SafeQuerySnapshot(kept, null);
+            })
+          : Rx.combineLatestList<QuerySnapshot>(staffStreams)
+              .map<QuerySnapshot>((snaps) {
+              final byId =
+                  <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+              for (final snap in snaps) {
+                for (final doc in snap.docs) {
+                  final m = doc.data() as Map<String, dynamic>? ?? const {};
+                  if (m['date']?.toString() == today ||
+                      (m['clockIn'] != null && m['clockOut'] == null)) {
+                    byId[doc.id] =
+                        doc as QueryDocumentSnapshot<Map<String, dynamic>>;
+                  }
+                }
+              }
+              final merged = byId.values.toList()
+                ..sort(_sortAttendanceByClockInDesc);
+              return SafeQuerySnapshot(merged, null);
+            });
+
+      return _shareStream(_withFirestoreIndexLogging(
+        combined,
         'StaffService.getTodayAttendanceStream.staff',
       ));
     }
 
-    final query = _db
-        .collection('attendance')
-        .where('date', isEqualTo: today);
+    // Run today & yesterday as separate queries so multi-branch arrayContainsAny
+    // never collides with date whereIn (Firestore rejects two disjunctions).
+    final todayQuery =
+        _db.collection('attendance').where('date', isEqualTo: today);
+    final yesterdayQuery =
+        _db.collection('attendance').where('date', isEqualTo: yesterday);
+
+    final todayStream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: todayQuery,
+      branchIds: filterBranchIds,
+      isSuperAdmin: filterBranchIds.isEmpty,
+      sort: _sortAttendanceByClockInDesc,
+      operation: 'StaffService.getTodayAttendanceStream.today',
+    );
+    final yesterdayOpenStream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: yesterdayQuery,
+      branchIds: filterBranchIds,
+      isSuperAdmin: filterBranchIds.isEmpty,
+      filter: (doc) {
+        final d = doc.data();
+        return d['clockIn'] != null && d['clockOut'] == null;
+      },
+      sort: _sortAttendanceByClockInDesc,
+      operation: 'StaffService.getTodayAttendanceStream.yesterdayOpen',
+    ).onErrorReturn(const SafeQuerySnapshot.empty());
+
     return _shareStream(_withFirestoreIndexLogging(
-      BranchQuerySnapshotHelper.streamByBranches(
-        baseQuery: query,
-        branchIds: filterBranchIds,
-        isSuperAdmin: filterBranchIds.isEmpty,
-        sort: _sortAttendanceByClockInDesc,
-        operation: 'StaffService.getTodayAttendanceStream.branch',
+      Rx.combineLatest2<QuerySnapshot<Map<String, dynamic>>,
+          QuerySnapshot<Map<String, dynamic>>, QuerySnapshot>(
+        todayStream,
+        yesterdayOpenStream,
+        (todaySnap, yestSnap) {
+          final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+          for (final doc in yestSnap.docs) {
+            byId[doc.id] = doc;
+          }
+          for (final doc in todaySnap.docs) {
+            byId[doc.id] = doc;
+          }
+          final merged = byId.values.toList()
+            ..sort(_sortAttendanceByClockInDesc);
+          return SafeQuerySnapshot(merged, null);
+        },
       ),
       'StaffService.getTodayAttendanceStream.branch',
     ));
@@ -3016,12 +3203,18 @@ class StaffService {
           reason: reason,
           newStatus: newStatus,
           newNote: newNote,
+          newClockIn: newClockIn,
+          newClockOut: newClockOut,
+          newScheduledStart: newScheduledStart,
+          newScheduledEnd: newScheduledEnd,
+          clockOutNextDay: clockOutNextDay,
         );
         return;
       } catch (e) {
         if (e.toString().contains('permission') ||
             e.toString().contains('locked by payroll') ||
-            e.toString().contains('reason is required')) {
+            e.toString().contains('reason is required') ||
+            !_isNetworkOrConnectionError(e)) {
           rethrow;
         }
         debugPrint('ℹ️ [StaffService.regularizeRecord] Fallback: $e');
@@ -3269,64 +3462,9 @@ class StaffService {
     final attendanceDocId = _attendanceDocId(staffId, targetDate);
 
     if (!await ConnectionUtils.hasInternetConnection()) {
-      final docRef = _db.collection('attendance').doc(attendanceDocId);
-      final cached = await _cachedDoc(docRef);
-      if (cached != null && cached.exists) {
-        _assertAttendanceNotPayrollLocked(
-          cached.data() as Map<String, dynamic>? ?? {},
-          action: 'queue absent marking',
-        );
-        return false;
-      }
-
-      final opId = await OfflineAttendanceQueue.queueOperation(
-        type: 'attendance.mark_absent',
-        branchIds: normalizedBranchIds,
-        createdBy: 'system_auto',
-        description: 'Mark $staffName absent',
-        idempotencyKey: 'mark_absent_${_safeDocIdSegment(staffId)}_$targetDate',
-        payload: {
-          'attendanceDocId': attendanceDocId,
-          'staffId': staffId,
-          'staffEmail': staffEmail,
-          'staffName': staffName,
-          'branchIds': normalizedBranchIds,
-          'scheduledStart': scheduledStart,
-          'scheduledEnd': scheduledEnd,
-          'shiftId': shiftId,
-          'autoAbsentAfterMinutes': autoAbsentAfterMinutes,
-          'attendanceDate': attendanceDate,
-        },
-      );
-
-      final nowTs = Timestamp.fromDate(TimeUtils.nowQatar());
-      await docRef.set({
-        'staffId': staffId,
-        'staffEmail': staffEmail,
-        'staffName': staffName,
-        'branchIds': normalizedBranchIds,
-        'date': targetDate,
-        'clockIn': null,
-        'clockOut': null,
-        'status': 'absent',
-        'lateMinutes': 0,
-        'earlyLeaveMinutes': 0,
-        'overtimeMinutes': 0,
-        'totalHoursWorked': 0.0,
-        'scheduledStart': scheduledStart,
-        'scheduledEnd': scheduledEnd,
-        'shiftId': shiftId,
-        'isApproved': true,
-        'approvedBy': 'system_auto',
-        'note':
-            'Auto-marked absent: no clock-in after $autoAbsentAfterMinutes min.',
-        'createdAt': nowTs,
-        'isAutoAbsent': true,
-        'offlineCreated': true,
-        'offlineSyncStatus': 'pending_upload',
-        'offlineClientOperationIds': FieldValue.arrayUnion([opId]),
-      }, SetOptions(merge: true));
-      return true;
+      debugPrint(
+          'ℹ️ [StaffService.markAbsent] Skipping auto-absent for $staffId ($targetDate) while offline.');
+      return false;
     }
 
     // [C-1 FIX] Wrap the check-then-write inside a Firestore transaction to
@@ -3418,31 +3556,57 @@ class StaffService {
         }).length));
   }
 
-  /// Get count of staff clocked in today (clockOut == null = active session).
+  /// Get count of staff currently clocked in (today + overnight open sessions
+  /// from yesterday where clockIn != null && clockOut == null).
   Stream<int> getClockedInTodayCount(
       {String? selectedBranchId, List<String>? branchIds}) {
-    final today = _todayString();
+    final nowQat = TimeUtils.nowQatar();
+    final today = _dateString(nowQat);
+    final yesterday = _dateString(nowQat.subtract(const Duration(days: 1)));
     final filterBranchIds =
         selectedBranchId != null && selectedBranchId.isNotEmpty
             ? _normalizeBranchIds([selectedBranchId])
             : _normalizeBranchIds(branchIds ?? const []);
-    // Firestore does not support isNull queries — fetch all today's records
-    // and count the ones where clockOut is still null (active session).
-    final query = _db.collection('attendance').where('date', isEqualTo: today);
 
-    return _shareStream(BranchQuerySnapshotHelper.streamByBranches(
-      baseQuery: query,
+    final todayStream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: _db.collection('attendance').where('date', isEqualTo: today),
       branchIds: filterBranchIds,
       isSuperAdmin: filterBranchIds.isEmpty,
-      operation: 'StaffService.getClockedInTodayCount',
-    ).map((snap) => snap.docs.where((d) {
-          final data = d.data();
-          final matchesBranch = filterBranchIds.isEmpty ||
-              _hasBranchOverlap(data['branchIds'], filterBranchIds);
-          return matchesBranch &&
-              data['clockIn'] != null &&
-              data['clockOut'] == null;
-        }).length));
+      operation: 'StaffService.getClockedInTodayCount.today',
+    );
+    final yesterdayStream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: _db.collection('attendance').where('date', isEqualTo: yesterday),
+      branchIds: filterBranchIds,
+      isSuperAdmin: filterBranchIds.isEmpty,
+      operation: 'StaffService.getClockedInTodayCount.yesterday',
+    ).onErrorReturn(const SafeQuerySnapshot.empty());
+
+    return _shareStream(
+      Rx.combineLatest2<QuerySnapshot<Map<String, dynamic>>,
+          QuerySnapshot<Map<String, dynamic>>, int>(
+        todayStream,
+        yesterdayStream,
+        (todaySnap, yestSnap) {
+          final activeStaffKeys = <String>{};
+          for (final d in [...yestSnap.docs, ...todaySnap.docs]) {
+            final data = d.data();
+            final matchesBranch = filterBranchIds.isEmpty ||
+                _hasBranchOverlap(data['branchIds'], filterBranchIds);
+            if (!matchesBranch ||
+                data['clockIn'] == null ||
+                data['clockOut'] != null) {
+              continue;
+            }
+            final key = (data['staffId']?.toString().trim().isNotEmpty == true
+                    ? data['staffId'].toString().trim()
+                    : (data['staffEmail']?.toString().trim() ?? d.id))
+                .toLowerCase();
+            activeStaffKeys.add(key);
+          }
+          return activeStaffKeys.length;
+        },
+      ),
+    );
   }
 
   /// Get total attendance count for today — includes staff who have clocked out.
@@ -4290,8 +4454,9 @@ class StaffService {
   static String _safeDocIdSegment(String value) {
     final sanitized = value
         .trim()
+        .toLowerCase()
         .replaceAll('/', '_')
-        .replaceAll(RegExp(r'[^A-Za-z0-9@._-]'), '_');
+        .replaceAll(RegExp(r'[^a-z0-9@._-]'), '_');
     return sanitized.isEmpty ? 'unknown' : sanitized;
   }
 

@@ -134,5 +134,143 @@ void main() {
       final double variance = countedCash - expectedCashBalance;
       expect(expectedCashBalance > 0 && (variance.abs() / expectedCashBalance) > 0.05, isTrue);
     });
+
+    test('Same-shift full cash refund nets to 0.00 drawer impact (no false shortage)', () {
+      final metrics = PosRegisterService.computeMetricsFromOrders(
+        sessionId: 'shift_1',
+        orders: [
+          {
+            'status': 'refunded',
+            'source': 'pos',
+            'registerSessionId': 'shift_1',
+            'totalAmount': 100.0,
+            'refundedAmount': 100.0,
+            'refundMethod': 'cash',
+            'isPaid': true,
+            'payments': [
+              {
+                'method': 'cash',
+                'appliedAmount': 100.0,
+                'registerSessionId': 'shift_1',
+              },
+            ],
+          },
+        ],
+      );
+
+      final session = PosRegisterSession(
+        id: 'shift_1',
+        branchIds: const ['b1'],
+        openedBy: 'cashier',
+        openingBalance: 200.0,
+        openedAt: DateTime(2026, 12, 23, 8),
+        totalCashSales: metrics.totalCashSales,
+        totalCashRefunds: metrics.totalCashRefunds,
+      );
+
+      expect(metrics.totalOrders, 0);
+      expect(metrics.totalRefundedOrders, 1);
+      expect(metrics.totalCashSales, 100.0);
+      expect(metrics.totalCashRefunds, 100.0);
+      // 200 float + 100 sale - 100 refund = 200.00 exactly!
+      expect(session.calculatedExpectedCash, 200.0);
+    });
+
+    test('Prior-shift cash refund subtracts from refunding shift without crediting original sale', () {
+      final metrics = PosRegisterService.computeMetricsFromOrders(
+        sessionId: 'shift_2',
+        orders: [
+          {
+            'status': 'refunded',
+            'source': 'pos',
+            'registerSessionId': 'shift_1',
+            'totalAmount': 60.0,
+            'refundedAmount': 60.0,
+            'refundMethod': 'cash',
+            'isPaid': true,
+            'payments': [
+              {
+                'method': 'cash',
+                'appliedAmount': 60.0,
+                'registerSessionId': 'shift_1',
+              },
+            ],
+          },
+        ],
+      );
+      expect(metrics.totalCashSales, 0.0);
+      expect(metrics.totalCashRefunds, 60.0);
+    });
+
+    test('Multi-shift payment attribution credits each tender to the drawer that collected it', () {
+      final shift2Metrics = PosRegisterService.computeMetricsFromOrders(
+        sessionId: 'shift_2',
+        orders: [
+          {
+            'status': 'paid',
+            'source': 'kiosk',
+            'orderType': 'takeaway',
+            'registerSessionId': 'shift_1',
+            'subtotal': 100.0,
+            'totalAmount': 100.0,
+            'paidAmount': 100.0,
+            'isPaid': true,
+            'paymentStatus': 'paid',
+            'payments': [
+              {
+                'method': 'card',
+                'appliedAmount': 40.0,
+                'registerSessionId': 'shift_1',
+              },
+              {
+                'method': 'cash',
+                'appliedAmount': 60.0,
+                'registerSessionId': 'shift_2',
+              },
+            ],
+          },
+        ],
+      );
+      expect(shift2Metrics.totalCardSales, 0.0);
+      expect(shift2Metrics.totalCashSales, 60.0);
+      expect(shift2Metrics.totalOrders, 1);
+    });
+
+    test('Partial payments record cash received as deposit without inflating completed orders or gross sales', () {
+      final metrics = PosRegisterService.computeMetricsFromOrders(
+        sessionId: 'shift_1',
+        orders: [
+          {
+            'status': 'pending',
+            'source': 'kiosk',
+            'registerSessionId': 'shift_1',
+            'subtotal': 100.0,
+            'totalAmount': 100.0,
+            'paidAmount': 25.0,
+            'isPaid': false,
+            'paymentStatus': 'partial',
+            'payments': [
+              {
+                'method': 'cash',
+                'appliedAmount': 25.0,
+                'registerSessionId': 'shift_1',
+              },
+            ],
+          },
+        ],
+      );
+      expect(metrics.totalOrders, 0);
+      expect(metrics.grossSales, 0.0);
+      expect(metrics.totalCashSales, 25.0);
+      expect(metrics.totalPartialDeposits, 25.0);
+      expect(metrics.partialOrderCount, 1);
+    });
+
+    test('businessDateString keeps overnight shifts on opening business day until 04:00 AM', () {
+      final lateNight = DateTime(2026, 12, 23, 1, 30);
+      final afterCutoff = DateTime(2026, 12, 23, 4, 15);
+      expect(PosRegisterService.businessDateString(now: lateNight), '2026-12-22');
+      expect(PosRegisterService.businessDateString(now: afterCutoff), '2026-12-23');
+    });
   });
 }

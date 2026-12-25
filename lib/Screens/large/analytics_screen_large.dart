@@ -16,6 +16,7 @@ import '../../Widgets/LargeScreenErrorState.dart';
 import '../../main.dart'; // UserScopeService
 import '../../constants.dart';
 import '../../services/analytics/profit_loss_service.dart';
+import '../../services/promotions/discount_engine.dart';
 import '../../services/aggregators/aggregator_service.dart';
 import '../../services/staff/payroll_service.dart';
 import '../../services/staff/hr_safety.dart';
@@ -2573,16 +2574,60 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 );
               }
 
-              final fcColor = pnl.foodCostPct <= 30
-                  ? Colors.green
-                  : pnl.foodCostPct <= 40
-                      ? Colors.orange
-                      : Colors.red;
-              final profitColor =
-                  pnl.netProfit >= 0 ? Colors.green : Colors.red;
+              final cogsUnreliable = !pnl.isCogsReliable ||
+                  !pnl.recipeStockControlEnabled ||
+                  (pnl.totalRevenue > 0 && pnl.totalCogs <= 0);
+              final fcColor = cogsUnreliable
+                  ? Colors.amber
+                  : pnl.foodCostPct <= 30
+                      ? Colors.green
+                      : pnl.foodCostPct <= 40
+                          ? Colors.orange
+                          : Colors.red;
+              final profitColor = cogsUnreliable
+                  ? Colors.amber
+                  : (pnl.netProfit >= 0 ? Colors.green : Colors.red);
+
+              final cogsSubtitle = !pnl.recipeStockControlEnabled
+                  ? 'Recipe stock control disabled — showing purchases estimate when available'
+                  : (pnl.cogsBasis == 'periodic_inventory'
+                      ? 'COGS estimated via Periodic Inventory (Purchases basis)'
+                      : (pnl.isCogsReliable
+                          ? 'COGS calculated from recipe dish costs'
+                          : 'COGS incomplete — missing costs on ${pnl.missingCostItemCount} sold item(s)'));
 
               return Column(
                 children: [
+                  if (cogsUnreliable)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                              color: Colors.amber.withValues(alpha: 0.45)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.info_outline_rounded,
+                                color: Colors.amber, size: 20),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                cogsSubtitle,
+                                style: const TextStyle(
+                                  color: Colors.amber,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   if (pnl.warnings.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 16),
@@ -2650,7 +2695,9 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                       ),
                       _buildPnlCard(
                         'Food Cost %',
-                        '${pnl.foodCostPct.toStringAsFixed(3)}%',
+                        cogsUnreliable && pnl.totalCogs <= 0
+                            ? 'N/A'
+                            : '${pnl.foodCostPct.toStringAsFixed(1)}%',
                         Icons.percent_rounded,
                         fcColor,
                         isDark,
@@ -2690,20 +2737,24 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                     child: Row(
                       children: [
                         Icon(
-                          pnl.foodCostPct <= 30
-                              ? Icons.check_circle_outline
-                              : Icons.warning_amber_rounded,
+                          cogsUnreliable
+                              ? Icons.warning_amber_rounded
+                              : (pnl.foodCostPct <= 30
+                                  ? Icons.check_circle_outline
+                                  : Icons.warning_amber_rounded),
                           color: fcColor,
                           size: 20,
                         ),
                         const SizedBox(width: 12),
                         Expanded(
                           child: Text(
-                            pnl.foodCostPct <= 30
-                                ? 'Food cost is ${pnl.foodCostPct.toStringAsFixed(3)}% — within the healthy benchmark (≤ 30%). Keep it up!'
-                                : pnl.foodCostPct <= 40
-                                    ? 'Food cost is ${pnl.foodCostPct.toStringAsFixed(3)}% — slightly above the 30% benchmark. Review high-cost menu items.'
-                                    : 'Food cost is ${pnl.foodCostPct.toStringAsFixed(3)}% — above the 40% danger zone. Urgent review of COGS recommended.',
+                            cogsUnreliable
+                                ? 'Food cost benchmark unavailable — ${!pnl.recipeStockControlEnabled ? "recipe-based costing is disabled" : "some sold dishes are missing recipe/cost data"}. Margins may be overstated until dish costs or purchases are recorded.'
+                                : pnl.foodCostPct <= 30
+                                    ? 'Food cost is ${pnl.foodCostPct.toStringAsFixed(1)}% — within the healthy benchmark (≤ 30%). Keep it up!'
+                                    : pnl.foodCostPct <= 40
+                                        ? 'Food cost is ${pnl.foodCostPct.toStringAsFixed(1)}% — slightly above the 30% benchmark. Review high-cost menu items.'
+                                        : 'Food cost is ${pnl.foodCostPct.toStringAsFixed(1)}% — above the 40% danger zone. Urgent review of COGS recommended.',
                             style: TextStyle(
                               color: fcColor,
                               fontWeight: FontWeight.w600,
@@ -5115,11 +5166,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           if (sliceAmt <= 0) continue;
 
           String label;
-          if (m == 'wallet_points' ||
-              m == 'points' ||
-              m == 'loyalty' ||
-              m.contains('point') ||
-              m.contains('wallet')) {
+          if (ProfitLossService.isPointsOrLoyaltyMethod(m)) {
             label = 'Pts: ${sliceAmt.toStringAsFixed(0)}';
           } else if (m.contains('cash') || m == 'cod') {
             label = 'Cash: ${sliceAmt.toStringAsFixed(0)}';
@@ -6625,13 +6672,20 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       if (isBillable) {
         billableOrders++;
         grossRevenue += orderTotal;
-        discountTotal += _firstMoney(data, const [
-          'discountAmount',
-          'discount',
-          'totalDiscount',
-          'couponDiscount',
-          'promoDiscount',
-        ]);
+        final resolvedOrderDisc = DiscountEngine.resolveOrderDiscount(data);
+        final resolvedItemDisc = data['items'] is Iterable
+            ? DiscountEngine.resolveItemDiscountTotal(
+                data['items'] as Iterable)
+            : 0.0;
+        discountTotal += resolvedOrderDisc > 0 || resolvedItemDisc > 0
+            ? (resolvedOrderDisc + resolvedItemDisc)
+            : _firstMoney(data, const [
+                'discountAmount',
+                'discount',
+                'totalDiscount',
+                'couponDiscount',
+                'promoDiscount',
+              ]);
         feesTotal += _firstMoney(data, const [
           'serviceChargeAmount',
           'serviceCharge',
@@ -6704,13 +6758,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               if (sliceAmt <= 0) continue;
               slicesCounted = true;
 
-              if (m == 'wallet_points' ||
-                  m == 'points' ||
-                  m == 'loyalty' ||
-                  m.contains('point') ||
-                  m.contains('wallet')) {
+              if (ProfitLossService.isPointsOrLoyaltyMethod(m)) {
                 pointsRevenue += sliceAmt;
                 hasPoints = true;
+              } else if (m.contains('wallet')) {
+                // Prepaid cash/company wallet tenders count as online/prepaid cash, not loyalty points.
+                onlineRevenue += sliceAmt;
+                hasOnline = true;
               } else if (m.contains('cash') || m == 'cod') {
                 cashRevenue += sliceAmt;
                 hasCash = true;
@@ -6743,11 +6797,12 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
           if (!slicesCounted) {
             final paymentMethod = _paymentMethodKey(data);
-            if (paymentMethod.contains('wallet') ||
-                paymentMethod.contains('point') ||
-                paymentMethod.contains('loyalty')) {
+            if (ProfitLossService.isPointsOrLoyaltyMethod(paymentMethod)) {
               pointsOrderCount++;
               pointsRevenue += orderTotal;
+            } else if (paymentMethod.contains('wallet')) {
+              onlineOrderCount++;
+              onlineRevenue += orderTotal;
             } else if (paymentMethod.contains('cash') || paymentMethod == 'cod') {
               cashOrderCount++;
               cashRevenue += orderTotal;
@@ -6772,11 +6827,12 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           }
         } else {
           final paymentMethod = _paymentMethodKey(data);
-          if (paymentMethod.contains('wallet') ||
-              paymentMethod.contains('point') ||
-              paymentMethod.contains('loyalty')) {
+          if (ProfitLossService.isPointsOrLoyaltyMethod(paymentMethod)) {
             pointsOrderCount++;
             pointsRevenue += orderTotal;
+          } else if (paymentMethod.contains('wallet')) {
+            onlineOrderCount++;
+            onlineRevenue += orderTotal;
           } else if (paymentMethod.contains('cash') || paymentMethod == 'cod') {
             cashOrderCount++;
             cashRevenue += orderTotal;
@@ -6876,7 +6932,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   }
 
   double _orderTotal(Map<String, dynamic> data) {
-    return _firstMoney(data, const [
+    final gross = _firstMoney(data, const [
       'totalAmount',
       'grandTotal',
       'finalTotal',
@@ -6884,6 +6940,11 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       'total',
       'amount',
     ]);
+    final refunded = _firstMoney(data, const [
+      'refundAmount',
+      'refundedAmount',
+    ]).clamp(0.0, gross);
+    return (gross - refunded).clamp(0.0, double.infinity);
   }
 
   double _firstMoney(Map<String, dynamic> data, List<String> keys) {

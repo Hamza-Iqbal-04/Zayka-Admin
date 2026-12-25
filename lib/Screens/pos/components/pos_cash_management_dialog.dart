@@ -26,6 +26,7 @@ class PosCashManagementDialog extends StatefulWidget {
   final String actorName;
   final PosRegisterSession? session;
   final PosRegisterService registerService;
+  final bool canViewXReport;
 
   const PosCashManagementDialog({
     super.key,
@@ -34,6 +35,7 @@ class PosCashManagementDialog extends StatefulWidget {
     required this.actorName,
     required this.session,
     required this.registerService,
+    this.canViewXReport = false,
   });
 
   @override
@@ -67,8 +69,11 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
   @override
   void initState() {
     super.initState();
+    final tabCount = widget.session != null
+        ? (widget.canViewXReport ? 6 : 5)
+        : 2;
     _tabController = TabController(
-      length: widget.session != null ? 6 : 2,
+      length: tabCount,
       vsync: this,
     );
     _tabController.addListener(_onTabChanged);
@@ -77,11 +82,16 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
 
   void _onTabChanged() {
     if (_tabController.indexIsChanging) return;
-    if (widget.session != null && _tabController.index == 4 && _xMetrics == null) {
+    if (widget.session != null &&
+        widget.canViewXReport &&
+        _tabController.index == 4 &&
+        _xMetrics == null) {
       _loadXReport();
     }
-    if ((widget.session != null && _tabController.index == 5) ||
-        (widget.session == null && _tabController.index == 1)) {
+    final historyIdx = widget.session != null
+        ? (widget.canViewXReport ? 5 : 4)
+        : 1;
+    if (_tabController.index == historyIdx) {
       if (_history.isEmpty && !_isLoadingHistory) _loadHistory();
     }
   }
@@ -156,17 +166,16 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
 
   Future<void> _kickDrawer(String trigger, String reason, {double? amount}) async {
     final config = PrinterConfigService.instance;
-    var kickResult = await config.kickCashDrawerDetailed();
-    if (!kickResult.success) {
-      kickResult = await config.kickCashDrawerDetailed(pulseBothPins: true);
-    }
+    final kickResult = await config.kickCashDrawerWithRetry();
     unawaited(
       widget.registerService.logCashDrawerEvent(
         branchId: widget.branchId,
         registerSessionId: widget.session?.id,
         openedBy: widget.actorName,
         trigger: trigger,
-        reason: reason,
+        reason: kickResult.success
+            ? reason
+            : '$reason (kick failed: ${kickResult.message})',
         amount: amount,
       ),
     );
@@ -270,6 +279,7 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
         variance: 0.0,
         closedBy: widget.actorName,
         isXReport: true,
+        branchName: widget.branchName,
         cashMovements: m.cashMovements,
       );
       _setStatus('X-Report sent to printer.');
@@ -306,6 +316,7 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
         variance: closing - expected,
         closedBy: session.closedBy ?? widget.actorName,
         zReportNumber: session.zReportNumber,
+        branchName: widget.branchName,
         openingPackNo: session.openingPackNo,
         closingPackNo: session.closingPackNo,
         openingDenominations: session.openingDenominations,
@@ -331,13 +342,13 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
     final colors = context.appColors;
     final hasSession = widget.session != null;
     final tabs = hasSession
-        ? const [
-            Tab(text: 'Open Drawer'),
-            Tab(text: 'Cash Drop'),
-            Tab(text: 'Paid Out'),
-            Tab(text: 'Paid In'),
-            Tab(text: 'X-Report'),
-            Tab(text: 'History'),
+        ? [
+            const Tab(text: 'Open Drawer'),
+            const Tab(text: 'Cash Drop'),
+            const Tab(text: 'Paid Out'),
+            const Tab(text: 'Paid In'),
+            if (widget.canViewXReport) const Tab(text: 'X-Report'),
+            const Tab(text: 'History'),
           ]
         : const [
             Tab(text: 'Open Drawer'),
@@ -496,7 +507,7 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
                               buttonLabel: 'Record Paid In',
                               buttonColor: colors.success,
                             ),
-                            _buildXReportTab(colors),
+                            if (widget.canViewXReport) _buildXReportTab(colors),
                             _buildHistoryTab(colors),
                           ]
                         : [
@@ -532,7 +543,7 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
             ),
             const SizedBox(height: 16),
             DropdownButtonFormField<String>(
-              initialValue: _noSaleReason,
+              value: _noSaleReason,
               dropdownColor: colors.surfaceRaised,
               style: TextStyle(color: colors.textPrimary, fontSize: 14),
               decoration: AppFormStyles.inputDecoration(
@@ -646,7 +657,7 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
                 if (type == 'paid_out') ...[
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
-                    initialValue: _paidOutCategory,
+                    value: _paidOutCategory,
                     dropdownColor: colors.surfaceRaised,
                     style: TextStyle(color: colors.textPrimary, fontSize: 14),
                     decoration: AppFormStyles.inputDecoration(

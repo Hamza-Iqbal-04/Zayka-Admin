@@ -1,9 +1,8 @@
-// ignore_for_file: avoid_web_libraries_in_flutter
 import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:js_interop';
-import 'package:web/web.dart' as web;
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:csv/csv.dart';
+import 'package:file_saver/file_saver.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
@@ -20,6 +19,7 @@ import '../../services/staff/attendance_read_model.dart';
 import '../../services/staff/hr_safety.dart';
 import '../../services/staff/staff_service.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../utils/spreadsheet_security.dart';
 import '../../Widgets/TimeUtils.dart';
 
 // =============================================================================
@@ -38,7 +38,13 @@ const _statusColors = <String, Color>{
   'absent': Color(0xFF6B7280),
   'early_leave': Color(0xFFF97316),
   'overtime': Color(0xFF8B5CF6),
+  'partial_shift': Color(0xFFEC4899),
   'unscheduled_present': Color(0xFF8B5CF6),
+  'regularized': Color(0xFF14B8A6),
+  'rejected': Color(0xFF9CA3AF),
+  'suspicious': Color(0xFFDC2626),
+  'auto_closed': Color(0xFF7C3AED),
+  'cancelled_leave_review': Color(0xFFF97316),
   'day_off': Color(0xFF94A3B8),
   'scheduled': Color(0xFF06B6D4),
   'restaurant_closed': Color(0xFF64748B),
@@ -55,7 +61,13 @@ const _statusLabels = <String, String>{
   'absent': 'ABSENT',
   'early_leave': 'EARLY LEAVE',
   'overtime': 'OVERTIME',
+  'partial_shift': 'PARTIAL',
   'unscheduled_present': 'UNSCHEDULED',
+  'regularized': 'REGULARIZED',
+  'rejected': 'REJECTED',
+  'suspicious': 'SUSPICIOUS',
+  'auto_closed': 'AUTO CLOSED',
+  'cancelled_leave_review': 'LEAVE REVIEW',
   'day_off': 'DAY OFF',
   'scheduled': 'SCHEDULED',
   'restaurant_closed': 'CLOSED',
@@ -72,7 +84,13 @@ const _statusIcons = <String, IconData>{
   'absent': Icons.person_off_rounded,
   'early_leave': Icons.exit_to_app_rounded,
   'overtime': Icons.more_time_rounded,
+  'partial_shift': Icons.incomplete_circle_rounded,
   'unscheduled_present': Icons.person_add_rounded,
+  'regularized': Icons.edit_note_rounded,
+  'rejected': Icons.cancel_rounded,
+  'suspicious': Icons.report_problem_rounded,
+  'auto_closed': Icons.lock_clock_rounded,
+  'cancelled_leave_review': Icons.event_busy_rounded,
   'day_off': Icons.weekend_rounded,
   'scheduled': Icons.event_available_rounded,
   'restaurant_closed': Icons.store_mall_directory_rounded,
@@ -118,8 +136,19 @@ class _FullAttendancePageState extends State<FullAttendancePage>
 
   bool _loading = true;
   bool _exporting = false;
+  bool _bulkBusy = false;
+  int _fetchToken = 0;
   Object? _loadError;
   int _malformedRowCount = 0;
+
+  String _currentManagerId() {
+    final userScope = Provider.of<UserScopeService>(context, listen: false);
+    final email = userScope.userEmail.trim();
+    if (email.isNotEmpty) return email;
+    final identifier = userScope.userIdentifier.trim();
+    if (identifier.isNotEmpty) return identifier;
+    return 'unknown';
+  }
 
   final _staffService = StaffService();
   late final AnimationController _fadeCtrl;
@@ -146,6 +175,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
   }
 
   Future<void> _init() async {
+    final token = ++_fetchToken;
     if (mounted) {
       setState(() {
         _loading = true;
@@ -154,13 +184,14 @@ class _FullAttendancePageState extends State<FullAttendancePage>
     }
     try {
       await _loadReferenceData();
-      await _fetchData();
-      if (!mounted) return;
+      if (!mounted || token != _fetchToken) return;
+      await _fetchData(token: token);
+      if (!mounted || token != _fetchToken) return;
       setState(() => _loading = false);
       _fadeCtrl.forward(from: 0);
     } catch (e, stack) {
       LargeScreenErrorState.logTechnical('FullAttendancePage.init', e, stack);
-      if (mounted) {
+      if (mounted && token == _fetchToken) {
         setState(() {
           _loadError = e;
           _loading = false;
@@ -171,20 +202,21 @@ class _FullAttendancePageState extends State<FullAttendancePage>
 
   /// Triggers a full network refresh (for Date Range changes or manual refresh)
   Future<void> _refreshData() async {
+    final token = ++_fetchToken;
     _fadeCtrl.reset();
     setState(() {
       _loading = true;
       _loadError = null;
     });
     try {
-      await _fetchData();
-      if (!mounted) return;
+      await _fetchData(token: token);
+      if (!mounted || token != _fetchToken) return;
       setState(() => _loading = false);
       _fadeCtrl.forward(from: 0);
     } catch (e, stack) {
       LargeScreenErrorState.logTechnical(
           'FullAttendancePage.refresh', e, stack);
-      if (mounted) {
+      if (mounted && token == _fetchToken) {
         setState(() {
           _loadError = e;
           _loading = false;
@@ -281,7 +313,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
   }
 
   // ── 1. Data Fetching (Network) ───────────────────────────────────────────
-  Future<void> _fetchData() async {
+  Future<void> _fetchData({required int token}) async {
     final userScope = Provider.of<UserScopeService>(context, listen: false);
     final scopedBranches = (_selectedBranchId != null &&
             _selectedBranchId!.trim().isNotEmpty)
@@ -289,18 +321,20 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         : _scopedBranchIds();
 
     // 1. Fetch branch-scoped shifts
+    List<Map<String, dynamic>> fetchedShifts;
     if (scopedBranches.length == 1) {
-      _rawShifts =
+      fetchedShifts =
           await _staffService.getShiftsForBranch(branchId: scopedBranches.first);
     } else {
-      _rawShifts = await _staffService.getShiftsForBranch();
+      fetchedShifts = await _staffService.getShiftsForBranch();
       if (scopedBranches.isNotEmpty) {
-        _rawShifts = _rawShifts.where((s) {
+        fetchedShifts = fetchedShifts.where((s) {
           final ids = HrSafety.stringList(s['branchIds']);
           return ids.any(scopedBranches.contains);
         }).toList();
       }
     }
+    if (!mounted || token != _fetchToken) return;
 
     // 2. Fetch branch-scoped attendance in date range
     final startStr = _dateStr(_start);
@@ -321,6 +355,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
             .where('date', isLessThanOrEqualTo: endStr)
             .orderBy('date')
             .get();
+        if (!mounted || token != _fetchToken) return;
         for (final d in attSnap.docs) {
           if (seenAttIds.add(d.id)) {
             attRows.add({...d.data(), '_docId': d.id});
@@ -335,9 +370,11 @@ class _FullAttendancePageState extends State<FullAttendancePage>
           .orderBy('date')
           .limit(3000)
           .get();
+      if (!mounted || token != _fetchToken) return;
       attRows.addAll(attSnap.docs.map((d) => {...d.data(), '_docId': d.id}));
     }
 
+    _rawShifts = fetchedShifts;
     _rawAttendance = attRows;
 
     _rebuildRows(); // instantly build view models
@@ -408,12 +445,15 @@ class _FullAttendancePageState extends State<FullAttendancePage>
     // C. Build rows
     final rows = <AttendanceRow>[];
     final seenKeys = <String>{};
+    final nowQatar = TimeUtils.nowQatar();
+    final todayQatar = DateTime(nowQatar.year, nowQatar.month, nowQatar.day);
 
     var date = _start;
     while (!date.isAfter(_end)) {
       final ds = _dateStr(date);
       final dow = date.weekday;
       final dowKey = _dowKey(date);
+      final rowDay = DateTime(date.year, date.month, date.day);
 
       // Is restaurant open that day?
       bool restaurantOpen = true;
@@ -441,8 +481,9 @@ class _FullAttendancePageState extends State<FullAttendancePage>
 
         String status;
         DateTime? ci, co;
-        int lateMin = 0, earlyMin = 0;
-        String? docId;
+        int lateMin = 0, earlyMin = 0, overtimeMin = 0;
+        double totalHours = 0.0;
+        String? docId, note;
 
         if (isOff) {
           status = 'day_off';
@@ -452,15 +493,18 @@ class _FullAttendancePageState extends State<FullAttendancePage>
           co = HrSafety.date(att['clockOut']);
           lateMin = HrSafety.integer(att['lateMinutes']);
           earlyMin = HrSafety.integer(att['earlyLeaveMinutes']);
+          overtimeMin = HrSafety.integer(att['overtimeMinutes']);
+          totalHours = HrSafety.number(att['totalHoursWorked']);
+          final rawNote = HrSafety.text(att['note']).trim();
+          note = rawNote.isEmpty ? null : rawNote;
           docId = HrSafety.text(att['_docId']);
         } else if (!restaurantOpen) {
           status = 'restaurant_closed';
-        } else if (date.isBefore(DateTime.now())) {
+        } else if (rowDay.isBefore(todayQatar)) {
           status = 'absent';
         } else {
-          // ATT-1 FIX: Future dates with active shifts are 'scheduled', not 'day_off'.
-          // This prevents inflating the Day Off count and gives managers an
-          // accurate view of upcoming scheduled shifts.
+          // Today (not yet clocked in) and future dates with active shifts are
+          // 'scheduled', not 'absent' or 'day_off'.
           status = 'scheduled';
         }
 
@@ -478,6 +522,9 @@ class _FullAttendancePageState extends State<FullAttendancePage>
           status: status,
           lateMinutes: lateMin,
           earlyLeaveMinutes: earlyMin,
+          overtimeMinutes: overtimeMin,
+          totalHoursWorked: totalHours,
+          note: note,
           attendanceDocId: docId,
           isRestaurantOpen: restaurantOpen,
           payrollLocked: att == null ? false : HrSafety.isPayrollLocked(att),
@@ -494,6 +541,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
 
         final attStatus =
             _normalizeAttendanceStatus(data['status'], 'unscheduled_present');
+        final rawNote = HrSafety.text(data['note']).trim();
         rows.add(AttendanceRow(
           date: ds,
           dayOfWeek: dow,
@@ -506,6 +554,9 @@ class _FullAttendancePageState extends State<FullAttendancePage>
           status: attStatus,
           lateMinutes: HrSafety.integer(data['lateMinutes']),
           earlyLeaveMinutes: HrSafety.integer(data['earlyLeaveMinutes']),
+          overtimeMinutes: HrSafety.integer(data['overtimeMinutes']),
+          totalHoursWorked: HrSafety.number(data['totalHoursWorked']),
+          note: rawNote.isEmpty ? null : rawNote,
           attendanceDocId: HrSafety.text(data['_docId']),
           payrollLocked: HrSafety.isPayrollLocked(data),
         ));
@@ -599,7 +650,8 @@ class _FullAttendancePageState extends State<FullAttendancePage>
 
   static String _hhmm(DateTime? dt) {
     if (dt == null) return '—';
-    return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+    final qt = TimeUtils.getRestaurantTime(dt);
+    return '${qt.hour.toString().padLeft(2, '0')}:${qt.minute.toString().padLeft(2, '0')}';
   }
 
   static String _fmtDate(DateTime d) {
@@ -697,34 +749,32 @@ class _FullAttendancePageState extends State<FullAttendancePage>
                     .toStringAsFixed(2)
                 : '';
         rows.add([
-          r.date,
-          _dayName(r.dayOfWeek),
-          r.staffName,
-          r.staffEmail,
-          r.scheduledStart != null
-              ? '${r.scheduledStart}–${r.scheduledEnd}'
-              : '',
-          _hhmm(r.clockIn),
-          _hhmm(r.clockOut),
-          h,
-          '${r.lateMinutes}',
-          _statusLabels[r.status] ?? r.status,
-          r.isScheduled ? 'Yes' : 'No',
+          SpreadsheetSecurity.sanitizeCell(r.date),
+          SpreadsheetSecurity.sanitizeCell(_dayName(r.dayOfWeek)),
+          SpreadsheetSecurity.sanitizeCell(r.staffName),
+          SpreadsheetSecurity.sanitizeCell(r.staffEmail),
+          SpreadsheetSecurity.sanitizeCell(
+            r.scheduledStart != null
+                ? '${r.scheduledStart}–${r.scheduledEnd}'
+                : '',
+          ),
+          SpreadsheetSecurity.sanitizeCell(_hhmm(r.clockIn)),
+          SpreadsheetSecurity.sanitizeCell(_hhmm(r.clockOut)),
+          SpreadsheetSecurity.sanitizeCell(h),
+          SpreadsheetSecurity.sanitizeCell('${r.lateMinutes}'),
+          SpreadsheetSecurity.sanitizeCell(_statusLabels[r.status] ?? r.status),
+          SpreadsheetSecurity.sanitizeCell(r.isScheduled ? 'Yes' : 'No'),
         ]);
       }
-      final csv = rows
-          .map(
-              (row) => row.map((c) => '"${c.replaceAll('"', '""')}"').join(','))
-          .join('\n');
-      final bytes = utf8.encode(csv);
-      final uint8 = Uint8List.fromList(bytes);
-      final blob = web.Blob([uint8.toJS].toJS, web.BlobPropertyBag(type: 'text/csv'));
-      final url = web.URL.createObjectURL(blob);
-      final anchor = web.document.createElement('a') as web.HTMLAnchorElement;
-      anchor.href = url;
-      anchor.download = 'attendance_report.csv';
-      anchor.click();
-      web.URL.revokeObjectURL(url);
+      final csvData = const ListToCsvConverter().convert(rows);
+      final uint8 = Uint8List.fromList(utf8.encode(csvData));
+      final fileName =
+          'attendance_report_${_dateStr(_start)}_to_${_dateStr(_end)}.csv';
+      await FileSaver.instance.saveFile(
+        name: fileName,
+        bytes: uint8,
+        mimeType: MimeType.csv,
+      );
     } catch (e, stack) {
       LargeScreenErrorState.logTechnical(
           'FullAttendancePage.exportCsv', e, stack);
@@ -2272,9 +2322,17 @@ class _FullAttendancePageState extends State<FullAttendancePage>
             ),
           ),
           ElevatedButton.icon(
-            onPressed: () =>
-                _bulkApproveOvertime(context, unapprovedOvertimeRows),
-            icon: const Icon(Icons.verified_rounded, size: 16),
+            onPressed: _bulkBusy
+                ? null
+                : () => _bulkApproveOvertime(context, unapprovedOvertimeRows),
+            icon: _bulkBusy
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Colors.white),
+                  )
+                : const Icon(Icons.verified_rounded, size: 16),
             label: const Text('Bulk Approve Overtime'),
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFF8B5CF6),
@@ -2293,517 +2351,114 @@ class _FullAttendancePageState extends State<FullAttendancePage>
 
   Future<void> _bulkApproveOvertime(
       BuildContext context, List<AttendanceRow> rows) async {
-    final theme = Theme.of(context);
-    final reasonCtrl = TextEditingController(
-        text: 'Monthly closing overtime verification and manager signoff');
+    if (_bulkBusy) return;
+    final managerId = _currentManagerId();
 
-    final confirm = await showDialog<bool>(
+    final reason = await showDialog<String>(
       context: context,
-      builder: (dlgCtx) => AlertDialog(
-        backgroundColor:
-            theme.dialogTheme.backgroundColor ?? theme.colorScheme.surface,
-        shape:
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: const Color(0xFF8B5CF6).withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: const Icon(Icons.verified_rounded,
-                  color: Color(0xFF8B5CF6), size: 20),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                'Approve ${rows.length} Overtime Shifts',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                  color: theme.textTheme.bodyLarge?.color,
-                ),
-              ),
-            ),
-          ],
-        ),
-        content: SizedBox(
-          width: math.min(440.0, MediaQuery.sizeOf(dlgCtx).width - 64),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'This will regularize and approve ${rows.length} shifts with overtime for payroll export.',
-                style: TextStyle(
-                    fontSize: 13, color: theme.textTheme.bodyMedium?.color),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'MANDATORY AUDIT REASON',
-                style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w900,
-                    color: theme.hintColor,
-                    letterSpacing: 1.1),
-              ),
-              const SizedBox(height: 6),
-              TextField(
-                controller: reasonCtrl,
-                maxLines: 2,
-                decoration: InputDecoration(
-                  isDense: true,
-                  contentPadding: const EdgeInsets.all(10),
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8)),
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dlgCtx, false),
-            child: Text('Cancel', style: TextStyle(color: theme.hintColor)),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(dlgCtx, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF8B5CF6),
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8)),
-            ),
-            child: const Text('Approve All',
-                style: TextStyle(fontWeight: FontWeight.w700)),
-          ),
-        ],
-      ),
+      barrierDismissible: false,
+      builder: (_) => _BulkApproveOvertimeDialog(count: rows.length),
     );
 
-    if (confirm != true) return;
+    if (reason == null || !mounted) return;
 
-    final reason = reasonCtrl.text.trim();
+    setState(() => _bulkBusy = true);
     int successCount = 0;
-    for (final r in rows) {
-      if (r.attendanceDocId == null) continue;
-      try {
-        await _staffService.regularizeRecord(
-          docId: r.attendanceDocId!,
-          managerId: 'admin',
-          reason: reason.isNotEmpty ? reason : 'Bulk overtime approval',
-          newStatus: 'regularized',
-        );
-        successCount++;
-      } catch (e) {
-        debugPrint(
-            'Failed to regularize overtime for ${r.attendanceDocId}: $e');
+    int failCount = 0;
+    try {
+      for (final r in rows) {
+        if (r.attendanceDocId == null || r.attendanceDocId!.isEmpty || r.payrollLocked) {
+          failCount++;
+          continue;
+        }
+        try {
+          await _staffService.regularizeRecord(
+            docId: r.attendanceDocId!,
+            managerId: managerId,
+            reason: reason.isNotEmpty ? reason : 'Bulk overtime approval',
+            newStatus: 'regularized',
+          );
+          successCount++;
+        } catch (e) {
+          failCount++;
+          debugPrint(
+              'Failed to regularize overtime for ${r.attendanceDocId}: $e');
+        }
       }
-    }
 
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-              'Successfully approved and regularized $successCount overtime records.'),
-          backgroundColor: const Color(0xFF22C55E),
-        ),
-      );
-      _refreshData();
+      if (mounted) {
+        final msg = failCount > 0
+            ? 'Approved $successCount overtime shift(s); $failCount failed.'
+            : 'Successfully approved and regularized $successCount overtime record(s).';
+        ScaffoldMessenger.of(this.context).showSnackBar(
+          SnackBar(
+            content: Text(msg),
+            backgroundColor: failCount > 0
+                ? const Color(0xFFF59E0B)
+                : const Color(0xFF22C55E),
+          ),
+        );
+        _refreshData();
+      }
+    } finally {
+      if (mounted) setState(() => _bulkBusy = false);
     }
   }
 
   // ── Punch Regularization Dialog ───────────────────────────────────────────
   Future<void> _openRegularizeDialog(AttendanceRow? row, String staffId,
       String date, String staffName) async {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final pc = isDark ? theme.colorScheme.primary : widget.primaryColor;
-
-    final reasonCtrl = TextEditingController();
-    final noteCtrl = TextEditingController(text: row?.note ?? '');
-    final hoursCtrl = TextEditingController(
-        text: row != null && row.totalHoursWorked > 0
-            ? row.totalHoursWorked.toStringAsFixed(1)
-            : '8.0');
-    final overtimeCtrl = TextEditingController(
-        text: row != null ? row.overtimeMinutes.toString() : '0');
-
-    String currentStatus = row?.status ?? 'present';
-    if (!_statusLabels.containsKey(currentStatus)) {
-      currentStatus = 'present';
+    if (row != null) {
+      if (row.payrollLocked) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+                'This record is locked by payroll and cannot be modified.'),
+            backgroundColor: Color(0xFFF59E0B),
+          ),
+        );
+        return;
+      }
+      if (row.status == 'day_off' ||
+          row.status == 'restaurant_closed' ||
+          row.status == 'approved_leave' ||
+          row.status == 'unpaid_leave') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Cannot directly edit a ${_statusLabels[row.status] ?? row.status} row.',
+            ),
+            backgroundColor: const Color(0xFFF59E0B),
+          ),
+        );
+        return;
+      }
     }
 
-    String? errorMessage;
-    bool isSubmitting = false;
-
-    await showDialog<void>(
+    final managerId = _currentManagerId();
+    final saved = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (dlgCtx) => StatefulBuilder(
-        builder: (context, setDlgState) {
-          return AlertDialog(
-            backgroundColor:
-                theme.dialogTheme.backgroundColor ?? theme.colorScheme.surface,
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: pc.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Icon(Icons.edit_calendar_rounded,
-                      color: pc, size: 20),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Regularize Attendance',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w800,
-                          color: theme.textTheme.bodyLarge?.color,
-                        ),
-                      ),
-                      Text(
-                        '$staffName • $date',
-                        style: TextStyle(fontSize: 12, color: theme.hintColor),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            content: SizedBox(
-              width: math.min(480.0, MediaQuery.sizeOf(dlgCtx).width - 64),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (errorMessage != null) ...[
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color:
-                              const Color(0xFFEF4444).withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                              color: const Color(0xFFEF4444)
-                                  .withValues(alpha: 0.3)),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.error_outline_rounded,
-                                color: Color(0xFFEF4444), size: 18),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                errorMessage!,
-                                style: const TextStyle(
-                                    fontSize: 11,
-                                    color: Color(0xFFEF4444),
-                                    fontWeight: FontWeight.w600),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                    ],
-
-                    // Status Dropdown
-                    Text('STATUS',
-                        style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w900,
-                            color: theme.hintColor,
-                            letterSpacing: 1.1)),
-                    const SizedBox(height: 6),
-                    DropdownButtonFormField<String>(
-                      value: currentStatus,
-                      decoration: InputDecoration(
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 10),
-                        border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8)),
-                      ),
-                      items: _statusLabels.entries.map((e) {
-                        return DropdownMenuItem<String>(
-                          value: e.key,
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 10,
-                                height: 10,
-                                decoration: BoxDecoration(
-                                  color: _statusColors[e.key] ?? Colors.grey,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(e.value,
-                                  style: const TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600)),
-                            ],
-                          ),
-                        );
-                      }).toList(),
-                      onChanged: (val) {
-                        if (val != null) setDlgState(() => currentStatus = val);
-                      },
-                    ),
-                    const SizedBox(height: 14),
-
-                    // Hours Worked & Overtime Minutes
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('HOURS WORKED',
-                                  style: TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w900,
-                                      color: theme.hintColor,
-                                      letterSpacing: 1.1)),
-                              const SizedBox(height: 6),
-                              TextField(
-                                controller: hoursCtrl,
-                                keyboardType:
-                                    const TextInputType.numberWithOptions(
-                                        decimal: true),
-                                decoration: InputDecoration(
-                                  isDense: true,
-                                  contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 12, vertical: 10),
-                                  border: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(8)),
-                                  suffixText: 'hrs',
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('OVERTIME (MINS)',
-                                  style: TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w900,
-                                      color: theme.hintColor,
-                                      letterSpacing: 1.1)),
-                              const SizedBox(height: 6),
-                              TextField(
-                                controller: overtimeCtrl,
-                                keyboardType: TextInputType.number,
-                                decoration: InputDecoration(
-                                  isDense: true,
-                                  contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 12, vertical: 10),
-                                  border: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(8)),
-                                  suffixText: 'min',
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-
-                    // Mandatory Audit Reason
-                    Row(
-                      children: [
-                        Text('MANDATORY AUDIT REASON',
-                            style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w900,
-                                color: theme.hintColor,
-                                letterSpacing: 1.1)),
-                        const SizedBox(width: 4),
-                        const Text('*',
-                            style: TextStyle(
-                                color: Color(0xFFEF4444),
-                                fontWeight: FontWeight.bold)),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: reasonCtrl,
-                      maxLines: 2,
-                      decoration: InputDecoration(
-                        hintText:
-                            'e.g., Biometric terminal network sync failure, manager verified shift in logbook',
-                        hintStyle: TextStyle(
-                            fontSize: 11,
-                            color: theme.hintColor.withValues(alpha: 0.6)),
-                        isDense: true,
-                        contentPadding: const EdgeInsets.all(10),
-                        border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8)),
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Required by Qatar MADLSA / UAE WPS compliance audit standards (min 5 characters).',
-                      style: TextStyle(fontSize: 9, color: theme.hintColor),
-                    ),
-                    const SizedBox(height: 14),
-
-                    // Internal Notes (Optional)
-                    Text('INTERNAL NOTES (OPTIONAL)',
-                        style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w900,
-                            color: theme.hintColor,
-                            letterSpacing: 1.1)),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: noteCtrl,
-                      decoration: InputDecoration(
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 10),
-                        border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8)),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: isSubmitting ? null : () => Navigator.pop(dlgCtx),
-                child:
-                    Text('Cancel', style: TextStyle(color: theme.hintColor)),
-              ),
-              ElevatedButton(
-                onPressed: isSubmitting
-                    ? null
-                    : () async {
-                        final reason = reasonCtrl.text.trim();
-                        if (reason.length < 5) {
-                          setDlgState(() {
-                            errorMessage =
-                                'Mandatory audit reason must be at least 5 characters.';
-                          });
-                          return;
-                        }
-
-                        setDlgState(() {
-                          isSubmitting = true;
-                          errorMessage = null;
-                        });
-
-                        try {
-                          final parsedHours =
-                              double.tryParse(hoursCtrl.text.trim()) ?? 0.0;
-                          final parsedOtMins =
-                              int.tryParse(overtimeCtrl.text.trim()) ?? 0;
-
-                          String? effectiveDocId = row?.attendanceDocId;
-                          if (effectiveDocId == null ||
-                              effectiveDocId.isEmpty) {
-                            final snap = await FirebaseFirestore.instance
-                                .collection('attendance')
-                                .where('staffId', isEqualTo: staffId)
-                                .where('date', isEqualTo: date)
-                                .limit(1)
-                                .get();
-                            if (snap.docs.isNotEmpty) {
-                              effectiveDocId = snap.docs.first.id;
-                            } else {
-                              final newDoc = FirebaseFirestore.instance
-                                  .collection('attendance')
-                                  .doc();
-                              effectiveDocId = newDoc.id;
-                              await newDoc.set({
-                                'staffId': staffId,
-                                'staffName': staffName,
-                                'date': date,
-                                'status': currentStatus,
-                                'totalHoursWorked': parsedHours,
-                                'overtimeMinutes': parsedOtMins,
-                                'createdAt': FieldValue.serverTimestamp(),
-                              });
-                            }
-                          }
-
-                          await _staffService.regularizeRecord(
-                            docId: effectiveDocId,
-                            managerId: 'admin',
-                            reason: reason,
-                            newStatus: currentStatus,
-                            newNote: noteCtrl.text.trim(),
-                          );
-
-                          await FirebaseFirestore.instance
-                              .collection('attendance')
-                              .doc(effectiveDocId)
-                              .update({
-                            'totalHoursWorked': parsedHours,
-                            'overtimeMinutes': parsedOtMins,
-                            'status': currentStatus,
-                            'regularizedReason': reason,
-                            'regularizedBy': 'admin',
-                            'regularizedAt': FieldValue.serverTimestamp(),
-                          });
-
-                          if (context.mounted) {
-                            Navigator.pop(dlgCtx);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                    'Attendance regularized successfully.'),
-                                backgroundColor: Color(0xFF22C55E),
-                              ),
-                            );
-                            _refreshData();
-                          }
-                        } catch (e) {
-                          setDlgState(() {
-                            isSubmitting = false;
-                            errorMessage = 'Failed to regularize: $e';
-                          });
-                        }
-                      },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: pc,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8)),
-                ),
-                child: isSubmitting
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2, color: Colors.white),
-                      )
-                    : const Text('Save & Regularize',
-                        style: TextStyle(fontWeight: FontWeight.w700)),
-              ),
-            ],
-          );
-        },
+      builder: (_) => _RegularizeAttendanceDialog(
+        row: row,
+        staffId: staffId,
+        date: date,
+        staffName: staffName,
+        managerId: managerId,
+        primaryColor: widget.primaryColor,
+        staffService: _staffService,
       ),
     );
+
+    if (saved == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Attendance regularized successfully.'),
+          backgroundColor: Color(0xFF22C55E),
+        ),
+      );
+      _refreshData();
+    }
   }
 
   // ── Empty state ────────────────────────────────────────────────────────────
@@ -2850,5 +2505,545 @@ class _FullAttendancePageState extends State<FullAttendancePage>
           ),
         ),
     ]));
+  }
+}
+
+class _BulkApproveOvertimeDialog extends StatefulWidget {
+  final int count;
+
+  const _BulkApproveOvertimeDialog({required this.count});
+
+  @override
+  State<_BulkApproveOvertimeDialog> createState() =>
+      _BulkApproveOvertimeDialogState();
+}
+
+class _BulkApproveOvertimeDialogState
+    extends State<_BulkApproveOvertimeDialog> {
+  final TextEditingController _reasonCtrl = TextEditingController(
+    text: 'Monthly closing overtime verification and manager signoff',
+  );
+
+  @override
+  void dispose() {
+    _reasonCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AlertDialog(
+      backgroundColor:
+          theme.dialogTheme.backgroundColor ?? theme.colorScheme.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      title: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: const Color(0xFF8B5CF6).withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: const Icon(Icons.verified_rounded,
+                color: Color(0xFF8B5CF6), size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              'Approve ${widget.count} Overtime Shifts',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w800,
+                color: theme.textTheme.bodyLarge?.color,
+              ),
+            ),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: math.min(440.0, MediaQuery.sizeOf(context).width - 64),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'This will regularize and approve ${widget.count} shifts with overtime for payroll export.',
+              style: TextStyle(
+                  fontSize: 13, color: theme.textTheme.bodyMedium?.color),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'MANDATORY AUDIT REASON',
+              style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w900,
+                  color: theme.hintColor,
+                  letterSpacing: 1.1),
+            ),
+            const SizedBox(height: 6),
+            TextField(
+              controller: _reasonCtrl,
+              maxLines: 2,
+              decoration: InputDecoration(
+                isDense: true,
+                contentPadding: const EdgeInsets.all(10),
+                border:
+                    OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text('Cancel', style: TextStyle(color: theme.hintColor)),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.pop(context, _reasonCtrl.text.trim()),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF8B5CF6),
+            foregroundColor: Colors.white,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          ),
+          child: const Text('Approve All',
+              style: TextStyle(fontWeight: FontWeight.w700)),
+        ),
+      ],
+    );
+  }
+}
+
+class _RegularizeAttendanceDialog extends StatefulWidget {
+  final AttendanceRow? row;
+  final String staffId;
+  final String date;
+  final String staffName;
+  final String managerId;
+  final Color primaryColor;
+  final StaffService staffService;
+
+  const _RegularizeAttendanceDialog({
+    required this.row,
+    required this.staffId,
+    required this.date,
+    required this.staffName,
+    required this.managerId,
+    required this.primaryColor,
+    required this.staffService,
+  });
+
+  @override
+  State<_RegularizeAttendanceDialog> createState() =>
+      _RegularizeAttendanceDialogState();
+}
+
+class _RegularizeAttendanceDialogState
+    extends State<_RegularizeAttendanceDialog> {
+  static const _editableStatuses = <String>[
+    'present',
+    'early',
+    'late',
+    'very_late',
+    'absent',
+    'early_leave',
+    'overtime',
+    'partial_shift',
+    'unscheduled_present',
+    'regularized',
+    'suspicious',
+    'auto_closed',
+  ];
+
+  late final TextEditingController _reasonCtrl;
+  late final TextEditingController _noteCtrl;
+  late final TextEditingController _hoursCtrl;
+  late final TextEditingController _overtimeCtrl;
+  late String _currentStatus;
+  String? _errorMessage;
+  bool _isSubmitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _reasonCtrl = TextEditingController();
+    _noteCtrl = TextEditingController(text: widget.row?.note ?? '');
+    _hoursCtrl = TextEditingController(
+      text: widget.row != null && widget.row!.totalHoursWorked > 0
+          ? widget.row!.totalHoursWorked.toStringAsFixed(1)
+          : '8.0',
+    );
+    _overtimeCtrl = TextEditingController(
+      text: widget.row != null ? widget.row!.overtimeMinutes.toString() : '0',
+    );
+    final rawStatus = widget.row?.status ?? 'present';
+    _currentStatus =
+        _editableStatuses.contains(rawStatus) ? rawStatus : 'regularized';
+  }
+
+  @override
+  void dispose() {
+    _reasonCtrl.dispose();
+    _noteCtrl.dispose();
+    _hoursCtrl.dispose();
+    _overtimeCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_isSubmitting) return;
+    final reason = _reasonCtrl.text.trim();
+    if (reason.length < 5) {
+      setState(() {
+        _errorMessage =
+            'Mandatory audit reason must be at least 5 characters.';
+      });
+      return;
+    }
+
+    setState(() {
+      _isSubmitting = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final parsedHours = double.tryParse(_hoursCtrl.text.trim()) ?? 0.0;
+      final parsedOtMins = int.tryParse(_overtimeCtrl.text.trim()) ?? 0;
+
+      String? effectiveDocId = widget.row?.attendanceDocId;
+      if (effectiveDocId == null || effectiveDocId.isEmpty) {
+        final snap = await FirebaseFirestore.instance
+            .collection('attendance')
+            .where('staffId', isEqualTo: widget.staffId)
+            .where('date', isEqualTo: widget.date)
+            .limit(1)
+            .get();
+        if (snap.docs.isNotEmpty) {
+          effectiveDocId = snap.docs.first.id;
+        } else {
+          final newDoc =
+              FirebaseFirestore.instance.collection('attendance').doc();
+          effectiveDocId = newDoc.id;
+          await newDoc.set({
+            'staffId': widget.staffId,
+            'staffName': widget.staffName,
+            'date': widget.date,
+            'status': _currentStatus,
+            'totalHoursWorked': parsedHours,
+            'overtimeMinutes': parsedOtMins,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
+
+      await widget.staffService.regularizeRecord(
+        docId: effectiveDocId,
+        managerId: widget.managerId,
+        reason: reason,
+        newStatus: _currentStatus,
+        newNote: _noteCtrl.text.trim(),
+      );
+
+      await FirebaseFirestore.instance
+          .collection('attendance')
+          .doc(effectiveDocId)
+          .update({
+        'totalHoursWorked': parsedHours,
+        'overtimeMinutes': parsedOtMins,
+        'status': _currentStatus,
+        'regularizedReason': reason,
+        'regularizedBy': widget.managerId,
+        'regularizedAt': FieldValue.serverTimestamp(),
+      });
+
+      if (mounted) {
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isSubmitting = false;
+          _errorMessage = 'Failed to regularize: $e';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final pc = isDark ? theme.colorScheme.primary : widget.primaryColor;
+
+    return PopScope(
+      canPop: !_isSubmitting,
+      child: AlertDialog(
+        backgroundColor:
+            theme.dialogTheme.backgroundColor ?? theme.colorScheme.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: pc.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Icon(Icons.edit_calendar_rounded, color: pc, size: 20),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Regularize Attendance',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: theme.textTheme.bodyLarge?.color,
+                    ),
+                  ),
+                  Text(
+                    '${widget.staffName} • ${widget.date}',
+                    style: TextStyle(fontSize: 12, color: theme.hintColor),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: math.min(480.0, MediaQuery.sizeOf(context).width - 64),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_errorMessage != null) ...[
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEF4444).withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                          color:
+                              const Color(0xFFEF4444).withValues(alpha: 0.3)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.error_outline_rounded,
+                            color: Color(0xFFEF4444), size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _errorMessage!,
+                            style: const TextStyle(
+                                fontSize: 11,
+                                color: Color(0xFFEF4444),
+                                fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                ],
+                Text('STATUS',
+                    style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                        color: theme.hintColor,
+                        letterSpacing: 1.1)),
+                const SizedBox(height: 6),
+                DropdownButtonFormField<String>(
+                  value: _currentStatus,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8)),
+                  ),
+                  items: _editableStatuses.map((key) {
+                    return DropdownMenuItem<String>(
+                      value: key,
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 10,
+                            height: 10,
+                            decoration: BoxDecoration(
+                              color: _statusColors[key] ?? Colors.grey,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(_statusLabels[key] ?? key.toUpperCase(),
+                              style: const TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.w600)),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                  onChanged: _isSubmitting
+                      ? null
+                      : (val) {
+                          if (val != null) {
+                            setState(() => _currentStatus = val);
+                          }
+                        },
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('HOURS WORKED',
+                              style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w900,
+                                  color: theme.hintColor,
+                                  letterSpacing: 1.1)),
+                          const SizedBox(height: 6),
+                          TextField(
+                            controller: _hoursCtrl,
+                            enabled: !_isSubmitting,
+                            keyboardType:
+                                const TextInputType.numberWithOptions(
+                                    decimal: true),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 10),
+                              border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8)),
+                              suffixText: 'hrs',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('OVERTIME (MINS)',
+                              style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w900,
+                                  color: theme.hintColor,
+                                  letterSpacing: 1.1)),
+                          const SizedBox(height: 6),
+                          TextField(
+                            controller: _overtimeCtrl,
+                            enabled: !_isSubmitting,
+                            keyboardType: TextInputType.number,
+                            decoration: InputDecoration(
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 10),
+                              border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8)),
+                              suffixText: 'min',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Text('MANDATORY AUDIT REASON',
+                        style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w900,
+                            color: theme.hintColor,
+                            letterSpacing: 1.1)),
+                    const SizedBox(width: 4),
+                    const Text('*',
+                        style: TextStyle(
+                            color: Color(0xFFEF4444),
+                            fontWeight: FontWeight.bold)),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: _reasonCtrl,
+                  enabled: !_isSubmitting,
+                  maxLines: 2,
+                  decoration: InputDecoration(
+                    hintText:
+                        'e.g., Biometric terminal network sync failure, manager verified shift in logbook',
+                    hintStyle: TextStyle(
+                        fontSize: 11,
+                        color: theme.hintColor.withValues(alpha: 0.6)),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.all(10),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8)),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Required by Qatar MADLSA / UAE WPS compliance audit standards (min 5 characters).',
+                  style: TextStyle(fontSize: 9, color: theme.hintColor),
+                ),
+                const SizedBox(height: 14),
+                Text('INTERNAL NOTES (OPTIONAL)',
+                    style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                        color: theme.hintColor,
+                        letterSpacing: 1.1)),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: _noteCtrl,
+                  enabled: !_isSubmitting,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _isSubmitting ? null : () => Navigator.pop(context),
+            child: Text('Cancel', style: TextStyle(color: theme.hintColor)),
+          ),
+          ElevatedButton(
+            onPressed: _isSubmitting ? null : _submit,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: pc,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8)),
+            ),
+            child: _isSubmitting
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Colors.white),
+                  )
+                : const Text('Save & Regularize',
+                    style: TextStyle(fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
   }
 }

@@ -25,11 +25,31 @@ class ConnectionUtils {
 
   static DateTime? _lastProbeTime;
   static bool _lastProbeResult = true;
+  static DateTime? _offlineHintUntil;
+
+  /// Records a short-lived offline hint after an actual Firestore/network
+  /// timeout so web clients (where `navigator.onLine` stays true on dead WAN
+  /// or DevTools throttling) switch straight to offline queueing instead of
+  /// repeating multi-second hangs on every tap.
+  static void markOfflineHint({Duration duration = const Duration(seconds: 20)}) {
+    _offlineHintUntil = DateTime.now().add(duration);
+    _lastProbeResult = false;
+    _lastProbeTime = DateTime.now();
+  }
+
+  /// Clears any active offline hint (e.g. after a confirmed online response).
+  static void clearOfflineHint() {
+    _offlineHintUntil = null;
+  }
 
   /// Checks if there is actual internet access by pinging a reliable server.
   /// Results are cached for 15 seconds to keep POS/KDS operations sub-50ms.
   static Future<bool> hasInternetConnection() async {
     if (isMockOnline != null) return isMockOnline!;
+    final hintUntil = _offlineHintUntil;
+    if (hintUntil != null && DateTime.now().isBefore(hintUntil)) {
+      return false;
+    }
     try {
       final connectivity = await _connectivity
           .checkConnectivity()
@@ -48,6 +68,7 @@ class ConnectionUtils {
 
       _lastProbeTime = now;
       _lastProbeResult = await hasInternetProbe();
+      if (_lastProbeResult) _offlineHintUntil = null;
       return _lastProbeResult;
     } on TimeoutException {
       return _lastProbeResult;

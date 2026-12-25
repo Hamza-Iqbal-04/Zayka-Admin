@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
+import 'package:uuid/uuid.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../core/branch_query_snapshot_helper.dart';
@@ -1967,6 +1968,34 @@ class PayrollService {
       label: label,
       amount: amount,
     );
+
+    // Route through server-authoritative Cloud Function in production
+    // (payroll_runs has allow write: if false in Firestore security rules).
+    if (_mutationService != null || !kDebugMode) {
+      final cleanOpId = operationId?.trim().isNotEmpty == true
+          ? operationId!.trim()
+          : const Uuid().v4();
+      try {
+        final res = await (_mutationService ?? AttendanceMutationService())
+            .applyPayrollAdjustment(
+          runId: runId.trim(),
+          staffId: staffId.trim(),
+          type: type.trim().toLowerCase(),
+          label: label.trim(),
+          amount: amount,
+          operationId: cleanOpId,
+        );
+        return PayrollAdjustmentResult(
+          mode: PayrollAdjustmentMode.directUnpaid,
+          operationId: res['adjustmentId']?.toString() ?? cleanOpId,
+          message: 'Payroll adjustment applied successfully.',
+        );
+      } catch (e) {
+        debugPrint('❌ [Payroll] Cloud Function applyPayrollAdjustment failed: $e');
+        rethrow;
+      }
+    }
+
     final docRef = _db.collection('payroll_runs').doc(runId);
     final result =
         await _db.runTransaction<PayrollAdjustmentResult>((tx) async {
@@ -3344,8 +3373,11 @@ class PayrollService {
     }
   }
 
-  Stream<QuerySnapshot> getPayrollRunsStream(
-      {List<String>? branchIds, int limit = 100}) {
+  Stream<QuerySnapshot> getPayrollRunsStream({
+    List<String>? branchIds,
+    bool isSuperAdmin = false,
+    int limit = 100,
+  }) {
     final normalizedBranchIds = _normalizeBranchIds(branchIds ?? const []);
     final q = _db
         .collection('payroll_runs')
@@ -3354,7 +3386,7 @@ class PayrollService {
     return BranchQuerySnapshotHelper.streamByBranches(
       baseQuery: q,
       branchIds: normalizedBranchIds,
-      isSuperAdmin: normalizedBranchIds.isEmpty,
+      isSuperAdmin: isSuperAdmin,
       operation: 'Payroll runs stream',
     );
   }

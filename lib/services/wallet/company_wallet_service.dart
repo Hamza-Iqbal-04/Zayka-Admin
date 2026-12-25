@@ -84,18 +84,28 @@ class CompanyWalletService {
     return CompanyWalletBalance.fromMap(result);
   }
 
-  Future<List<CompanyWalletTransaction>> getTransactions(
-      {required String branchId, int limit = 50}) async {
-    final result = await _call(
-        'getCompanyWalletTransactions', {'branchId': branchId, 'limit': limit});
-    if (result is List) {
-      return result
-          .whereType<Map>()
-          .map((row) => CompanyWalletTransaction.fromMap(
-              Map<String, dynamic>.from(row)))
-          .toList();
+  Future<List<CompanyWalletTransaction>> getTransactions({
+    required String branchId,
+    int limit = 50,
+    String? startAfterDocId,
+  }) async {
+    final result = await _call('getCompanyWalletTransactions', {
+      'branchId': branchId,
+      'limit': limit,
+      if (startAfterDocId != null && startAfterDocId.trim().isNotEmpty)
+        'startAfterDocId': startAfterDocId.trim(),
+    });
+    if (result is! List) {
+      debugPrint(
+        'CompanyWalletService.getTransactions: unexpected response type ${result.runtimeType}',
+      );
+      throw Exception('Failed to load wallet transactions (invalid response).');
     }
-    return [];
+    return result
+        .whereType<Map>()
+        .map((row) =>
+            CompanyWalletTransaction.fromMap(Map<String, dynamic>.from(row)))
+        .toList();
   }
 
   /// Initiates a top-up using MyFatoorah and returns the payment URL.
@@ -103,14 +113,30 @@ class CompanyWalletService {
   /// the callback URL for security.
   Future<Map<String, String>> initiateTopUp(
       String branchId, double amount) async {
+    final cleanBranchId = branchId.trim();
+    if (cleanBranchId.isEmpty) {
+      throw Exception('Please select a valid branch before topping up.');
+    }
+    if (!amount.isFinite || amount <= 0) {
+      throw Exception('Please enter a valid positive top-up amount.');
+    }
     final result = await _call(
-        'initiateWalletTopUp', {'branchId': branchId, 'amount': amount});
-    final paymentUrl = result['paymentUrl']?.toString();
-    final invoiceId = result['invoiceId']?.toString();
+        'initiateWalletTopUp', {'branchId': cleanBranchId, 'amount': amount});
+    final map = result is Map
+        ? Map<String, dynamic>.from(result)
+        : const <String, dynamic>{};
+    final paymentUrl = map['paymentUrl']?.toString().trim() ?? '';
+    final invoiceId = map['invoiceId']?.toString().trim() ?? '';
+
+    if (invoiceId.isEmpty || paymentUrl.isEmpty) {
+      throw Exception(
+        'The payment gateway returned an invalid response. Please try again.',
+      );
+    }
 
     return {
-      'invoiceId': invoiceId ?? '',
-      'paymentUrl': paymentUrl ?? '',
+      'invoiceId': invoiceId,
+      'paymentUrl': paymentUrl,
     };
   }
 
@@ -172,9 +198,13 @@ class CompanyWalletService {
 }
 
 double _double(dynamic value, {double fallback = 0.0}) {
-  if (value is double) return value;
+  if (value is double) return value.isFinite ? value : fallback;
   if (value is int) return value.toDouble();
-  if (value is String) return double.tryParse(value) ?? fallback;
+  if (value is num) return value.isFinite ? value.toDouble() : fallback;
+  if (value is String) {
+    final parsed = double.tryParse(value.trim());
+    return (parsed != null && parsed.isFinite) ? parsed : fallback;
+  }
   return fallback;
 }
 
@@ -183,11 +213,21 @@ DateTime? _parseDate(dynamic value) {
   if (value is DateTime) return value;
   if (value is String) return DateTime.tryParse(value);
   if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+  if (value is num) {
+    return value.isFinite
+        ? DateTime.fromMillisecondsSinceEpoch(value.toInt())
+        : null;
+  }
   if (value is Timestamp) return value.toDate();
   if (value is Map) {
-    if (value['_seconds'] != null) {
+    final rawSeconds = value['_seconds'] ?? value['seconds'];
+    if (rawSeconds is num && rawSeconds.isFinite) {
+      final rawNanos = value['_nanoseconds'] ?? value['nanoseconds'];
+      final nanosMs =
+          (rawNanos is num && rawNanos.isFinite) ? rawNanos.toInt() ~/ 1000000 : 0;
       return DateTime.fromMillisecondsSinceEpoch(
-          (value['_seconds'] as int) * 1000);
+        rawSeconds.toInt() * 1000 + nanosMs,
+      );
     }
   }
   return null;

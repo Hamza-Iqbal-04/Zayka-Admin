@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const { isActiveStaff } = require('./posRoleAccess');
 
 const KIOSK_PIN_REGEX = /^\d{4,6}$/;
 const MAX_FAILED_ATTEMPTS = 5;
@@ -42,9 +43,9 @@ function normalizeRoleKey(raw) {
 }
 
 function hasBranchManagerAccess(staffData, branchId) {
-  if (!staffData) return false;
+  if (!staffData || !isActiveStaff(staffData)) return false;
   const role = normalizeRoleKey(staffData.roleNormalized || staffData.role || staffData.staffType);
-  const isSuper = ['super_admin', 'superadmin', 'dev_admin', 'devadmin', 'developer', 'master'].includes(role);
+  const isSuper = ['super_admin', 'superadmin', 'owner', 'dev_admin', 'devadmin', 'developer', 'master'].includes(role);
   if (isSuper) return true;
   const isBranchAdmin = ['branch_admin', 'branchadmin', 'admin', 'branch_manager', 'branchmanager', 'manager'].includes(role);
   const perms = staffData.permissions && typeof staffData.permissions === 'object' ? staffData.permissions : {};
@@ -80,7 +81,7 @@ function registerKioskManagerAuthFunctions(exportsTarget, {
       throw new HttpsError('unauthenticated', 'Authentication required.');
     }
     const staffMatch = await loadCallableStaffData(request.auth);
-    if (!staffMatch?.data) {
+    if (!staffMatch?.data || !isActiveStaff(staffMatch.data)) {
       throw new HttpsError('permission-denied', 'Active staff profile required.');
     }
     const branchId = String(request.data?.branchId || '').trim();
@@ -119,6 +120,10 @@ function registerKioskManagerAuthFunctions(exportsTarget, {
     if (!request.auth?.uid) {
       throw new HttpsError('unauthenticated', 'Authentication required.');
     }
+    const staffMatch = await loadCallableStaffData(request.auth);
+    if (!staffMatch?.data || !isActiveStaff(staffMatch.data)) {
+      throw new HttpsError('permission-denied', 'Active staff profile required.');
+    }
     const branchId = String(request.data?.branchId || '').trim();
     const pin = String(request.data?.pin || '').trim();
     if (!isValidKioskPin(pin)) {
@@ -126,50 +131,62 @@ function registerKioskManagerAuthFunctions(exportsTarget, {
     }
 
     const branchDocId = normalizeScopeDocId(branchId);
-    const credRef = db.collection('kiosk_pin_credentials').doc(branchDocId);
-    let snap = await credRef.get();
-    let targetRef = credRef;
-    if (!snap.exists && branchDocId !== 'global') {
-      targetRef = db.collection('kiosk_pin_credentials').doc('global');
-      snap = await targetRef.get();
-    }
-    if (!snap.exists) {
-      return { valid: false, reason: 'not_configured' };
-    }
+    const branchCredRef = db.collection('kiosk_pin_credentials').doc(branchDocId);
+    const globalCredRef = db.collection('kiosk_pin_credentials').doc('global');
 
-    const data = snap.data() || {};
-    const nowMs = Date.now();
-    const lockedUntilMs = Number(data.lockedUntilMs || 0);
-    if (lockedUntilMs > nowMs) {
-      const waitSeconds = Math.ceil((lockedUntilMs - nowMs) / 1000);
-      return { valid: false, reason: 'locked', waitSeconds };
-    }
+    const runVerification = async (tx) => {
+      let targetRef = branchCredRef;
+      let snap = await tx.get(branchCredRef);
+      if (!snap.exists && branchDocId !== 'global') {
+        targetRef = globalCredRef;
+        snap = await tx.get(globalCredRef);
+      }
+      if (!snap.exists) {
+        return { valid: false, reason: 'not_configured' };
+      }
 
-    const ok = verifySaltedPinSecret(pin, data.salt, data.hash);
-    if (ok) {
-      await targetRef.set({
-        failedAttempts: 0,
-        lockedUntilMs: 0,
-        lastVerifiedAt: FieldValue.serverTimestamp(),
+      const data = snap.data() || {};
+      const nowMs = Date.now();
+      const lockedUntilMs = Number(data.lockedUntilMs || 0);
+      if (lockedUntilMs > nowMs) {
+        const waitSeconds = Math.ceil((lockedUntilMs - nowMs) / 1000);
+        return { valid: false, reason: 'locked', waitSeconds };
+      }
+
+      const ok = verifySaltedPinSecret(pin, data.salt, data.hash);
+      if (ok) {
+        tx.set(targetRef, {
+          failedAttempts: 0,
+          lockedUntilMs: 0,
+          lastVerifiedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+        return { valid: true };
+      }
+
+      const nextAttempts = Number(data.failedAttempts || 0) + 1;
+      const lockUntil = nextAttempts >= MAX_FAILED_ATTEMPTS ? nowMs + LOCKOUT_MS : 0;
+      tx.set(targetRef, {
+        failedAttempts: nextAttempts,
+        lockedUntilMs: lockUntil,
       }, { merge: true });
-      return { valid: true };
-    }
 
-    const nextAttempts = Number(data.failedAttempts || 0) + 1;
-    const lockUntil = nextAttempts >= MAX_FAILED_ATTEMPTS ? nowMs + LOCKOUT_MS : 0;
-    await targetRef.set({
-      failedAttempts: nextAttempts,
-      lockedUntilMs: lockUntil,
-    }, { merge: true });
-
-    if (lockUntil > 0) {
-      return { valid: false, reason: 'locked', waitSeconds: Math.ceil(LOCKOUT_MS / 1000) };
-    }
-    return {
-      valid: false,
-      reason: 'incorrect',
-      attemptsRemaining: Math.max(0, MAX_FAILED_ATTEMPTS - nextAttempts),
+      if (lockUntil > 0) {
+        return { valid: false, reason: 'locked', waitSeconds: Math.ceil(LOCKOUT_MS / 1000) };
+      }
+      return {
+        valid: false,
+        reason: 'incorrect',
+        attemptsRemaining: Math.max(0, MAX_FAILED_ATTEMPTS - nextAttempts),
+      };
     };
+
+    if (typeof db.runTransaction === 'function') {
+      return db.runTransaction(runVerification);
+    }
+    return runVerification({
+      get: (ref) => ref.get(),
+      set: (ref, payload, opts) => ref.set(payload, opts),
+    });
   });
 }
 

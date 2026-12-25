@@ -33,6 +33,7 @@ import '../../utils/currency_formatter.dart';
 import '../../utils/order_address_formatter.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/orders/live_order_safety.dart';
+import '../../services/promotions/discount_engine.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/safe_firestore_value.dart';
 
@@ -1771,14 +1772,22 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                           children: [
                             _summaryRow('Subtotal', subtotal),
                             () {
-                              final discount = SafeFirestoreValue.number(
-                                data['discountAmount'] ??
-                                    data['discount'] ??
-                                    data['totalDiscount'],
-                              );
-                              return discount > 0
-                                  ? _summaryRow('Discount', -discount)
-                                  : const SizedBox.shrink();
+                              final discount =
+                                  DiscountEngine.resolveOrderDiscount(data);
+                              final couponCode = (data['couponCode'] ??
+                                      data['coupon_code'] ??
+                                      data['promoCode'] ??
+                                      '')
+                                  .toString()
+                                  .trim()
+                                  .toUpperCase();
+                              if (discount <= 0 && couponCode.isEmpty) {
+                                return const SizedBox.shrink();
+                              }
+                              final label = couponCode.isNotEmpty
+                                  ? 'Discount ($couponCode)'
+                                  : 'Discount';
+                              return _summaryRow(label, -discount);
                             }(),
                             () {
                               final tax = SafeFirestoreValue.number(

@@ -43,6 +43,7 @@ const SERVER_FEATURE_GATES = Object.freeze({
     ],
     payrollOperationalAll: [{ module: 'finance', subFeature: 'payroll' }, { module: 'human_resources', subFeature: 'attendance' }],
     wallet: [{ module: 'finance', subFeature: 'wallet' }],
+    promotionsCoupons: [{ module: 'promotions', subFeature: 'coupons' }],
     marketingCampaigns: [{ module: 'promotions', subFeature: 'customer_outreach' }],
     recipeStockControlAll: [
         { module: 'settings', subFeature: 'menu_management' },
@@ -142,6 +143,7 @@ const SERVER_FUNCTION_FEATURE_REQUIREMENTS = Object.freeze({
     notifyQrServiceRequestChange: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering notifications', reason: 'qr_ordering_disabled' },
     notifyPurchaseRequestChange: { mode: 'any', keys: SERVER_FEATURE_GATES.purchaseOrders, label: 'Purchase Request notifications', reason: 'purchase_orders_disabled' },
     processMarketingCampaign: { mode: 'any', keys: SERVER_FEATURE_GATES.marketingCampaigns, label: 'Customer Outreach', reason: 'marketing_campaigns_disabled' },
+    pushCouponToAggregator: { mode: 'any', keys: SERVER_FEATURE_GATES.promotionsCoupons, label: 'Coupons', reason: 'promotions_coupons_disabled' },
     walletUpdateSettings: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
     walletGetSettings: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
     walletGetBalance: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
@@ -157,6 +159,10 @@ const SERVER_FUNCTION_FEATURE_REQUIREMENTS = Object.freeze({
     walletPendingCaptureSweep: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
     onWalletPaidOrderWritten: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
     walletDiagnostics: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
+    getCompanyWalletBalance: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Company Delivery Wallet', reason: 'wallet_feature_disabled' },
+    getCompanyWalletTransactions: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Company Delivery Wallet', reason: 'wallet_feature_disabled' },
+    initiateWalletTopUp: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Company Delivery Wallet', reason: 'wallet_feature_disabled' },
+    verifyAndCreditWallet: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Company Delivery Wallet', reason: 'wallet_feature_disabled' },
     generateQrToken: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering', reason: 'qr_ordering_disabled' },
     validateQrScan: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering', reason: 'qr_ordering_disabled' },
     qrUpdateSession: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering', reason: 'qr_ordering_disabled' },
@@ -205,6 +211,13 @@ const SERVER_FUNCTION_ENFORCEMENT_EXEMPTIONS = Object.freeze({
     sendManualAssignmentNotification: 'delivery_driver_flow_out_of_scope',
     sendRiderNotification: 'delivery_driver_flow_out_of_scope',
     syncSenditDispatchStatus: 'sendit_compatibility_stub_only',
+    // Enforced inside companyWalletFunctions.js via assertCompanyWalletFeature;
+    // remove once tailExports.js passes requireServerFunctionFeature and
+    // featureGate.test.js scans companyWalletFunctions.js.
+    getCompanyWalletBalance: 'enforced_in_company_wallet_module',
+    getCompanyWalletTransactions: 'enforced_in_company_wallet_module',
+    initiateWalletTopUp: 'enforced_in_company_wallet_module',
+    verifyAndCreditWallet: 'enforced_in_company_wallet_module',
 });
 
 function serverFeatureBool(value, fallback = true) {

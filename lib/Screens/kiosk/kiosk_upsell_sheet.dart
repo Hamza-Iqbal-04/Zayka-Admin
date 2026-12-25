@@ -108,11 +108,11 @@ class KioskUpsellSheet extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFFFBC0D).withValues(alpha: 0.2),
+                    color: const Color(0xFFC82313).withValues(alpha: 0.12),
                     shape: BoxShape.circle,
                   ),
                   child: const Icon(Icons.star_rounded,
-                      color: Color(0xFFD97706), size: 28),
+                      color: Color(0xFFC82313), size: 28),
                 ),
                 const SizedBox(width: 16),
                 Expanded(
@@ -159,16 +159,19 @@ class KioskUpsellSheet extends StatelessWidget {
                   final displayName = isAr && item.nameAr.isNotEmpty
                       ? item.nameAr
                       : item.name;
+                  final addedQty = kiosk.cartItems
+                      .where((c) => !c.isComboDeal && c.productId == item.id)
+                      .fold(0, (acc, c) => acc + c.quantity);
 
                   return _UpsellItemCard(
                     item: item,
                     displayName: displayName,
                     currency: currency,
                     isAr: isAr,
-                    onAdd: () {
+                    addedQty: addedQty,
+                    onAdd: () async {
                       if (item.hasAddons || item.comboAvailable) {
-                        Navigator.of(context).pop();
-                        showModalBottomSheet(
+                        await showModalBottomSheet(
                           context: context,
                           isScrollControlled: true,
                           backgroundColor: Colors.transparent,
@@ -205,7 +208,8 @@ class KioskUpsellSheet extends StatelessWidget {
             ElevatedButton(
               onPressed: onContinueToCheckout,
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFFFBC0D), // McDonald's Gold
+                backgroundColor: const Color(0xFFC82313),
+                foregroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(vertical: 20),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(20),
@@ -218,7 +222,7 @@ class KioskUpsellSheet extends StatelessWidget {
                   Text(
                     isAr ? 'متابعة إلى الدفع' : 'CONTINUE TO CHECKOUT',
                     style: const TextStyle(
-                      color: Color(0xFF121212),
+                      color: Colors.white,
                       fontSize: 18,
                       fontWeight: FontWeight.w900,
                       letterSpacing: 0.8,
@@ -229,7 +233,7 @@ class KioskUpsellSheet extends StatelessWidget {
                     isAr
                         ? Icons.arrow_back_rounded
                         : Icons.arrow_forward_rounded,
-                    color: const Color(0xFF121212),
+                    color: Colors.white,
                     size: 22,
                   ),
                 ],
@@ -249,6 +253,7 @@ class _UpsellItemCard extends StatelessWidget {
   final String displayName;
   final String currency;
   final bool isAr;
+  final int addedQty;
   final VoidCallback onAdd;
 
   const _UpsellItemCard({
@@ -256,6 +261,7 @@ class _UpsellItemCard extends StatelessWidget {
     required this.displayName,
     required this.currency,
     required this.isAr,
+    required this.addedQty,
     required this.onAdd,
   });
 
@@ -312,7 +318,7 @@ class _UpsellItemCard extends StatelessWidget {
                   style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w900,
-                    color: Color(0xFFDA291C), // McDonald's Red
+                    color: Color(0xFFC82313), // Chowking Red
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -322,14 +328,18 @@ class _UpsellItemCard extends StatelessWidget {
                   child: ElevatedButton(
                     onPressed: onAdd,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF1E1E1E),
+                      backgroundColor: addedQty > 0
+                          ? const Color(0xFF15803D)
+                          : const Color(0xFF1E1E1E),
                       padding: EdgeInsets.zero,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(10),
                       ),
                     ),
                     child: Text(
-                      isAr ? '+ إضافة' : '+ ADD',
+                      addedQty > 0
+                          ? (isAr ? '✓ تمت ($addedQty)' : '✓ ADDED ($addedQty)')
+                          : (isAr ? '+ إضافة' : '+ ADD'),
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 12,

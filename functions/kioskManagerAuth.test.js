@@ -33,7 +33,11 @@ test('kioskManagerAuth normalizes scope doc ids safely', () => {
 
 test('hasBranchManagerAccess enforces branch scope and super admin access', () => {
   assert.equal(hasBranchManagerAccess({ role: 'super_admin' }, 'global'), true);
-  assert.equal(hasBranchManagerAccess({ role: 'branch_admin', branchIds: ['b1'] }, 'b1'), true);
+  assert.equal(hasBranchManagerAccess({ role: 'owner' }, 'global'), true);
+  assert.equal(hasBranchManagerAccess({ role: 'owner', isActive: false }, 'global'), false);
+  assert.equal(hasBranchManagerAccess({ role: 'branch_admin', branchIds: ['b1'], isActive: true }, 'b1'), true);
+  assert.equal(hasBranchManagerAccess({ role: 'branch_admin', branchIds: ['b1'], isActive: false }, 'b1'), false);
+  assert.equal(hasBranchManagerAccess({ role: 'branch_admin', branchIds: ['b1'], status: 'inactive' }, 'b1'), false);
   assert.equal(hasBranchManagerAccess({ role: 'branch_admin', branchIds: ['b1'] }, 'b2'), false);
   assert.equal(hasBranchManagerAccess({ role: 'branch_admin', branchIds: ['b1'] }, 'global'), false);
   assert.equal(hasBranchManagerAccess({ role: 'cashier', branchIds: ['b1'] }, 'b1'), false);

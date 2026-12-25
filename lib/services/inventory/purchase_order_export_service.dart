@@ -8,6 +8,8 @@ import 'package:pdf/widgets.dart' as pw;
 
 import '../export/csv_export_service.dart';
 import '../../Models/inventory/purchase_order.dart';
+import '../../Widgets/TimeUtils.dart';
+import '../../utils/spreadsheet_security.dart';
 
 class PurchaseOrderExportService {
   static Future<void> exportOrders(
@@ -54,7 +56,7 @@ class PurchaseOrderExportService {
         final bytes = _buildExcel(orders);
         await FileSaver.instance.saveFile(
           name:
-              'Purchase_Orders_${DateFormat('yyyyMMdd').format(DateTime.now())}',
+              'Purchase_Orders_${DateFormat('yyyyMMdd').format(TimeUtils.nowQatar())}',
           bytes: Uint8List.fromList(bytes),
           fileExtension: 'xlsx',
           mimeType: MimeType.microsoftExcel,
@@ -63,7 +65,7 @@ class PurchaseOrderExportService {
         final bytes = await _buildPdf(orders);
         await FileSaver.instance.saveFile(
           name:
-              'Purchase_Orders_${DateFormat('yyyyMMdd').format(DateTime.now())}',
+              'Purchase_Orders_${DateFormat('yyyyMMdd').format(TimeUtils.nowQatar())}',
           bytes: Uint8List.fromList(bytes),
           fileExtension: 'pdf',
           mimeType: MimeType.pdf,
@@ -119,7 +121,7 @@ class PurchaseOrderExportService {
     summarySheet.appendRow([
       excel_lib.TextCellValue('Generated At'),
       excel_lib.TextCellValue(
-          DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now())),
+          DateFormat('yyyy-MM-dd HH:mm').format(TimeUtils.nowQatar())),
     ]);
     summarySheet.appendRow([
       excel_lib.TextCellValue('Total Orders'),
@@ -131,7 +133,8 @@ class PurchaseOrderExportService {
     ]);
     for (final entry in statusCounts.entries) {
       summarySheet.appendRow([
-        excel_lib.TextCellValue('Status: ${entry.key}'),
+        excel_lib.TextCellValue(
+            SpreadsheetSecurity.sanitizeCell('Status: ${entry.key}')),
         excel_lib.IntCellValue(entry.value),
       ]);
     }
@@ -151,16 +154,19 @@ class PurchaseOrderExportService {
 
     for (final order in orders) {
       ordersSheet.appendRow([
-        excel_lib.TextCellValue(order.poNumber),
+        excel_lib.TextCellValue(
+            SpreadsheetSecurity.sanitizeCell(order.poNumber)),
         excel_lib.TextCellValue(_formatDate(order.orderDate)),
-        excel_lib.TextCellValue(order.supplierName),
-        excel_lib.TextCellValue(order.status),
+        excel_lib.TextCellValue(
+            SpreadsheetSecurity.sanitizeCell(order.supplierName)),
+        excel_lib.TextCellValue(SpreadsheetSecurity.sanitizeCell(order.status)),
         excel_lib.IntCellValue(order.itemsCount),
         excel_lib.DoubleCellValue(order.totalAmount),
         excel_lib.TextCellValue(_formatDate(order.expectedDeliveryDate)),
         excel_lib.TextCellValue(_formatDate(order.receivedDate)),
-        excel_lib.TextCellValue(order.createdBy),
-        excel_lib.TextCellValue(order.notes),
+        excel_lib.TextCellValue(
+            SpreadsheetSecurity.sanitizeCell(order.createdBy)),
+        excel_lib.TextCellValue(SpreadsheetSecurity.sanitizeCell(order.notes)),
       ]);
     }
 
@@ -240,7 +246,7 @@ class PurchaseOrderExportService {
                 ],
               ),
               pw.Text(
-                'Generated ${DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now())}',
+                'Generated ${DateFormat('yyyy-MM-dd HH:mm').format(TimeUtils.nowQatar())}',
                 style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700),
               ),
             ],
@@ -345,6 +351,6 @@ class PurchaseOrderExportService {
     if (date == null) {
       return '-';
     }
-    return DateFormat('yyyy-MM-dd').format(date);
+    return DateFormat('yyyy-MM-dd').format(TimeUtils.getRestaurantTime(date));
   }
 }

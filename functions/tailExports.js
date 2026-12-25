@@ -26,11 +26,78 @@ function registerTailExports(exports, deps) {
     onDocumentWritten,
     onRequest,
     onSchedule,
+    primaryBranchId,
     processBranchStatus,
     qrOrderTerminalForSession,
     requireServerFunctionFeature,
     serverFunctionFeatureEnabled
   } = deps;
+
+const QR_ACTIVE_REQUEST_STATUSES = ['pending', 'acknowledged', 'open', 'in_progress'];
+// Firestore caps combined IN disjunctions at 30: 7 * 4 = 28 <= 30.
+const QR_SESSION_REQUEST_CHUNK_SIZE = Math.max(1, Math.floor(30 / QR_ACTIVE_REQUEST_STATUSES.length));
+const QR_TABLE_ROOTS = ['Tables', 'tables', 'DineInTables'];
+
+function resolveQrSessionBranchId(session = {}) {
+    if (typeof primaryBranchId === 'function') {
+        const resolved = primaryBranchId(session);
+        if (resolved) return resolved;
+    }
+    return normalizeIdList(session.branchIds)[0] || '';
+}
+
+function resolveBranchTableRoot(branchData = {}, tableId = '') {
+    const cleanId = String(tableId || '').trim();
+    for (const root of QR_TABLE_ROOTS) {
+        const map = branchData?.[root];
+        if (map && typeof map === 'object' && !Array.isArray(map) && Object.prototype.hasOwnProperty.call(map, cleanId)) {
+            return { root, table: map[cleanId] || {}, exists: true };
+        }
+    }
+    return { root: 'Tables', table: null, exists: false };
+}
+
+async function applyBranchTableUpdatesSafely(branchSessionEntries, markDirty = false) {
+    const grouped = new Map();
+    for (const entry of branchSessionEntries) {
+        if (!entry.branchId || !entry.tableId) continue;
+        if (!grouped.has(entry.branchId)) grouped.set(entry.branchId, []);
+        grouped.get(entry.branchId).push(entry);
+    }
+
+    let updatedBranchCount = 0;
+    for (const [branchId, entries] of grouped.entries()) {
+        try {
+            const branchRef = db.collection('Branch').doc(branchId);
+            const branchSnap = await branchRef.get();
+            if (!branchSnap.exists) {
+                logger.warn(`[QR] Timeout cleanup skipped missing Branch/${branchId}`);
+                continue;
+            }
+            const branchData = branchSnap.data() || {};
+            const update = {};
+            for (const { tableId, sessionId } of entries) {
+                const { root, table, exists } = resolveBranchTableRoot(branchData, tableId);
+                if (!exists) continue;
+                // Only clear QR session flags if this session still owns the table
+                if (table.qrSessionId && table.qrSessionId !== sessionId) continue;
+                update[`${root}.${tableId}.qrSessionActive`] = false;
+                update[`${root}.${tableId}.qrSessionId`] = FieldValue.delete();
+                if (markDirty) {
+                    update[`${root}.${tableId}.status`] = 'dirty';
+                    update[`${root}.${tableId}.dirtyAt`] = FieldValue.serverTimestamp();
+                }
+            }
+            if (Object.keys(update).length > 0) {
+                await branchRef.update(update);
+                updatedBranchCount++;
+            }
+        } catch (err) {
+            logger.warn(`[QR] Timeout cleanup branch update failed for ${branchId}:`, err?.message || err);
+        }
+    }
+    return updatedBranchCount;
+}
 
 exports.qrSessionTimeoutCheck = onSchedule(
     { schedule: "every 5 minutes", region: GCP_LOCATION },
@@ -48,11 +115,10 @@ exports.qrSessionTimeoutCheck = onSchedule(
 
         if (!staleSessions.empty) {
             const sessionUpdates = [];
-            const branchUpdateMap = new Map(); // branchId -> update payload
 
             for (const doc of staleSessions.docs) {
-                const session = doc.data();
-                const sessionBranchId = primaryBranchId(session);
+                const session = doc.data() || {};
+                const sessionBranchId = resolveQrSessionBranchId(session);
                 if (!sessionBranchId) continue;
 
                 const orderIds = normalizeIdList(session.orderIds).slice(0, 20);
@@ -67,14 +133,12 @@ exports.qrSessionTimeoutCheck = onSchedule(
                     if (!allTerminal) continue; // Skip — has genuinely active orders
                 }
 
-                sessionUpdates.push({ ref: doc.ref, tableId: session.tableId, sessionId: doc.id });
-
-                if (!branchUpdateMap.has(sessionBranchId)) {
-                    branchUpdateMap.set(sessionBranchId, {});
-                }
-                const branchUpdate = branchUpdateMap.get(sessionBranchId);
-                branchUpdate[`Tables.${session.tableId}.qrSessionActive`] = false;
-                branchUpdate[`Tables.${session.tableId}.qrSessionId`] = FieldValue.delete();
+                sessionUpdates.push({
+                    ref: doc.ref,
+                    branchId: sessionBranchId,
+                    tableId: session.tableId,
+                    sessionId: doc.id,
+                });
             }
 
             if (sessionUpdates.length > 0) {
@@ -85,16 +149,18 @@ exports.qrSessionTimeoutCheck = onSchedule(
                         closedAt: now,
                         closeReason: 'timeout',
                         closedReason: 'timeout',
+                        lastActivityAt: now,
+                        qrSessionRevision: FieldValue.increment(1),
                     });
                 }
                 await sessionBatch.commit();
 
-                // Resolve orphaned service requests for timed-out sessions
+                // Resolve orphaned service requests for timed-out sessions (disjunction-safe chunk size)
                 const closingSessionIds = sessionUpdates.map(({ sessionId }) => sessionId);
-                for (const chunk of chunkArray(closingSessionIds, 30)) {
+                for (const chunk of chunkArray(closingSessionIds, QR_SESSION_REQUEST_CHUNK_SIZE)) {
                     const orphanedRequests = await db.collection('qr_service_requests')
                         .where('sessionId', 'in', chunk)
-                        .where('status', 'in', ['pending', 'acknowledged'])
+                        .where('status', 'in', QR_ACTIVE_REQUEST_STATUSES)
                         .limit(100)
                         .get();
                     if (!orphanedRequests.empty) {
@@ -112,13 +178,8 @@ exports.qrSessionTimeoutCheck = onSchedule(
                     }
                 }
 
-                const branchBatch = db.batch();
-                for (const [branchId, updatePayload] of branchUpdateMap.entries()) {
-                    branchBatch.update(db.collection('Branch').doc(branchId), updatePayload);
-                }
-                await branchBatch.commit();
-
-                logger.log(`[QR] Auto-closed ${sessionUpdates.length} stale sessions across ${branchUpdateMap.size} branches`);
+                const updatedBranches = await applyBranchTableUpdatesSafely(sessionUpdates, false);
+                logger.log(`[QR] Auto-closed ${sessionUpdates.length} stale sessions across ${updatedBranches} branches`);
             }
         }
 
@@ -131,60 +192,75 @@ exports.qrSessionTimeoutCheck = onSchedule(
             .get();
 
         if (!stuckPaymentSessions.empty) {
-            const paymentSessionBatch = db.batch();
-            const stuckBranchMap = new Map();
-            const stuckSessionIds = [];
+            const stuckUpdates = [];
 
             for (const doc of stuckPaymentSessions.docs) {
-                const session = doc.data();
-                const branchId = primaryBranchId(session);
+                const session = doc.data() || {};
+                const branchId = resolveQrSessionBranchId(session);
                 if (!branchId) continue;
-                stuckSessionIds.push(doc.id);
 
-                paymentSessionBatch.update(doc.ref, {
-                    status: 'closed',
-                    closedAt: now,
-                    closeReason: 'payment_timeout',
-                    closedReason: 'payment_timeout',
-                });
-
-                if (!stuckBranchMap.has(branchId)) stuckBranchMap.set(branchId, {});
-                const update = stuckBranchMap.get(branchId);
-                update[`Tables.${session.tableId}.qrSessionActive`] = false;
-                update[`Tables.${session.tableId}.qrSessionId`] = FieldValue.delete();
-                update[`Tables.${session.tableId}.status`] = 'dirty';
-            }
-
-            await paymentSessionBatch.commit();
-
-            // Resolve orphaned service requests for stuck payment sessions
-            for (const chunk of chunkArray(stuckSessionIds, 30)) {
-                const orphanedRequests = await db.collection('qr_service_requests')
-                    .where('sessionId', 'in', chunk)
-                    .where('status', 'in', ['pending', 'acknowledged'])
-                    .limit(100)
-                    .get();
-                if (!orphanedRequests.empty) {
-                    const reqBatch = db.batch();
-                    orphanedRequests.docs.forEach((doc) => {
-                        reqBatch.update(doc.ref, {
-                            status: 'resolved',
-                            resolvedAt: now,
-                            resolvedBy: 'system_timeout',
-                            resolution: 'session_payment_timeout',
-                        });
-                    });
-                    await reqBatch.commit();
+                // Guard against closing waiting_payment sessions that still have unpaid/active orders
+                const orderIds = normalizeIdList(session.orderIds).slice(0, 20);
+                if (orderIds.length > 0) {
+                    const orderSnaps = await Promise.all(
+                        orderIds.map((id) => db.collection('Orders').doc(id).get())
+                    );
+                    const allTerminal = orderSnaps.every((snap) =>
+                        !snap.exists || qrOrderTerminalForSession(snap.data() || {})
+                    );
+                    if (!allTerminal) {
+                        logger.warn(`[QR] Keeping stuck waiting_payment session ${doc.id} open due to active unpaid orders`);
+                        continue;
+                    }
                 }
+
+                stuckUpdates.push({
+                    ref: doc.ref,
+                    branchId,
+                    tableId: session.tableId,
+                    sessionId: doc.id,
+                });
             }
 
-            const branchBatch2 = db.batch();
-            for (const [branchId, payload] of stuckBranchMap.entries()) {
-                branchBatch2.update(db.collection('Branch').doc(branchId), payload);
-            }
-            await branchBatch2.commit();
+            if (stuckUpdates.length > 0) {
+                const paymentSessionBatch = db.batch();
+                for (const { ref } of stuckUpdates) {
+                    paymentSessionBatch.update(ref, {
+                        status: 'closed',
+                        closedAt: now,
+                        closeReason: 'payment_timeout',
+                        closedReason: 'payment_timeout',
+                        lastActivityAt: now,
+                        qrSessionRevision: FieldValue.increment(1),
+                    });
+                }
+                await paymentSessionBatch.commit();
 
-            logger.log(`[QR] Auto-closed ${stuckPaymentSessions.size} stuck waiting_payment sessions across ${stuckBranchMap.size} branches`);
+                // Resolve orphaned service requests for stuck payment sessions (disjunction-safe chunk size)
+                const stuckSessionIds = stuckUpdates.map(({ sessionId }) => sessionId);
+                for (const chunk of chunkArray(stuckSessionIds, QR_SESSION_REQUEST_CHUNK_SIZE)) {
+                    const orphanedRequests = await db.collection('qr_service_requests')
+                        .where('sessionId', 'in', chunk)
+                        .where('status', 'in', QR_ACTIVE_REQUEST_STATUSES)
+                        .limit(100)
+                        .get();
+                    if (!orphanedRequests.empty) {
+                        const reqBatch = db.batch();
+                        orphanedRequests.docs.forEach((doc) => {
+                            reqBatch.update(doc.ref, {
+                                status: 'resolved',
+                                resolvedAt: now,
+                                resolvedBy: 'system_timeout',
+                                resolution: 'session_payment_timeout',
+                            });
+                        });
+                        await reqBatch.commit();
+                    }
+                }
+
+                const updatedBranches = await applyBranchTableUpdatesSafely(stuckUpdates, true);
+                logger.log(`[QR] Auto-closed ${stuckUpdates.length} stuck waiting_payment sessions across ${updatedBranches} branches`);
+            }
         }
     }
 );
@@ -276,6 +352,7 @@ require("./attendanceFunctions").registerAttendanceFunctions(exports, {
     loadCallableStaffData,
     normalizeStaffRole,
     hasTruthyPermission,
+    requireServerFunctionFeature,
 });
 
 require("./payrollFunctions").registerPayrollFunctions(exports, {
@@ -288,6 +365,7 @@ require("./payrollFunctions").registerPayrollFunctions(exports, {
     loadCallableStaffData,
     normalizeStaffRole,
     hasTruthyPermission,
+    requireServerFunctionFeature,
 });
 
 // ── Aggregator Order Integration Functions ──
@@ -415,7 +493,10 @@ exports.pushMenuCatalogToAggregators = onCall(
 
 exports.pushCouponToAggregator = onCall(
     { region: GCP_LOCATION },
-    async (request) => handlePushCouponToAggregator(request)
+    async (request) => {
+        await requireServerFunctionFeature('pushCouponToAggregator');
+        return handlePushCouponToAggregator(request);
+    }
 );
 
 exports.syncMenuItemToAggregators = onCall(
@@ -1065,33 +1146,34 @@ exports.validateOrderPricing = onDocumentCreated(
         if (data.pricingIntegrityVerified || data.pricingIntegrityFailed) return null;
         if (data.requiresReview && data.fraudFlag) return null;
 
-        // ── Skip POS-originated orders ─────────────────────────────────────
-        // POS orders (dine-in, takeaway, or any order tagged orderSource=pos)
-        // are placed by trusted staff on internal terminals. They can have
-        // cashier discounts, combo pricing, and service charges that this
-        // function cannot account for. Fraud-checking your own staff makes
-        // no sense and causes false blocks on the KDS.
+        // ── Skip verified staff POS and external aggregator orders ──────────
+        // Never skip based solely on orderType (dine_in / takeaway / pickup),
+        // because kiosk/web clients can spoof orderType to bypass pricing checks.
         const orderType = (data.Order_type || data.orderType || '').toLowerCase().trim();
         const orderSource = (data.orderSource || data.source || '').toLowerCase().trim();
-        const isPosOrder = orderSource === 'pos' ||
-            orderType === 'dine_in' ||
-            orderType === 'dinein' ||
-            orderType === 'dine-in' ||
-            orderType === 'takeaway' ||
-            orderType === 'take_away' ||
-            orderType === 'pickup';
+        const isKioskOrder = orderSource === 'kiosk' ||
+            data.kioskUnpaid === true ||
+            String(data.paymentTiming || '').toLowerCase().trim() === 'pay_at_cashier';
+        const hasStaffAttribution = Boolean(
+            data.staffId ||
+            data.cashierId ||
+            data.createdByStaffId ||
+            data.registerSessionId ||
+            data.posSessionId ||
+            data.orderPlacedByStaff === true
+        );
+        const isVerifiedPosOrder = orderSource === 'pos' && !isKioskOrder && hasStaffAttribution;
 
-        const isAggregatorOrder = orderSource === 'aggregator' ||
+        const isExternalAggregator = orderSource === 'aggregator' ||
             data.isAggregatorOrder === true ||
             ['talabat', 'snoonu', 'keeta', 'rafeeq', 'deliveroo'].includes(orderSource) ||
             ['talabat', 'snoonu', 'keeta', 'rafeeq', 'deliveroo'].includes((data.aggregatorSource || '').toLowerCase()) ||
             data.testData === true;
 
-        if (isPosOrder || isAggregatorOrder) {
-            // Mark verified immediately — no check needed for POS or external aggregator orders
+        if (isVerifiedPosOrder || isExternalAggregator) {
             await snap.ref.update({
                 pricingIntegrityVerified: true,
-                pricingIntegritySkipped: isAggregatorOrder ? 'aggregator_order' : 'pos_order',
+                pricingIntegritySkipped: isExternalAggregator ? 'aggregator_order' : 'pos_order',
                 pricingIntegrityFailed: false,
                 fraudFlag: false,
                 requiresReview: false
@@ -1099,35 +1181,102 @@ exports.validateOrderPricing = onDocumentCreated(
             return null;
         }
 
-        const db = admin.firestore();
+        const {
+            normalizeChannel,
+            normalizeCouponDoc,
+            evaluateCouponEligibility,
+            calculateCouponDiscount,
+            evaluateComboAvailability,
+            evaluatePromoSaleEligibility,
+            computePromoSaleDiscount,
+            lookupCouponRef,
+            countUserCouponRedemptions,
+        } = require('./promotionsBackend');
+
         const orderId = event.params.orderId;
+        const primaryBranch = Array.isArray(data.branchIds) && data.branchIds.length > 0
+            ? String(data.branchIds[0])
+            : String(data.branchId || '').trim();
+        const orderChannel = normalizeChannel(
+            isKioskOrder ? 'kiosk' : (orderSource || 'direct_web')
+        );
+        const now = new Date();
 
         try {
             let calculatedSubtotal = 0;
-            let requiresReview = false;
             let integrityLog = [];
+            let couponValid = true;
+            let couponRejectionReason = null;
 
-            // 1. Fetch Authoritative Menu Items
+            // 1. Fetch Authoritative Menu Items & Combos
             const menuCache = {};
-            const itemIds = [...new Set(data.items.map(i => i.itemId || i.id).filter(Boolean))];
-            
+            const comboCache = {};
+            const itemIds = [...new Set(
+                data.items
+                    .filter(i => i && i.isCombo !== true && !i.comboId)
+                    .map(i => i.itemId || i.id)
+                    .filter(Boolean)
+            )];
+            const comboIds = [...new Set(
+                data.items
+                    .filter(i => i && (i.isCombo === true || Boolean(i.comboId)))
+                    .map(i => i.comboId || i.itemId || i.id)
+                    .filter(Boolean)
+            )];
+
             if (itemIds.length > 0) {
                 const chunks = [];
                 for (let i = 0; i < itemIds.length; i += 10) chunks.push(itemIds.slice(i, i + 10));
-                
                 for (const chunk of chunks) {
-                    const snaps = await Promise.all(chunk.map(id => db.collection('menu_items').doc(id).get()));
+                    const snaps = await Promise.all(chunk.map(id => db.collection('menu_items').doc(String(id)).get()));
                     snaps.forEach(s => {
                         if (s.exists) menuCache[s.id] = s.data();
                     });
                 }
             }
 
-            // 2. Base Pricing & Variants
+            if (comboIds.length > 0) {
+                const chunks = [];
+                for (let i = 0; i < comboIds.length; i += 10) chunks.push(comboIds.slice(i, i + 10));
+                for (const chunk of chunks) {
+                    const snaps = await Promise.all(chunk.map(id => db.collection('combos').doc(String(id)).get()));
+                    snaps.forEach(s => {
+                        if (s.exists) comboCache[s.id] = s.data();
+                    });
+                }
+            }
+
+            // 2. Base Pricing, Combos, Variants & Add-ons
             for (const item of data.items) {
+                if (!item || typeof item !== 'object') continue;
+                const qty = Math.max(1, parseInt(item.quantity ?? item.qty, 10) || 1);
+                const isCombo = item.isCombo === true || Boolean(item.comboId);
+
+                if (isCombo) {
+                    const comboId = String(item.comboId || item.itemId || item.id || '').trim();
+                    const comboData = comboCache[comboId];
+                    if (!comboData) {
+                        const fallbackPrice = parseFloat(item.price) || 0;
+                        calculatedSubtotal += fallbackPrice * qty;
+                        integrityLog.push(`Combo not found in authoritative source: ${comboId} (used order price: ${fallbackPrice})`);
+                        continue;
+                    }
+                    const availability = evaluateComboAvailability(comboData, {
+                        now,
+                        branchId: primaryBranch,
+                        quantity: qty,
+                    });
+                    if (!availability.available) {
+                        integrityLog.push(`Combo unavailable (${comboId}): ${availability.reason}`);
+                    }
+                    const authComboPrice = parseFloat(comboData.comboPrice) || 0;
+                    calculatedSubtotal += authComboPrice * qty;
+                    continue;
+                }
+
                 const itemId = item.itemId || item.id;
                 const menuData = menuCache[itemId];
-                
+
                 let itemTruePrice = 0;
                 if (!menuData) {
                     // Soft issue: item not found in DB cache. Use reported price so calculation doesn't break.
@@ -1136,9 +1285,7 @@ exports.validateOrderPricing = onDocumentCreated(
                 } else {
                     itemTruePrice = parseFloat(menuData.discountedPrice !== undefined && menuData.discountedPrice !== null ? menuData.discountedPrice : menuData.price) || 0;
                 }
-                
-                const qty = Math.max(1, parseInt(item.quantity) || 1);
-                
+
                 // Variants mapping
                 if (item.variants && typeof item.variants === 'object' && menuData) {
                     const authoritativeVariants = menuData.variants || {};
@@ -1166,23 +1313,24 @@ exports.validateOrderPricing = onDocumentCreated(
                         }
                     }
                 }
-                
-                // Addons/Modifiers mapping
+
+                // Addons/Modifiers mapping (respect count/quantity)
                 let modTotal = 0;
                 if (item.addons && Array.isArray(item.addons)) {
                     const allowedAddons = menuData && Array.isArray(menuData.addons) ? menuData.addons : [];
                     for (const reqAddon of item.addons) {
-                        const reqName = (reqAddon.name || reqAddon).toString().toLowerCase().trim();
+                        const isObj = reqAddon && typeof reqAddon === 'object';
+                        const reqName = (isObj ? (reqAddon.name || '') : reqAddon).toString().toLowerCase().trim();
+                        const addonCount = isObj
+                            ? Math.max(1, parseInt(reqAddon.count ?? reqAddon.quantity, 10) || 1)
+                            : 1;
                         const match = allowedAddons.find(a => (a.name || '').toLowerCase().trim() === reqName);
                         if (match) {
-                            modTotal += parseFloat(match.price) || 0;
+                            modTotal += (parseFloat(match.price) || 0) * addonCount;
                         } else {
-                            // If addon price is explicitly in request, use it
-                            const reqPrice = parseFloat(reqAddon.price) || 0;
-                            modTotal += reqPrice;
-                            if (!match) {
-                                integrityLog.push(`Add-on not found in menu definition: ${reqName}`);
-                            }
+                            const reqPrice = isObj ? (parseFloat(reqAddon.price) || 0) : 0;
+                            modTotal += reqPrice * addonCount;
+                            integrityLog.push(`Add-on not found in menu definition: ${reqName}`);
                         }
                     }
                 }
@@ -1190,41 +1338,85 @@ exports.validateOrderPricing = onDocumentCreated(
                 calculatedSubtotal += (itemTruePrice * qty) + (modTotal * qty);
             }
 
-            // 3. Discount/Coupon Engine
+            // 3. Discount/Coupon Engine (canonical 'coupons' collection + eligibility checks)
             let couponDiscount = 0;
-            if (data.couponId || data.couponCode) {
-                const couponId = data.couponId || data.couponCode;
-                const couponSnap = await db.collection('Coupons').doc(couponId).get();
-                if (couponSnap.exists) {
-                    const coupon = couponSnap.data();
-                    if (coupon.type === 'percentage') {
-                        let calcDisc = calculatedSubtotal * ((parseFloat(coupon.discount) || 0) / 100);
-                        if (coupon.maxDiscount && calcDisc > coupon.maxDiscount) {
-                            calcDisc = coupon.maxDiscount;
-                        }
-                        couponDiscount = calcDisc;
+            const couponLookupKey = String(data.couponId || data.couponCode || '').trim();
+            if (couponLookupKey) {
+                const couponSnap = await lookupCouponRef(db, couponLookupKey);
+                if (couponSnap) {
+                    const normalizedCoupon = normalizeCouponDoc(couponSnap.data() || {}, couponSnap.id);
+                    let userUsageCount = 0;
+                    const userId = String(data.userId || data.customerId || '').trim();
+                    if (userId && normalizedCoupon.maxUsesPerUser > 0) {
+                        userUsageCount = await countUserCouponRedemptions(db, couponSnap.id, userId);
+                    }
+                    const eligibility = evaluateCouponEligibility(normalizedCoupon, {
+                        now,
+                        branchId: primaryBranch,
+                        channel: orderChannel,
+                        subtotal: calculatedSubtotal,
+                        userUsageCount,
+                    });
+                    if (eligibility.eligible) {
+                        couponDiscount = calculateCouponDiscount(normalizedCoupon, calculatedSubtotal);
                     } else {
-                        couponDiscount = parseFloat(coupon.discount) || 0;
+                        couponValid = false;
+                        couponRejectionReason = eligibility.reason;
+                        integrityLog.push(`Coupon rejected (${eligibility.reason}): ${eligibility.message}`);
                     }
                 } else {
-                    integrityLog.push(`Coupon not found: ${couponId}`);
+                    couponValid = false;
+                    couponRejectionReason = 'not_found';
+                    integrityLog.push(`Coupon not found: ${couponLookupKey}`);
                 }
+            }
+
+            // 3b. Promotional Sale Validation (bounded server-side check)
+            let promoDiscount = 0;
+            const claimedPromoDiscount = Math.max(0, parseFloat(data.promoDiscount) || 0);
+            const promoId = String(data.promoId || '').trim();
+            if (promoId) {
+                const promoSnap = await db.collection('promoSales').doc(promoId).get();
+                if (promoSnap.exists) {
+                    const promoData = promoSnap.data() || {};
+                    const promoCheck = evaluatePromoSaleEligibility(promoData, {
+                        now,
+                        branchId: primaryBranch,
+                        channel: orderChannel,
+                        subtotal: calculatedSubtotal,
+                    });
+                    if (promoCheck.eligible) {
+                        const maxAllowedPromo = computePromoSaleDiscount(promoData, calculatedSubtotal);
+                        if (claimedPromoDiscount > 0) {
+                            promoDiscount = Math.min(claimedPromoDiscount, maxAllowedPromo);
+                            if (claimedPromoDiscount > maxAllowedPromo + 0.01) {
+                                integrityLog.push(`Promo discount capped: claimed ${claimedPromoDiscount.toFixed(2)}, max allowed ${maxAllowedPromo.toFixed(2)}`);
+                            }
+                        } else {
+                            promoDiscount = maxAllowedPromo;
+                        }
+                    } else {
+                        integrityLog.push(`Promo sale rejected (${promoCheck.reason}): ${promoCheck.message}`);
+                    }
+                } else {
+                    integrityLog.push(`Promo sale not found: ${promoId}`);
+                }
+            } else if (claimedPromoDiscount > 0) {
+                integrityLog.push(`Unverified promoDiscount (${claimedPromoDiscount.toFixed(2)}) claimed without promoId`);
             }
 
             // 4. Delivery Engine (Haversine Distance matching cartScreen.dart)
             let deliveryFee = 0;
-            const orderType = (data.Order_type || data.orderType || '').toLowerCase().trim();
             if (orderType === 'delivery') {
-                const branchId = Array.isArray(data.branchIds) ? data.branchIds[0] : null;
-                if (branchId) {
-                    const branchSnap = await db.collection('Branch').doc(branchId).get();
+                if (primaryBranch) {
+                    const branchSnap = await db.collection('Branch').doc(primaryBranch).get();
                     if (branchSnap.exists) {
                         const branchData = branchSnap.data();
-                        
+
                         const freeDeliveryRange = parseFloat(branchData.freeDeliveryRange) || 0;
                         const noDeliveryRange = parseFloat(branchData.noDeliveryRange) || 0;
                         const branchDeliveryFee = parseFloat(branchData.deliveryFee) || 0;
-                        
+
                         const userGeo = data.deliveryAddress && data.deliveryAddress.geolocation;
                         const branchGeo = branchData.address && branchData.address.geolocation;
 
@@ -1232,10 +1424,10 @@ exports.validateOrderPricing = onDocumentCreated(
                             const R = 6371;
                             const dLat = (branchGeo.latitude - userGeo.latitude) * Math.PI / 180;
                             const dLon = (branchGeo.longitude - userGeo.longitude) * Math.PI / 180;
-                            const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+                            const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
                                       Math.cos(userGeo.latitude * Math.PI / 180) * Math.cos(branchGeo.latitude * Math.PI / 180) *
-                                      Math.sin(dLon/2) * Math.sin(dLon/2);
-                            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+                                      Math.sin(dLon / 2) * Math.sin(dLon / 2);
+                            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
                             const distance = R * c;
 
                             if (distance <= freeDeliveryRange) {
@@ -1251,20 +1443,37 @@ exports.validateOrderPricing = onDocumentCreated(
                             deliveryFee = branchDeliveryFee;
                         }
                     } else {
-                        integrityLog.push(`Branch not found: ${branchId}`);
+                        integrityLog.push(`Branch not found: ${primaryBranch}`);
                     }
                 }
             }
 
-            const reportedTotal = parseFloat(data.totalAmount || 0);
-            const authoritativeTotal = calculatedSubtotal + deliveryFee - couponDiscount;
+            // Include exclusive tax in authoritative total (avoid double-counting tax-inclusive prices)
+            const isTaxInclusive = data.isTaxInclusive !== false;
+            const exclusiveTax = isTaxInclusive
+                ? Math.max(0, parseFloat(data.exclusiveTaxAmount) || 0)
+                : Math.max(0, parseFloat(data.exclusiveTaxAmount ?? data.taxAmount) || 0);
 
-            // 5. Final Evaluation — Hard block ONLY on genuine total mismatch (> ₹2 tolerance)
+            const reportedTotal = parseFloat(data.totalAmount || 0);
+            const authoritativeTotal = Math.max(
+                0,
+                calculatedSubtotal + exclusiveTax + deliveryFee - couponDiscount - promoDiscount
+            );
+
+            // 5. Final Evaluation — Hard block ONLY on genuine total mismatch (> QAR 2.00 tolerance)
             const isMismatch = Math.abs(authoritativeTotal - reportedTotal) > 2.0;
-            
+
+            const resultFields = {
+                pricingIntegrityCouponValid: couponValid,
+                pricingIntegrityAuthoritativeTotal: Math.round(authoritativeTotal * 100) / 100,
+                ...(couponRejectionReason ? { pricingIntegrityCouponRejection: couponRejectionReason } : {}),
+                ...(promoDiscount > 0 ? { pricingIntegrityPromoDiscount: Math.round(promoDiscount * 100) / 100 } : {}),
+            };
+
             if (isMismatch) {
                 integrityLog.push(`Total mismatch: Expected ${authoritativeTotal.toFixed(2)}, Reported ${reportedTotal.toFixed(2)}`);
                 await snap.ref.update({
+                    ...resultFields,
                     pricingIntegrityFailed: true,
                     requiresReview: true,
                     fraudFlag: true,
@@ -1274,12 +1483,14 @@ exports.validateOrderPricing = onDocumentCreated(
             } else if (integrityLog.length > 0) {
                 // Soft warnings only — do NOT hard block KDS
                 await snap.ref.update({
+                    ...resultFields,
                     pricingIntegrityVerified: true,
                     pricingIntegrityWarning: true,
                     pricingIntegrityLog: integrityLog.join(' | ')
                 });
             } else {
                 await snap.ref.update({
+                    ...resultFields,
                     pricingIntegrityVerified: true
                 });
             }
@@ -1320,11 +1531,33 @@ exports.autoAcceptPendingPosOrders = onSchedule('every 2 minutes', async (event)
         pendingOrders.forEach(doc => {
             const data = doc.data();
             if (data.kitchenDecisionStatus === 'rejected') return;
+            const source = String(data.source || '').trim().toLowerCase();
+            const orderSource = String(data.orderSource || '').trim().toLowerCase();
+            const paymentTiming = String(data.paymentTiming || '').trim().toLowerCase();
+            const isAggregator = data.isAggregatorOrder === true ||
+                data.isAggregator === true ||
+                Boolean(data.aggregatorName);
+            // Kiosk orders MUST stay in `pending` until the cashier takes payment
+            // and explicitly releases them to `preparing`. Aggregator orders are
+            // excluded unless explicitly opted in.
+            if (
+                source === 'kiosk' ||
+                orderSource === 'kiosk' ||
+                data.kioskUnpaid === true ||
+                data.autoAcceptEnabled === false ||
+                paymentTiming === 'pay_at_cashier' ||
+                (isAggregator && data.autoAcceptEnabled !== true)
+            ) {
+                return;
+            }
             batch.update(doc.ref, {
                 status: 'preparing',
+                orderStatus: 'preparing',
                 kitchenDecisionStatus: 'accepted',
                 isAutoAccepted: true,
                 acceptedAt: now,
+                acceptedBy: 'pos_auto_accept',
+                'timestamps.preparing': now,
                 updatedAt: now
             });
             count++;
@@ -1374,6 +1607,7 @@ require("./paymentFunctions").registerPaymentFunctions(exports, {
 // --- COMPANY DELIVERY WALLET FUNCTIONS ---
 require("./companyWalletFunctions").registerCompanyWalletFunctions(exports, {
     onCall,
+    onSchedule,
     HttpsError,
     logger,
     GCP_LOCATION,
@@ -1382,6 +1616,7 @@ require("./companyWalletFunctions").registerCompanyWalletFunctions(exports, {
     FieldValue,
     loadCallableStaffData,
     normalizeStaffRole,
+    requireServerFunctionFeature,
 });
 
 // --- STAFF ROLE NORMALIZATION TRIGGER ---
@@ -1402,12 +1637,19 @@ exports.normalizeStaffRoleOnWrite = onDocumentWritten(
             'super_admin': 'super_admin', 'super admin': 'super_admin',
             'superadmin': 'super_admin', 'developer': 'super_admin',
             'dev_admin': 'super_admin', 'devadmin': 'super_admin',
+            'owner': 'super_admin',
             'admin': 'admin', 'master': 'super_admin',
             'branch_admin': 'branch_admin', 'branch admin': 'branch_admin',
             'branchadmin': 'branch_admin',
             'branch_manager': 'branch_manager', 'branch manager': 'branch_manager',
             'branchmanager': 'branch_manager', 'manager': 'branch_manager',
-            'cashier': 'cashier', 'waiter': 'waiter', 'chef': 'chef',
+            'cashier': 'cashier', 'pos_user': 'cashier', 'pos_operator': 'cashier',
+            'pos_cashier': 'cashier', 'pos_staff': 'cashier', 'cashier_staff': 'cashier',
+            'counter': 'cashier', 'counter_staff': 'cashier', 'pos': 'cashier',
+            'waiter': 'waiter',
+            'chef': 'chef', 'kitchen': 'chef', 'kitchen_staff': 'chef',
+            'kitchenstaff': 'chef', 'cook': 'chef', 'kds': 'chef', 'kds_staff': 'chef',
+            'kds_user': 'chef', 'head_chef': 'chef', 'sous_chef': 'chef', 'line_cook': 'chef',
             'driver': 'driver', 'staff': 'staff',
         };
 
@@ -1526,6 +1768,37 @@ require("./posInventoryOutbox").registerPosInventoryOutboxFunctions(exports, {
     loadCallableStaffData,
     normalizeStaffRole,
     normalizeIdList,
+});
+
+// --- SERVER-SIDE DASHBOARD SUMMARY ROLLUPS (CQRS READ MODELS) ---
+require("./analytics/dashboardSummary").registerDashboardSummaryFunctions(exports, {
+    onDocumentWritten,
+    onSchedule,
+    onCall,
+    HttpsError,
+    logger,
+    GCP_LOCATION,
+    FIRESTORE_TRIGGER_REGION,
+    db,
+    FieldValue,
+    loadCallableStaffData,
+    normalizeStaffRole,
+    normalizeIdList,
+});
+// --- PROMOTIONS BACKEND FUNCTIONS (COUPONS / COMBOS / PROMO SALES / AUDIT / EXPIRY) ---
+require("./promotionsBackend").registerPromotionsBackendFunctions(exports, {
+    onCall,
+    onDocumentCreated,
+    onDocumentUpdated,
+    onDocumentWritten,
+    onSchedule,
+    HttpsError,
+    logger,
+    GCP_LOCATION,
+    FIRESTORE_TRIGGER_REGION,
+    db,
+    FieldValue,
+    loadCallableStaffData,
 });
 }
 

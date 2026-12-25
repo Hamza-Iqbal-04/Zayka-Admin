@@ -751,7 +751,8 @@ class OrderService {
                 newStatus == AppConstants.statusPreparing &&
                     currentStatus != AppConstants.statusPending &&
                     currentStatus != AppConstants.statusPreparing &&
-                    currentStatus != AppConstants.statusCancelled;
+                    currentStatus != AppConstants.statusCancelled &&
+                    currentStatus != AppConstants.statusRefunded;
 
             if (AppConstants.isTerminalStatus(currentStatus) &&
                 !isRecallToKitchen &&
@@ -828,10 +829,33 @@ class OrderService {
             }
 
             // INDUSTRY GRADE FIX: Auto-Assignment Loop Bug
-            // If KDS recalls an order, instantly strip the old rider to prevent ghost dispatching.
+            // If KDS recalls an order, instantly strip the old rider and suppress
+            // automatic re-dispatch to prevent ghost dispatching.
             if (isRecallToKitchen) {
               updateData['riderId'] = FieldValue.delete();
               updateData['autoAssignStarted'] = FieldValue.delete();
+              updateData['suppressAutoAssign'] = true;
+              updateData['isRecall'] = true;
+              updateData['previousStatus'] = currentStatus;
+              updateData['recalledAt'] = FieldValue.serverTimestamp();
+              updateData['hasActiveAddOns'] = false;
+              updateData['previousItemCount'] = 0;
+              updateData['servedAt'] = FieldValue.delete();
+              updateData['timestamps.served'] = FieldValue.delete();
+              updateData['completedAt'] = FieldValue.delete();
+              updateData['preparedAt'] = FieldValue.delete();
+              updateData['timestamps.prepared'] = FieldValue.delete();
+              updateData['pickedUpAt'] = FieldValue.delete();
+              updateData['timestamps.pickedUp'] = FieldValue.delete();
+              updateData['timestamps.pickedup'] = FieldValue.delete();
+              updateData['deliveredAt'] = FieldValue.delete();
+              updateData['timestamps.delivered'] = FieldValue.delete();
+              updateData['collectedAt'] = FieldValue.delete();
+              updateData['timestamps.collected'] = FieldValue.delete();
+              updateData['timestamps.kds_handed_over'] = FieldValue.delete();
+              updateData['aggregatorHandoffStatus'] = FieldValue.delete();
+              updateData['aggregatorHandedAt'] = FieldValue.delete();
+              updateData['aggregatorDeliveredAt'] = FieldValue.delete();
             }
 
             if (newStatus == AppConstants.statusPreparing &&
@@ -933,8 +957,12 @@ class OrderService {
               if (isRecallToKitchen) {
                 transaction.update(driverRef, {
                   'assignedOrderId': '',
+                  'currentOrderId': FieldValue.delete(),
+                  'currentOfferOrderId': FieldValue.delete(),
                   'isAvailable': true,
                   'status': 'online',
+                  'driverStatus': 'online',
+                  'updatedAt': FieldValue.serverTimestamp(),
                 });
               } else if (AppConstants.statusEquals(
                 newStatus,
@@ -954,8 +982,12 @@ class OrderService {
                 if (orderType == 'delivery' || AppConstants.isDeliveryOrder(orderType)) {
                   transaction.update(driverRef, {
                     'assignedOrderId': '',
+                    'currentOrderId': FieldValue.delete(),
+                    'currentOfferOrderId': FieldValue.delete(),
                     'isAvailable': true,
                     'status': 'online',
+                    'driverStatus': 'online',
+                    'updatedAt': FieldValue.serverTimestamp(),
                   });
                 }
               }
@@ -1163,6 +1195,12 @@ class OrderService {
     String orderId,
     PosPayment payment, {
     String? currentUserEmail,
+    String? registerSessionId,
+    String? operationId,
+    String? role,
+    List<String> branchIds = const <String>[],
+    bool isManager = false,
+    bool isSuperAdmin = false,
   }) async {
     await ConnectionUtils.requireOnline(action: 'mark orders paid');
     final sanitizedOrderId = InputSanitizer.sanitizeDocumentId(orderId);
@@ -1178,16 +1216,28 @@ class OrderService {
       if (!beforeSnap.exists) throw Exception("Order does not exist!");
       final beforeData = beforeSnap.data() as Map<String, dynamic>;
       final wasDeducted = beforeData['inventoryDeducted'] == true;
+      final orderBranchIds = branchIds.isNotEmpty
+          ? branchIds
+          : (beforeData['branchIds'] is List
+              ? List<String>.from(beforeData['branchIds'])
+              : <String>[]);
 
       await PaymentService.finalizePosPayment(
         orderIds: [sanitizedOrderId],
         payment: payment,
+        registerSessionId: registerSessionId,
+        operationId: operationId,
+        recordedBy: sanitizedEmail,
+        role: role,
+        branchIds: orderBranchIds,
+        isManager: isManager,
+        isSuperAdmin: isSuperAdmin,
       );
 
       final finalSnap = await orderRef.get();
       if (!finalSnap.exists) return;
       final finalData = finalSnap.data() as Map<String, dynamic>;
-      final branchIds = finalData['branchIds'] is List
+      final finalBranchIds = finalData['branchIds'] is List
           ? List<String>.from(finalData['branchIds'])
           : <String>[];
 
@@ -1195,7 +1245,7 @@ class OrderService {
         InventoryService()
             .deductForOrder(
           orderId: sanitizedOrderId,
-          branchIds: branchIds,
+          branchIds: finalBranchIds,
           recordedBy: sanitizedEmail,
         )
             .catchError((e) {
@@ -1212,7 +1262,7 @@ class OrderService {
       if (isDineIn && tableId.isNotEmpty) {
         unawaited(
           PosService.cleanupTableIfEmpty(
-            branchIds: branchIds,
+            branchIds: finalBranchIds,
             tableId: tableId,
           ).catchError((e) {
             debugPrint(

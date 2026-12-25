@@ -7,6 +7,7 @@ import 'package:printing/printing.dart';
 import 'package:flutter/material.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../constants.dart';
+import '../promotions/discount_engine.dart';
 
 class AnalyticsPdfService {
   /// Generates and previews/downloads an industry-grade PDF report.
@@ -22,6 +23,7 @@ class AnalyticsPdfService {
     required Map<String, int> orderTypeDistribution,
     int cancelledCount = 0,
     int refundedCount = 0,
+    int? totalAllOrders,
     List<Map<String, dynamic>>? topRiders,
     List<Map<String, dynamic>>? topCustomers,
     double totalInventoryValue = 0,
@@ -59,8 +61,11 @@ class AnalyticsPdfService {
 
     final dateFmt = DateFormat('MMM dd, yyyy');
     final timeFmt = DateFormat('dd/MM HH:mm');
+    final branchOrBrand = branchLabel.trim().isNotEmpty
+        ? branchLabel.trim()
+        : 'QORE Restaurant Analytics';
     final dateRangeStr =
-        '${dateFmt.format(dateRange.start)} – ${dateFmt.format(dateRange.end)}';
+        '${dateFmt.format(TimeUtils.getRestaurantTime(dateRange.start))} – ${dateFmt.format(TimeUtils.getRestaurantTime(dateRange.end))}';
 
     // ── Day-by-day + hourly breakdown ──────────────────────────────────────
     final Map<String, double> revenueByDay = {};
@@ -73,7 +78,19 @@ class AnalyticsPdfService {
         final ts = order['timestamp'];
         if (ts != null) {
           try {
-            dt = (ts as dynamic).toDate() as DateTime;
+            DateTime? rawDt;
+            if (ts is DateTime) {
+              rawDt = ts;
+            } else if (ts is int) {
+              rawDt = DateTime.fromMillisecondsSinceEpoch(ts);
+            } else if (ts is String) {
+              rawDt = DateTime.tryParse(ts);
+            } else {
+              rawDt = (ts as dynamic).toDate() as DateTime;
+            }
+            if (rawDt != null) {
+              dt = TimeUtils.getRestaurantTime(rawDt);
+            }
           } catch (_) {}
         }
         if (dt != null) {
@@ -81,15 +98,17 @@ class AnalyticsPdfService {
           final rawAmount = (order['totalAmount'] as num?)?.toDouble() ??
               (order['grandTotal'] as num?)?.toDouble() ??
               0.0;
-          final refunded = (order['refundAmount'] as num?)?.toDouble() ??
-              (order['refundedAmount'] as num?)?.toDouble() ??
-              0.0;
-          final amount = (rawAmount - refunded).clamp(0.0, double.infinity);
+          final safeAmount = rawAmount < 0 ? 0.0 : rawAmount;
+          final refunded = ((order['refundAmount'] as num?)?.toDouble() ??
+                  (order['refundedAmount'] as num?)?.toDouble() ??
+                  0.0)
+              .clamp(0.0, safeAmount);
+          final amount = (safeAmount - refunded).clamp(0.0, double.infinity);
           if (AppConstants.isRevenueOrder(order)) {
             revenueByDay[dayKey] = (revenueByDay[dayKey] ?? 0) + amount;
             countByDay[dayKey] = (countByDay[dayKey] ?? 0) + 1;
+            countByHour[dt.hour] = (countByHour[dt.hour] ?? 0) + 1;
           }
-          countByHour[dt.hour] = (countByHour[dt.hour] ?? 0) + 1;
         }
       }
     }
@@ -103,10 +122,42 @@ class AnalyticsPdfService {
       }
     });
 
-    // Order totalAmount is already post-discount, so netRevenue equals totalRevenue
-    // and grossBeforeDiscounts adds totalDiscount back instead of double-deducting.
+    // Order totalAmount is already post-discount, so netRevenue equals totalRevenue.
+    // Derive grossBeforeDiscounts from pre-discount ex-tax subtotals when available.
     final netRevenue = totalRevenue;
-    final grossBeforeDiscounts = totalRevenue + totalDiscount;
+    double preDiscountSubtotalSum = 0.0;
+    if (rawOrders != null) {
+      for (final order in rawOrders) {
+        if (!AppConstants.isRevenueOrder(order)) continue;
+        final sub = (order['subtotal'] as num?)?.toDouble() ??
+            (order['subTotal'] as num?)?.toDouble() ??
+            0.0;
+        final rawAmt = (order['totalAmount'] as num?)?.toDouble() ??
+            (order['grandTotal'] as num?)?.toDouble() ??
+            0.0;
+        final disc = DiscountEngine.resolveOrderDiscount(order);
+        final itemDiscs = order['items'] is Iterable
+            ? DiscountEngine.resolveItemDiscountTotal(
+                order['items'] as Iterable)
+            : 0.0;
+        if (sub > 0) {
+          preDiscountSubtotalSum += sub + itemDiscs;
+        } else {
+          final hasSplit = (order.containsKey('exclusiveTaxAmount') &&
+                  order['exclusiveTaxAmount'] != null) ||
+              (order.containsKey('inclusiveTaxAmount') &&
+                  order['inclusiveTaxAmount'] != null);
+          final taxToStrip = hasSplit
+              ? ((order['exclusiveTaxAmount'] as num?)?.toDouble() ?? 0.0)
+              : 0.0;
+          preDiscountSubtotalSum +=
+              (rawAmt - taxToStrip + disc + itemDiscs).clamp(0.0, double.infinity);
+        }
+      }
+    }
+    final grossBeforeDiscounts = preDiscountSubtotalSum > 0
+        ? preDiscountSubtotalSum
+        : totalRevenue + totalDiscount;
 
     // ── Build PDF ──────────────────────────────────────────────────────────
     pdf.addPage(
@@ -131,7 +182,7 @@ class AnalyticsPdfService {
                 pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.end,
                   children: [
-                    pw.Text('Chowking',
+                    pw.Text(branchOrBrand,
                         style: pw.TextStyle(
                             fontSize: 16,
                             fontWeight: pw.FontWeight.bold,
@@ -191,14 +242,18 @@ class AnalyticsPdfService {
           w.add(pw.SizedBox(height: 8));
 
           // ── KPI Row 2: Discount / Problems ────────────────────────────
+          final problemDenom = totalAllOrders ??
+              (rawOrders != null && rawOrders.isNotEmpty
+                  ? rawOrders.length
+                  : (totalOrders + cancelledCount + refundedCount));
           w.add(_kpiRow([
             _kpiCard('Total Discounts',
                 'QAR ${totalDiscount.toStringAsFixed(2)}', PdfColors.purple),
             _kpiCard('Cancelled', cancelledCount.toString(), PdfColors.red),
             _kpiCard(
                 'Problem Rate',
-                totalOrders > 0
-                    ? '${((cancelledCount + refundedCount) / totalOrders * 100).toStringAsFixed(1)}%'
+                problemDenom > 0
+                    ? '${((cancelledCount + refundedCount) / problemDenom * 100).clamp(0.0, 100.0).toStringAsFixed(1)}%'
                     : '0%',
                 PdfColors.amber),
           ]));
@@ -225,6 +280,8 @@ class AnalyticsPdfService {
             w.add(_sectionTitle('Day-by-Day Revenue Breakdown'));
             w.add(pw.SizedBox(height: 8));
             final dKeys = revenueByDay.keys.toList();
+            final dayBreakdownTotal =
+                revenueByDay.values.fold<double>(0.0, (a, b) => a + b);
             w.add(pw.TableHelper.fromTextArray(
               headerStyle: pw.TextStyle(
                   fontWeight: pw.FontWeight.bold,
@@ -240,8 +297,8 @@ class AnalyticsPdfService {
               data: dKeys.map((day) {
                 final rev = revenueByDay[day]!;
                 final cnt = countByDay[day] ?? 0;
-                final pct = totalRevenue > 0
-                    ? (rev / totalRevenue * 100).toStringAsFixed(1)
+                final pct = dayBreakdownTotal > 0
+                    ? (rev / dayBreakdownTotal * 100).toStringAsFixed(1)
                     : '0.0';
                 return [day, cnt.toString(), rev.toStringAsFixed(2), '$pct%'];
               }).toList(),
@@ -258,7 +315,7 @@ class AnalyticsPdfService {
                       style: pw.TextStyle(
                           fontWeight: pw.FontWeight.bold, fontSize: 9)),
                   pw.Text(
-                      '${countByDay.values.fold(0, (a, b) => a + b)} orders  ·  QAR ${totalRevenue.toStringAsFixed(2)}',
+                      '${countByDay.values.fold(0, (a, b) => a + b)} orders  ·  QAR ${dayBreakdownTotal.toStringAsFixed(2)}',
                       style: pw.TextStyle(
                           fontWeight: pw.FontWeight.bold,
                           fontSize: 9,
@@ -351,7 +408,7 @@ class AnalyticsPdfService {
               child: pw.Row(
                 mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                 children: [
-                  pw.Text('Total Discounts Given:',
+                  pw.Text('Top 10 Items Discount Subtotal:',
                       style: pw.TextStyle(
                           fontSize: 9, fontWeight: pw.FontWeight.bold)),
                   pw.Text('QAR ${totalSavings.toStringAsFixed(2)}',
@@ -398,12 +455,20 @@ class AnalyticsPdfService {
                 final o = e.value;
                 DateTime? dt;
                 try {
-                  dt = (o['timestamp'] as dynamic).toDate() as DateTime;
+                  dt = TimeUtils.getRestaurantTime(
+                    (o['timestamp'] as dynamic).toDate() as DateTime,
+                  );
                 } catch (_) {}
-                final total = (o['totalAmount'] as num?)?.toDouble() ?? 0.0;
-                final disc = (o['discountAmount'] as num?)?.toDouble() ??
-                    (o['discount'] as num?)?.toDouble() ??
+                final rawTotal = (o['totalAmount'] as num?)?.toDouble() ??
+                    (o['grandTotal'] as num?)?.toDouble() ??
                     0.0;
+                final safeTotal = rawTotal < 0 ? 0.0 : rawTotal;
+                final refunded = ((o['refundAmount'] as num?)?.toDouble() ??
+                        (o['refundedAmount'] as num?)?.toDouble() ??
+                        0.0)
+                    .clamp(0.0, safeTotal);
+                final total = (safeTotal - refunded).clamp(0.0, double.infinity);
+                final disc = DiscountEngine.resolveOrderDiscount(o);
                 final items = (o['items'] as List?)?.length ?? 0;
                 final pay = o['paymentMethod']?.toString() ??
                     o['payment_method']?.toString() ??

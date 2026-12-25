@@ -1,4 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../Widgets/AccessDeniedWidget.dart';
+import '../../Widgets/Permissions.dart';
+import '../../main.dart';
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
 import 'CouponsScreen.dart';
 import 'ComboMealsScreen.dart';
 import 'PromoSalesScreen.dart';
@@ -10,6 +17,69 @@ class PromoSettingsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final userScope = context.watch<UserScopeService>();
+    final features = context.watch<AppFeatureService>();
+    final isDevAdmin = userScope.isDevAdmin;
+
+    final canAccess = userScope.can(Permissions.canManagePromotions) ||
+        userScope.can(Permissions.canManageCoupons);
+
+    if (!canAccess) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Promotions & Deals')),
+        body: const AccessDeniedWidget(
+          permission: Permissions.canManagePromotions,
+        ),
+      );
+    }
+
+    final showCombos = const FeatureAccessRequirement(
+      label: 'Combo Deals',
+      anyOf: [FeatureKey('promotions', 'combo_meals')],
+    ).allows(features, isDevAdmin: isDevAdmin);
+
+    final showSales = const FeatureAccessRequirement(
+      label: 'Promo Sales',
+      anyOf: [FeatureKey('promotions', 'promo_sales')],
+    ).allows(features, isDevAdmin: isDevAdmin);
+
+    final showCoupons = const FeatureAccessRequirement(
+      label: 'Coupons',
+      anyOf: [FeatureKey('promotions', 'coupons')],
+    ).allows(features, isDevAdmin: isDevAdmin);
+
+    final cards = <Widget>[
+      if (showCombos)
+        _buildPromoOptionCard(
+          context,
+          icon: Icons.fastfood_rounded,
+          iconColor: Colors.orange,
+          title: 'Combo Meals',
+          subtitle: 'Group items together for a discounted price.',
+          destination: const ComboMealsScreen(),
+        ),
+      if (showSales)
+        _buildPromoOptionCard(
+          context,
+          icon: Icons.campaign_rounded,
+          iconColor: Colors.pink,
+          title: 'Promo Sales',
+          subtitle:
+              'Run percentage or fixed amount discounts on items or categories.',
+          destination: const PromoSalesScreen(),
+        ),
+      if (showCoupons)
+        _buildPromoOptionCard(
+          context,
+          icon: Icons.card_giftcard_rounded,
+          iconColor: Colors.teal,
+          title: 'Coupon Codes',
+          subtitle:
+              'Create manual discount codes for customers to apply at checkout.',
+          destination: const CouponManagementScreen(),
+        ),
+    ];
+
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
@@ -26,44 +96,48 @@ class PromoSettingsScreen extends StatelessWidget {
           ),
         ),
       ),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 800),
-          child: ListView(
-            padding: const EdgeInsets.all(24),
-            children: [
-              _buildPromoOptionCard(
-                context,
-                icon: Icons.fastfood_rounded,
-                iconColor: Colors.orange,
-                title: 'Combo Meals',
-                subtitle: 'Group items together for a discounted price.',
-                destination: const ComboMealsScreen(),
+      body: cards.isEmpty
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.local_offer_outlined,
+                      size: 48,
+                      color: theme.hintColor,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'No promotion features enabled',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Enable promotion modules in Feature Control to manage offers here.',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.hintColor,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(height: 16),
-              _buildPromoOptionCard(
-                context,
-                icon: Icons.campaign_rounded,
-                iconColor: Colors.pink,
-                title: 'Promo Sales',
-                subtitle:
-                    'Run percentage or fixed amount discounts on items or categories.',
-                destination: const PromoSalesScreen(),
+            )
+          : Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 800),
+                child: ListView.separated(
+                  padding: const EdgeInsets.all(24),
+                  itemCount: cards.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 16),
+                  itemBuilder: (_, index) => cards[index],
+                ),
               ),
-              const SizedBox(height: 16),
-              _buildPromoOptionCard(
-                context,
-                icon: Icons.card_giftcard_rounded,
-                iconColor: Colors.teal,
-                title: 'Coupon Codes',
-                subtitle:
-                    'Create manual discount codes for customers to apply at checkout.',
-                destination: const CouponManagementScreen(),
-              ),
-            ],
-          ),
-        ),
-      ),
+            ),
     );
   }
 
@@ -75,11 +149,13 @@ class PromoSettingsScreen extends StatelessWidget {
     required String subtitle,
     required Widget destination,
   }) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
+        color: colorScheme.surface,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Theme.of(context).dividerColor),
+        border: Border.all(color: theme.dividerColor),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.04),
@@ -121,7 +197,7 @@ class PromoSettingsScreen extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
-                          color: Theme.of(context).textTheme.bodyLarge?.color,
+                          color: theme.textTheme.bodyLarge?.color,
                         ),
                       ),
                       const SizedBox(height: 6),
@@ -129,7 +205,7 @@ class PromoSettingsScreen extends StatelessWidget {
                         subtitle,
                         style: TextStyle(
                           fontSize: 14,
-                          color: Theme.of(context).hintColor,
+                          color: theme.hintColor,
                           height: 1.3,
                         ),
                       ),
@@ -140,14 +216,13 @@ class PromoSettingsScreen extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color:
-                        Theme.of(context).colorScheme.surfaceContainerHighest,
+                    color: colorScheme.surfaceContainerHighest,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Icon(
                     Icons.arrow_forward_ios_rounded,
                     size: 16,
-                    color: Theme.of(context).hintColor,
+                    color: theme.hintColor,
                   ),
                 ),
               ],

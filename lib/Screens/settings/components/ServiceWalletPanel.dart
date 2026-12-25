@@ -2,14 +2,19 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
 import 'package:universal_html/html.dart' as html;
 
+import '../../../main.dart';
 import '../../../services/aggregators/aggregator_service.dart';
 import '../wallet/WalletTopUpScreen.dart';
 import '../../../services/wallet/company_wallet_service.dart';
 import '../../../utils/currency_formatter.dart';
 import '../../../Widgets/AppErrorDialog.dart';
+import '../../../Widgets/Permissions.dart';
+import '../../../Widgets/TimeUtils.dart';
 
 // =============================================================================
 // ServiceWalletPanel — entry-point widget embedded in the Rafeeq settings tab
@@ -34,10 +39,33 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
   List<CompanyWalletTransaction>? _transactions;
   bool _loading = true;
   bool _txLoading = false;
+  String? _balanceError;
+  String? _txError;
   String? _pendingInvoiceId;
+  bool _isVerifyingPending = false;
 
   /// Prevents double-tap initiating two separate invoices.
   bool _isInitiating = false;
+
+  String? get _activeBranchId {
+    final raw = widget.branchId?.trim();
+    return (raw == null || raw.isEmpty) ? null : raw;
+  }
+
+  String get _currencyCode {
+    final fromBalance = _balance?.currency.trim();
+    if (fromBalance != null && fromBalance.isNotEmpty) return fromBalance;
+    final fromFormatter = CurrencyFormatter.defaultSymbol.trim();
+    return fromFormatter.isNotEmpty ? fromFormatter : 'QAR';
+  }
+
+  bool _canManageWalletActions(UserScopeService? scope) {
+    if (scope == null) return false;
+    return scope.isSuperAdmin ||
+        scope.isDevAdmin ||
+        scope.can(Permissions.canManageWallet) ||
+        scope.can(Permissions.canManageSettings);
+  }
 
   // ---------------------------------------------------------------------------
   // Lifecycle
@@ -46,28 +74,37 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
   @override
   void initState() {
     super.initState();
-    if (widget.branchId != null) {
-      _subscribeToBalance(widget.branchId!);
-      _refreshBalance();         // immediate fetch — don't wait for stream
+    final bId = _activeBranchId;
+    if (bId != null) {
+      _subscribeToBalance(bId);
+      _refreshBalance(); // immediate fetch — don't wait for stream
       _loadTransactions();
       _checkPendingInvoice();
+    } else {
+      _loading = false;
     }
   }
 
   @override
   void didUpdateWidget(ServiceWalletPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.branchId != oldWidget.branchId) {
+    if (widget.branchId?.trim() != oldWidget.branchId?.trim()) {
       _balanceSubscription?.cancel();
       _balanceSubscription = null;
       _balance = null;
       _transactions = null;
+      _balanceError = null;
+      _txError = null;
       _pendingInvoiceId = null;
-      if (widget.branchId != null) {
-        _subscribeToBalance(widget.branchId!);
-        _refreshBalance();       // immediate fetch on branch switch
+      _isVerifyingPending = false;
+      final bId = _activeBranchId;
+      if (bId != null) {
+        _subscribeToBalance(bId);
+        _refreshBalance(); // immediate fetch on branch switch
         _loadTransactions();
         _checkPendingInvoice();
+      } else {
+        _loading = false;
       }
     }
   }
@@ -83,22 +120,33 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
   // ---------------------------------------------------------------------------
 
   void _subscribeToBalance(String branchId) {
-    if (mounted) setState(() => _loading = true);
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _balanceError = null;
+      });
+    }
     _balanceSubscription?.cancel();
     _balanceSubscription = _walletService
         .walletBalanceStream(branchId)
         .listen(
       (balance) {
-        if (mounted) {
-          setState(() {
-            _balance = balance;
-            _loading = false;
-          });
-        }
+        if (!mounted || _activeBranchId != branchId) return;
+        setState(() {
+          _balance = balance;
+          _balanceError = null;
+          _loading = false;
+        });
       },
       onError: (e) {
         debugPrint('[Wallet] Balance stream error: $e');
-        if (mounted) setState(() => _loading = false);
+        if (!mounted || _activeBranchId != branchId) return;
+        setState(() {
+          if (_balance == null) {
+            _balanceError = 'Unable to load wallet balance.';
+          }
+          _loading = false;
+        });
       },
     );
   }
@@ -107,16 +155,32 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
   // Transaction history (one-time fetch, refreshed after top-up)
   // ---------------------------------------------------------------------------
 
-  Future<void> _loadTransactions() async {
-    final bId = widget.branchId;
-    if (bId == null) return;
-    if (mounted) setState(() => _txLoading = true);
+  Future<List<CompanyWalletTransaction>?> _loadTransactions() async {
+    final bId = _activeBranchId;
+    if (bId == null) return null;
+    if (mounted) {
+      setState(() {
+        _txLoading = true;
+        _txError = null;
+      });
+    }
     try {
       final txs = await _walletService.getTransactions(branchId: bId, limit: 100);
-      if (mounted) setState(() { _transactions = txs; _txLoading = false; });
+      if (!mounted || _activeBranchId != bId) return null;
+      setState(() {
+        _transactions = txs;
+        _txError = null;
+        _txLoading = false;
+      });
+      return txs;
     } catch (e) {
       debugPrint('[Wallet] Failed to load transactions: $e');
-      if (mounted) setState(() => _txLoading = false);
+      if (!mounted || _activeBranchId != bId) return null;
+      setState(() {
+        _txError = 'Failed to load transaction history.';
+        _txLoading = false;
+      });
+      return null;
     }
   }
 
@@ -130,33 +194,41 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
   /// Directly fetches balance from the cloud function — bypasses Firestore rules,
   /// always returns the server's authoritative balance.
   Future<void> _refreshBalance() async {
-    final bId = widget.branchId;
+    final bId = _activeBranchId;
     if (bId == null) return;
     try {
       final b = await _walletService.getBalance(bId);
-      if (mounted) {
-        setState(() {
-          _balance = b;
-          _loading = false;
-        });
-      }
+      if (!mounted || _activeBranchId != bId) return;
+      setState(() {
+        _balance = b;
+        _balanceError = null;
+        _loading = false;
+      });
     } catch (e) {
       debugPrint('[Wallet] _refreshBalance failed: $e');
+      if (!mounted || _activeBranchId != bId) return;
+      setState(() {
+        if (_balance == null) {
+          _balanceError = 'Unable to load wallet balance.';
+        }
+        _loading = false;
+      });
     }
   }
 
   Widget _buildStatsChips(List<CompanyWalletTransaction> txs, Color onPrimary) {
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     double todaySpend = 0;
     double monthSpend = 0;
     double monthTopup = 0;
 
     for (final tx in txs) {
       if (tx.timestamp == null) continue;
-      if (tx.timestamp!.year == now.year && tx.timestamp!.month == now.month) {
+      final localTs = TimeUtils.getRestaurantTime(tx.timestamp!);
+      if (localTs.year == now.year && localTs.month == now.month) {
         if (tx.type == 'debit') {
           monthSpend += tx.amount;
-          if (tx.timestamp!.day == now.day) todaySpend += tx.amount;
+          if (localTs.day == now.day) todaySpend += tx.amount;
         } else {
           monthTopup += tx.amount;
         }
@@ -167,9 +239,9 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
       spacing: 8,
       runSpacing: 8,
       children: [
-        _statChip('Today', '−${CurrencyFormatter.format(todaySpend)}', onPrimary),
-        _statChip('This Month', '−${CurrencyFormatter.format(monthSpend)}', onPrimary),
-        _statChip('Topped Up', '+${CurrencyFormatter.format(monthTopup)}', Colors.greenAccent),
+        _statChip('Today', '−${CurrencyFormatter.format(todaySpend)}', Colors.white),
+        _statChip('This Month', '−${CurrencyFormatter.format(monthSpend)}', Colors.white),
+        _statChip('Topped Up', '+${CurrencyFormatter.format(monthTopup)}', const Color(0xFFB9F6CA)),
       ],
     );
   }
@@ -178,8 +250,9 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.1),
+        color: Colors.black.withValues(alpha: 0.24),
         borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -198,10 +271,16 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
   }
 
   Future<void> _checkPendingInvoice() async {
+    final bId = _activeBranchId;
+    if (bId == null) return;
     final pending = await _walletService.getPendingInvoice();
-    final id = pending['invoiceId'];
-    if (mounted && id != null && id.isNotEmpty) {
+    final id = pending['invoiceId']?.trim();
+    final pendingBranchId = pending['branchId']?.trim();
+    if (!mounted || _activeBranchId != bId) return;
+    if (id != null && id.isNotEmpty && pendingBranchId == bId) {
       setState(() => _pendingInvoiceId = id);
+    } else {
+      setState(() => _pendingInvoiceId = null);
     }
   }
 
@@ -210,32 +289,42 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
   // ---------------------------------------------------------------------------
 
   Future<void> _resumePendingInvoice(String invoiceId) async {
-    if (mounted) setState(() => _loading = true);
+    if (_isVerifyingPending) return;
+    final bId = _activeBranchId;
+    if (mounted) {
+      setState(() {
+        _isVerifyingPending = true;
+      });
+    }
     try {
       final result = await _walletService.verifyTopUp(invoiceId);
+      if (!mounted || _activeBranchId != bId) return;
       if (result['success'] == true) {
         await _walletService.clearPendingInvoice();
-        if (mounted) {
+        if (mounted && _activeBranchId == bId) {
           setState(() => _pendingInvoiceId = null);
           _showSuccessSnackbar();
           _loadBalance();
         }
       } else {
-        if (mounted) {
-          AppErrorDialog.show(
-            context,
-            result['message']?.toString() ?? 'Payment not yet confirmed. Please try again later.',
-          );
-        }
+        AppErrorDialog.show(
+          context,
+          result['message']?.toString() ?? 'Payment not yet confirmed. Please try again later.',
+        );
       }
     } catch (e) {
       if (mounted) AppErrorDialog.show(context, e.toString());
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() {
+          _isVerifyingPending = false;
+        });
+      }
     }
   }
 
   Future<void> _dismissPendingInvoice() async {
+    if (_isVerifyingPending) return;
     await _walletService.clearPendingInvoice();
     if (mounted) setState(() => _pendingInvoiceId = null);
   }
@@ -245,12 +334,16 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
   // ---------------------------------------------------------------------------
 
   void _showTopUpBottomSheet() {
+    final userScope = Provider.of<UserScopeService?>(context, listen: false);
+    if (!_canManageWalletActions(userScope)) return;
+    if (_activeBranchId == null) return;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => _TopUpAmountSheet(
         currentBalance: _balance?.balance ?? 0,
+        currencyCode: _currencyCode,
         onInitiate: (amount, preOpenedWindow) =>
             _handlePaymentInitiation(ctx, amount, preOpenedWindow),
       ),
@@ -276,7 +369,7 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
     final rootNavigator = Navigator.of(context);
 
     try {
-      final bId = widget.branchId;
+      final bId = _activeBranchId;
       if (bId == null) throw Exception('No branch selected.');
       
       final result = await _walletService.initiateTopUp(bId, amount);
@@ -342,7 +435,7 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
           final win = preOpenedWindow as html.Window;
           win.close();
           // If the window is still not closed (blocked by browser), write an error message to it.
-          if (!win.closed!) {
+          if (win.closed != true) {
             (win.document as html.HtmlDocument).body?.innerHtml = '''
               <div style="font-family: sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; background-color: #fef2f2; margin: 0; text-align: center;">
                 <h2 style="color: #dc2626;">Payment Failed to Start</h2>
@@ -391,6 +484,8 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
   // ---------------------------------------------------------------------------
 
   void _showTransactionsModal() {
+    final userScope = Provider.of<UserScopeService?>(context, listen: false);
+    if (!_canManageWalletActions(userScope)) return;
     if (_txLoading) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -403,9 +498,11 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
     if (_transactions == null) {
       _loadTransactions();
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Fetching transaction history…'),
-          duration: Duration(seconds: 2),
+        SnackBar(
+          content: Text(
+            _txError ?? 'Fetching transaction history…',
+          ),
+          duration: const Duration(seconds: 2),
         ),
       );
       return;
@@ -414,7 +511,10 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => _TransactionsModal(transactions: _transactions!),
+      builder: (ctx) => _TransactionsModal(
+        transactions: _transactions!,
+        onRefresh: _loadTransactions,
+      ),
     );
   }
 
@@ -449,8 +549,11 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final userScope = Provider.of<UserScopeService?>(context);
+    final canManage = _canManageWalletActions(userScope);
+    final activeBranchId = _activeBranchId;
 
-    if (widget.branchId == null) {
+    if (activeBranchId == null) {
       return Container(
         width: double.infinity,
         padding: const EdgeInsets.all(28),
@@ -486,7 +589,13 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
       builder: (context, snapshot) {
         final configs = snapshot.data ?? [];
         final rafeeqConfig = configs.where((c) => c.sourceKey == 'rafeeq').firstOrNull;
-        final billingEnabled = rafeeqConfig != null && (rafeeqConfig.apiIntegration?.walletBillingEnabled ?? false);
+        final apiIntegration = rafeeqConfig?.apiIntegration;
+        final billingEnabled =
+            apiIntegration?.branchWalletBillingEnabled[activeBranchId] ??
+                apiIntegration?.walletBillingEnabled ??
+                true;
+        final lowThreshold = apiIntegration?.lowBalanceThreshold ?? 50.0;
+        final isLowBalance = _balance != null && _balance!.balance < lowThreshold;
 
         return Container(
           margin: const EdgeInsets.symmetric(vertical: 16),
@@ -545,70 +654,82 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.15),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Icon(
-                                Icons.account_balance_wallet_rounded,
-                                color: onPrimary,
-                                size: 24,
-                              ),
-                            ),
-                            const SizedBox(width: 16),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Qore Delivery Wallet',
-                                  style: TextStyle(
-                                    fontSize: 20,
-                                    fontWeight: FontWeight.bold,
-                                    color: onPrimary,
-                                    letterSpacing: 0.5,
-                                  ),
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.15),
+                                  borderRadius: BorderRadius.circular(12),
                                 ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  'Prepaid balance for Qore Delivery last-mile',
-                                  style: TextStyle(
-                                    color: onPrimary.withValues(alpha: 0.7),
-                                    fontSize: 12,
-                                  ),
+                                child: Icon(
+                                  Icons.account_balance_wallet_rounded,
+                                  color: onPrimary,
+                                  size: 24,
                                 ),
-                              ],
-                            ),
-                          ],
-                        ),
-                        Material(
-                          color: Colors.white.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(12),
-                          child: InkWell(
-                            onTap: _showTransactionsModal,
-                            borderRadius: BorderRadius.circular(12),
-                            child: Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                              child: Row(
-                                children: [
-                                  Icon(Icons.history_rounded, size: 18, color: onPrimary),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    'History',
-                                    style: TextStyle(
-                                      color: onPrimary,
-                                      fontWeight: FontWeight.w600,
+                              ),
+                              const SizedBox(width: 16),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Qore Delivery Wallet',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.bold,
+                                        color: onPrimary,
+                                        letterSpacing: 0.5,
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Prepaid balance for Qore Delivery last-mile',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: onPrimary.withValues(alpha: 0.78),
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (canManage) ...[
+                          const SizedBox(width: 12),
+                          Material(
+                            color: Colors.black.withValues(alpha: 0.22),
+                            borderRadius: BorderRadius.circular(12),
+                            child: InkWell(
+                              onTap: _showTransactionsModal,
+                              borderRadius: BorderRadius.circular(12),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 10,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.history_rounded, size: 18, color: onPrimary),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      'History',
+                                      style: TextStyle(
+                                        color: onPrimary,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
 
@@ -626,59 +747,162 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
                                 'Available Balance',
                                 style: TextStyle(
                                   fontSize: 14,
-                                  color: onPrimary.withValues(alpha: 0.8),
+                                  color: onPrimary.withValues(alpha: 0.85),
                                 ),
                               ),
                               const SizedBox(height: 8),
-                              _loading
-                                  ? SizedBox(
-                                      height: 40,
-                                      child: Align(
-                                        alignment: Alignment.centerLeft,
-                                        child: SizedBox(
-                                          height: 24,
-                                          width: 24,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            valueColor:
-                                                AlwaysStoppedAnimation<Color>(onPrimary),
+                              if (_loading)
+                                SizedBox(
+                                  height: 40,
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: SizedBox(
+                                      height: 24,
+                                      width: 24,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        valueColor:
+                                            AlwaysStoppedAnimation<Color>(onPrimary),
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              else if (_balanceError != null && _balance == null)
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 6,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.red.shade900.withValues(alpha: 0.85),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        _balanceError!,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                    TextButton.icon(
+                                      onPressed: () {
+                                        _subscribeToBalance(activeBranchId);
+                                        _refreshBalance();
+                                      },
+                                      style: TextButton.styleFrom(
+                                        backgroundColor: Colors.white.withValues(alpha: 0.2),
+                                        foregroundColor: Colors.white,
+                                      ),
+                                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                                      label: const Text('Retry'),
+                                    ),
+                                  ],
+                                )
+                              else
+                                Text(
+                                  CurrencyFormatter.format(
+                                    _balance?.balance ?? 0,
+                                    '$_currencyCode ',
+                                  ),
+                                  style: TextStyle(
+                                    fontSize: 36,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: -1,
+                                    color: isLowBalance
+                                        ? const Color(0xFFFFD1D1)
+                                        : onPrimary,
+                                  ),
+                                ),
+                              if (isLowBalance) ...[
+                                const SizedBox(height: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.red.shade900.withValues(alpha: 0.88),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: Colors.redAccent.shade100.withValues(alpha: 0.6),
+                                    ),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.warning_rounded, color: Colors.white, size: 16),
+                                      SizedBox(width: 6),
+                                      Flexible(
+                                        child: Text(
+                                          'Balance low — top up now to avoid delivery failures',
+                                          style: TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.bold,
                                           ),
                                         ),
                                       ),
-                                    )
-                                  : Text(
-                                      _balance != null
-                                          ? CurrencyFormatter.format(_balance!.balance)
-                                          : 'QAR 0.00',
-                                      style: TextStyle(
-                                        fontSize: 36,
-                                        fontWeight: FontWeight.w800,
-                                        letterSpacing: -1,
-                                        color: (_balance?.balance ?? 0) < (rafeeqConfig?.apiIntegration?.lowBalanceThreshold ?? 50.0)
-                                            ? const Color(0xFFFF5252)
-                                            : onPrimary,
-                                      ),
-                                    ),
-                              if (_balance != null && (_balance!.balance) < (rafeeqConfig?.apiIntegration?.lowBalanceThreshold ?? 50.0)) ...[
-                                const SizedBox(height: 8),
-                                Row(
-                                  children: [
-                                    Icon(Icons.warning_rounded, color: Colors.redAccent, size: 16),
-                                    const SizedBox(width: 6),
-                                    const Text(
-                                      'Balance low — top up now to avoid delivery failures',
-                                      style: TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.bold),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
                               ],
                               const SizedBox(height: 12),
-                              if (_transactions != null) _buildStatsChips(_transactions!, onPrimary),
+                              if (_transactions != null)
+                                _buildStatsChips(_transactions!, onPrimary)
+                              else if (_txError != null)
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 6,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black.withValues(alpha: 0.32),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        _txError!,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                    TextButton.icon(
+                                      onPressed: _loadTransactions,
+                                      style: TextButton.styleFrom(
+                                        backgroundColor: Colors.white.withValues(alpha: 0.18),
+                                        foregroundColor: Colors.white,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 4,
+                                        ),
+                                        minimumSize: Size.zero,
+                                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                      ),
+                                      icon: const Icon(Icons.refresh_rounded, size: 14),
+                                      label: const Text('Retry', style: TextStyle(fontSize: 11)),
+                                    ),
+                                  ],
+                                ),
                               const SizedBox(height: 12),
 
                               // Pending invoice recovery banner
-                              if (_pendingInvoiceId != null)
+                              if (_pendingInvoiceId != null && canManage)
                                 _PendingInvoiceBanner(
+                                  isVerifying: _isVerifyingPending,
                                   onVerify: () =>
                                       _resumePendingInvoice(_pendingInvoiceId!),
                                   onDismiss: _dismissPendingInvoice,
@@ -687,12 +911,17 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
                               // Billing status badge
                               Container(
                                 padding:
-                                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                                 decoration: BoxDecoration(
                                   color: billingEnabled
-                                      ? Colors.green.withValues(alpha: 0.2)
-                                      : Colors.red.withValues(alpha: 0.2),
-                                  borderRadius: BorderRadius.circular(6),
+                                      ? Colors.green.shade900.withValues(alpha: 0.78)
+                                      : Colors.red.shade900.withValues(alpha: 0.82),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: billingEnabled
+                                        ? Colors.greenAccent.withValues(alpha: 0.55)
+                                        : Colors.redAccent.shade100.withValues(alpha: 0.55),
+                                  ),
                                 ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
@@ -701,18 +930,14 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
                                       billingEnabled
                                           ? Icons.check_circle_outline
                                           : Icons.cancel_outlined,
-                                      color: billingEnabled
-                                          ? Colors.greenAccent
-                                          : Colors.redAccent,
+                                      color: Colors.white,
                                       size: 14,
                                     ),
                                     const SizedBox(width: 6),
                                     Text(
                                       'Qore Billing: ${billingEnabled ? 'ON' : 'OFF'}',
-                                      style: TextStyle(
-                                        color: billingEnabled
-                                            ? Colors.greenAccent
-                                            : Colors.redAccent,
+                                      style: const TextStyle(
+                                        color: Colors.white,
                                         fontSize: 11,
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -725,29 +950,32 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
                         ),
 
                         // Top Up CTA
-                        ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.white,
-                            foregroundColor: isDark ? Colors.black : primaryColor,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 24,
-                              vertical: 16,
+                        if (canManage) ...[
+                          const SizedBox(width: 12),
+                          ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              foregroundColor: isDark ? Colors.black : primaryColor,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 24,
+                                vertical: 16,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              elevation: 0,
                             ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(16),
+                            onPressed: _showTopUpBottomSheet,
+                            icon: const Icon(Icons.add_circle_outline, size: 20),
+                            label: const Text(
+                              'Top Up',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15,
+                              ),
                             ),
-                            elevation: 0,
                           ),
-                          onPressed: _showTopUpBottomSheet,
-                          icon: const Icon(Icons.add_circle_outline, size: 20),
-                          label: const Text(
-                            'Top Up',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 15,
-                            ),
-                          ),
-                        ),
+                        ],
                       ],
                     ),
                   ],
@@ -766,10 +994,12 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
 // =============================================================================
 
 class _PendingInvoiceBanner extends StatelessWidget {
+  final bool isVerifying;
   final VoidCallback onVerify;
   final VoidCallback onDismiss;
 
   const _PendingInvoiceBanner({
+    required this.isVerifying,
     required this.onVerify,
     required this.onDismiss,
   });
@@ -779,32 +1009,52 @@ class _PendingInvoiceBanner extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Material(
-        color: Colors.orange.shade700,
+        color: Colors.orange.shade800,
         borderRadius: BorderRadius.circular(10),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            InkWell(
-              borderRadius:
-                  const BorderRadius.horizontal(left: Radius.circular(10)),
-              onTap: onVerify,
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.warning_amber_rounded,
-                        color: Colors.white, size: 15),
-                    SizedBox(width: 6),
-                    Text(
-                      'Unfinished top-up — tap to verify',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
+            Flexible(
+              child: InkWell(
+                borderRadius:
+                    const BorderRadius.horizontal(left: Radius.circular(10)),
+                onTap: isVerifying ? null : onVerify,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (isVerifying)
+                        const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      else
+                        const Icon(
+                          Icons.warning_amber_rounded,
+                          color: Colors.white,
+                          size: 15,
+                        ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          isVerifying
+                              ? 'Verifying top-up…'
+                              : 'Unfinished top-up — tap to verify',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -812,7 +1062,7 @@ class _PendingInvoiceBanner extends StatelessWidget {
             InkWell(
               borderRadius:
                   const BorderRadius.horizontal(right: Radius.circular(10)),
-              onTap: onDismiss,
+              onTap: isVerifying ? null : onDismiss,
               child: const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                 child: Icon(Icons.close_rounded, color: Colors.white, size: 15),
@@ -831,6 +1081,7 @@ class _PendingInvoiceBanner extends StatelessWidget {
 
 class _TopUpAmountSheet extends StatefulWidget {
   final double currentBalance;
+  final String currencyCode;
 
   /// Called with (amount, preOpenedWindow).
   /// [preOpenedWindow] is a [html.WindowBase] on web, null on mobile.
@@ -839,6 +1090,7 @@ class _TopUpAmountSheet extends StatefulWidget {
 
   const _TopUpAmountSheet({
     required this.currentBalance,
+    required this.currencyCode,
     required this.onInitiate,
   });
 
@@ -865,14 +1117,22 @@ class _TopUpAmountSheetState extends State<_TopUpAmountSheet> {
   double? get _parsedAmount {
     final t = _amountController.text.trim();
     if (t.isEmpty) return null;
-    return double.tryParse(t);
+    final parsed = double.tryParse(t);
+    if (parsed == null || !parsed.isFinite) return null;
+    return parsed;
   }
 
   String? _validate() {
     final amount = _parsedAmount;
-    if (amount == null) return 'Please enter a valid amount.';
-    if (amount < _minAmount) return 'Minimum top-up is ${_minAmount.toStringAsFixed(0)} QAR.';
-    if (amount > _maxAmount) return 'Maximum top-up is ${_maxAmount.toStringAsFixed(0)} QAR.';
+    if (amount == null || !amount.isFinite) {
+      return 'Please enter a valid amount.';
+    }
+    if (amount < _minAmount) {
+      return 'Minimum top-up is ${_minAmount.toStringAsFixed(0)} ${widget.currencyCode}.';
+    }
+    if (amount > _maxAmount) {
+      return 'Maximum top-up is ${_maxAmount.toStringAsFixed(0)} ${widget.currencyCode}.';
+    }
     return null;
   }
 
@@ -948,9 +1208,10 @@ class _TopUpAmountSheetState extends State<_TopUpAmountSheet> {
       ),
       child: SafeArea(
         top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
             // Drag handle
             Center(
               child: Container(
@@ -1096,7 +1357,7 @@ class _TopUpAmountSheetState extends State<_TopUpAmountSheet> {
                                 ),
                               ),
                               Text(
-                                'QAR',
+                                widget.currencyCode,
                                 style: TextStyle(
                                   fontSize: 10,
                                   fontWeight: FontWeight.w600,
@@ -1124,6 +1385,9 @@ class _TopUpAmountSheetState extends State<_TopUpAmountSheet> {
                 controller: _amountController,
                 enabled: !_isLoading,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}$')),
+                ],
                 style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
                 onChanged: (_) => setState(() {
                   _selectedPreset = null;
@@ -1131,12 +1395,12 @@ class _TopUpAmountSheetState extends State<_TopUpAmountSheet> {
                 }),
                 decoration: InputDecoration(
                   labelText: 'Or enter a custom amount',
-                  prefixText: 'QAR  ',
+                  prefixText: '${widget.currencyCode}  ',
                   prefixStyle: TextStyle(
                     color: Colors.grey.shade500,
                     fontWeight: FontWeight.w600,
                   ),
-                  suffixText: 'Min: 10 QAR',
+                  suffixText: 'Min: 10 ${widget.currencyCode}',
                   suffixStyle: TextStyle(
                     fontSize: 11,
                     color: Colors.grey.shade400,
@@ -1218,7 +1482,7 @@ class _TopUpAmountSheetState extends State<_TopUpAmountSheet> {
                             const SizedBox(width: 10),
                             Text(
                               isValid
-                                  ? 'Pay ${CurrencyFormatter.format(amount)}'
+                                  ? 'Pay ${CurrencyFormatter.format(amount, '${widget.currencyCode} ')}'
                                   : 'Confirm Top-Up',
                               style: const TextStyle(
                                 fontSize: 16,
@@ -1230,7 +1494,8 @@ class _TopUpAmountSheetState extends State<_TopUpAmountSheet> {
                 ),
               ),
             ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1274,6 +1539,7 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
   bool _isManualVerifying = false;
   String _failureMessage = '';
   bool _isVerifying = false;
+  bool _handled = false;
 
   StreamSubscription? _focusSubscription;
   StreamSubscription? _visibilitySubscription;
@@ -1415,6 +1681,8 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
   }
 
   Future<void> _onPaymentFailed(String errorMsg) async {
+    if (_handled) return;
+    _handled = true;
     _topupSubscription?.cancel();
     _countdownTimer?.cancel();
     await _walletService.clearPendingInvoice();
@@ -1427,6 +1695,8 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
   }
 
   Future<void> _onPaymentConfirmed() async {
+    if (_handled) return;
+    _handled = true;
     _topupSubscription?.cancel();
     _countdownTimer?.cancel();
     await _walletService.clearPendingInvoice();
@@ -1441,6 +1711,22 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
       Navigator.pop(context);
       widget.onPaymentSuccess();
     }
+  }
+
+  void _reopenPaymentAndRetry() {
+    _reopenPaymentTab();
+    if (!mounted) return;
+    setState(() {
+      _handled = false;
+      _status = _MonitorStatus.waiting;
+      _secondsRemaining = _totalSeconds;
+      _failureMessage = '';
+    });
+    _pulseController.repeat(reverse: true);
+    _countdownTimer?.cancel();
+    _startCountdown();
+    _topupSubscription?.cancel();
+    _listenToTopupDoc();
   }
 
   void _reopenPaymentTab() {
@@ -1650,10 +1936,12 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
                   width: double.infinity,
                   height: 52,
                   child: ElevatedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      widget.onCancelled();
-                    },
+                    onPressed: _status == _MonitorStatus.failed
+                        ? () {
+                            Navigator.pop(context);
+                            widget.onCancelled();
+                          }
+                        : _reopenPaymentAndRetry,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: _status == _MonitorStatus.failed ? Colors.red.shade600 : Colors.orange.shade600,
                       foregroundColor: Colors.white,
@@ -1661,7 +1949,7 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
                         borderRadius: BorderRadius.circular(14),
                       ),
                     ),
-                    icon: Icon(_status == _MonitorStatus.failed ? Icons.close_rounded : Icons.refresh_rounded),
+                    icon: Icon(_status == _MonitorStatus.failed ? Icons.close_rounded : Icons.open_in_new_rounded),
                     label: Text(
                       _status == _MonitorStatus.failed ? 'Close & Try Again' : 'Reopen Payment & Retry',
                       style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
@@ -1676,7 +1964,7 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
                       widget.onCancelled();
                     },
                     style: TextButton.styleFrom(foregroundColor: Colors.grey),
-                    child: const Text('Dismiss'),
+                    child: const Text('Close & Cancel'),
                   ),
               ],
             ],
@@ -1885,8 +2173,12 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
 
 class _TransactionsModal extends StatefulWidget {
   final List<CompanyWalletTransaction> transactions;
+  final Future<List<CompanyWalletTransaction>?> Function()? onRefresh;
 
-  const _TransactionsModal({required this.transactions});
+  const _TransactionsModal({
+    required this.transactions,
+    this.onRefresh,
+  });
 
   @override
   State<_TransactionsModal> createState() => _TransactionsModalState();
@@ -1894,11 +2186,33 @@ class _TransactionsModal extends StatefulWidget {
 
 class _TransactionsModalState extends State<_TransactionsModal> {
   String _filter = 'All';
+  late List<CompanyWalletTransaction> _txs;
+  bool _refreshing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _txs = widget.transactions;
+  }
+
+  Future<void> _handleRefresh() async {
+    final cb = widget.onRefresh;
+    if (cb == null || _refreshing) return;
+    setState(() => _refreshing = true);
+    try {
+      final updated = await cb();
+      if (mounted && updated != null) {
+        setState(() => _txs = updated);
+      }
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
 
   List<CompanyWalletTransaction> get _filteredTransactions {
-    if (_filter == 'Credits') return widget.transactions.where((t) => t.type == 'credit').toList();
-    if (_filter == 'Debits') return widget.transactions.where((t) => t.type == 'debit').toList();
-    return widget.transactions;
+    if (_filter == 'Credits') return _txs.where((t) => t.type == 'credit').toList();
+    if (_filter == 'Debits') return _txs.where((t) => t.type == 'debit').toList();
+    return _txs;
   }
 
   Widget _buildFilterChip(String label) {
@@ -1948,16 +2262,36 @@ class _TransactionsModalState extends State<_TransactionsModal> {
           Padding(
             padding: const EdgeInsets.fromLTRB(28, 12, 20, 16),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text(
-                  'Qore Delivery Transactions',
-                  style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: -0.5,
+                const Expanded(
+                  child: Text(
+                    'Qore Delivery Transactions',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: -0.5,
+                    ),
                   ),
                 ),
+                if (widget.onRefresh != null) ...[
+                  const SizedBox(width: 8),
+                  IconButton(
+                    tooltip: 'Refresh',
+                    icon: _refreshing
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh_rounded),
+                    onPressed: _refreshing ? null : _handleRefresh,
+                    style: IconButton.styleFrom(
+                      backgroundColor: isDark ? Colors.white10 : Colors.grey.shade100,
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 8),
                 IconButton(
                   icon: const Icon(Icons.close_rounded),
                   onPressed: () => Navigator.pop(context),
@@ -2044,15 +2378,30 @@ class _TransactionsModalState extends State<_TransactionsModal> {
                             fontSize: 15,
                           ),
                         ),
-                        subtitle: Text(
-                          tx.timestamp != null
-                              ? DateFormat('MMM d, yyyy • h:mm a')
-                                  .format(tx.timestamp!)
-                              : 'Unknown Date',
-                          style: TextStyle(
-                            color: Colors.grey.shade600,
-                            fontSize: 13,
-                          ),
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              tx.timestamp != null
+                                  ? DateFormat('MMM d, yyyy • h:mm a')
+                                      .format(TimeUtils.getRestaurantTime(tx.timestamp!))
+                                  : 'Unknown Date',
+                              style: TextStyle(
+                                color: Colors.grey.shade600,
+                                fontSize: 13,
+                              ),
+                            ),
+                            if (tx.referenceId.trim().isNotEmpty)
+                              Text(
+                                'Ref: ${tx.referenceId.trim()}',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Colors.grey.shade500,
+                                  fontSize: 11,
+                                ),
+                              ),
+                          ],
                         ),
                         trailing: Column(
                           mainAxisAlignment: MainAxisAlignment.center,

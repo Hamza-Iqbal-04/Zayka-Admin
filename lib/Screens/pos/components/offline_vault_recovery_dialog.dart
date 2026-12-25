@@ -1,38 +1,56 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../../core/ConnectionUtils.dart';
 import '../../../constants.dart';
 import '../../../services/pos/offline_pos_storage_queue.dart';
 import '../../../services/pos/pos_deduplication_service.dart';
 import '../../../services/pos/pos_firestore_mutation_service.dart';
 import '../../../services/pos/pos_service.dart';
 
+enum _VaultBannerTone { info, success, warning, error }
+
 /// Modal dialog for reviewing, recovering, and deduplicating offline orders saved to disk vault
 class OfflineVaultRecoveryDialog extends StatefulWidget {
   final String branchId;
+  final List<String> branchIds;
   final String cashierName;
   final String cashierId;
   final String? userEmail;
   final String userRole;
+  final bool isManager;
+  final bool isSuperAdmin;
   final VoidCallback? onOrdersChanged;
+  @visibleForTesting
+  final Future<bool> Function()? connectivityChecker;
+  @visibleForTesting
+  final PosDeduplicationService? deduplicationService;
 
   const OfflineVaultRecoveryDialog({
     Key? key,
     required this.branchId,
+    this.branchIds = const <String>[],
     required this.cashierName,
     required this.cashierId,
     this.userEmail,
     this.userRole = 'staff',
+    this.isManager = false,
+    this.isSuperAdmin = false,
     this.onOrdersChanged,
+    this.connectivityChecker,
+    this.deduplicationService,
   }) : super(key: key);
 
   static Future<void> show(
     BuildContext context, {
     required String branchId,
+    List<String> branchIds = const <String>[],
     required String cashierName,
     required String cashierId,
     String? userEmail,
     String userRole = 'staff',
+    bool isManager = false,
+    bool isSuperAdmin = false,
     VoidCallback? onOrdersChanged,
   }) {
     return showDialog<void>(
@@ -40,10 +58,13 @@ class OfflineVaultRecoveryDialog extends StatefulWidget {
       barrierDismissible: false,
       builder: (context) => OfflineVaultRecoveryDialog(
         branchId: branchId,
+        branchIds: branchIds,
         cashierName: cashierName,
         cashierId: cashierId,
         userEmail: userEmail,
         userRole: userRole,
+        isManager: isManager,
+        isSuperAdmin: isSuperAdmin,
         onOrdersChanged: onOrdersChanged,
       ),
     );
@@ -57,10 +78,17 @@ class OfflineVaultRecoveryDialog extends StatefulWidget {
 class _OfflineVaultRecoveryDialogState
     extends State<OfflineVaultRecoveryDialog> {
   bool _isLoading = true;
+  bool _isOnline = true;
   List<PosCollisionCheckResult> _checkedOrders = [];
   String? _processingVaultId;
   bool _isBatchProcessing = false;
-  String? _statusMessage;
+  String? _bannerMessage;
+  _VaultBannerTone _bannerTone = _VaultBannerTone.warning;
+
+  PosDeduplicationService get _dedup =>
+      widget.deduplicationService ?? PosDeduplicationService.instance;
+
+  bool get _isBusy => _isBatchProcessing || _processingVaultId != null;
 
   @override
   void initState() {
@@ -68,27 +96,81 @@ class _OfflineVaultRecoveryDialogState
     _loadVaultOrders();
   }
 
-  Future<void> _loadVaultOrders() async {
+  Future<bool> _checkOnline() async {
+    try {
+      final checker = widget.connectivityChecker;
+      if (checker != null) return await checker();
+      return await ConnectionUtils.hasInternetConnection();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _setBanner(String message, _VaultBannerTone tone) {
+    if (!mounted) return;
+    setState(() {
+      _bannerMessage = message;
+      _bannerTone = tone;
+    });
+  }
+
+  PosMutationActor _buildActorForOrder(QueuedOfflineOrder order) {
+    final mergedBranches = <String>{
+      ...widget.branchIds.map((b) => b.trim()).where((b) => b.isNotEmpty),
+      if (widget.branchId.trim().isNotEmpty) widget.branchId.trim(),
+      if (order.branchId.trim().isNotEmpty) order.branchId.trim(),
+    }.toList(growable: false);
+
+    final roleLower = widget.userRole.trim().toLowerCase();
+    final inferredSuper =
+        widget.isSuperAdmin || roleLower.contains('superadmin') || roleLower == 'super_admin';
+    final inferredManager = widget.isManager ||
+        inferredSuper ||
+        roleLower.contains('manager') ||
+        roleLower.contains('admin');
+
+    return PosMutationActor(
+      id: widget.cashierId,
+      name: widget.cashierName,
+      uid: widget.cashierId,
+      email: widget.userEmail ?? '',
+      role: widget.userRole,
+      branchIds: mergedBranches,
+      isManager: inferredManager,
+      isSuperAdmin: inferredSuper,
+    );
+  }
+
+  Future<void> _loadVaultOrders({bool preserveBanner = false}) async {
     setState(() {
       _isLoading = true;
-      _statusMessage = null;
+      if (!preserveBanner) _bannerMessage = null;
     });
 
     try {
-      final results = await PosDeduplicationService.instance.checkAllPending(
-        branchId: widget.branchId,
+      final online = await _checkOnline();
+      final results = await _dedup.checkAllPending(
+        branchId: widget.branchId.trim().isEmpty ? null : widget.branchId.trim(),
+        assumeOnline: online,
       );
 
       if (mounted) {
         setState(() {
+          _isOnline = online;
           _checkedOrders = results;
           _isLoading = false;
+          if (!preserveBanner && !online && results.isNotEmpty) {
+            _bannerMessage =
+                'You are currently offline. You can review or discard duplicates now; reconnect to upload orders to the cloud.';
+            _bannerTone = _VaultBannerTone.warning;
+          }
         });
       }
     } catch (e) {
       if (mounted) {
         setState(() {
-          _statusMessage = 'Failed to analyze vault orders: $e';
+          _bannerMessage = 'Failed to analyze vault orders: ${PosService.displayError(e)}';
+          _bannerTone = _VaultBannerTone.error;
           _isLoading = false;
         });
       }
@@ -96,17 +178,28 @@ class _OfflineVaultRecoveryDialogState
   }
 
   Future<void> _discardOrder(QueuedOfflineOrder order) async {
-    setState(() => _processingVaultId = order.localVaultId);
+    if (_isBusy) return;
+    setState(() {
+      _processingVaultId = order.localVaultId;
+      _bannerMessage = null;
+    });
     try {
-      await PosDeduplicationService.instance.discardDuplicate(order);
-      widget.onOrdersChanged?.call();
-      await _loadVaultOrders();
-    } catch (e) {
+      await _dedup.discardDuplicate(order);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: const Text('Could not discard order. Please try again.')),
-        );
+        setState(() {
+          _checkedOrders = _checkedOrders
+              .where((c) => c.queuedOrder.localVaultId != order.localVaultId)
+              .toList(growable: false);
+          _bannerMessage = 'Order removed from local vault.';
+          _bannerTone = _VaultBannerTone.success;
+        });
       }
+      widget.onOrdersChanged?.call();
+    } catch (e) {
+      _setBanner(
+        'Could not discard order: ${PosService.displayError(e)}',
+        _VaultBannerTone.error,
+      );
     } finally {
       if (mounted) {
         setState(() => _processingVaultId = null);
@@ -114,49 +207,63 @@ class _OfflineVaultRecoveryDialogState
     }
   }
 
-  Future<void> _forcePushOrder(
+  Future<bool> _forcePushOrder(
     QueuedOfflineOrder order, {
     bool markForce = true,
-    bool reloadAfter = true,
+    bool showBanner = true,
   }) async {
-    setState(() => _processingVaultId = order.localVaultId);
-    try {
-      final actor = PosMutationActor(
-        id: widget.cashierId,
-        name: widget.cashierName,
-        uid: widget.cashierId,
-        email: widget.userEmail ?? '',
-        role: widget.userRole,
-        branchIds: [widget.branchId],
-      );
+    final online = await _checkOnline();
+    if (!online) {
+      if (mounted) {
+        setState(() {
+          _isOnline = false;
+          _bannerMessage =
+              'No internet connection. Reconnect before uploading orders to the cloud.';
+          _bannerTone = _VaultBannerTone.warning;
+        });
+      }
+      return false;
+    }
 
-      await PosDeduplicationService.instance.forcePushOrder(
+    if (showBanner) {
+      setState(() {
+        _processingVaultId = order.localVaultId;
+        _bannerMessage = null;
+      });
+    } else if (mounted) {
+      setState(() => _processingVaultId = order.localVaultId);
+    }
+
+    try {
+      final actor = _buildActorForOrder(order);
+      await _dedup.forcePushOrder(
         order: order,
         actor: actor,
         markForcePushed: markForce,
       );
 
+      if (mounted) {
+        setState(() {
+          _isOnline = true;
+          _checkedOrders = _checkedOrders
+              .where((c) => c.queuedOrder.localVaultId != order.localVaultId)
+              .toList(growable: false);
+          if (showBanner) {
+            _bannerMessage = 'Order successfully submitted to kitchen and cloud!';
+            _bannerTone = _VaultBannerTone.success;
+          }
+        });
+      }
       widget.onOrdersChanged?.call();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            backgroundColor: Color(0xFF10B981),
-            content: Text('✅ Order successfully submitted to kitchen and cloud!'),
-          ),
-        );
-      }
-      if (reloadAfter && mounted) {
-        await _loadVaultOrders();
-      }
+      return true;
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: const Color(0xFFEF4444),
-            content: Text('Failed to submit order: ${PosService.displayError(e)}'),
-          ),
+      if (showBanner) {
+        _setBanner(
+          'Failed to submit order: ${PosService.displayError(e)}',
+          _VaultBannerTone.error,
         );
       }
+      return false;
     } finally {
       if (mounted) {
         setState(() => _processingVaultId = null);
@@ -165,7 +272,7 @@ class _OfflineVaultRecoveryDialogState
   }
 
   Future<void> _discardAllDuplicates() async {
-    if (_isBatchProcessing || _processingVaultId != null) return;
+    if (_isBusy) return;
     final duplicates = _checkedOrders
         .where(
             (c) => c.collisionType == PosCollisionType.duplicateOnAnotherDevice)
@@ -197,19 +304,37 @@ class _OfflineVaultRecoveryDialogState
     );
     if (confirmed != true || !mounted) return;
 
-    setState(() => _isBatchProcessing = true);
+    setState(() {
+      _isBatchProcessing = true;
+      _bannerMessage = null;
+    });
+    final removedIds = <String>{};
+    var failedCount = 0;
     try {
       for (final item in duplicates) {
         if (!mounted) break;
-        await PosDeduplicationService.instance.discardDuplicate(item.queuedOrder);
+        try {
+          await _dedup.discardDuplicate(item.queuedOrder);
+          removedIds.add(item.queuedOrder.localVaultId);
+        } catch (_) {
+          failedCount++;
+        }
       }
-      widget.onOrdersChanged?.call();
-      if (mounted) await _loadVaultOrders();
-    } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: const Text('Could not discard duplicate orders. Please try again.')),
-        );
+        setState(() {
+          _checkedOrders = _checkedOrders
+              .where((c) => !removedIds.contains(c.queuedOrder.localVaultId))
+              .toList(growable: false);
+          _bannerMessage = failedCount == 0
+              ? 'Discarded ${removedIds.length} duplicate order(s).'
+              : 'Discarded ${removedIds.length} duplicate(s); $failedCount failed. Please retry.';
+          _bannerTone = failedCount == 0
+              ? _VaultBannerTone.success
+              : _VaultBannerTone.warning;
+        });
+      }
+      if (removedIds.isNotEmpty) {
+        widget.onOrdersChanged?.call();
       }
     } finally {
       if (mounted) setState(() => _isBatchProcessing = false);
@@ -217,79 +342,170 @@ class _OfflineVaultRecoveryDialogState
   }
 
   Future<void> _syncAllValidOrders() async {
-    if (_isBatchProcessing || _processingVaultId != null) return;
-    setState(() => _isBatchProcessing = true);
-    try {
-      final valid = _checkedOrders
-          .where(
-              (c) => c.collisionType != PosCollisionType.duplicateOnAnotherDevice)
-          .toList();
+    if (_isBusy) return;
+    final online = await _checkOnline();
+    if (!online) {
+      if (mounted) {
+        setState(() {
+          _isOnline = false;
+          _bannerMessage =
+              'No internet connection. Reconnect before uploading orders to the cloud.';
+          _bannerTone = _VaultBannerTone.warning;
+        });
+      }
+      return;
+    }
 
+    final valid = _checkedOrders
+        .where(
+            (c) => c.collisionType != PosCollisionType.duplicateOnAnotherDevice)
+        .toList();
+    if (valid.isEmpty) return;
+
+    setState(() {
+      _isBatchProcessing = true;
+      _isOnline = true;
+      _bannerMessage = null;
+    });
+    var syncedCount = 0;
+    var failedCount = 0;
+    try {
       for (final item in valid) {
         if (!mounted) break;
-        await _forcePushOrder(
+        final ok = await _forcePushOrder(
           item.queuedOrder,
           markForce: false,
-          reloadAfter: false,
+          showBanner: false,
         );
+        if (ok) {
+          syncedCount++;
+        } else {
+          failedCount++;
+        }
       }
-      if (mounted) await _loadVaultOrders();
+      if (mounted) {
+        setState(() {
+          if (failedCount == 0) {
+            _bannerMessage =
+                'Successfully uploaded $syncedCount order(s) to kitchen and cloud.';
+            _bannerTone = _VaultBannerTone.success;
+          } else {
+            _bannerMessage =
+                'Uploaded $syncedCount order(s); $failedCount failed and stayed safely in the vault.';
+            _bannerTone = syncedCount > 0
+                ? _VaultBannerTone.warning
+                : _VaultBannerTone.error;
+          }
+        });
+      }
     } finally {
       if (mounted) setState(() => _isBatchProcessing = false);
     }
+  }
+
+  Color _bannerColor() {
+    switch (_bannerTone) {
+      case _VaultBannerTone.success:
+        return const Color(0xFF10B981);
+      case _VaultBannerTone.error:
+        return const Color(0xFFEF4444);
+      case _VaultBannerTone.info:
+        return const Color(0xFF3B82F6);
+      case _VaultBannerTone.warning:
+        return const Color(0xFFF59E0B);
+    }
+  }
+
+  IconData _bannerIcon() {
+    switch (_bannerTone) {
+      case _VaultBannerTone.success:
+        return Icons.check_circle_rounded;
+      case _VaultBannerTone.error:
+        return Icons.error_outline_rounded;
+      case _VaultBannerTone.info:
+        return Icons.info_outline_rounded;
+      case _VaultBannerTone.warning:
+        return Icons.warning_amber_rounded;
+    }
+  }
+
+  String _formatItemPreview(List<dynamic> items) {
+    if (items.isEmpty) return 'No items recorded';
+    return items.map((i) {
+      if (i is Map) {
+        final name = i['name'] ?? i['title'] ?? 'Item';
+        final qty = i['quantity'] ?? i['qty'] ?? 1;
+        return '$qty× $name';
+      }
+      return i?.toString() ?? 'Item';
+    }).join(', ');
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final bannerColor = _bannerColor();
 
-    return Dialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      elevation: 12,
-      backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 820, maxHeight: 720),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _buildHeader(isDark),
-            if (_statusMessage != null)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-                color: Colors.amber.withOpacity(0.15),
-                child: Row(
-                  children: [
-                    const Icon(Icons.warning_amber_rounded, color: Colors.amber),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        _statusMessage!,
-                        style: const TextStyle(fontSize: 13, color: Colors.amber),
+    return PopScope(
+      canPop: !_isBusy,
+      child: Dialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        elevation: 12,
+        backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 820, maxHeight: 720),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildHeader(isDark),
+              if (_bannerMessage != null)
+                Container(
+                  key: const Key('offline_vault_status_banner'),
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                  color: bannerColor.withValues(alpha: 0.14),
+                  child: Row(
+                    children: [
+                      Icon(_bannerIcon(), color: bannerColor, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _bannerMessage!,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: isDark ? Colors.white : bannerColor,
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
+                      IconButton(
+                        icon: Icon(Icons.close, size: 16, color: bannerColor),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => setState(() => _bannerMessage = null),
+                      ),
+                    ],
+                  ),
                 ),
+              Expanded(
+                child: _isLoading
+                    ? const Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CircularProgressIndicator(),
+                            SizedBox(height: 16),
+                            Text('Checking vault and verifying server duplicates...'),
+                          ],
+                        ),
+                      )
+                    : _checkedOrders.isEmpty
+                        ? _buildEmptyState(isDark)
+                        : _buildOrderList(isDark),
               ),
-            Expanded(
-              child: _isLoading
-                  ? const Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          CircularProgressIndicator(),
-                          SizedBox(height: 16),
-                          Text('Checking vault and verifying server duplicates...'),
-                        ],
-                      ),
-                    )
-                  : _checkedOrders.isEmpty
-                      ? _buildEmptyState(isDark)
-                      : _buildOrderList(isDark),
-            ),
-            _buildFooter(isDark),
-          ],
+              _buildFooter(isDark),
+            ],
+          ),
         ),
       ),
     );
@@ -473,23 +689,27 @@ class _OfflineVaultRecoveryDialogState
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             decoration: BoxDecoration(
-              color: badgeColor.withOpacity(0.12),
+              color: badgeColor.withValues(alpha: 0.12),
               borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
             ),
             child: Row(
               children: [
                 Icon(badgeIcon, size: 16, color: badgeColor),
                 const SizedBox(width: 8),
-                Text(
-                  badgeText,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
-                    color: badgeColor,
-                    letterSpacing: 0.5,
+                Expanded(
+                  child: Text(
+                    badgeText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: badgeColor,
+                      letterSpacing: 0.5,
+                    ),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 8),
                 Text(
                   'Saved: $timeStr',
                   style: TextStyle(
@@ -554,7 +774,14 @@ class _OfflineVaultRecoveryDialogState
                 if (queued.customerName != null || queued.customerPhone != null) ...[
                   const SizedBox(height: 4),
                   Text(
-                    'Customer: ${queued.customerName ?? 'Guest'} • ${queued.customerPhone ?? ''}',
+                    [
+                      if (queued.customerName?.trim().isNotEmpty == true)
+                        queued.customerName!.trim()
+                      else
+                        'Guest',
+                      if (queued.customerPhone?.trim().isNotEmpty == true)
+                        queued.customerPhone!.trim(),
+                    ].join(' • '),
                     style: TextStyle(
                       fontSize: 12,
                       color: isDark
@@ -566,11 +793,7 @@ class _OfflineVaultRecoveryDialogState
                 const SizedBox(height: 10),
                 // Items preview
                 Text(
-                  items.map((i) {
-                    final name = i['name'] ?? i['title'] ?? 'Item';
-                    final qty = i['quantity'] ?? i['qty'] ?? 1;
-                    return '$qty× $name';
-                  }).join(', '),
+                  _formatItemPreview(items),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -608,62 +831,64 @@ class _OfflineVaultRecoveryDialogState
                 ),
                 const SizedBox(height: 14),
                 // Action Buttons
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    if (isProcessing) ...[
-                      const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                      const SizedBox(width: 10),
-                      const Text('Processing...'),
-                    ] else ...[
-                      // Discard Button
-                      OutlinedButton.icon(
-                        key: Key('discard_vault_btn_${queued.localVaultId}'),
-                        icon: const Icon(Icons.delete_outline, size: 16),
-                        label: Text(
-                          check.isDuplicate
-                              ? 'Discard Duplicate'
-                              : 'Discard Order',
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      if (isProcessing) ...[
+                        const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
                         ),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: const Color(0xFFEF4444),
-                          side: const BorderSide(color: Color(0xFFEF4444)),
+                        const Text('Processing...'),
+                      ] else ...[
+                        // Discard Button
+                        OutlinedButton.icon(
+                          key: Key('discard_vault_btn_${queued.localVaultId}'),
+                          icon: const Icon(Icons.delete_outline, size: 16),
+                          label: Text(
+                            check.isDuplicate
+                                ? 'Discard Duplicate'
+                                : 'Discard Order',
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFFEF4444),
+                            side: const BorderSide(color: Color(0xFFEF4444)),
+                          ),
+                          onPressed: _isBusy
+                              ? null
+                              : () => _discardOrder(queued),
                         ),
-                        onPressed: (_isBatchProcessing ||
-                                _processingVaultId != null)
-                            ? null
-                            : () => _discardOrder(queued),
-                      ),
-                      const SizedBox(width: 10),
-                      // Force Push / Submit Button
-                      ElevatedButton.icon(
-                        key: Key('sync_vault_btn_${queued.localVaultId}'),
-                        icon: const Icon(Icons.cloud_upload_outlined, size: 16),
-                        label: Text(
-                          check.isDuplicate
-                              ? 'Push to Kitchen Anyway'
-                              : 'Sync to Cloud',
+                        // Force Push / Submit Button
+                        ElevatedButton.icon(
+                          key: Key('sync_vault_btn_${queued.localVaultId}'),
+                          icon: const Icon(Icons.cloud_upload_outlined, size: 16),
+                          label: Text(
+                            check.isDuplicate
+                                ? 'Push to Kitchen Anyway'
+                                : 'Sync to Cloud',
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: check.isDuplicate
+                                ? Colors.grey[700]
+                                : const Color(0xFF10B981),
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: (_isBusy || !_isOnline)
+                              ? null
+                              : () => _forcePushOrder(
+                                    queued,
+                                    markForce: check.isDuplicate,
+                                  ),
                         ),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: check.isDuplicate
-                              ? Colors.grey[700]
-                              : const Color(0xFF10B981),
-                          foregroundColor: Colors.white,
-                        ),
-                        onPressed: (_isBatchProcessing ||
-                                _processingVaultId != null)
-                            ? null
-                            : () => _forcePushOrder(
-                                  queued,
-                                  markForce: check.isDuplicate,
-                                ),
-                      ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ],
             ),
@@ -732,7 +957,7 @@ class _OfflineVaultRecoveryDialogState
                     backgroundColor: const Color(0xFF10B981),
                     foregroundColor: Colors.white,
                   ),
-                  onPressed: (_isBatchProcessing || _processingVaultId != null)
+                  onPressed: (_isBusy || !_isOnline)
                       ? null
                       : _syncAllValidOrders,
                 ),

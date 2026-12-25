@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:csv/csv.dart';
@@ -20,6 +21,7 @@ import '../../main.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/feature_access_matrix.dart';
+import '../../services/outreach/customer_outreach_helpers.dart';
 import '../../services/wallet/wallet_service.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/currency_formatter.dart';
@@ -39,13 +41,15 @@ class _CustomerOutreachScreenLargeState
   final TextEditingController _searchController = TextEditingController();
   final TextEditingController _campaignNameController = TextEditingController();
   final TextEditingController _emailSubjectController =
-      TextEditingController(text: 'A special offer from Zayka');
+      TextEditingController(text: 'A special offer for you');
   final TextEditingController _mediaUrlController = TextEditingController();
   final TextEditingController _messageController = TextEditingController(
     text:
-        'Hi {name}, enjoy {offer} at Zayka. Use {code} on your next order. Reply STOP to opt out.',
+        'Hi {name}, enjoy {offer} at {branch}. Use {code} on your next order. Reply STOP to opt out.',
   );
 
+  Timer? _searchDebounce;
+  String _debouncedSearchQuery = '';
   DateTimeRange _range = DateTimeRange(
     start: TimeUtils.startOfRestaurantDay(
       TimeUtils.nowQatar().subtract(const Duration(days: 90)),
@@ -56,33 +60,41 @@ class _CustomerOutreachScreenLargeState
   String _recipientScope = 'filtered';
   String? _selectedOfferId;
   int _orderLimit = 2000;
+  int _visibleAudienceLimit = 250;
   bool _isQueuing = false;
+  bool _isExporting = false;
   Future<_AudienceData>? _audienceFuture;
   String _audienceFutureKey = '';
   Future<WalletSettings>? _walletSettingsFuture;
+  String _walletSettingsFutureKey = '';
   Uint8List? _selectedMediaBytes;
   String? _selectedMediaName;
   String? _selectedMediaMimeType;
   int? _selectedMediaSize;
   final Set<String> _selectedChannels = {'whatsapp'};
   final Set<String> _selectedCustomerKeys = {};
+  final Set<String> _cancellingCampaignIds = {};
   final WalletService _walletService = WalletService();
 
   static const int _maxOfferImageBytes = 5 * 1024 * 1024;
+  static const int _audiencePageSize = 250;
 
   static const List<String> _segments = [
     'All',
     'Reachable',
     'WhatsApp',
+    'SMS',
     'Email',
     'VIP',
     'At Risk',
     'Coupon Users',
+    'Opted Out',
     'No Contact',
   ];
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchController.dispose();
     _campaignNameController.dispose();
     _emailSubjectController.dispose();
@@ -93,12 +105,12 @@ class _CustomerOutreachScreenLargeState
 
   Future<_AudienceData> _getAudienceFuture(
     List<String> branchIds,
-    bool isSuperAdmin,
+    bool isPrivilegedAdmin,
   ) {
     final normalized = _normalizeBranchIds(branchIds);
     final key = [
       normalized.join('|'),
-      isSuperAdmin,
+      isPrivilegedAdmin,
       _range.start.millisecondsSinceEpoch,
       _range.end.millisecondsSinceEpoch,
       _orderLimit,
@@ -106,19 +118,29 @@ class _CustomerOutreachScreenLargeState
 
     if (_audienceFuture == null || _audienceFutureKey != key) {
       _audienceFutureKey = key;
-      _audienceFuture = _loadAudienceData(normalized, isSuperAdmin);
+      _audienceFuture = _loadAudienceData(normalized, isPrivilegedAdmin);
     }
     return _audienceFuture!;
   }
 
-  Future<WalletSettings> _getWalletSettingsFuture() {
-    return _walletSettingsFuture ??= _walletService.getSettings();
+  Future<WalletSettings> _getWalletSettingsFuture(
+    List<String> branchIds,
+    String userIdentifier,
+  ) {
+    final normalized = _normalizeBranchIds(branchIds);
+    final key = '${normalized.join('|')}::${userIdentifier.trim()}';
+    if (_walletSettingsFuture == null || _walletSettingsFutureKey != key) {
+      _walletSettingsFutureKey = key;
+      _walletSettingsFuture = _walletService.getSettings();
+    }
+    return _walletSettingsFuture!;
   }
 
   void _refreshWalletSettings({bool refreshAudience = false}) {
     if (!mounted) return;
     setState(() {
       _walletSettingsFuture = null;
+      _walletSettingsFutureKey = '';
       if (refreshAudience) {
         _audienceFuture = null;
       }
@@ -127,12 +149,15 @@ class _CustomerOutreachScreenLargeState
 
   Future<_AudienceData> _loadAudienceData(
     List<String> branchIds,
-    bool isSuperAdmin,
+    bool isPrivilegedAdmin,
   ) async {
-    final ordersFuture = _fetchOrders(branchIds, isSuperAdmin);
-    final customerDocsFuture = _fetchCustomerDocuments(branchIds, isSuperAdmin);
-    final offersFuture = _fetchOffers(branchIds);
-    final campaignFuture = _fetchRecentCampaigns(branchIds, isSuperAdmin);
+    final warnings = <String>[];
+    final ordersFuture = _fetchOrders(branchIds, isPrivilegedAdmin, warnings);
+    final customerDocsFuture =
+        _fetchCustomerDocuments(branchIds, isPrivilegedAdmin, warnings);
+    final offersFuture = _fetchOffers(branchIds, isPrivilegedAdmin, warnings);
+    final campaignFuture =
+        _fetchRecentCampaigns(branchIds, isPrivilegedAdmin, warnings);
     final results = await Future.wait([
       ordersFuture,
       customerDocsFuture,
@@ -145,6 +170,41 @@ class _CustomerOutreachScreenLargeState
     final campaigns = results[3] as List<Map<String, dynamic>>;
 
     final profilesByKey = <String, _CustomerProfile>{};
+    final phoneToKey = <String, String>{};
+    final emailToKey = <String, String>{};
+
+    _CustomerProfile resolveProfile({
+      required String name,
+      required String phone,
+      required String email,
+      required String fallbackId,
+    }) {
+      final resolution = CustomerOutreachHelpers.resolveAndUnifyKey(
+        name: name,
+        phone: phone,
+        email: email,
+        fallbackId: fallbackId,
+        phoneToKey: phoneToKey,
+        emailToKey: emailToKey,
+      );
+      final target = profilesByKey.putIfAbsent(
+        resolution.canonicalKey,
+        () => _CustomerProfile(
+          key: resolution.canonicalKey,
+          name: name,
+          phone: phone,
+          email: email,
+        ),
+      );
+      for (final mergedKey in resolution.mergedFromKeys) {
+        final merged = profilesByKey.remove(mergedKey);
+        if (merged != null) {
+          target.mergeFrom(merged);
+        }
+      }
+      return target;
+    }
+
     for (final order in orders) {
       final name = _cleanName(_firstString(order, const [
         'customerName',
@@ -171,20 +231,11 @@ class _CustomerOutreachScreenLargeState
           email.isEmpty) {
         continue;
       }
-      final key = _customerKey(
+      final profile = resolveProfile(
         name: name,
         phone: phone,
         email: email,
         fallbackId: 'order:${order['docId'] ?? ''}',
-      );
-      final profile = profilesByKey.putIfAbsent(
-        key,
-        () => _CustomerProfile(
-          key: key,
-          name: name,
-          phone: phone,
-          email: email,
-        ),
       );
       profile.absorbOrder(order);
     }
@@ -217,21 +268,12 @@ class _CustomerOutreachScreenLargeState
           email.isEmpty) {
         continue;
       }
-      final key = _customerKey(
+      final profile = resolveProfile(
         name: name,
         phone: phone,
         email: email,
         fallbackId:
             '${doc['sourceCollection'] ?? 'customer'}:${doc['docId'] ?? ''}',
-      );
-      final profile = profilesByKey.putIfAbsent(
-        key,
-        () => _CustomerProfile(
-          key: key,
-          name: name,
-          phone: phone,
-          email: email,
-        ),
       );
       profile.absorbCustomerDocument(doc);
     }
@@ -244,70 +286,90 @@ class _CustomerOutreachScreenLargeState
       recentCampaigns: campaigns,
       orderCount: orders.length,
       customerRecordCount: customerDocs.length,
+      warnings: warnings,
     );
   }
 
   Future<List<Map<String, dynamic>>> _fetchOrders(
     List<String> branchIds,
-    bool isSuperAdmin,
+    bool isPrivilegedAdmin,
+    List<String> warnings,
   ) async {
-    if (!isSuperAdmin && branchIds.isEmpty) return [];
-    final base = FirebaseFirestore.instance
-        .collection(AppConstants.collectionOrders)
-        .where(
-          'timestamp',
-          isGreaterThanOrEqualTo: Timestamp.fromDate(_range.start),
-        )
-        .where(
-          'timestamp',
-          isLessThanOrEqualTo: Timestamp.fromDate(_range.end),
-        )
-        .orderBy('timestamp', descending: true)
-        .limit(_orderLimit);
+    if (!isPrivilegedAdmin && branchIds.isEmpty) {
+      warnings.add('No branch assigned. Order audience was skipped.');
+      return [];
+    }
+    try {
+      final base = FirebaseFirestore.instance
+          .collection(AppConstants.collectionOrders)
+          .where(
+            'timestamp',
+            isGreaterThanOrEqualTo: Timestamp.fromDate(_range.start),
+          )
+          .where(
+            'timestamp',
+            isLessThanOrEqualTo: Timestamp.fromDate(_range.end),
+          )
+          .orderBy('timestamp', descending: true)
+          .limit(_orderLimit);
 
-    final docs = await BranchQuerySnapshotHelper.getByBranches(
-      baseQuery: base,
-      branchIds: branchIds,
-      isSuperAdmin: isSuperAdmin && branchIds.isEmpty,
-      operation: 'Customer outreach orders',
-    );
+      final docs = await BranchQuerySnapshotHelper.getByBranches(
+        baseQuery: base,
+        branchIds: branchIds,
+        isSuperAdmin: isPrivilegedAdmin && branchIds.isEmpty,
+        operation: 'Customer outreach orders',
+      );
 
-    return docs.map((doc) {
-      final data = Map<String, dynamic>.from(doc.data());
-      data['docId'] = doc.id;
-      return data;
-    }).toList();
+      return docs.map((doc) {
+        final data = Map<String, dynamic>.from(doc.data());
+        data['docId'] = doc.id;
+        return data;
+      }).toList();
+    } catch (e) {
+      debugPrint('Unable to load outreach orders: $e');
+      warnings.add('Orders could not be loaded.');
+      return [];
+    }
   }
 
   Future<List<Map<String, dynamic>>> _fetchCustomerDocuments(
     List<String> branchIds,
-    bool isSuperAdmin,
+    bool isPrivilegedAdmin,
+    List<String> warnings,
   ) async {
+    if (!isPrivilegedAdmin && branchIds.isEmpty) {
+      warnings.add('No branch assigned. Customer directory records were skipped.');
+      return [];
+    }
     final docsBySourceId = <String, Map<String, dynamic>>{};
     await Future.wait([
       _appendCustomerDocuments(
         docsBySourceId,
         collection: 'Users',
         branchIds: branchIds,
-        isSuperAdmin: isSuperAdmin,
+        isSuperAdmin: isPrivilegedAdmin,
+        warnings: warnings,
       ),
       _appendCustomerDocuments(
         docsBySourceId,
         collection: 'customers',
         branchIds: branchIds,
-        isSuperAdmin: isSuperAdmin,
+        isSuperAdmin: isPrivilegedAdmin,
+        warnings: warnings,
       ),
       _appendCustomerDocuments(
         docsBySourceId,
         collection: 'customer_profiles',
         branchIds: branchIds,
-        isSuperAdmin: isSuperAdmin,
+        isSuperAdmin: isPrivilegedAdmin,
+        warnings: warnings,
       ),
       _appendCustomerDocuments(
         docsBySourceId,
         collection: 'recipients',
         branchIds: branchIds,
-        isSuperAdmin: isSuperAdmin,
+        isSuperAdmin: isPrivilegedAdmin,
+        warnings: warnings,
       ),
     ]);
     return docsBySourceId.values.toList();
@@ -318,7 +380,9 @@ class _CustomerOutreachScreenLargeState
     required String collection,
     required List<String> branchIds,
     required bool isSuperAdmin,
+    required List<String> warnings,
   }) async {
+    if (!isSuperAdmin && branchIds.isEmpty) return;
     try {
       final snap = await FirebaseFirestore.instance
           .collection(collection)
@@ -331,18 +395,29 @@ class _CustomerOutreachScreenLargeState
           ...doc.data(),
         };
         if (!_looksLikeCustomerProfile(data)) continue;
-        if (!isSuperAdmin &&
-            !_matchesBranchScope(data, branchIds, includeGlobal: true)) {
+        if (!CustomerOutreachHelpers.matchesBranchScope(
+          data,
+          branchIds,
+          isSuperAdmin: isSuperAdmin,
+          includeGlobal: true,
+        )) {
           continue;
         }
         docsBySourceId['$collection/${doc.id}'] = data;
       }
     } catch (e) {
       debugPrint('Unable to load $collection customer documents: $e');
+      warnings.add('Customer records from "$collection" could not be loaded.');
     }
   }
 
-  Future<List<_PromoOffer>> _fetchOffers(List<String> branchIds) async {
+  Future<List<_PromoOffer>> _fetchOffers(
+    List<String> branchIds,
+    bool isPrivilegedAdmin,
+    List<String> warnings,
+  ) async {
+    if (!isPrivilegedAdmin && branchIds.isEmpty) return [];
+    final currencyCode = CurrencyFormatter.defaultSymbol.trim();
     final offers = <_PromoOffer>[];
     await Future.wait([
       _appendOffers(
@@ -351,6 +426,9 @@ class _CustomerOutreachScreenLargeState
         type: 'Coupon',
         activeField: 'active',
         branchIds: branchIds,
+        isSuperAdmin: isPrivilegedAdmin,
+        currencyCode: currencyCode,
+        warnings: warnings,
       ),
       _appendOffers(
         offers,
@@ -358,6 +436,9 @@ class _CustomerOutreachScreenLargeState
         type: 'Sale',
         activeField: 'isActive',
         branchIds: branchIds,
+        isSuperAdmin: isPrivilegedAdmin,
+        currencyCode: currencyCode,
+        warnings: warnings,
       ),
       _appendOffers(
         offers,
@@ -365,6 +446,9 @@ class _CustomerOutreachScreenLargeState
         type: 'Combo',
         activeField: 'isActive',
         branchIds: branchIds,
+        isSuperAdmin: isPrivilegedAdmin,
+        currencyCode: currencyCode,
+        warnings: warnings,
       ),
     ]);
     offers.sort((a, b) => a.label.compareTo(b.label));
@@ -377,7 +461,11 @@ class _CustomerOutreachScreenLargeState
     required String type,
     required String activeField,
     required List<String> branchIds,
+    required bool isSuperAdmin,
+    required String currencyCode,
+    required List<String> warnings,
   }) async {
+    if (!isSuperAdmin && branchIds.isEmpty) return;
     try {
       final snap = await FirebaseFirestore.instance
           .collection(collection)
@@ -386,21 +474,31 @@ class _CustomerOutreachScreenLargeState
           .get();
       for (final doc in snap.docs) {
         final data = doc.data();
-        if (!_matchesBranchScope(data, branchIds, includeGlobal: true)) {
+        if (!CustomerOutreachHelpers.matchesBranchScope(
+          data,
+          branchIds,
+          isSuperAdmin: isSuperAdmin,
+          includeGlobal: true,
+        )) {
           continue;
         }
         if (!_isCurrentlyValidOffer(data)) continue;
-        offers.add(_PromoOffer.fromDoc(doc.id, type, data));
+        offers.add(
+          _PromoOffer.fromDoc(doc.id, type, data, currencyCode: currencyCode),
+        );
       }
     } catch (e) {
       debugPrint('Unable to load $type offers for outreach: $e');
+      warnings.add('$type offers could not be loaded.');
     }
   }
 
   Future<List<Map<String, dynamic>>> _fetchRecentCampaigns(
     List<String> branchIds,
-    bool isSuperAdmin,
+    bool isPrivilegedAdmin,
+    List<String> warnings,
   ) async {
+    if (!isPrivilegedAdmin && branchIds.isEmpty) return [];
     try {
       Query<Map<String, dynamic>> query = FirebaseFirestore.instance
           .collection(AppConstants.collectionMarketingCampaigns)
@@ -409,21 +507,28 @@ class _CustomerOutreachScreenLargeState
       final docs = await BranchQuerySnapshotHelper.getByBranches(
         baseQuery: query,
         branchIds: branchIds,
-        isSuperAdmin: isSuperAdmin && branchIds.isEmpty,
+        isSuperAdmin: isPrivilegedAdmin && branchIds.isEmpty,
         operation: 'Customer outreach recent campaigns',
       );
       return docs
           .map((doc) => {'id': doc.id, ...doc.data()})
-          .where((data) => isSuperAdmin || _matchesBranchScope(data, branchIds))
+          .where(
+            (data) => CustomerOutreachHelpers.matchesBranchScope(
+              data,
+              branchIds,
+              isSuperAdmin: isPrivilegedAdmin,
+            ),
+          )
           .toList();
     } catch (e) {
       debugPrint('Unable to load recent outreach campaigns: $e');
+      warnings.add('Recent campaigns could not be loaded.');
       return [];
     }
   }
 
   List<_CustomerProfile> _filteredCustomers(_AudienceData data) {
-    final rawQuery = _searchController.text.trim();
+    final rawQuery = _debouncedSearchQuery.trim();
     final query = _normalizeSearchText(rawQuery);
     final digitQuery = rawQuery.replaceAll(RegExp(r'[^0-9]'), '');
     return data.customers.where((customer) {
@@ -484,6 +589,8 @@ class _CustomerOutreachScreenLargeState
         return c.canReceiveAny;
       case 'WhatsApp':
         return c.canReceiveWhatsapp;
+      case 'SMS':
+        return c.canReceiveSms;
       case 'Email':
         return c.canReceiveEmail;
       case 'VIP':
@@ -494,6 +601,8 @@ class _CustomerOutreachScreenLargeState
             TimeUtils.nowQatar().difference(last).inDays >= 30;
       case 'Coupon Users':
         return c.couponCodes.isNotEmpty;
+      case 'Opted Out':
+        return c.optedOut;
       case 'No Contact':
         return !c.canReceiveAny;
       case 'All':
@@ -512,35 +621,39 @@ class _CustomerOutreachScreenLargeState
         role == 'branch_manager' ||
         role == 'branchmanager' ||
         role == 'manager' ||
-        scope.permissions[Permissions.canManageWallet] == true ||
-        scope.permissions['wallet'] == true ||
-        scope.permissions['finance.wallet'] == true;
+        scope.can(Permissions.canManageWallet) ||
+        scope.permissions['wallet'] == true;
   }
 
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
+    final features = context.watch<AppFeatureService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
     final colors = context.appColors;
+    final isPrivilegedAdmin = userScope.isSuperAdmin || userScope.isDevAdmin;
 
-    final canOutreach = userScope.isSuperAdmin ||
-        userScope.isDevAdmin ||
+    final canOutreach = isPrivilegedAdmin ||
         userScope.can(Permissions.canManageCustomerOutreach) ||
         userScope.can(Permissions.canManagePromotions);
-    if (!canOutreach) {
+    final outreachEnabled = const FeatureAccessRequirement(
+      label: 'Customer Outreach',
+      anyOf: [FeatureKey('promotions', 'customer_outreach')],
+    ).allowsOperational(features);
+    if (!canOutreach || !outreachEnabled) {
       return Scaffold(
         backgroundColor: Colors.transparent,
-        body: _unauthorizedState(colors),
+        body: _unauthorizedState(colors, featureDisabled: !outreachEnabled),
       );
     }
 
     final walletEnabled = const FeatureAccessRequirement(
       label: 'Wallet',
       anyOf: [FeatureKey('finance', 'wallet')],
-    ).allowsOperational(context.watch<AppFeatureService>());
+    ).allowsOperational(features);
     final walletCanManage = _canManageWallet(userScope);
-    final future = _getAudienceFuture(branchIds, userScope.isSuperAdmin);
+    final future = _getAudienceFuture(branchIds, isPrivilegedAdmin);
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -586,9 +699,17 @@ class _CustomerOutreachScreenLargeState
                       walletEnabled,
                       walletCanManage,
                     ),
+                    if (data.warnings.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      _buildAudienceWarningsBanner(colors, data.warnings),
+                    ],
                     if (walletEnabled && walletCanManage) ...[
                       const SizedBox(height: 14),
-                      _buildWalletSetupStatusCard(colors),
+                      _buildWalletSetupStatusCard(
+                        colors,
+                        branchIds,
+                        userScope.userIdentifier,
+                      ),
                     ],
                     const SizedBox(height: 20),
                     _buildFilters(colors),
@@ -596,7 +717,14 @@ class _CustomerOutreachScreenLargeState
                     _buildKpis(colors, data, filtered),
                     const SizedBox(height: 20),
                     if (compact) ...[
-                      _buildCampaignBuilder(colors, data, filtered, selected),
+                      _buildCampaignBuilder(
+                        colors,
+                        data,
+                        filtered,
+                        selected,
+                        branchFilter,
+                        branchIds,
+                      ),
                       const SizedBox(height: 20),
                       _buildAudienceTable(colors, filtered, walletEnabled),
                     ] else
@@ -613,7 +741,13 @@ class _CustomerOutreachScreenLargeState
                           SizedBox(
                             width: 420,
                             child: _buildCampaignBuilder(
-                                colors, data, filtered, selected),
+                              colors,
+                              data,
+                              filtered,
+                              selected,
+                              branchFilter,
+                              branchIds,
+                            ),
                           ),
                         ],
                       ),
@@ -623,6 +757,58 @@ class _CustomerOutreachScreenLargeState
             },
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildAudienceWarningsBanner(
+    AppThemeColors colors,
+    List<String> warnings,
+  ) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colors.warning.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: colors.warning.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.warning_amber_rounded, color: colors.warning, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Some outreach sources could not be loaded',
+                  style: TextStyle(
+                    color: colors.textPrimary,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  warnings.join(' · '),
+                  style: TextStyle(
+                    color: colors.textSecondary,
+                    fontSize: 12,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          TextButton.icon(
+            onPressed: () => setState(() => _audienceFuture = null),
+            icon: const Icon(Icons.refresh_rounded, size: 16),
+            label: const Text('Retry'),
+          ),
+        ],
       ),
     );
   }
@@ -642,9 +828,15 @@ class _CustomerOutreachScreenLargeState
         alignment: WrapAlignment.end,
         children: [
           OutlinedButton.icon(
-            onPressed: () => _exportAudienceCsv(filtered),
-            icon: const Icon(Icons.download_outlined, size: 18),
-            label: const Text('Export CSV'),
+            onPressed: _isExporting ? null : () => _exportAudienceCsv(filtered),
+            icon: _isExporting
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.download_outlined, size: 18),
+            label: Text(_isExporting ? 'Exporting...' : 'Export CSV'),
             style: OutlinedButton.styleFrom(
               foregroundColor: colors.primary,
               side: BorderSide(color: colors.borderStrong),
@@ -664,6 +856,7 @@ class _CustomerOutreachScreenLargeState
             onPressed: () {
               setState(() {
                 _audienceFuture = null;
+                _visibleAudienceLimit = _audiencePageSize;
                 _selectedCustomerKeys.clear();
               });
             },
@@ -679,9 +872,13 @@ class _CustomerOutreachScreenLargeState
     );
   }
 
-  Widget _buildWalletSetupStatusCard(AppThemeColors colors) {
+  Widget _buildWalletSetupStatusCard(
+    AppThemeColors colors,
+    List<String> branchIds,
+    String userIdentifier,
+  ) {
     return FutureBuilder<WalletSettings>(
-      future: _getWalletSettingsFuture(),
+      future: _getWalletSettingsFuture(branchIds, userIdentifier),
       builder: (context, snapshot) {
         final settings = snapshot.data;
         final isReady =
@@ -821,7 +1018,19 @@ class _CustomerOutreachScreenLargeState
                 width: searchWidth,
                 child: TextField(
                   controller: _searchController,
-                  onChanged: (_) => setState(() {}),
+                  onChanged: (value) {
+                    _searchDebounce?.cancel();
+                    _searchDebounce = Timer(
+                      const Duration(milliseconds: 250),
+                      () {
+                        if (!mounted) return;
+                        setState(() {
+                          _debouncedSearchQuery = value;
+                          _visibleAudienceLimit = _audiencePageSize;
+                        });
+                      },
+                    );
+                  },
                   decoration: InputDecoration(
                     hintText: 'Search name, phone, email, coupon...',
                     prefixIcon: const Icon(Icons.search_rounded, size: 20),
@@ -831,8 +1040,12 @@ class _CustomerOutreachScreenLargeState
                             tooltip: 'Clear search',
                             icon: const Icon(Icons.close_rounded, size: 18),
                             onPressed: () {
+                              _searchDebounce?.cancel();
                               _searchController.clear();
-                              setState(() {});
+                              setState(() {
+                                _debouncedSearchQuery = '';
+                                _visibleAudienceLimit = _audiencePageSize;
+                              });
                             },
                           ),
                     filled: true,
@@ -892,6 +1105,11 @@ class _CustomerOutreachScreenLargeState
     final email = filtered.where((c) => c.canReceiveEmail).length;
     final revenue =
         filtered.fold<double>(0, (total, c) => total + c.totalSpend);
+    final totalAudienceRevenue =
+        data.customers.fold<double>(0, (total, c) => total + c.totalSpend);
+    final revenueProgress = totalAudienceRevenue <= 0
+        ? 0.0
+        : (revenue / totalAudienceRevenue).clamp(0.0, 1.0).toDouble();
 
     final appText =
         Theme.of(context).textTheme.bodyLarge?.color ?? colors.textPrimary;
@@ -918,17 +1136,17 @@ class _CustomerOutreachScreenLargeState
           value: reachable.toString(),
           trend: '$whatsapp WA / $email Email',
           icon: Icons.mark_chat_unread_outlined,
-          color: Colors.blue,
+          color: colors.info,
           progress: (reachable / (filtered.isEmpty ? 1 : filtered.length)).clamp(0.0, 1.0).toDouble(),
           tooltip: 'Customers with opt-in status',
         ),
         LargeKpiMetric(
           label: 'Customer Revenue',
           value: CurrencyFormatter.format(revenue),
-          trend: 'Selected range',
+          trend: 'Share of audience spend',
           icon: Icons.payments_outlined,
-          color: Colors.green,
-          progress: (revenue / 50000.0).clamp(0.0, 1.0).toDouble(),
+          color: colors.success,
+          progress: revenueProgress,
           tooltip: 'Total spend by filtered customers',
         ),
         LargeKpiMetric(
@@ -936,7 +1154,7 @@ class _CustomerOutreachScreenLargeState
           value: _selectedCustomerKeys.length.toString(),
           trend: 'Ready to send',
           icon: Icons.check_circle_outline,
-          color: Colors.orange,
+          color: colors.warning,
           progress: (_selectedCustomerKeys.length / (filtered.isEmpty ? 1 : filtered.length)).clamp(0.0, 1.0).toDouble(),
           tooltip: 'Customers selected for campaign',
         ),
@@ -949,7 +1167,12 @@ class _CustomerOutreachScreenLargeState
     List<_CustomerProfile> customers,
     bool walletEnabled,
   ) {
-    final visibleCustomers = customers.take(250).toList(growable: false);
+    final visibleCustomers =
+        customers.take(_visibleAudienceLimit).toList(growable: false);
+    final filteredKeys = customers.map((c) => c.key).toSet();
+    final hiddenSelectedCount = _selectedCustomerKeys
+        .where((key) => !filteredKeys.contains(key))
+        .length;
     final allVisibleSelected = visibleCustomers.isNotEmpty &&
         visibleCustomers.every((c) => _selectedCustomerKeys.contains(c.key));
     return Container(
@@ -992,6 +1215,37 @@ class _CustomerOutreachScreenLargeState
                         ),
                       ],
                     ),
+                    if (hiddenSelectedCount > 0) ...[
+                      const SizedBox(height: 8),
+                      Chip(
+                        avatar: Icon(
+                          Icons.visibility_off_outlined,
+                          size: 16,
+                          color: colors.warning,
+                        ),
+                        backgroundColor: colors.warning.withValues(alpha: 0.12),
+                        side: BorderSide(
+                          color: colors.warning.withValues(alpha: 0.35),
+                        ),
+                        label: Text(
+                          '$hiddenSelectedCount selected recipient${hiddenSelectedCount == 1 ? '' : 's'} hidden by current filter/search',
+                          style: TextStyle(
+                            color: colors.textPrimary,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        deleteIcon: const Icon(Icons.close_rounded, size: 16),
+                        onDeleted: () => setState(() {
+                          _selectedCustomerKeys.removeWhere(
+                            (key) => !filteredKeys.contains(key),
+                          );
+                          if (_selectedCustomerKeys.isEmpty) {
+                            _recipientScope = 'filtered';
+                          }
+                        }),
+                      ),
+                    ],
                     const SizedBox(height: 10),
                     Wrap(
                       spacing: 8,
@@ -1002,6 +1256,7 @@ class _CustomerOutreachScreenLargeState
                                 selected: _segment == segment,
                                 onSelected: (_) => setState(() {
                                   _segment = segment;
+                                  _visibleAudienceLimit = _audiencePageSize;
                                   _selectedCustomerKeys.clear();
                                 }),
                                 selectedColor: colors.primary,
@@ -1036,12 +1291,33 @@ class _CustomerOutreachScreenLargeState
                     .toList(growable: false),
               ),
             ),
-          if (customers.length > 250)
+          if (customers.length > visibleCustomers.length)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: Text(
-                'Showing first 250 filtered customers. Use export for full audience.',
-                style: TextStyle(color: colors.textMuted, fontSize: 12),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Showing ${visibleCustomers.length} of ${customers.length} filtered customers.',
+                    style: TextStyle(color: colors.textMuted, fontSize: 12),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => setState(() {
+                      _visibleAudienceLimit += _audiencePageSize;
+                    }),
+                    icon: const Icon(Icons.expand_more_rounded, size: 18),
+                    label: Text(
+                      'Load more (${(customers.length - visibleCustomers.length).clamp(0, _audiencePageSize)} more)',
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: colors.primary,
+                      side: BorderSide(color: colors.borderStrong),
+                    ),
+                  ),
+                ],
               ),
             ),
         ],
@@ -1223,13 +1499,14 @@ class _CustomerOutreachScreenLargeState
     bool reversing = false;
     String? pendingAdjustmentOperationId;
     String? error;
-    final branchId =
-        customer.branchIds.isNotEmpty ? customer.branchIds.first : '';
+    final sortedBranchIds = _normalizeBranchIds(customer.branchIds);
+    final branchId = sortedBranchIds.isNotEmpty ? sortedBranchIds.first : '';
 
     Future<void> load(
       StateSetter setDialogState, [
       BuildContext? ownerContext,
     ]) async {
+      if (ownerContext != null && !ownerContext.mounted) return;
       setDialogState(() {
         loading = true;
         error = null;
@@ -1369,29 +1646,23 @@ class _CustomerOutreachScreenLargeState
                             () => load(setDialogState, dialogContext),
                           )
                         else if (current != null) ...[
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _walletStat(
+                          LayoutBuilder(
+                            builder: (context, constraints) {
+                              final statCards = [
+                                _walletStat(
                                   colors,
                                   'Available',
                                   '${current.availablePoints} pts',
                                   CurrencyFormatter.format(
                                       current.availableValue),
                                 ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: _walletStat(
+                                _walletStat(
                                   colors,
                                   'Held',
                                   '${current.heldPoints} pts',
                                   'Pending payments',
                                 ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: _walletStat(
+                                _walletStat(
                                   colors,
                                   'Rate',
                                   CurrencyFormatter.format(
@@ -1399,8 +1670,29 @@ class _CustomerOutreachScreenLargeState
                                   ),
                                   'Per point · v${current.rateVersion}',
                                 ),
-                              ),
-                            ],
+                              ];
+                              if (constraints.maxWidth < 520) {
+                                return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    for (var i = 0; i < statCards.length; i++) ...[
+                                      if (i > 0) const SizedBox(height: 10),
+                                      statCards[i],
+                                    ],
+                                  ],
+                                );
+                              }
+                              return Row(
+                                children: [
+                                  Expanded(child: statCards[0]),
+                                  const SizedBox(width: 12),
+                                  Expanded(child: statCards[1]),
+                                  const SizedBox(width: 12),
+                                  Expanded(child: statCards[2]),
+                                ],
+                              );
+                            },
                           ),
                           if (!settingsUsable) ...[
                             const SizedBox(height: 12),
@@ -1450,8 +1742,12 @@ class _CustomerOutreachScreenLargeState
                                             hintText: 'Example: 100',
                                             isDense: true,
                                           ),
-                                          onChanged: (_) =>
-                                              setDialogState(() {}),
+                                          onChanged: (_) {
+                                            pendingAdjustmentOperationId = null;
+                                            if (dialogContext.mounted) {
+                                              setDialogState(() {});
+                                            }
+                                          },
                                         ),
                                       ),
                                       const SizedBox(width: 10),
@@ -1502,6 +1798,9 @@ class _CustomerOutreachScreenLargeState
                                       hintText: 'Required for audit history',
                                       isDense: true,
                                     ),
+                                    onChanged: (_) {
+                                      pendingAdjustmentOperationId = null;
+                                    },
                                   ),
                                   const SizedBox(height: 12),
                                   SizedBox(
@@ -1518,6 +1817,9 @@ class _CustomerOutreachScreenLargeState
                                                   reasonController.text.trim();
                                               if (points <= 0 ||
                                                   reason.length < 3) {
+                                                if (!dialogContext.mounted) {
+                                                  return;
+                                                }
                                                 setDialogState(() {
                                                   error =
                                                       'Enter positive points and an audit reason.';
@@ -1533,10 +1835,16 @@ class _CustomerOutreachScreenLargeState
                                                   'Add ${NumberFormat.decimalPattern().format(points)} points?',
                                                   'This will credit ${CurrencyFormatter.format(creditValue)} to ${customer.name}.',
                                                 );
-                                                if (confirm != true) return;
+                                                if (confirm != true ||
+                                                    !dialogContext.mounted) {
+                                                  return;
+                                                }
                                               }
                                               pendingAdjustmentOperationId ??=
                                                   'wallet_admin_${DateTime.now().microsecondsSinceEpoch}_${customer.key.hashCode.abs()}';
+                                              if (!dialogContext.mounted) {
+                                                return;
+                                              }
                                               setDialogState(() {
                                                 saving = true;
                                                 error = null;
@@ -1565,15 +1873,19 @@ class _CustomerOutreachScreenLargeState
                                                   dialogContext,
                                                 );
                                               } catch (e) {
-                                                setDialogState(() {
-                                                  error = e
-                                                      .toString()
-                                                      .replaceFirst(
-                                                          'Exception: ', '');
-                                                });
+                                                if (dialogContext.mounted) {
+                                                  setDialogState(() {
+                                                    error = e
+                                                        .toString()
+                                                        .replaceFirst(
+                                                            'Exception: ', '');
+                                                  });
+                                                }
                                               } finally {
-                                                setDialogState(
-                                                    () => saving = false);
+                                                if (dialogContext.mounted) {
+                                                  setDialogState(
+                                                      () => saving = false);
+                                                }
                                               }
                                             },
                                       icon: saving
@@ -1702,13 +2014,17 @@ class _CustomerOutreachScreenLargeState
                                       dialogContext,
                                     );
                                   } catch (e) {
-                                    setDialogState(() {
-                                      error = e
-                                          .toString()
-                                          .replaceFirst('Exception: ', '');
-                                    });
+                                    if (dialogContext.mounted) {
+                                      setDialogState(() {
+                                        error = e
+                                            .toString()
+                                            .replaceFirst('Exception: ', '');
+                                      });
+                                    }
                                   } finally {
-                                    setDialogState(() => reversing = false);
+                                    if (dialogContext.mounted) {
+                                      setDialogState(() => reversing = false);
+                                    }
                                   }
                                 },
                               ),
@@ -1757,21 +2073,36 @@ class _CustomerOutreachScreenLargeState
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label.toUpperCase(),
-              style: TextStyle(
-                color: colors.textMuted,
-                fontSize: 10,
-                fontWeight: FontWeight.w900,
-              )),
+          Text(
+            label.toUpperCase(),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: colors.textMuted,
+              fontSize: 10,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
           const SizedBox(height: 6),
-          Text(value,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              maxLines: 1,
               style: TextStyle(
                 color: colors.textPrimary,
                 fontSize: 20,
                 fontWeight: FontWeight.w900,
-              )),
-          Text(subtext,
-              style: TextStyle(color: colors.textMuted, fontSize: 12)),
+              ),
+            ),
+          ),
+          Text(
+            subtext,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: colors.textMuted, fontSize: 12),
+          ),
         ],
       ),
     );
@@ -2089,6 +2420,8 @@ class _CustomerOutreachScreenLargeState
     _AudienceData data,
     List<_CustomerProfile> filtered,
     List<_CustomerProfile> selected,
+    BranchFilterService branchFilter,
+    List<String> activeBranchIds,
   ) {
     final effectiveScope = _effectiveRecipientScope;
     final recipients = effectiveScope == 'selected'
@@ -2101,11 +2434,23 @@ class _CustomerOutreachScreenLargeState
     final safeOfferId = data.offers.any((offer) => offer.id == _selectedOfferId)
         ? _selectedOfferId
         : null;
+    final previewCustomer = reachable.isNotEmpty ? reachable.first : null;
     final previewMessage = _personalizeMessage(
       _messageController.text,
-      reachable.isNotEmpty ? reachable.first : null,
+      previewCustomer,
       offer,
+      branchFilter: branchFilter,
+      activeBranchIds: activeBranchIds,
     );
+    final unknownTokens =
+        CustomerOutreachHelpers.findUnknownTokens(_messageController.text);
+    final smsEstimate =
+        CustomerOutreachHelpers.estimateSmsSegments(previewMessage);
+    final mediaUrl = _mediaUrlController.text.trim();
+    final hasInvalidMediaUrl =
+        _selectedMediaBytes == null &&
+            mediaUrl.isNotEmpty &&
+            !CustomerOutreachHelpers.isHttpsMediaUrl(mediaUrl);
 
     return Container(
       decoration: _panelDecoration(colors),
@@ -2135,7 +2480,7 @@ class _CustomerOutreachScreenLargeState
             colors,
             controller: _campaignNameController,
             label: 'Campaign name',
-            hint: 'Weekend biryani push',
+            hint: 'Weekend offer push',
           ),
           const SizedBox(height: 14),
           Text('Channels',
@@ -2158,7 +2503,7 @@ class _CustomerOutreachScreenLargeState
               colors,
               controller: _emailSubjectController,
               label: 'Email subject',
-              hint: 'A special offer from Zayka',
+              hint: 'A special offer for you',
             ),
           ],
           const SizedBox(height: 14),
@@ -2207,10 +2552,69 @@ class _CustomerOutreachScreenLargeState
             colors,
             controller: _messageController,
             label: 'Message template',
-            hint: 'Use {name}, {offer}, {code}',
+            hint: 'Use {name}, {firstName}, {offer}, {code}, {branch}',
             maxLines: 5,
+            onChanged: (_) => setState(() {}),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: (_selectedChannels.contains('sms') &&
+                          smsEstimate.segments > 1
+                      ? colors.warning
+                      : colors.primary)
+                      .withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: (_selectedChannels.contains('sms') &&
+                            smsEstimate.segments > 1
+                        ? colors.warning
+                        : colors.primary)
+                        .withValues(alpha: 0.25),
+                  ),
+                ),
+                child: Text(
+                  '${smsEstimate.encoding} · ${smsEstimate.charCount} chars · ${smsEstimate.segments} SMS segment${smsEstimate.segments == 1 ? '' : 's'} (${smsEstimate.charsPerSegment}/seg)',
+                  style: TextStyle(
+                    color: _selectedChannels.contains('sms') &&
+                            smsEstimate.segments > 1
+                        ? colors.warning
+                        : colors.textSecondary,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (unknownTokens.isNotEmpty)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: colors.danger.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: colors.danger.withValues(alpha: 0.30),
+                    ),
+                  ),
+                  child: Text(
+                    'Unknown token${unknownTokens.length == 1 ? '' : 's'}: ${unknownTokens.map((t) => '{$t}').join(', ')}',
+                    style: TextStyle(
+                      color: colors.danger,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(14),
@@ -2228,12 +2632,14 @@ class _CustomerOutreachScreenLargeState
           ),
           const SizedBox(height: 16),
           ElevatedButton.icon(
-            onPressed: _isQueuing
+            onPressed: _isQueuing || hasInvalidMediaUrl
                 ? null
                 : () => _queueCampaign(
                       allCustomers: data.customers,
                       filteredCustomers: filtered,
                       selectedOffer: offer,
+                      branchFilter: branchFilter,
+                      activeBranchIds: activeBranchIds,
                     ),
             icon: _isQueuing
                 ? const SizedBox(
@@ -2335,6 +2741,11 @@ class _CustomerOutreachScreenLargeState
             }),
             decoration: _inputDecoration(colors, 'Image URL').copyWith(
               hintText: 'https://...',
+              errorText: !hasUploadedBytes &&
+                      mediaUrl.isNotEmpty &&
+                      !CustomerOutreachHelpers.isHttpsMediaUrl(mediaUrl)
+                  ? 'Media URL must start with https://'
+                  : null,
               prefixIcon: const Icon(Icons.link_rounded, size: 18),
               isDense: true,
             ),
@@ -2520,7 +2931,7 @@ class _CustomerOutreachScreenLargeState
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              'Campaigns are sent by the Firebase worker. Email uses the configured Firebase Trigger Email mail queue; WhatsApp and SMS still require their provider environment variables. Offer images are embedded in email, sent through WhatsApp media templates, and linked in SMS.',
+              'Campaigns are sent by the Firebase worker. Email uses SendGrid; WhatsApp and SMS require their provider environment variables. Offer images are embedded in email, sent through WhatsApp media templates, and linked in SMS.',
               style: TextStyle(
                 color: colors.textSecondary,
                 fontSize: 12,
@@ -2551,14 +2962,25 @@ class _CustomerOutreachScreenLargeState
               style: TextStyle(color: colors.textMuted, fontSize: 12))
         else
           ...campaigns.take(5).map((campaign) {
+            final campaignId = (campaign['id'] ?? '').toString();
             final createdAt = _safeDate(campaign['createdAt']);
             final sent = _safeInt(campaign['sentCount']);
             final skipped = _safeInt(campaign['skippedCount']);
+            final preFilteredSkipped =
+                _safeInt(campaign['preFilteredSkippedCount']);
             final failed = _safeInt(campaign['failedCount']);
             final recipientCount = _safeInt(campaign['recipientCount']);
-            final progressText = sent > 0 || skipped > 0 || failed > 0
-                ? '$recipientCount recipients · $sent sent · $skipped skipped · $failed failed'
-                : '$recipientCount recipients';
+            final progressParts = <String>[
+              '$recipientCount queued',
+              if (preFilteredSkipped > 0) '$preFilteredSkipped pre-filtered',
+              if (sent > 0 || skipped > 0 || failed > 0) ...[
+                '$sent sent',
+                '$skipped delivery-skipped',
+                '$failed failed',
+              ],
+            ];
+            final progressText = progressParts.join(' · ');
+            final isCancelling = _cancellingCampaignIds.contains(campaignId);
             return Material(
               color: Colors.transparent,
               child: InkWell(
@@ -2591,7 +3013,7 @@ class _CustomerOutreachScreenLargeState
                               ),
                             ),
                             Text(
-                              '$progressText · ${createdAt == null ? '' : DateFormat('dd MMM HH:mm').format(createdAt)}',
+                              '$progressText${createdAt == null ? '' : ' · ${DateFormat('dd MMM HH:mm').format(createdAt)}'}',
                               style: TextStyle(
                                   color: colors.textMuted, fontSize: 11),
                             ),
@@ -2608,12 +3030,25 @@ class _CustomerOutreachScreenLargeState
                       if (_canCancelCampaign(campaign)) ...[
                         const SizedBox(width: 6),
                         Tooltip(
-                          message: 'Cancel unsent recipients',
+                          message: isCancelling
+                              ? 'Cancellation in progress'
+                              : 'Cancel unsent recipients',
                           child: IconButton(
                             visualDensity: VisualDensity.compact,
-                            icon: Icon(Icons.cancel_outlined,
-                                color: colors.danger, size: 20),
-                            onPressed: () => _cancelCampaign(campaign),
+                            icon: isCancelling
+                                ? SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: colors.danger,
+                                    ),
+                                  )
+                                : Icon(Icons.cancel_outlined,
+                                    color: colors.danger, size: 20),
+                            onPressed: isCancelling
+                                ? null
+                                : () => _cancelCampaign(campaign),
                           ),
                         ),
                       ],
@@ -2656,161 +3091,1166 @@ class _CustomerOutreachScreenLargeState
     await showDialog<void>(
       context: context,
       builder: (dialogContext) {
-        final width =
-            (MediaQuery.sizeOf(dialogContext).width * 0.82).clamp(520.0, 920.0);
-        return AlertDialog(
-          backgroundColor: colors.surface,
-          surfaceTintColor: Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-          titlePadding: const EdgeInsets.fromLTRB(22, 18, 12, 8),
-          contentPadding: const EdgeInsets.fromLTRB(22, 8, 22, 8),
-          actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-          title: Row(
-            children: [
-              Icon(Icons.campaign_outlined, color: colors.primary),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Campaign Details',
-                  style: TextStyle(
-                    color: colors.textPrimary,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-              ),
-              IconButton(
-                onPressed: () => Navigator.pop(dialogContext),
-                icon: const Icon(Icons.close_rounded),
-                color: colors.textMuted,
-              ),
-            ],
-          ),
-          content: SizedBox(
-            width: width.toDouble(),
-            child: FutureBuilder<_CampaignDetail>(
-              future: _loadCampaignDetail(campaignId, campaign),
-              builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  debugPrint(
-                      'Customer outreach campaign detail failed: ${snapshot.error}');
-                  return Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Text(
-                      'Unable to load campaign detail. Refresh this campaign and try again.',
-                      style: TextStyle(color: colors.danger),
-                    ),
-                  );
-                }
-                if (!snapshot.hasData) {
-                  return SizedBox(
-                    height: 260,
-                    child: Center(
-                      child: CircularProgressIndicator(color: colors.primary),
-                    ),
-                  );
-                }
-                return _buildCampaignDetailBody(colors, snapshot.data!);
-              },
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Close'),
-            ),
-          ],
+        return _CampaignDetailDialog(
+          campaignId: campaignId,
+          fallbackCampaign: campaign,
+          colors: colors,
         );
       },
     );
   }
 
-  Future<_CampaignDetail> _loadCampaignDetail(
-    String campaignId,
-    Map<String, dynamic> fallback,
-  ) async {
-    final campaignRef = FirebaseFirestore.instance
-        .collection(AppConstants.collectionMarketingCampaigns)
-        .doc(campaignId);
-    final campaignSnap = await campaignRef.get();
-    final campaign = <String, dynamic>{
-      'id': campaignId,
-      ...fallback,
-      if (campaignSnap.exists) ...campaignSnap.data()!,
-    };
+  bool _canCancelCampaign(Map<String, dynamic> campaign) {
+    final status = (campaign['status'] ?? 'queued').toString();
+    return status == 'queued' || status == 'processing';
+  }
 
-    final sampleRecipients = <Map<String, dynamic>>[];
-    final statusCounts = <String, int>{};
-    final channelCounts = <String, Map<String, int>>{};
-    QueryDocumentSnapshot<Map<String, dynamic>>? lastDoc;
-    var totalRecipients = 0;
-
-    while (true) {
-      var query = campaignRef
-          .collection('recipients')
-          .orderBy(FieldPath.documentId)
-          .limit(500);
-      if (lastDoc != null) {
-        query = query.startAfterDocument(lastDoc);
-      }
-      final snap = await query.get();
-      if (snap.docs.isEmpty) break;
-
-      for (final doc in snap.docs) {
-        final data = doc.data();
-        totalRecipients++;
-        if (sampleRecipients.length < 100) {
-          sampleRecipients.add({'id': doc.id, ...data});
-        }
-
-        final status = (data['status'] ?? 'unknown').toString();
-        statusCounts.update(status, (value) => value + 1, ifAbsent: () => 1);
-
-        final channels = _mapFrom(data['channels']);
-        for (final entry in channels.entries) {
-          final channel = entry.key.trim().isEmpty ? 'unknown' : entry.key;
-          final state = (entry.value ?? 'unknown').toString();
-          final counts = channelCounts.putIfAbsent(channel, () => {});
-          counts.update(state, (value) => value + 1, ifAbsent: () => 1);
-        }
-      }
-
-      lastDoc = snap.docs.last;
-      if (snap.docs.length < 500) break;
+  Future<void> _cancelCampaign(Map<String, dynamic> campaign) async {
+    final campaignId = (campaign['id'] ?? '').toString();
+    if (campaignId.isEmpty || _cancellingCampaignIds.contains(campaignId)) {
+      return;
     }
 
-    return _CampaignDetail(
-      campaign: campaign,
-      recipients: sampleRecipients,
-      statusCounts: statusCounts,
-      channelCounts: channelCounts,
-      recipientTotal: totalRecipients,
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Cancel Campaign Queue?'),
+        content: const Text(
+          'This requests cancellation for recipients that have not been sent yet. Messages already sent by the provider cannot be recalled.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Keep Sending'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            child: const Text('Cancel Queue'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    setState(() => _cancellingCampaignIds.add(campaignId));
+    try {
+      await ConnectionUtils.requireOnline(action: 'cancel campaign queues');
+      if (!mounted) return;
+      final userScope = context.read<UserScopeService>();
+      final campaignRef = FirebaseFirestore.instance
+          .collection(AppConstants.collectionMarketingCampaigns)
+          .doc(campaignId);
+      await campaignRef.update({
+        'status': 'cancel_requested',
+        'cancelRequestedAt': FieldValue.serverTimestamp(),
+        'cancelRequestedBy': userScope.userIdentifier,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      var cancelled = 0;
+      while (true) {
+        final snap = await campaignRef
+            .collection('recipients')
+            .where('status', isEqualTo: 'queued')
+            .limit(450)
+            .get();
+        if (snap.docs.isEmpty) break;
+        final batch = FirebaseFirestore.instance.batch();
+        for (final doc in snap.docs) {
+          final data = doc.data();
+          final channels = Map<String, dynamic>.from(data['channels'] ?? {});
+          channels
+              .updateAll((_, value) => value == 'queued' ? 'cancelled' : value);
+          batch.update(doc.reference, {
+            'status': 'cancelled',
+            'channels': channels,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+          cancelled++;
+        }
+        await batch.commit();
+        if (snap.docs.length < 450) break;
+      }
+
+      if (!mounted) return;
+      setState(() => _audienceFuture = null);
+      _snack(
+        'Cancellation requested. $cancelled queued recipient(s) marked cancelled; worker will reconcile final totals.',
+      );
+    } catch (e) {
+      _snack('Unable to cancel campaign: $e', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _cancellingCampaignIds.remove(campaignId));
+      }
+    }
+  }
+
+  Widget _textField(
+    AppThemeColors colors, {
+    required TextEditingController controller,
+    required String label,
+    required String hint,
+    int maxLines = 1,
+    ValueChanged<String>? onChanged,
+  }) {
+    return TextField(
+      controller: controller,
+      maxLines: maxLines,
+      onChanged: onChanged,
+      decoration: _inputDecoration(colors, label).copyWith(hintText: hint),
     );
   }
 
-  Widget _buildCampaignDetailBody(
-    AppThemeColors colors,
-    _CampaignDetail detail,
-  ) {
-    final campaign = detail.campaign;
-    final createdAt = _safeDate(campaign['createdAt']);
-    final updatedAt = _safeDate(campaign['updatedAt']);
-    final completedAt = _safeDate(campaign['completedAt']);
-    final mediaUrl = _campaignMediaUrl(campaign);
-    final offer = _mapFrom(campaign['offer']);
-    final channels = _stringList(campaign['channels']);
-    final branchIds = _stringList(campaign['branchIds']);
-    final recipientCount = _safeInt(
-      campaign['recipientCount'],
-      fallback: detail.recipientTotal,
+  InputDecoration _inputDecoration(AppThemeColors colors, String label) {
+    return InputDecoration(
+      labelText: label,
+      filled: true,
+      fillColor: colors.surfaceSubtle,
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: colors.border),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: colors.border),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: colors.primary, width: 2),
+      ),
     );
-    final sent = _safeInt(campaign['sentCount']);
-    final skipped = _safeInt(campaign['skippedCount']);
-    final failed = _safeInt(campaign['failedCount']);
-    final cancelled = _safeInt(campaign['cancelledRecipientCount']);
-    final processed = _safeInt(campaign['processedRecipientCount']);
+  }
+
+  Future<void> _pickRange() async {
+    final picked = await showDateRangePicker(
+      context: context,
+      initialDateRange: DateTimeRange(
+        start: _range.start,
+        end: _range.end,
+      ),
+      firstDate: DateTime(2020),
+      lastDate: TimeUtils.nowQatar().add(const Duration(days: 1)),
+    );
+    if (picked == null) return;
+    setState(() {
+      _range = DateTimeRange(
+        start: TimeUtils.startOfRestaurantDay(picked.start),
+        end: TimeUtils.endOfRestaurantDay(picked.end),
+      );
+      _visibleAudienceLimit = _audiencePageSize;
+      _audienceFuture = null;
+      _selectedCustomerKeys.clear();
+    });
+  }
+
+  Future<void> _queueCampaign({
+    required List<_CustomerProfile> allCustomers,
+    required List<_CustomerProfile> filteredCustomers,
+    required _PromoOffer? selectedOffer,
+    required BranchFilterService branchFilter,
+    required List<String> activeBranchIds,
+  }) async {
+    final name = _campaignNameController.text.trim();
+    final template = _messageController.text.trim();
+    if (name.isEmpty) {
+      _snack('Campaign name is required.', isError: true);
+      return;
+    }
+    if (template.isEmpty) {
+      _snack('Message template is required.', isError: true);
+      return;
+    }
+    if (_selectedChannels.contains('email') &&
+        _emailSubjectController.text.trim().isEmpty) {
+      _snack('Email subject is required for email campaigns.', isError: true);
+      return;
+    }
+    if (_selectedChannels.isEmpty) {
+      _snack('Select at least one delivery channel.', isError: true);
+      return;
+    }
+    if (_selectedMediaBytes == null &&
+        _mediaUrlController.text.trim().isNotEmpty &&
+        !CustomerOutreachHelpers.isHttpsMediaUrl(
+            _mediaUrlController.text.trim())) {
+      _snack('Offer image URL must start with https://', isError: true);
+      return;
+    }
+
+    final effectiveScope = _effectiveRecipientScope;
+    final source = _campaignSource(
+      allCustomers: allCustomers,
+      filteredCustomers: filteredCustomers,
+    );
+    if (source.isEmpty && _effectiveRecipientScope == 'selected') {
+      _snack('Select at least one customer or switch to Filtered.',
+          isError: true);
+      return;
+    }
+    final recipients =
+        source.where((c) => c.canReceiveChannels(_selectedChannels)).toList();
+
+    if (recipients.isEmpty) {
+      _snack('No reachable customers for selected channel/scope.',
+          isError: true);
+      return;
+    }
+    if (recipients.length > 5000) {
+      _snack('Campaign is too large. Narrow the audience below 5,000 contacts.',
+          isError: true);
+      return;
+    }
+
+    final perChannelCounts = <String, int>{
+      for (final channel in (_selectedChannels.toList()..sort()))
+        channel: recipients.where((c) => c.canReceiveChannel(channel)).length,
+    };
+    final preFilteredSkipped = source.length - recipients.length;
+    final unknownTokens = CustomerOutreachHelpers.findUnknownTokens(template);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        final colors = context.appColors;
+        return AlertDialog(
+          backgroundColor: colors.surface,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Text(
+            'Queue Bulk Campaign?',
+            style: TextStyle(
+              color: colors.textPrimary,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Campaign: $name',
+                style: TextStyle(
+                  color: colors.textPrimary,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Scope: ${effectiveScope == 'selected' ? 'Selected' : 'Filtered'} · ${recipients.length} unique recipient${recipients.length == 1 ? '' : 's'}',
+                style: TextStyle(color: colors.textSecondary, fontSize: 13),
+              ),
+              const SizedBox(height: 10),
+              ...perChannelCounts.entries.map(
+                (entry) => Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    '• ${entry.key.toUpperCase()}: ${entry.value} reachable recipient${entry.value == 1 ? '' : 's'}',
+                    style: TextStyle(color: colors.textSecondary, fontSize: 13),
+                  ),
+                ),
+              ),
+              if (preFilteredSkipped > 0) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '$preFilteredSkipped customer(s) skipped pre-queue (opted out or missing contact for selected channels).',
+                  style: TextStyle(color: colors.textMuted, fontSize: 12),
+                ),
+              ],
+              if (unknownTokens.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Warning: Unknown token(s) will be sent literally: ${unknownTokens.map((t) => '{$t}').join(', ')}',
+                  style: TextStyle(color: colors.danger, fontSize: 12),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: colors.primary,
+                foregroundColor: colors.onPrimary,
+              ),
+              child: const Text('Confirm & Queue'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+
+    final userScope = context.read<UserScopeService>();
+    String? uploadedStoragePath;
+    setState(() => _isQueuing = true);
+    try {
+      await ConnectionUtils.requireOnline(action: 'queue marketing campaigns');
+      if (!mounted) return;
+      final campaignRef = FirebaseFirestore.instance
+          .collection(AppConstants.collectionMarketingCampaigns)
+          .doc();
+      final media = await _prepareCampaignMedia(campaignRef.id);
+      if (media != null && media['source'] == 'upload') {
+        uploadedStoragePath = (media['storagePath'] ?? '').toString();
+      }
+      final now = FieldValue.serverTimestamp();
+      final recipientBranches =
+          _normalizeBranchIds(recipients.expand((c) => c.branchIds));
+      final branchIds = recipientBranches.isNotEmpty
+          ? recipientBranches
+          : _normalizeBranchIds(
+              activeBranchIds.isNotEmpty ? activeBranchIds : userScope.branchIds,
+            );
+      final campaignData = {
+        'name': name,
+        'status': 'queued',
+        'source': 'customer_outreach',
+        'channels': _selectedChannels.toList()..sort(),
+        'recipientScope': effectiveScope,
+        'recipientCount': recipients.length,
+        'messageTemplate': template,
+        if (_selectedChannels.contains('email'))
+          'emailSubject': _emailSubjectController.text.trim(),
+        'offer': selectedOffer?.toMap(),
+        if (media != null) ...{
+          'media': media,
+          'mediaUrl': media['url'],
+          'mediaType': media['type'],
+        },
+        'branchIds': branchIds,
+        'createdBy': userScope.userIdentifier,
+        'createdByEmail': userScope.userEmail,
+        'preFilteredSkippedCount': preFilteredSkipped,
+        'skippedCount': 0,
+        'createdAt': now,
+        'updatedAt': now,
+      };
+
+      var batch = FirebaseFirestore.instance.batch();
+      var operations = 0;
+      for (final customer in recipients) {
+        if (operations >= 450) {
+          await batch.commit();
+          batch = FirebaseFirestore.instance.batch();
+          operations = 0;
+        }
+        final channels = <String, String>{};
+        for (final channel in _selectedChannels) {
+          channels[channel] = customer.canReceiveChannel(channel)
+              ? 'queued'
+              : 'skipped_no_contact';
+        }
+        batch.set(
+            campaignRef
+                .collection('recipients')
+                .doc(_recipientDocId(customer.key)),
+            {
+              'customerKey': customer.key,
+              'name': customer.name,
+              'phone': customer.phone,
+              'email': customer.email,
+              'channels': channels,
+              'message': _personalizeMessage(
+                template,
+                customer,
+                selectedOffer,
+                branchFilter: branchFilter,
+                activeBranchIds: activeBranchIds,
+              ),
+              if (media != null) ...{
+                'media': media,
+                'mediaUrl': media['url'],
+                'mediaType': media['type'],
+              },
+              'orderCount': customer.orderCount,
+              'totalSpend': customer.totalSpend,
+              'lastOrderAt': customer.lastOrderAt == null
+                  ? null
+                  : Timestamp.fromDate(customer.lastOrderAt!),
+              'branchIds': customer.branchIds.toList()..sort(),
+              'couponCodes': customer.couponCodes.toList()..sort(),
+              'marketingOptOut': customer.optedOut,
+              'status': 'queued',
+              'createdAt': now,
+              'updatedAt': now,
+            });
+        operations++;
+      }
+      if (operations >= 450) {
+        await batch.commit();
+        batch = FirebaseFirestore.instance.batch();
+        operations = 0;
+      }
+      // Commit parent campaign in final batch so Cloud Functions'
+      // onDocumentCreated trigger only fires AFTER all recipient documents are written.
+      batch.set(campaignRef, campaignData);
+      await batch.commit();
+
+      if (!mounted) return;
+      _campaignNameController.clear();
+      _messageController.clear();
+      _emailSubjectController.clear();
+      _mediaUrlController.clear();
+      setState(() {
+        _isQueuing = false;
+        _audienceFuture = null;
+        _selectedCustomerKeys.clear();
+        _selectedOfferId = null;
+        _recipientScope = 'filtered';
+        _resetOfferMediaFields();
+      });
+      _snack('Campaign queued for ${recipients.length} customer(s).');
+    } catch (e) {
+      if (uploadedStoragePath != null && uploadedStoragePath.isNotEmpty) {
+        try {
+          await FirebaseStorage.instance
+              .ref()
+              .child(uploadedStoragePath)
+              .delete();
+        } catch (cleanupError) {
+          debugPrint(
+            'Best-effort media cleanup failed for $uploadedStoragePath: $cleanupError',
+          );
+        }
+      }
+      if (!mounted) return;
+      setState(() => _isQueuing = false);
+      _snack('Unable to queue campaign: $e', isError: true);
+    }
+  }
+
+  Future<Map<String, dynamic>?> _prepareCampaignMedia(String campaignId) async {
+    final url = _mediaUrlController.text.trim();
+    if (_selectedMediaBytes == null) {
+      if (url.isEmpty) return null;
+      if (!CustomerOutreachHelpers.isHttpsMediaUrl(url)) {
+        throw Exception('Offer image URL must start with https://');
+      }
+      return {
+        'type': 'image',
+        'source': 'url',
+        'url': url,
+        'name': _selectedMediaName ?? _fileNameFromUrl(url),
+        'contentType': _selectedMediaMimeType ?? _contentTypeForFileName(url),
+      };
+    }
+
+    final bytes = _selectedMediaBytes!;
+    if (bytes.isEmpty) {
+      throw Exception('Selected offer image is empty.');
+    }
+    if (bytes.length > _maxOfferImageBytes) {
+      throw Exception(
+        'Offer image is too large. Maximum size is ${_formatBytes(_maxOfferImageBytes)}.',
+      );
+    }
+
+    final safeName = _safeStorageName(_selectedMediaName ?? 'offer_image.jpg');
+    final storagePath = 'marketing_campaigns/$campaignId/$safeName';
+    final ref = FirebaseStorage.instance.ref().child(storagePath);
+    final contentType = _selectedMediaMimeType ??
+        _contentTypeForFileName(_selectedMediaName ?? safeName);
+    final snapshot = await ref.putData(
+      bytes,
+      SettableMetadata(
+        contentType: contentType,
+        customMetadata: {
+          'campaignId': campaignId,
+          'source': 'customer_outreach',
+        },
+      ),
+    );
+    final downloadUrl = await snapshot.ref.getDownloadURL();
+    if (mounted) {
+      setState(() => _mediaUrlController.text = downloadUrl);
+    }
+    return {
+      'type': 'image',
+      'source': 'upload',
+      'url': downloadUrl,
+      'storagePath': storagePath,
+      'name': _selectedMediaName ?? safeName,
+      'contentType': contentType,
+      'sizeBytes': bytes.length,
+    };
+  }
+
+  _PromoOffer? _selectedOffer(_AudienceData data) {
+    if (_selectedOfferId == null) return null;
+    return _findOfferById(data.offers, _selectedOfferId);
+  }
+
+  String _recipientDocId(String key) => Uri.encodeComponent(key);
+
+  String _personalizeMessage(
+    String template,
+    _CustomerProfile? customer,
+    _PromoOffer? offer, {
+    BranchFilterService? branchFilter,
+    List<String> activeBranchIds = const [],
+  }) {
+    final name = customer?.name.isNotEmpty == true ? customer!.name : 'Customer';
+    final firstName = customer?.firstName ?? 'there';
+    final offerText = offer?.shortDescription ?? 'our latest offer';
+    final code = offer?.code ?? '';
+    var branchName = '';
+    if (customer != null && customer.branchIds.isNotEmpty) {
+      final sorted = _normalizeBranchIds(customer.branchIds);
+      final id = sorted.first;
+      branchName = branchFilter?.getBranchName(id) ?? id;
+    } else if (activeBranchIds.length == 1) {
+      final id = activeBranchIds.first;
+      branchName = branchFilter?.getBranchName(id) ?? id;
+    }
+    return CustomerOutreachHelpers.personalizeMessage(
+      template,
+      name: name,
+      firstName: firstName,
+      offerText: offerText,
+      code: code,
+      branch: branchName,
+      points: '',
+    );
+  }
+
+  static String _sanitizeCsvCell(dynamic value) =>
+      CustomerOutreachHelpers.sanitizeCsvCell(value);
+
+  Future<void> _exportAudienceCsv(List<_CustomerProfile> customers) async {
+    if (_isExporting) return;
+    if (customers.isEmpty) {
+      _snack('No customers available to export for the current filters.');
+      return;
+    }
+    setState(() => _isExporting = true);
+    try {
+      final rows = <List<dynamic>>[
+        [
+          'Name',
+          'Phone',
+          'Email',
+          'Orders',
+          'Total Spend',
+          'Last Order',
+          'Coupons',
+          'Branches',
+          'Reachable',
+          'Opted Out',
+        ],
+        ...customers.map((customer) => [
+              _sanitizeCsvCell(customer.name),
+              _sanitizeCsvCell(customer.phone),
+              _sanitizeCsvCell(customer.email),
+              customer.orderCount,
+              customer.totalSpend.toStringAsFixed(2),
+              customer.lastOrderAt == null
+                  ? ''
+                  : DateFormat('yyyy-MM-dd HH:mm')
+                      .format(customer.lastOrderAt!),
+              _sanitizeCsvCell(customer.couponCodes.join('|')),
+              _sanitizeCsvCell(customer.branchIds.join('|')),
+              customer.canReceiveAny ? 'Yes' : 'No',
+              customer.optedOut ? 'Yes' : 'No',
+            ]),
+      ];
+      final csv = const ListToCsvConverter().convert(rows);
+      final bytes = Uint8List.fromList([0xEF, 0xBB, 0xBF, ...utf8.encode(csv)]);
+      await FileSaver.instance.saveFile(
+        name:
+            'customer_outreach_${DateFormat('yyyyMMdd_HHmm').format(TimeUtils.nowQatar())}.csv',
+        bytes: bytes,
+        mimeType: MimeType.csv,
+      );
+      if (mounted) {
+        _snack('Exported ${customers.length} customer record(s) to CSV.');
+      }
+    } catch (e) {
+      _snack('Unable to export CSV: $e', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _isExporting = false);
+      }
+    }
+  }
+
+  Widget _emptyState(AppThemeColors colors) {
+    return Padding(
+      padding: const EdgeInsets.all(48),
+      child: Column(
+        children: [
+          Icon(Icons.people_outline, size: 56, color: colors.textMuted),
+          const SizedBox(height: 12),
+          Text('No customers found',
+              style: TextStyle(
+                  color: colors.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800)),
+          const SizedBox(height: 6),
+          Text('Adjust date range, branch, or segment filters.',
+              style: TextStyle(color: colors.textMuted)),
+        ],
+      ),
+    );
+  }
+
+  Widget _unauthorizedState(
+    AppThemeColors colors, {
+    bool featureDisabled = false,
+  }) {
+    final compact = ResponsiveHelper.isCompactWithinLarge(context);
+    return Center(
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 560),
+        padding: EdgeInsets.all(compact ? 20 : 32),
+        decoration: _panelDecoration(colors),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                color: colors.warning.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Icon(Icons.lock_person_outlined,
+                  color: colors.warning, size: 28),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              featureDisabled
+                  ? 'Customer Outreach Disabled'
+                  : 'Access Restricted',
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontSize: 20,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              featureDisabled
+                  ? 'Customer Outreach is disabled for this workspace. Contact an administrator to enable it.'
+                  : 'You do not have permission to manage Customer Outreach or inspect audience contact information. Contact an administrator to request access.',
+              textAlign: TextAlign.center,
+              style:
+                  TextStyle(color: colors.textMuted, fontSize: 13, height: 1.4),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _errorState(String error, AppThemeColors colors) {
+    return Center(
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 560),
+        padding: const EdgeInsets.all(24),
+        decoration: _panelDecoration(colors),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.error_outline, color: colors.danger, size: 42),
+            const SizedBox(height: 12),
+            Text('Unable to load customer outreach data',
+                style: TextStyle(
+                    color: colors.textPrimary,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w900)),
+            const SizedBox(height: 8),
+            Text(error,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: colors.textMuted)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  BoxDecoration _panelDecoration(AppThemeColors colors) {
+    return BoxDecoration(
+      color: colors.surface,
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: colors.border),
+      boxShadow: colors.panelShadow(blur: 28, y: 12),
+    );
+  }
+
+  void _snack(String message, {bool isError = false}) {
+    if (!mounted) return;
+    if (isError) {
+      showAppErrorDialog(context, Exception(message));
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: context.appColors.success,
+      ),
+    );
+  }
+
+  static _PromoOffer? _findOfferById(
+    List<_PromoOffer> offers,
+    String? offerId,
+  ) {
+    if (offerId == null) return null;
+    for (final offer in offers) {
+      if (offer.id == offerId) return offer;
+    }
+    return null;
+  }
+
+  static Map<String, dynamic> _mapFrom(dynamic value) {
+    if (value is Map) {
+      return value.map((key, val) => MapEntry(key.toString(), val));
+    }
+    return <String, dynamic>{};
+  }
+
+  static DateTime? _firestoreTimestampParser(dynamic value) =>
+      value is Timestamp ? TimeUtils.getRestaurantTime(value.toDate()) : null;
+
+  static String _campaignMediaUrl(Map<String, dynamic> data) {
+    final media = _mapFrom(data['media']);
+    final url =
+        (data['mediaUrl'] ?? media['url'] ?? data['imageUrl'] ?? '').toString();
+    final trimmed = url.trim();
+    return CustomerOutreachHelpers.isHttpsMediaUrl(trimmed) ? trimmed : '';
+  }
+
+  static String _recipientContact(Map<String, dynamic> recipient) {
+    final phone = (recipient['phone'] ?? '').toString().trim();
+    final email = (recipient['email'] ?? '').toString().trim();
+    if (phone.isNotEmpty && email.isNotEmpty) return '$phone / $email';
+    if (phone.isNotEmpty) return phone;
+    if (email.isNotEmpty) return email;
+    return '-';
+  }
+
+  static String _formatDateTime(DateTime? value) {
+    if (value == null) return '-';
+    return DateFormat('dd MMM yyyy HH:mm').format(value);
+  }
+
+  static String _formatBytes(int bytes) {
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(3)} MB';
+    }
+    if (bytes >= 1024) {
+      return '${(bytes / 1024).toStringAsFixed(3)} KB';
+    }
+    return '$bytes B';
+  }
+
+  static String _extensionForName(String name, String? extension) {
+    final ext = (extension ?? '').trim().toLowerCase().replaceFirst('.', '');
+    if (ext.isNotEmpty) return ext;
+    final index = name.lastIndexOf('.');
+    if (index == -1 || index == name.length - 1) return '';
+    return name.substring(index + 1).trim().toLowerCase();
+  }
+
+  static String _contentTypeForFileName(String name) {
+    final extension = _extensionForName(name, null);
+    return _contentTypeForExtension(extension);
+  }
+
+  static String _contentTypeForExtension(String extension) {
+    switch (extension.toLowerCase()) {
+      case 'png':
+        return 'image/png';
+      case 'webp':
+        return 'image/webp';
+      case 'jpg':
+      case 'jpeg':
+        return 'image/jpeg';
+      default:
+        return 'image/jpeg';
+    }
+  }
+
+  static String _safeStorageName(String name) {
+    final cleaned = name
+        .trim()
+        .replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_')
+        .replaceAll(RegExp(r'_+'), '_');
+    final base =
+        cleaned.isEmpty || cleaned == '.' ? 'offer_image.jpg' : cleaned;
+    return '${TimeUtils.nowQatar().millisecondsSinceEpoch}_$base';
+  }
+
+  static String _fileNameFromUrl(String url) {
+    final uri = Uri.tryParse(url);
+    final segments = uri?.pathSegments ?? const <String>[];
+    if (segments.isEmpty || segments.last.trim().isEmpty) return 'Offer image';
+    return Uri.decodeComponent(segments.last.trim());
+  }
+
+  static List<String> _normalizeBranchIds(Iterable<String> ids) =>
+      CustomerOutreachHelpers.normalizeBranchIds(ids);
+
+  static bool _isCurrentlyValidOffer(Map<String, dynamic> data) =>
+      CustomerOutreachHelpers.isOfferCurrentlyValid(
+        data,
+        now: TimeUtils.nowQatar(),
+        timestampParser: _firestoreTimestampParser,
+        normalize: TimeUtils.getRestaurantTime,
+      );
+
+  static DateTime? _safeDate(dynamic value) => CustomerOutreachHelpers.safeDate(
+        value,
+        timestampParser: _firestoreTimestampParser,
+        normalize: TimeUtils.getRestaurantTime,
+      );
+
+  static DateTime? _extractOrderDate(Map<String, dynamic> data) =>
+      CustomerOutreachHelpers.extractOrderDate(
+        data,
+        timestampParser: _firestoreTimestampParser,
+        normalize: TimeUtils.getRestaurantTime,
+      );
+
+  static List<String> _extractBranchIds(Map<String, dynamic> data) =>
+      CustomerOutreachHelpers.extractBranchIds(data);
+
+  static double _safeDouble(dynamic value) =>
+      CustomerOutreachHelpers.safeDouble(value);
+
+  static int _safeInt(dynamic value, {int fallback = 0}) =>
+      CustomerOutreachHelpers.safeInt(value, fallback: fallback);
+
+  static bool _looksLikeCustomerProfile(Map<String, dynamic> data) {
+    final name = _firstString(data, const [
+      'name',
+      'customerName',
+      'customer_name',
+      'displayName',
+      'fullName',
+    ]);
+    final phone = _cleanPhone(_firstString(data, const [
+      'phone',
+      'customerPhone',
+      'mobile',
+      'phoneNumber',
+      'whatsapp',
+    ]));
+    final email = _cleanEmail(_firstString(data, const [
+      'email',
+      'customerEmail',
+      'userEmail',
+    ]));
+    final hasIdentity =
+        name.trim().isNotEmpty || phone.isNotEmpty || email.isNotEmpty;
+    if (!hasIdentity) return false;
+
+    final role = (data['role'] ?? '').toString().toLowerCase();
+    final hasCustomerMarkers = data.containsKey('orderIds') ||
+        data.containsKey('orderCount') ||
+        data.containsKey('totalSpent') ||
+        data.containsKey('totalSpend') ||
+        data.containsKey('customerName') ||
+        data.containsKey('customerPhone') ||
+        role == 'customer';
+    final hasStaffMarkers = data.containsKey('permissions') ||
+        data.containsKey('staffType') ||
+        data.containsKey('employmentType') ||
+        data.containsKey('salary') ||
+        data.containsKey('shiftStart') ||
+        data.containsKey('shiftEnd') ||
+        role.contains('admin') ||
+        role.contains('manager') ||
+        role.contains('staff');
+    return hasCustomerMarkers || !hasStaffMarkers;
+  }
+
+  static List<String> _stringList(dynamic value) =>
+      CustomerOutreachHelpers.stringList(value);
+
+  static String _firstString(Map<String, dynamic> data, List<String> keys) =>
+      CustomerOutreachHelpers.firstString(data, keys);
+
+  static String _cleanName(String value) =>
+      CustomerOutreachHelpers.cleanName(value);
+
+  static String _cleanPhone(String value) =>
+      CustomerOutreachHelpers.cleanPhone(value);
+
+  static String _cleanEmail(String value) =>
+      CustomerOutreachHelpers.cleanEmail(value);
+}
+
+class _CampaignDetailDialog extends StatefulWidget {
+  const _CampaignDetailDialog({
+    required this.campaignId,
+    required this.fallbackCampaign,
+    required this.colors,
+  });
+
+  final String campaignId;
+  final Map<String, dynamic> fallbackCampaign;
+  final AppThemeColors colors;
+
+  @override
+  State<_CampaignDetailDialog> createState() => _CampaignDetailDialogState();
+}
+
+class _CampaignDetailDialogState extends State<_CampaignDetailDialog> {
+  static const int _pageSize = 50;
+
+  late Future<void> _initialLoadFuture;
+  Map<String, dynamic> _campaign = const {};
+  final List<Map<String, dynamic>> _recipients = [];
+  QueryDocumentSnapshot<Map<String, dynamic>>? _lastDoc;
+  bool _hasMore = false;
+  bool _loadingMore = false;
+  String? _loadMoreError;
+
+  @override
+  void initState() {
+    super.initState();
+    _initialLoadFuture = _loadInitial();
+  }
+
+  Future<void> _loadInitial() async {
+    final campaignRef = FirebaseFirestore.instance
+        .collection(AppConstants.collectionMarketingCampaigns)
+        .doc(widget.campaignId);
+    final results = await Future.wait([
+      campaignRef.get(),
+      campaignRef
+          .collection('recipients')
+          .orderBy(FieldPath.documentId)
+          .limit(_pageSize)
+          .get(),
+    ]);
+    final campaignSnap = results[0] as DocumentSnapshot<Map<String, dynamic>>;
+    final recipientsSnap = results[1] as QuerySnapshot<Map<String, dynamic>>;
+    if (!mounted) return;
+    _campaign = <String, dynamic>{
+      'id': widget.campaignId,
+      ...widget.fallbackCampaign,
+      if (campaignSnap.exists && campaignSnap.data() != null)
+        ...campaignSnap.data()!,
+    };
+    _recipients
+      ..clear()
+      ..addAll(recipientsSnap.docs.map((doc) => {'id': doc.id, ...doc.data()}));
+    _lastDoc =
+        recipientsSnap.docs.isNotEmpty ? recipientsSnap.docs.last : null;
+    _hasMore = recipientsSnap.docs.length == _pageSize;
+    _loadMoreError = null;
+  }
+
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_hasMore || _lastDoc == null) return;
+    setState(() {
+      _loadingMore = true;
+      _loadMoreError = null;
+    });
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionMarketingCampaigns)
+          .doc(widget.campaignId)
+          .collection('recipients')
+          .orderBy(FieldPath.documentId)
+          .startAfterDocument(_lastDoc!)
+          .limit(_pageSize)
+          .get();
+      if (!mounted) return;
+      setState(() {
+        _recipients.addAll(snap.docs.map((doc) => {'id': doc.id, ...doc.data()}));
+        if (snap.docs.isNotEmpty) {
+          _lastDoc = snap.docs.last;
+        }
+        _hasMore = snap.docs.length == _pageSize;
+      });
+    } catch (e) {
+      debugPrint('Failed loading more campaign recipients: $e');
+      if (!mounted) return;
+      setState(() {
+        _loadMoreError = 'Unable to load more recipients. Please retry.';
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _loadingMore = false);
+      }
+    }
+  }
+
+  void _retryInitial() {
+    setState(() {
+      _initialLoadFuture = _loadInitial();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = widget.colors;
+    final constraints = ResponsiveHelper.dialogConstraints(
+      context,
+      maxWidth: 920,
+      maxHeight: 760,
+    );
+    return Dialog(
+      backgroundColor: colors.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      child: ConstrainedBox(
+        constraints: constraints,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(22, 18, 12, 8),
+              child: Row(
+                children: [
+                  Icon(Icons.campaign_outlined, color: colors.primary),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Campaign Details',
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded),
+                    color: colors.textMuted,
+                  ),
+                ],
+              ),
+            ),
+            Divider(height: 1, color: colors.border),
+            Flexible(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(22, 12, 22, 8),
+                child: FutureBuilder<void>(
+                  future: _initialLoadFuture,
+                  builder: (context, snapshot) {
+                    if (snapshot.hasError) {
+                      debugPrint(
+                          'Customer outreach campaign detail failed: ${snapshot.error}');
+                      return Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.error_outline_rounded,
+                                  color: colors.danger, size: 36),
+                              const SizedBox(height: 10),
+                              Text(
+                                'Unable to load campaign detail. Please retry.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: colors.danger),
+                              ),
+                              const SizedBox(height: 12),
+                              OutlinedButton.icon(
+                                onPressed: _retryInitial,
+                                icon: const Icon(Icons.refresh_rounded, size: 16),
+                                label: const Text('Retry'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }
+                    if (snapshot.connectionState != ConnectionState.done) {
+                      return SizedBox(
+                        height: 240,
+                        child: Center(
+                          child:
+                              CircularProgressIndicator(color: colors.primary),
+                        ),
+                      );
+                    }
+                    return _buildBody(colors);
+                  },
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Close'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(AppThemeColors colors) {
+    final campaign = _campaign;
+    final createdAt = _CustomerOutreachScreenLargeState._safeDate(
+      campaign['createdAt'],
+    );
+    final updatedAt = _CustomerOutreachScreenLargeState._safeDate(
+      campaign['updatedAt'],
+    );
+    final completedAt = _CustomerOutreachScreenLargeState._safeDate(
+      campaign['completedAt'],
+    );
+    final mediaUrl = _CustomerOutreachScreenLargeState._campaignMediaUrl(
+      campaign,
+    );
+    final offer = _CustomerOutreachScreenLargeState._mapFrom(campaign['offer']);
+    final channels =
+        _CustomerOutreachScreenLargeState._stringList(campaign['channels']);
+    final branchIds =
+        _CustomerOutreachScreenLargeState._stringList(campaign['branchIds']);
+    final recipientCount = _CustomerOutreachScreenLargeState._safeInt(
+      campaign['recipientCount'],
+      fallback: _recipients.length,
+    );
+    final preFilteredSkipped = _CustomerOutreachScreenLargeState._safeInt(
+      campaign['preFilteredSkippedCount'],
+    );
+    final sent = _CustomerOutreachScreenLargeState._safeInt(campaign['sentCount']);
+    final skipped =
+        _CustomerOutreachScreenLargeState._safeInt(campaign['skippedCount']);
+    final failed =
+        _CustomerOutreachScreenLargeState._safeInt(campaign['failedCount']);
+    final cancelled = _CustomerOutreachScreenLargeState._safeInt(
+      campaign['cancelledRecipientCount'],
+    );
+    final processed = _CustomerOutreachScreenLargeState._safeInt(
+      campaign['processedRecipientCount'],
+    );
     final pending = (recipientCount - processed - cancelled).clamp(0, 1 << 31);
+
+    final statusCounts = <String, int>{};
+    final channelCounts = <String, Map<String, int>>{};
+    for (final data in _recipients) {
+      final status = (data['status'] ?? 'unknown').toString();
+      statusCounts.update(status, (v) => v + 1, ifAbsent: () => 1);
+      final chMap = _CustomerOutreachScreenLargeState._mapFrom(data['channels']);
+      for (final entry in chMap.entries) {
+        final channel = entry.key.trim().isEmpty ? 'unknown' : entry.key;
+        final state = (entry.value ?? 'unknown').toString();
+        final counts = channelCounts.putIfAbsent(channel, () => {});
+        counts.update(state, (v) => v + 1, ifAbsent: () => 1);
+      }
+    }
 
     return SingleChildScrollView(
       child: Column(
@@ -2830,7 +4270,7 @@ class _CustomerOutreachScreenLargeState
                 ),
               ),
               const SizedBox(width: 12),
-              _smallStatus(colors, (campaign['status'] ?? 'queued').toString()),
+              _statusPill(colors, (campaign['status'] ?? 'queued').toString()),
             ],
           ),
           const SizedBox(height: 14),
@@ -2838,12 +4278,19 @@ class _CustomerOutreachScreenLargeState
             spacing: 10,
             runSpacing: 10,
             children: [
-              _detailMetric(colors, 'Recipients', recipientCount.toString(),
+              _detailMetric(colors, 'Queued', recipientCount.toString(),
                   Icons.groups_2_outlined),
+              if (preFilteredSkipped > 0)
+                _detailMetric(
+                  colors,
+                  'Pre-filtered',
+                  preFilteredSkipped.toString(),
+                  Icons.filter_alt_off_outlined,
+                ),
               _detailMetric(
                   colors, 'Sent', sent.toString(), Icons.check_circle_outline),
-              _detailMetric(
-                  colors, 'Skipped', skipped.toString(), Icons.block_outlined),
+              _detailMetric(colors, 'Delivery Skip', skipped.toString(),
+                  Icons.block_outlined),
               _detailMetric(
                   colors, 'Failed', failed.toString(), Icons.error_outline),
               _detailMetric(colors, 'Pending', pending.toString(),
@@ -2859,20 +4306,32 @@ class _CustomerOutreachScreenLargeState
             _detailRow(colors, 'Scope',
                 (campaign['recipientScope'] ?? '-').toString()),
             _detailRow(
-                colors,
-                'Branches',
-                branchIds.isEmpty
-                    ? 'All / not recorded'
-                    : branchIds.join(', ')),
+              colors,
+              'Branches',
+              branchIds.isEmpty ? 'All / not recorded' : branchIds.join(', '),
+            ),
             _detailRow(
-                colors,
-                'Created by',
-                (campaign['createdByEmail'] ?? campaign['createdBy'] ?? '-')
-                    .toString()),
-            _detailRow(colors, 'Created', _formatDateTime(createdAt)),
-            _detailRow(colors, 'Updated', _formatDateTime(updatedAt)),
+              colors,
+              'Created by',
+              (campaign['createdByEmail'] ?? campaign['createdBy'] ?? '-')
+                  .toString(),
+            ),
+            _detailRow(
+              colors,
+              'Created',
+              _CustomerOutreachScreenLargeState._formatDateTime(createdAt),
+            ),
+            _detailRow(
+              colors,
+              'Updated',
+              _CustomerOutreachScreenLargeState._formatDateTime(updatedAt),
+            ),
             if (completedAt != null)
-              _detailRow(colors, 'Completed', _formatDateTime(completedAt)),
+              _detailRow(
+                colors,
+                'Completed',
+                _CustomerOutreachScreenLargeState._formatDateTime(completedAt),
+              ),
           ]),
           const SizedBox(height: 12),
           _detailSection(colors, 'Message', [
@@ -2889,11 +4348,12 @@ class _CustomerOutreachScreenLargeState
               _detailRow(colors, 'Name', (offer['name'] ?? '-').toString()),
               _detailRow(colors, 'Type', (offer['type'] ?? '-').toString()),
               _detailRow(
-                  colors,
-                  'Code',
-                  (offer['code'] ?? '').toString().isEmpty
-                      ? '-'
-                      : offer['code'].toString()),
+                colors,
+                'Code',
+                (offer['code'] ?? '').toString().isEmpty
+                    ? '-'
+                    : offer['code'].toString(),
+              ),
               _detailRow(
                 colors,
                 'Description',
@@ -2913,8 +4373,12 @@ class _CustomerOutreachScreenLargeState
                   child: Image.network(
                     mediaUrl,
                     fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) =>
-                        _mediaPlaceholder(colors, 'Unable to load image'),
+                    errorBuilder: (_, __, ___) => Center(
+                      child: Text(
+                        'Unable to load image',
+                        style: TextStyle(color: colors.textMuted, fontSize: 12),
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -2926,35 +4390,180 @@ class _CustomerOutreachScreenLargeState
             ]),
           ],
           const SizedBox(height: 12),
-          _detailSection(colors, 'Delivery Status', [
-            _countChips(colors, detail.statusCounts),
-            if (detail.channelCounts.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              ...detail.channelCounts.entries.map((entry) {
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        entry.key.toUpperCase(),
-                        style: TextStyle(
-                          color: colors.textMuted,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w900,
+          _detailSection(
+            colors,
+            _hasMore
+                ? 'Loaded Recipients Status (${_recipients.length} loaded)'
+                : 'Delivery Status',
+            [
+              _countChips(colors, statusCounts),
+              if (channelCounts.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                ...channelCounts.entries.map((entry) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          entry.key.toUpperCase(),
+                          style: TextStyle(
+                            color: colors.textMuted,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w900,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 6),
-                      _countChips(colors, entry.value),
-                    ],
-                  ),
-                );
-              }),
+                        const SizedBox(height: 6),
+                        _countChips(colors, entry.value),
+                      ],
+                    ),
+                  );
+                }),
+              ],
             ],
-          ]),
+          ),
           const SizedBox(height: 12),
-          _buildRecipientPreview(colors, detail),
+          _buildRecipientTable(colors, recipientCount),
         ],
+      ),
+    );
+  }
+
+  Widget _buildRecipientTable(AppThemeColors colors, int recipientCount) {
+    if (_recipients.isEmpty) {
+      return _detailSection(colors, 'Recipients', [
+        Text('No recipient records found.',
+            style: TextStyle(color: colors.textMuted, fontSize: 12)),
+      ]);
+    }
+
+    return _detailSection(colors, 'Recipients', [
+      Text(
+        'Showing ${_recipients.length} of $recipientCount recipient records.',
+        style: TextStyle(color: colors.textMuted, fontSize: 12),
+      ),
+      const SizedBox(height: 10),
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: DataTable(
+          headingTextStyle: TextStyle(
+            color: colors.textMuted,
+            fontSize: 11,
+            fontWeight: FontWeight.w900,
+          ),
+          dataTextStyle: TextStyle(color: colors.textPrimary, fontSize: 12),
+          columns: const [
+            DataColumn(label: Text('CUSTOMER')),
+            DataColumn(label: Text('CONTACT')),
+            DataColumn(label: Text('STATUS')),
+            DataColumn(label: Text('CHANNELS')),
+            DataColumn(label: Text('SPEND')),
+          ],
+          rows: _recipients.map((recipient) {
+            final channels =
+                _CustomerOutreachScreenLargeState._mapFrom(recipient['channels']);
+            final channelText = channels.isEmpty
+                ? '-'
+                : channels.entries
+                    .map((entry) => '${entry.key}: ${entry.value}')
+                    .join(' / ');
+            return DataRow(cells: [
+              DataCell(
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 160),
+                  child: Text(
+                    (recipient['name'] ?? 'Guest').toString(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+              DataCell(
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 200),
+                  child: Text(
+                    _CustomerOutreachScreenLargeState._recipientContact(
+                      recipient,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+              DataCell(
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 120),
+                  child: Text(
+                    (recipient['status'] ?? '-').toString(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+              DataCell(
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 220),
+                  child: Text(
+                    channelText,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+              DataCell(
+                Text(
+                  CurrencyFormatter.format(
+                    _CustomerOutreachScreenLargeState._safeDouble(
+                      recipient['totalSpend'],
+                    ),
+                  ),
+                ),
+              ),
+            ]);
+          }).toList(),
+        ),
+      ),
+      if (_loadMoreError != null) ...[
+        const SizedBox(height: 8),
+        Text(
+          _loadMoreError!,
+          style: TextStyle(color: colors.danger, fontSize: 12),
+        ),
+      ],
+      if (_hasMore) ...[
+        const SizedBox(height: 10),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: _loadingMore ? null : _loadMore,
+            icon: _loadingMore
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.expand_more_rounded, size: 18),
+            label: Text(_loadingMore ? 'Loading...' : 'Load more'),
+          ),
+        ),
+      ],
+    ]);
+  }
+
+  Widget _statusPill(AppThemeColors colors, String value) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: colors.primary.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        value.toUpperCase(),
+        style: TextStyle(
+          color: colors.primary,
+          fontSize: 10,
+          fontWeight: FontWeight.w900,
+        ),
       ),
     );
   }
@@ -3106,928 +4715,6 @@ class _CustomerOutreachScreenLargeState
         );
       }).toList(),
     );
-  }
-
-  Widget _buildRecipientPreview(
-    AppThemeColors colors,
-    _CampaignDetail detail,
-  ) {
-    if (detail.recipients.isEmpty) {
-      return _detailSection(colors, 'Recipients', [
-        Text('No recipient records found.',
-            style: TextStyle(color: colors.textMuted, fontSize: 12)),
-      ]);
-    }
-
-    return _detailSection(colors, 'Recipients', [
-      Text(
-        'Showing ${detail.recipients.length} of ${detail.recipientTotal} recipient records.',
-        style: TextStyle(color: colors.textMuted, fontSize: 12),
-      ),
-      const SizedBox(height: 10),
-      SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: DataTable(
-          headingTextStyle: TextStyle(
-            color: colors.textMuted,
-            fontSize: 11,
-            fontWeight: FontWeight.w900,
-          ),
-          dataTextStyle: TextStyle(color: colors.textPrimary, fontSize: 12),
-          columns: const [
-            DataColumn(label: Text('CUSTOMER')),
-            DataColumn(label: Text('CONTACT')),
-            DataColumn(label: Text('STATUS')),
-            DataColumn(label: Text('CHANNELS')),
-            DataColumn(label: Text('SPEND')),
-          ],
-          rows: detail.recipients.take(25).map((recipient) {
-            final channels = _mapFrom(recipient['channels']);
-            final channelText = channels.isEmpty
-                ? '-'
-                : channels.entries
-                    .map((entry) => '${entry.key}: ${entry.value}')
-                    .join(' / ');
-            return DataRow(cells: [
-              DataCell(Text(
-                (recipient['name'] ?? 'Guest').toString(),
-                overflow: TextOverflow.ellipsis,
-              )),
-              DataCell(Text(
-                _recipientContact(recipient),
-                overflow: TextOverflow.ellipsis,
-              )),
-              DataCell(Text((recipient['status'] ?? '-').toString())),
-              DataCell(Text(channelText, overflow: TextOverflow.ellipsis)),
-              DataCell(Text(CurrencyFormatter.format(
-                  _safeDouble(recipient['totalSpend'])))),
-            ]);
-          }).toList(),
-        ),
-      ),
-    ]);
-  }
-
-  bool _canCancelCampaign(Map<String, dynamic> campaign) {
-    final status = (campaign['status'] ?? 'queued').toString();
-    return status == 'queued' ||
-        status == 'processing' ||
-        status == 'cancel_requested';
-  }
-
-  Future<void> _cancelCampaign(Map<String, dynamic> campaign) async {
-    final campaignId = (campaign['id'] ?? '').toString();
-    if (campaignId.isEmpty) return;
-
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Cancel Campaign Queue?'),
-        content: const Text(
-          'This stops recipients that have not been sent yet. Messages already sent by the provider cannot be recalled.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Keep Sending'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Theme.of(context).colorScheme.error,
-              foregroundColor: Theme.of(context).colorScheme.onError,
-            ),
-            child: const Text('Cancel Queue'),
-          ),
-        ],
-      ),
-    );
-    if (confirm != true) return;
-
-    try {
-      await ConnectionUtils.requireOnline(action: 'cancel campaign queues');
-      if (!mounted) return;
-      final userScope = context.read<UserScopeService>();
-      final campaignRef = FirebaseFirestore.instance
-          .collection(AppConstants.collectionMarketingCampaigns)
-          .doc(campaignId);
-      await campaignRef.update({
-        'status': 'cancel_requested',
-        'cancelRequestedAt': FieldValue.serverTimestamp(),
-        'cancelRequestedBy': userScope.userIdentifier,
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
-
-      var cancelled = 0;
-      while (true) {
-        final snap = await campaignRef
-            .collection('recipients')
-            .where('status', isEqualTo: 'queued')
-            .limit(450)
-            .get();
-        if (snap.docs.isEmpty) break;
-        final batch = FirebaseFirestore.instance.batch();
-        for (final doc in snap.docs) {
-          final data = doc.data();
-          final channels = Map<String, dynamic>.from(data['channels'] ?? {});
-          channels
-              .updateAll((_, value) => value == 'queued' ? 'cancelled' : value);
-          batch.update(doc.reference, {
-            'status': 'cancelled',
-            'channels': channels,
-            'updatedAt': FieldValue.serverTimestamp(),
-          });
-          cancelled++;
-        }
-        await batch.commit();
-        if (snap.docs.length < 450) break;
-      }
-
-      final currentDoc = await campaignRef.get();
-      final currentData = currentDoc.data() ?? {};
-      await campaignRef.update({
-        'status': 'cancelled',
-        'cancelledRecipientCount': cancelled,
-        'cancelledAt': FieldValue.serverTimestamp(),
-        'updatedAt': FieldValue.serverTimestamp(),
-        if (currentData['sentCount'] == null) 'sentCount': 0,
-        if (currentData['failedCount'] == null) 'failedCount': 0,
-      });
-
-      if (!mounted) return;
-      setState(() => _audienceFuture = null);
-      _snack('Campaign queue cancelled for $cancelled unsent recipient(s).');
-    } catch (e) {
-      _snack('Unable to cancel campaign: $e', isError: true);
-    }
-  }
-
-  Widget _textField(
-    AppThemeColors colors, {
-    required TextEditingController controller,
-    required String label,
-    required String hint,
-    int maxLines = 1,
-  }) {
-    return TextField(
-      controller: controller,
-      maxLines: maxLines,
-      decoration: _inputDecoration(colors, label).copyWith(hintText: hint),
-    );
-  }
-
-  InputDecoration _inputDecoration(AppThemeColors colors, String label) {
-    return InputDecoration(
-      labelText: label,
-      filled: true,
-      fillColor: colors.surfaceSubtle,
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: colors.border),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: colors.border),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: colors.primary, width: 2),
-      ),
-    );
-  }
-
-  Future<void> _pickRange() async {
-    final picked = await showDateRangePicker(
-      context: context,
-      initialDateRange: DateTimeRange(
-        start: _range.start,
-        end: _range.end,
-      ),
-      firstDate: DateTime(2020),
-      lastDate: TimeUtils.nowQatar().add(const Duration(days: 1)),
-    );
-    if (picked == null) return;
-    setState(() {
-      _range = DateTimeRange(
-        start: TimeUtils.startOfRestaurantDay(picked.start),
-        end: TimeUtils.endOfRestaurantDay(picked.end),
-      );
-      _audienceFuture = null;
-      _selectedCustomerKeys.clear();
-    });
-  }
-
-  Future<void> _queueCampaign({
-    required List<_CustomerProfile> allCustomers,
-    required List<_CustomerProfile> filteredCustomers,
-    required _PromoOffer? selectedOffer,
-  }) async {
-    final name = _campaignNameController.text.trim();
-    final template = _messageController.text.trim();
-    if (name.isEmpty) {
-      _snack('Campaign name is required.', isError: true);
-      return;
-    }
-    if (template.isEmpty) {
-      _snack('Message template is required.', isError: true);
-      return;
-    }
-    if (_selectedChannels.contains('email') &&
-        _emailSubjectController.text.trim().isEmpty) {
-      _snack('Email subject is required for email campaigns.', isError: true);
-      return;
-    }
-    if (_selectedChannels.isEmpty) {
-      _snack('Select at least one delivery channel.', isError: true);
-      return;
-    }
-
-    final effectiveScope = _effectiveRecipientScope;
-    final source = _campaignSource(
-      allCustomers: allCustomers,
-      filteredCustomers: filteredCustomers,
-    );
-    if (source.isEmpty && _effectiveRecipientScope == 'selected') {
-      _snack('Select at least one customer or switch to Filtered.',
-          isError: true);
-      return;
-    }
-    final recipients =
-        source.where((c) => c.canReceiveChannels(_selectedChannels)).toList();
-
-    if (recipients.isEmpty) {
-      _snack('No reachable customers for selected channel/scope.',
-          isError: true);
-      return;
-    }
-    if (recipients.length > 5000) {
-      _snack('Campaign is too large. Narrow the audience below 5,000 contacts.',
-          isError: true);
-      return;
-    }
-
-    final userScope = context.read<UserScopeService>();
-    setState(() => _isQueuing = true);
-    try {
-      await ConnectionUtils.requireOnline(action: 'queue marketing campaigns');
-      if (!mounted) return;
-      final campaignRef = FirebaseFirestore.instance
-          .collection(AppConstants.collectionMarketingCampaigns)
-          .doc();
-      final media = await _prepareCampaignMedia(campaignRef.id);
-      final now = FieldValue.serverTimestamp();
-      final branchIds = _normalizeBranchIds(
-        recipients.expand((c) => c.branchIds).toSet().toList(),
-      );
-      final campaignData = {
-        'name': name,
-        'status': 'queued',
-        'source': 'customer_outreach',
-        'channels': _selectedChannels.toList()..sort(),
-        'recipientScope': effectiveScope,
-        'recipientCount': recipients.length,
-        'messageTemplate': template,
-        if (_selectedChannels.contains('email'))
-          'emailSubject': _emailSubjectController.text.trim(),
-        'offer': selectedOffer?.toMap(),
-        if (media != null) ...{
-          'media': media,
-          'mediaUrl': media['url'],
-          'mediaType': media['type'],
-        },
-        'branchIds': branchIds,
-        'createdBy': userScope.userIdentifier,
-        'createdByEmail': userScope.userEmail,
-        'skippedCount': source.length - recipients.length,
-        'createdAt': now,
-        'updatedAt': now,
-      };
-
-      var batch = FirebaseFirestore.instance.batch();
-      var operations = 0;
-      for (final customer in recipients) {
-        if (operations >= 450) {
-          await batch.commit();
-          batch = FirebaseFirestore.instance.batch();
-          operations = 0;
-        }
-        final channels = <String, String>{};
-        for (final channel in _selectedChannels) {
-          channels[channel] = customer.canReceiveChannel(channel)
-              ? 'queued'
-              : 'skipped_no_contact';
-        }
-        batch.set(
-            campaignRef
-                .collection('recipients')
-                .doc(_recipientDocId(customer.key)),
-            {
-              'customerKey': customer.key,
-              'name': customer.name,
-              'phone': customer.phone,
-              'email': customer.email,
-              'channels': channels,
-              'message': _personalizeMessage(template, customer, selectedOffer),
-              if (media != null) ...{
-                'media': media,
-                'mediaUrl': media['url'],
-                'mediaType': media['type'],
-              },
-              'orderCount': customer.orderCount,
-              'totalSpend': customer.totalSpend,
-              'lastOrderAt': customer.lastOrderAt == null
-                  ? null
-                  : Timestamp.fromDate(customer.lastOrderAt!),
-              'branchIds': customer.branchIds.toList()..sort(),
-              'couponCodes': customer.couponCodes.toList()..sort(),
-              'marketingOptOut': customer.optedOut,
-              'status': 'queued',
-              'createdAt': now,
-              'updatedAt': now,
-            });
-        operations++;
-      }
-      if (operations >= 450) {
-        await batch.commit();
-        batch = FirebaseFirestore.instance.batch();
-        operations = 0;
-      }
-      // Commit parent campaign in final batch so Cloud Functions'
-      // onDocumentCreated trigger only fires AFTER all recipient documents are written.
-      batch.set(campaignRef, campaignData);
-      await batch.commit();
-
-      if (!mounted) return;
-      setState(() {
-        _isQueuing = false;
-        _audienceFuture = null;
-        _resetOfferMediaFields();
-      });
-      _snack('Campaign queued for ${recipients.length} customer(s).');
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _isQueuing = false);
-      _snack('Unable to queue campaign: $e', isError: true);
-    }
-  }
-
-  Future<Map<String, dynamic>?> _prepareCampaignMedia(String campaignId) async {
-    final url = _mediaUrlController.text.trim();
-    if (_selectedMediaBytes == null) {
-      if (url.isEmpty) return null;
-      if (!_isValidHttpUrl(url)) {
-        throw Exception('Offer image URL must start with http:// or https://');
-      }
-      return {
-        'type': 'image',
-        'source': 'url',
-        'url': url,
-        'name': _selectedMediaName ?? _fileNameFromUrl(url),
-        'contentType': _selectedMediaMimeType ?? _contentTypeForFileName(url),
-      };
-    }
-
-    final bytes = _selectedMediaBytes!;
-    if (bytes.isEmpty) {
-      throw Exception('Selected offer image is empty.');
-    }
-    if (bytes.length > _maxOfferImageBytes) {
-      throw Exception(
-        'Offer image is too large. Maximum size is ${_formatBytes(_maxOfferImageBytes)}.',
-      );
-    }
-
-    final safeName = _safeStorageName(_selectedMediaName ?? 'offer_image.jpg');
-    final storagePath = 'marketing_campaigns/$campaignId/$safeName';
-    final ref = FirebaseStorage.instance.ref().child(storagePath);
-    final contentType = _selectedMediaMimeType ??
-        _contentTypeForFileName(_selectedMediaName ?? safeName);
-    final snapshot = await ref.putData(
-      bytes,
-      SettableMetadata(
-        contentType: contentType,
-        customMetadata: {
-          'campaignId': campaignId,
-          'source': 'customer_outreach',
-        },
-      ),
-    );
-    final downloadUrl = await snapshot.ref.getDownloadURL();
-    if (mounted) {
-      setState(() => _mediaUrlController.text = downloadUrl);
-    }
-    return {
-      'type': 'image',
-      'source': 'upload',
-      'url': downloadUrl,
-      'storagePath': storagePath,
-      'name': _selectedMediaName ?? safeName,
-      'contentType': contentType,
-      'sizeBytes': bytes.length,
-    };
-  }
-
-  _PromoOffer? _selectedOffer(_AudienceData data) {
-    if (_selectedOfferId == null) return null;
-    return _findOfferById(data.offers, _selectedOfferId);
-  }
-
-  String _recipientDocId(String key) => Uri.encodeComponent(key);
-
-  String _personalizeMessage(
-    String template,
-    _CustomerProfile? customer,
-    _PromoOffer? offer,
-  ) {
-    final name = customer?.name.isNotEmpty == true ? customer!.name : 'Customer';
-    final firstName = customer?.firstName ?? 'there';
-    final offerText = offer?.shortDescription ?? 'our latest offer';
-    final code = offer?.code ?? '';
-    return template
-        .replaceAll('{name}', name)
-        .replaceAll('{customerName}', name)
-        .replaceAll('{firstName}', firstName)
-        .replaceAll('{offer}', offerText)
-        .replaceAll('{code}', code.isEmpty ? 'today' : code)
-        .replaceAll('{branch}', 'Zayka')
-        .replaceAll('{points}', 'loyalty points');
-  }
-
-  static String _sanitizeCsvCell(dynamic value) {
-    if (value == null) return '';
-    final s = value.toString();
-    if (s.startsWith('=') ||
-        s.startsWith('+') ||
-        s.startsWith('-') ||
-        s.startsWith('@') ||
-        s.startsWith('\t') ||
-        s.startsWith('\r')) {
-      return "'$s";
-    }
-    return s;
-  }
-
-  Future<void> _exportAudienceCsv(List<_CustomerProfile> customers) async {
-    final rows = <List<dynamic>>[
-      [
-        'Name',
-        'Phone',
-        'Email',
-        'Orders',
-        'Total Spend',
-        'Last Order',
-        'Coupons',
-        'Branches',
-        'Reachable',
-        'Opted Out',
-      ],
-      ...customers.map((customer) => [
-            _sanitizeCsvCell(customer.name),
-            _sanitizeCsvCell(customer.phone),
-            _sanitizeCsvCell(customer.email),
-            customer.orderCount,
-            customer.totalSpend.toStringAsFixed(2),
-            customer.lastOrderAt == null
-                ? ''
-                : DateFormat('yyyy-MM-dd HH:mm').format(customer.lastOrderAt!),
-            _sanitizeCsvCell(customer.couponCodes.join('|')),
-            _sanitizeCsvCell(customer.branchIds.join('|')),
-            customer.canReceiveAny ? 'Yes' : 'No',
-            customer.optedOut ? 'Yes' : 'No',
-          ]),
-    ];
-    final csv = const ListToCsvConverter().convert(rows);
-    final bytes = Uint8List.fromList([0xEF, 0xBB, 0xBF, ...utf8.encode(csv)]);
-    await FileSaver.instance.saveFile(
-      name:
-          'customer_outreach_${DateFormat('yyyyMMdd_HHmm').format(TimeUtils.nowQatar())}.csv',
-      bytes: bytes,
-      mimeType: MimeType.csv,
-    );
-  }
-
-  Widget _emptyState(AppThemeColors colors) {
-    return Padding(
-      padding: const EdgeInsets.all(48),
-      child: Column(
-        children: [
-          Icon(Icons.people_outline, size: 56, color: colors.textMuted),
-          const SizedBox(height: 12),
-          Text('No customers found',
-              style: TextStyle(
-                  color: colors.textPrimary,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800)),
-          const SizedBox(height: 6),
-          Text('Adjust date range, branch, or segment filters.',
-              style: TextStyle(color: colors.textMuted)),
-        ],
-      ),
-    );
-  }
-
-  Widget _unauthorizedState(AppThemeColors colors) {
-    final compact = ResponsiveHelper.isCompactWithinLarge(context);
-    return Center(
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 560),
-        padding: EdgeInsets.all(compact ? 20 : 32),
-        decoration: _panelDecoration(colors),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 56,
-              height: 56,
-              decoration: BoxDecoration(
-                color: colors.warning.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Icon(Icons.lock_person_outlined, color: colors.warning, size: 28),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Access Restricted',
-              style: TextStyle(
-                color: colors.textPrimary,
-                fontSize: 20,
-                fontWeight: FontWeight.w900,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'You do not have permission to manage Customer Outreach or inspect audience contact information. Contact an administrator to request access.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: colors.textMuted, fontSize: 13, height: 1.4),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _errorState(String error, AppThemeColors colors) {
-    return Center(
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 560),
-        padding: const EdgeInsets.all(24),
-        decoration: _panelDecoration(colors),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.error_outline, color: colors.danger, size: 42),
-            const SizedBox(height: 12),
-            Text('Unable to load customer outreach data',
-                style: TextStyle(
-                    color: colors.textPrimary,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w900)),
-            const SizedBox(height: 8),
-            Text(error,
-                textAlign: TextAlign.center,
-                style: TextStyle(color: colors.textMuted)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  BoxDecoration _panelDecoration(AppThemeColors colors) {
-    return BoxDecoration(
-      color: colors.surface,
-      borderRadius: BorderRadius.circular(20),
-      border: Border.all(color: colors.border),
-      boxShadow: colors.panelShadow(blur: 28, y: 12),
-    );
-  }
-
-  void _snack(String message, {bool isError = false}) {
-    if (!mounted) return;
-    if (isError) {
-      showAppErrorDialog(context, Exception(message));
-      return;
-    }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: context.appColors.success,
-      ),
-    );
-  }
-
-  static _PromoOffer? _findOfferById(
-    List<_PromoOffer> offers,
-    String? offerId,
-  ) {
-    if (offerId == null) return null;
-    for (final offer in offers) {
-      if (offer.id == offerId) return offer;
-    }
-    return null;
-  }
-
-  static Map<String, dynamic> _mapFrom(dynamic value) {
-    if (value is Map) {
-      return value.map((key, val) => MapEntry(key.toString(), val));
-    }
-    return <String, dynamic>{};
-  }
-
-  static String _campaignMediaUrl(Map<String, dynamic> data) {
-    final media = _mapFrom(data['media']);
-    final url =
-        (data['mediaUrl'] ?? media['url'] ?? data['imageUrl'] ?? '').toString();
-    final trimmed = url.trim();
-    return _isValidHttpUrl(trimmed) ? trimmed : '';
-  }
-
-  static String _recipientContact(Map<String, dynamic> recipient) {
-    final phone = (recipient['phone'] ?? '').toString().trim();
-    final email = (recipient['email'] ?? '').toString().trim();
-    if (phone.isNotEmpty && email.isNotEmpty) return '$phone / $email';
-    if (phone.isNotEmpty) return phone;
-    if (email.isNotEmpty) return email;
-    return '-';
-  }
-
-  static String _formatDateTime(DateTime? value) {
-    if (value == null) return '-';
-    return DateFormat('dd MMM yyyy HH:mm').format(value);
-  }
-
-  static String _formatBytes(int bytes) {
-    if (bytes >= 1024 * 1024) {
-      return '${(bytes / (1024 * 1024)).toStringAsFixed(3)} MB';
-    }
-    if (bytes >= 1024) {
-      return '${(bytes / 1024).toStringAsFixed(3)} KB';
-    }
-    return '$bytes B';
-  }
-
-  static String _extensionForName(String name, String? extension) {
-    final ext = (extension ?? '').trim().toLowerCase().replaceFirst('.', '');
-    if (ext.isNotEmpty) return ext;
-    final index = name.lastIndexOf('.');
-    if (index == -1 || index == name.length - 1) return '';
-    return name.substring(index + 1).trim().toLowerCase();
-  }
-
-  static String _contentTypeForFileName(String name) {
-    final extension = _extensionForName(name, null);
-    return _contentTypeForExtension(extension);
-  }
-
-  static String _contentTypeForExtension(String extension) {
-    switch (extension.toLowerCase()) {
-      case 'png':
-        return 'image/png';
-      case 'webp':
-        return 'image/webp';
-      case 'jpg':
-      case 'jpeg':
-        return 'image/jpeg';
-      default:
-        return 'image/jpeg';
-    }
-  }
-
-  static String _safeStorageName(String name) {
-    final cleaned = name
-        .trim()
-        .replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_')
-        .replaceAll(RegExp(r'_+'), '_');
-    final base =
-        cleaned.isEmpty || cleaned == '.' ? 'offer_image.jpg' : cleaned;
-    return '${TimeUtils.nowQatar().millisecondsSinceEpoch}_$base';
-  }
-
-  static String _fileNameFromUrl(String url) {
-    final uri = Uri.tryParse(url);
-    final segments = uri?.pathSegments ?? const <String>[];
-    if (segments.isEmpty || segments.last.trim().isEmpty) return 'Offer image';
-    return Uri.decodeComponent(segments.last.trim());
-  }
-
-  static bool _isValidHttpUrl(String value) {
-    final uri = Uri.tryParse(value.trim());
-    return uri != null &&
-        (uri.scheme == 'http' || uri.scheme == 'https') &&
-        uri.host.isNotEmpty;
-  }
-
-  static List<String> _normalizeBranchIds(Iterable<String> ids) {
-    final set = <String>{};
-    for (final id in ids) {
-      final trimmed = id.trim();
-      if (trimmed.isNotEmpty) set.add(trimmed);
-    }
-    return set.toList()..sort();
-  }
-
-  static String _branchMatchKey(String value) =>
-      value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '_');
-
-  static bool _matchesBranchScope(
-    Map<String, dynamic> data,
-    List<String> branchIds, {
-    bool includeGlobal = false,
-  }) {
-    if (branchIds.isEmpty) return true;
-    final branchKeys = branchIds.map(_branchMatchKey).toSet();
-    final docBranches = <String>{
-      ..._stringList(data['branchIds']),
-      if (data['branchId'] != null && data['branchId'].toString().trim().isNotEmpty)
-        data['branchId'].toString().trim(),
-      if (data['branch'] != null && data['branch'].toString().trim().isNotEmpty)
-        data['branch'].toString().trim(),
-    };
-    if (docBranches.isEmpty) return includeGlobal;
-    return docBranches.any((branchId) => branchKeys.contains(
-          _branchMatchKey(branchId),
-        ));
-  }
-
-  static bool _isCurrentlyValidOffer(Map<String, dynamic> data) {
-    final now = TimeUtils.nowQatar();
-    final start = _safeDate(data['valid_from'] ?? data['startDate']);
-    final end = _safeDate(data['valid_until'] ?? data['endDate']);
-    if (start != null && start.isAfter(now)) return false;
-    if (end != null && end.isBefore(now)) return false;
-    return true;
-  }
-
-  static DateTime? _safeDate(dynamic value) {
-    if (value is Timestamp) return TimeUtils.getRestaurantTime(value.toDate());
-    if (value is DateTime) return TimeUtils.getRestaurantTime(value);
-    if (value is num) {
-      final ms = value > 1000000000000 ? value.toInt() : (value * 1000).toInt();
-      return TimeUtils.getRestaurantTime(DateTime.fromMillisecondsSinceEpoch(ms));
-    }
-    if (value is String) {
-      final parsed = DateTime.tryParse(value);
-      return parsed == null ? null : TimeUtils.getRestaurantTime(parsed);
-    }
-    return null;
-  }
-
-  static DateTime? _extractOrderDate(Map<String, dynamic> data) {
-    final candidates = [
-      data['timestamp'],
-      data['createdAt'],
-      data['createdAtMs'],
-      data['orderDate'],
-      data['date'],
-      data['time'],
-    ];
-    for (final c in candidates) {
-      if (c == null) continue;
-      final d = _safeDate(c);
-      if (d != null) return d;
-    }
-    return null;
-  }
-
-  static List<String> _extractBranchIds(Map<String, dynamic> data) {
-    final result = <String>{
-      ..._stringList(data['branchIds']),
-    };
-    final bId = (data['branchId'] ?? data['branch'] ?? '').toString().trim();
-    if (bId.isNotEmpty) result.add(bId);
-    return result.toList();
-  }
-
-  static double _safeDouble(dynamic value) {
-    if (value is num) return value.toDouble();
-    if (value is String) {
-      return double.tryParse(value.replaceAll(',', '').trim()) ?? 0.0;
-    }
-    return 0.0;
-  }
-
-  static int _safeInt(dynamic value, {int fallback = 0}) {
-    if (value is num) return value.toInt();
-    if (value is String) return int.tryParse(value.trim()) ?? fallback;
-    return fallback;
-  }
-
-  static bool _safeBool(dynamic value) {
-    if (value is bool) return value;
-    if (value is num) return value != 0;
-    if (value is String) {
-      final normalized = value.trim().toLowerCase();
-      return normalized == 'true' || normalized == 'yes' || normalized == '1';
-    }
-    return false;
-  }
-
-  static bool _looksLikeCustomerProfile(Map<String, dynamic> data) {
-    final name = _firstString(data, const [
-      'name',
-      'customerName',
-      'customer_name',
-      'displayName',
-      'fullName',
-    ]);
-    final phone = _cleanPhone(_firstString(data, const [
-      'phone',
-      'customerPhone',
-      'mobile',
-      'phoneNumber',
-      'whatsapp',
-    ]));
-    final email = _cleanEmail(_firstString(data, const [
-      'email',
-      'customerEmail',
-      'userEmail',
-    ]));
-    final hasIdentity =
-        name.trim().isNotEmpty || phone.isNotEmpty || email.isNotEmpty;
-    if (!hasIdentity) return false;
-
-    final role = (data['role'] ?? '').toString().toLowerCase();
-    final hasCustomerMarkers = data.containsKey('orderIds') ||
-        data.containsKey('orderCount') ||
-        data.containsKey('totalSpent') ||
-        data.containsKey('totalSpend') ||
-        data.containsKey('customerName') ||
-        data.containsKey('customerPhone') ||
-        role == 'customer';
-    final hasStaffMarkers = data.containsKey('permissions') ||
-        data.containsKey('staffType') ||
-        data.containsKey('employmentType') ||
-        data.containsKey('salary') ||
-        data.containsKey('shiftStart') ||
-        data.containsKey('shiftEnd') ||
-        role.contains('admin') ||
-        role.contains('manager') ||
-        role.contains('staff');
-    return hasCustomerMarkers || !hasStaffMarkers;
-  }
-
-  static List<String> _stringList(dynamic value) {
-    if (value is Iterable) {
-      return value
-          .map((id) => id.toString().trim())
-          .where((id) => id.isNotEmpty)
-          .toList();
-    }
-    final single = value?.toString().trim() ?? '';
-    return single.isEmpty ? <String>[] : <String>[single];
-  }
-
-  static String _firstString(Map<String, dynamic> data, List<String> keys) {
-    for (final key in keys) {
-      final value = data[key];
-      if (value == null) continue;
-      if (value is Map) {
-        for (final nestedKey in const ['name', 'phone', 'email']) {
-          final nested = value[nestedKey]?.toString().trim() ?? '';
-          if (nested.isNotEmpty) return nested;
-        }
-      }
-      final text = value.toString().trim();
-      if (text.isNotEmpty && text.toLowerCase() != 'null') return text;
-    }
-    return '';
-  }
-
-  static String _customerKey({
-    required String name,
-    required String phone,
-    required String email,
-    required String fallbackId,
-  }) {
-    if (phone.isNotEmpty) return 'phone:$phone';
-    if (email.isNotEmpty) return 'email:$email';
-    final fallback = fallbackId.trim().isEmpty
-        ? 'guest:${name.toLowerCase()}'
-        : fallbackId.trim();
-    return 'guest:${name.toLowerCase()}:$fallback';
-  }
-
-  static String _cleanName(String value) {
-    final trimmed = value.trim();
-    if (trimmed.isEmpty || trimmed.toLowerCase() == 'guest') return 'Guest';
-    if (trimmed.contains('@')) return trimmed.split('@').first;
-    return trimmed.length > 80 ? trimmed.substring(0, 80) : trimmed;
-  }
-
-  static String _cleanPhone(String value) {
-    var cleaned = value.replaceAll(RegExp(r'[^0-9+]'), '');
-    if (cleaned.startsWith('00')) cleaned = '+${cleaned.substring(2)}';
-    final digits = cleaned.replaceAll(RegExp(r'[^0-9]'), '');
-    if (!cleaned.startsWith('+') && digits.length == 8) return '+974$digits';
-    if (!cleaned.startsWith('+') && digits.length == 11 && digits.startsWith('974')) return '+$digits';
-    if (cleaned.startsWith('+') && digits.length >= 7) return cleaned;
-    if (digits.length >= 8) return '+$digits';
-    return '';
-  }
-
-  static String _cleanEmail(String value) {
-    final email = value.trim().toLowerCase();
-    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) return '';
-    return email;
   }
 }
 
@@ -4282,8 +4969,9 @@ class _WalletSettingsDialogState extends State<_WalletSettingsDialog> {
     }
     final minor = (value * 100).round();
     if (minor < 1 || minor > 100000) {
+      final currency = CurrencyFormatter.defaultSymbol.trim();
       errors['pointValueMinor'] =
-          'Point value must be between QAR 0.01 and QAR 1,000.00.';
+          'Point value must be between $currency 0.01 and $currency 1,000.00.';
       return null;
     }
     return minor;
@@ -4521,7 +5209,16 @@ class _WalletSettingsDialogState extends State<_WalletSettingsDialog> {
           ),
           Switch.adaptive(
             value: _enabled,
-            activeColor: colors.success,
+            thumbColor: WidgetStateProperty.resolveWith(
+              (states) => states.contains(WidgetState.selected)
+                  ? colors.success
+                  : null,
+            ),
+            trackColor: WidgetStateProperty.resolveWith(
+              (states) => states.contains(WidgetState.selected)
+                  ? colors.success.withValues(alpha: 0.45)
+                  : null,
+            ),
             onChanged: _saving
                 ? null
                 : (value) => setState(() {
@@ -4595,7 +5292,7 @@ class _WalletSettingsDialogState extends State<_WalletSettingsDialog> {
             ],
             decoration: InputDecoration(
               labelText: '1 point equals',
-              prefixText: 'QAR ',
+              prefixText: CurrencyFormatter.defaultSymbol,
               helperText:
                   'Example: ${CurrencyFormatter.format(onePoint)} per point',
               errorText: _fieldErrors['pointValueMinor'],
@@ -4829,7 +5526,16 @@ class _WalletSettingsDialogState extends State<_WalletSettingsDialog> {
           SwitchListTile.adaptive(
             contentPadding: EdgeInsets.zero,
             value: _expiryEnabled,
-            activeColor: colors.primary,
+            thumbColor: WidgetStateProperty.resolveWith(
+              (states) => states.contains(WidgetState.selected)
+                  ? colors.primary
+                  : null,
+            ),
+            trackColor: WidgetStateProperty.resolveWith(
+              (states) => states.contains(WidgetState.selected)
+                  ? colors.primary.withValues(alpha: 0.45)
+                  : null,
+            ),
             title: Text(
               'Enable point expiry',
               style: TextStyle(
@@ -4907,6 +5613,7 @@ class _AudienceData {
     required this.recentCampaigns,
     required this.orderCount,
     required this.customerRecordCount,
+    this.warnings = const [],
   });
 
   final List<_CustomerProfile> customers;
@@ -4914,22 +5621,7 @@ class _AudienceData {
   final List<Map<String, dynamic>> recentCampaigns;
   final int orderCount;
   final int customerRecordCount;
-}
-
-class _CampaignDetail {
-  const _CampaignDetail({
-    required this.campaign,
-    required this.recipients,
-    required this.statusCounts,
-    required this.channelCounts,
-    required this.recipientTotal,
-  });
-
-  final Map<String, dynamic> campaign;
-  final List<Map<String, dynamic>> recipients;
-  final Map<String, int> statusCounts;
-  final Map<String, Map<String, int>> channelCounts;
-  final int recipientTotal;
+  final List<String> warnings;
 }
 
 class _CustomerProfile {
@@ -4944,16 +5636,27 @@ class _CustomerProfile {
   String name;
   String phone;
   String email;
-  int orderCount = 0;
-  double totalSpend = 0;
+  int _docOrderCount = 0;
+  double _docSpend = 0;
+  int _ordersCount = 0;
+  double _ordersSpend = 0;
+  final Set<String> _seenOrderIds = {};
   DateTime? lastOrderAt;
   final Set<String> branchIds = {};
   final Set<String> couponCodes = {};
   bool optedOut = false;
+  bool whatsappOptedOut = false;
+  bool smsOptedOut = false;
+  bool emailOptedOut = false;
 
-  bool get canReceiveWhatsapp => !optedOut && phone.isNotEmpty;
-  bool get canReceiveSms => !optedOut && phone.isNotEmpty;
-  bool get canReceiveEmail => !optedOut && email.isNotEmpty;
+  int get orderCount =>
+      _docOrderCount > _ordersCount ? _docOrderCount : _ordersCount;
+  double get totalSpend => _docSpend > _ordersSpend ? _docSpend : _ordersSpend;
+
+  bool get canReceiveWhatsapp =>
+      !optedOut && !whatsappOptedOut && phone.isNotEmpty;
+  bool get canReceiveSms => !optedOut && !smsOptedOut && phone.isNotEmpty;
+  bool get canReceiveEmail => !optedOut && !emailOptedOut && email.isNotEmpty;
   bool get canReceiveAny =>
       canReceiveWhatsapp || canReceiveSms || canReceiveEmail;
   String get firstName {
@@ -4981,6 +5684,49 @@ class _CustomerProfile {
 
   bool canReceiveChannels(Set<String> channels) =>
       channels.any(canReceiveChannel);
+
+  void mergeFrom(_CustomerProfile other) {
+    if ((name == 'Guest' || name.trim().isEmpty) && other.name != 'Guest') {
+      name = other.name;
+    }
+    if (phone.isEmpty && other.phone.isNotEmpty) phone = other.phone;
+    if (email.isEmpty && other.email.isNotEmpty) email = other.email;
+    if (other._docOrderCount > _docOrderCount) {
+      _docOrderCount = other._docOrderCount;
+    }
+    if (other._docSpend > _docSpend) _docSpend = other._docSpend;
+    if (other._seenOrderIds.isNotEmpty) {
+      final hasNew = other._seenOrderIds.any((id) => !_seenOrderIds.contains(id));
+      if (hasNew) {
+        _ordersCount += other._ordersCount;
+        _ordersSpend += other._ordersSpend;
+        _seenOrderIds.addAll(other._seenOrderIds);
+      }
+    } else if (other._ordersCount > 0 || other._ordersSpend > 0) {
+      _ordersCount += other._ordersCount;
+      _ordersSpend += other._ordersSpend;
+    }
+    if (other.lastOrderAt != null &&
+        (lastOrderAt == null || other.lastOrderAt!.isAfter(lastOrderAt!))) {
+      lastOrderAt = other.lastOrderAt;
+    }
+    branchIds.addAll(other.branchIds);
+    couponCodes.addAll(other.couponCodes);
+    optedOut = optedOut || other.optedOut;
+    whatsappOptedOut = whatsappOptedOut || other.whatsappOptedOut;
+    smsOptedOut = smsOptedOut || other.smsOptedOut;
+    emailOptedOut = emailOptedOut || other.emailOptedOut;
+  }
+
+  void _applyOptOuts(Map<String, dynamic> data) {
+    optedOut = optedOut || CustomerOutreachHelpers.isOptedOut(data);
+    whatsappOptedOut = whatsappOptedOut ||
+        CustomerOutreachHelpers.isOptedOut(data, channel: 'whatsapp');
+    smsOptedOut =
+        smsOptedOut || CustomerOutreachHelpers.isOptedOut(data, channel: 'sms');
+    emailOptedOut = emailOptedOut ||
+        CustomerOutreachHelpers.isOptedOut(data, channel: 'email');
+  }
 
   void absorbCustomerDocument(Map<String, dynamic> data) {
     final docName = _CustomerOutreachScreenLargeState._cleanName(
@@ -5024,7 +5770,7 @@ class _CustomerProfile {
       _CustomerOutreachScreenLargeState._safeInt(data['orders']),
       docOrderIds.length,
     ].fold<int>(0, (best, value) => value > best ? value : best);
-    if (docOrderCount > orderCount) orderCount = docOrderCount;
+    if (docOrderCount > _docOrderCount) _docOrderCount = docOrderCount;
 
     final docSpend = [
       _CustomerOutreachScreenLargeState._safeDouble(data['totalSpent']),
@@ -5032,22 +5778,20 @@ class _CustomerProfile {
       _CustomerOutreachScreenLargeState._safeDouble(data['lifetimeSpend']),
       _CustomerOutreachScreenLargeState._safeDouble(data['revenue']),
     ].fold<double>(0, (best, value) => value > best ? value : best);
-    if (docSpend > totalSpend) totalSpend = docSpend;
+    if (docSpend > _docSpend) _docSpend = docSpend;
 
-    for (final field in const [
-      'lastOrderAt',
-      'lastActivityAt',
-      'updatedAt',
-      'createdAt',
-    ]) {
-      final date = _CustomerOutreachScreenLargeState._safeDate(data[field]);
-      if (date != null && (lastOrderAt == null || date.isAfter(lastOrderAt!))) {
-        lastOrderAt = date;
-      }
+    final date = CustomerOutreachHelpers.resolveLastOrderAt(
+      data,
+      timestampParser:
+          _CustomerOutreachScreenLargeState._firestoreTimestampParser,
+      normalize: TimeUtils.getRestaurantTime,
+    );
+    if (date != null && (lastOrderAt == null || date.isAfter(lastOrderAt!))) {
+      lastOrderAt = date;
     }
 
     branchIds.addAll(
-      _CustomerOutreachScreenLargeState._stringList(data['branchIds']),
+      _CustomerOutreachScreenLargeState._extractBranchIds(data),
     );
 
     couponCodes.addAll(
@@ -5058,11 +5802,7 @@ class _CustomerProfile {
         (data['couponCode'] ?? data['coupon_code'] ?? '').toString().trim();
     if (coupon.isNotEmpty) couponCodes.add(coupon.toUpperCase());
 
-    optedOut = optedOut ||
-        _CustomerOutreachScreenLargeState._safeBool(data['marketingOptOut'] ??
-            data['promoOptOut'] ??
-            data['optOutMarketing'] ??
-            data['doNotContact']);
+    _applyOptOuts(data);
   }
 
   void absorbOrder(Map<String, dynamic> order) {
@@ -5094,10 +5834,12 @@ class _CustomerProfile {
       );
     }
 
+    final docId = (order['docId'] ?? '').toString().trim();
+    final isNewOrder = docId.isEmpty || _seenOrderIds.add(docId);
     final isRevenue = AppConstants.isRevenueOrder(order);
-    if (isRevenue) {
-      orderCount++;
-      totalSpend += _CustomerOutreachScreenLargeState._safeDouble(
+    if (isNewOrder && isRevenue) {
+      _ordersCount++;
+      _ordersSpend += _CustomerOutreachScreenLargeState._safeDouble(
         order['totalAmount'] ??
             order['grandTotal'] ??
             order['total'] ??
@@ -5115,11 +5857,7 @@ class _CustomerProfile {
     final coupon =
         (order['couponCode'] ?? order['coupon_code'] ?? '').toString().trim();
     if (coupon.isNotEmpty) couponCodes.add(coupon.toUpperCase());
-    optedOut = optedOut ||
-        _CustomerOutreachScreenLargeState._safeBool(order['marketingOptOut'] ??
-            order['promoOptOut'] ??
-            order['optOutMarketing'] ??
-            order['doNotContact']);
+    _applyOptOuts(order);
   }
 }
 
@@ -5157,31 +5895,31 @@ class _PromoOffer {
   static _PromoOffer fromDoc(
     String id,
     String type,
-    Map<String, dynamic> data,
-  ) {
+    Map<String, dynamic> data, {
+    String currencyCode = 'QAR',
+  }) {
     final name = (data['name'] ?? data['title'] ?? data['code'] ?? type)
         .toString()
         .trim();
     final code = (data['code'] ?? '').toString().trim();
-    final discountType =
-        (data['type'] ?? data['discountType'] ?? '').toString().trim();
-    final value = data['value'] ?? data['discountValue'] ?? data['comboPrice'];
     final imageUrl =
         (data['imageUrl'] ?? data['bannerUrl'] ?? data['photoUrl'] ?? '')
             .toString()
             .trim();
-    final description = value == null
-        ? name
-        : discountType == 'percentage'
-            ? '$value% off'
-            : '$value QAR offer';
+    final description = CustomerOutreachHelpers.formatOfferDescription(
+      data,
+      fallbackName: name.isEmpty ? type : name,
+      currencyCode: currencyCode,
+    );
     return _PromoOffer(
       id: id,
       type: type,
       name: name.isEmpty ? type : name,
       code: code,
       shortDescription: description,
-      imageUrl: imageUrl,
+      imageUrl: CustomerOutreachHelpers.isHttpsMediaUrl(imageUrl)
+          ? imageUrl
+          : '',
     );
   }
 }

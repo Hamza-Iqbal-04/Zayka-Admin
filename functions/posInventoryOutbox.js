@@ -855,6 +855,7 @@ function registerPosInventoryOutboxFunctions(exportsTarget, deps) {
 
           pendingWrites.push(() => {
             tx.set(db.collection('stock_movements').doc(movDocId), {
+              branchId: targetBranch,
               branchIds,
               ingredientId,
               ingredientName: String(ingData.name || ''),

@@ -10,6 +10,9 @@ if (!admin.apps.length) {
 }
 const db = getFirestore();
 const FIRESTORE_TRIGGER_REGION = process.env.FIRESTORE_REGION || 'me-central1';
+const OPERATING_DAY_CUTOFF_HOUR = 6;
+const STATS_VERSION = 3;
+const MAX_PROCESSED_EVENT_IDS = 200;
 
 function normalizeStatus(status) {
     return (status || '').toString().toLowerCase().trim().replace(/-/g, '_').replace(/ /g, '_');
@@ -67,20 +70,27 @@ function isBillable(order) {
 function isCancelledOrRefunded(order) {
     if (!order) return false;
     const status = normalizeStatus(order.status || order.orderStatus);
-    return ['cancelled', 'canceled', 'refunded', 'voided', 'rejected'].includes(status);
+    return ['cancelled', 'canceled', 'refunded', 'void', 'voided', 'rejected', 'failed'].includes(status);
 }
 
 function isActive(order) {
     if (!order) return false;
     const status = normalizeStatus(order.status || order.orderStatus);
-    const inactive = new Set(['cancelled', 'canceled', 'refunded', 'voided', 'rejected', 'paid', 'collected', 'completed', 'delivered', 'closed']);
+    const inactive = new Set([
+        'cancelled', 'canceled', 'refunded', 'void', 'voided', 'rejected', 'failed',
+        'paid', 'collected', 'completed', 'delivered', 'closed', 'settled',
+        'served', 'done', 'pickedup', 'picked_up',
+    ]);
     return !inactive.has(status);
 }
 
 function isDelivered(order) {
     if (!order) return false;
     const status = normalizeStatus(order.status || order.orderStatus);
-    const delivered = new Set(['delivered', 'completed', 'paid', 'collected', 'closed', 'settled']);
+    const delivered = new Set([
+        'delivered', 'completed', 'paid', 'collected', 'closed', 'settled',
+        'served', 'done', 'pickedup', 'picked_up',
+    ]);
     return delivered.has(status);
 }
 
@@ -100,22 +110,228 @@ function parseOrderDate(data) {
 
 function getQatarOperatingDayStr(dateObj) {
     if (!dateObj) return DateTime.now().setZone('Asia/Qatar').toISODate();
-    const dt = DateTime.fromJSDate(dateObj, { zone: 'Asia/Qatar' });
-    if (dt.hour < 6) {
+    let parsedDate = null;
+    if (dateObj instanceof Date) {
+        parsedDate = Number.isNaN(dateObj.getTime()) ? null : dateObj;
+    } else if (typeof dateObj === 'number' || typeof dateObj === 'string') {
+        const d = new Date(dateObj);
+        parsedDate = Number.isNaN(d.getTime()) ? null : d;
+    } else if (typeof dateObj?.toDate === 'function') {
+        const d = dateObj.toDate();
+        parsedDate = (d instanceof Date && !Number.isNaN(d.getTime())) ? d : null;
+    }
+    if (!parsedDate) return DateTime.now().setZone('Asia/Qatar').toISODate();
+    const dt = DateTime.fromJSDate(parsedDate, { zone: 'Asia/Qatar' });
+    if (!dt.isValid) return DateTime.now().setZone('Asia/Qatar').toISODate();
+    if (dt.hour < OPERATING_DAY_CUTOFF_HOUR) {
         return dt.minus({ days: 1 }).toISODate();
     }
     return dt.toISODate();
 }
 
 function getQatarWindowForDateStr(dateStr) {
-    const start = DateTime.fromISO(dateStr, { zone: 'Asia/Qatar' }).set({ hour: 6, minute: 0, second: 0, millisecond: 0 });
+    const start = DateTime.fromISO(dateStr, { zone: 'Asia/Qatar' }).set({ hour: OPERATING_DAY_CUTOFF_HOUR, minute: 0, second: 0, millisecond: 0 });
     const end = start.plus({ days: 1 });
     return { start: start.toJSDate(), end: end.toJSDate() };
 }
 
+function finiteOrZero(value) {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function firstPositive(...values) {
+    for (const v of values) {
+        const n = finiteOrZero(v);
+        if (n > 0) return n;
+    }
+    return 0;
+}
+
+function getNetBillableAmount(order) {
+    if (!order) return 0;
+    const rawAmount = firstPositive(
+        order.totalAmount,
+        order.grandTotal,
+        order.finalTotal,
+        order.netTotal,
+        order.amount,
+        order.total
+    );
+    const parsedRefund = Math.max(finiteOrZero(order.refundAmount), finiteOrZero(order.refundedAmount));
+    const refund = Math.min(rawAmount, parsedRefund);
+    return Math.max(0, rawAmount - refund);
+}
+
+/**
+ * Decomposes a single order into net billable, ex-tax/ex-tip net revenue,
+ * stripped tax, stripped tip, and delivery fee (matching ProfitLossService).
+ */
+function computeOrderRevenueBreakdown(order) {
+    if (!order) {
+        return {
+            rawAmount: 0,
+            refund: 0,
+            netBillable: 0,
+            netRevenueExTax: 0,
+            taxAmount: 0,
+            tipAmount: 0,
+            deliveryFeeAmount: 0,
+        };
+    }
+
+    const rawAmount = firstPositive(
+        order.totalAmount,
+        order.grandTotal,
+        order.finalTotal,
+        order.netTotal,
+        order.amount,
+        order.total
+    );
+    const parsedRefund = Math.max(finiteOrZero(order.refundAmount), finiteOrZero(order.refundedAmount));
+    const refund = Math.min(rawAmount, parsedRefund);
+    const netBillable = Math.max(0, rawAmount - refund);
+
+    const discount = Math.max(
+        finiteOrZero(order.discountAmount),
+        finiteOrZero(order.discount),
+        finiteOrZero(order.totalDiscount)
+    );
+    const subtotal = firstPositive(order.subtotal, order.subTotal, order.itemsTotal);
+    const deliveryFee = firstPositive(order.deliveryFee, order.deliveryCharge, order.delivery_fee);
+    const orderTaxRecorded = firstPositive(order.taxAmount, order.vatAmount, order.tax);
+    const exclusiveTax = finiteOrZero(order.exclusiveTaxAmount);
+    const inclusiveTax = finiteOrZero(order.inclusiveTaxAmount);
+    const tipRecorded = firstPositive(order.tipAmount, order.tip, order.tips);
+
+    const taxInclusive = order.taxInclusive === true ||
+        order.isTaxInclusive === true ||
+        order.pricesIncludeTax === true;
+    const taxExplicitlyIncluded = order.taxIncludedInTotal === true;
+    const taxExplicitlyExcluded = order.taxIncludedInTotal === false;
+
+    const exTaxNet = subtotal > 0
+        ? Math.max(0, subtotal - discount + deliveryFee)
+        : deliveryFee;
+
+    let taxToStrip = 0;
+    let exclusiveTaxStripped = 0;
+    if (inclusiveTax > 0 || exclusiveTax > 0) {
+        const inclusiveStrip = Math.min(rawAmount, inclusiveTax);
+        if (exclusiveTax > 0 && !taxExplicitlyExcluded) {
+            const maxExclusive = Math.max(0, rawAmount - inclusiveStrip);
+            if (taxExplicitlyIncluded || rawAmount + 0.01 >= exTaxNet + exclusiveTax) {
+                exclusiveTaxStripped = Math.min(maxExclusive, exclusiveTax);
+            }
+        }
+        taxToStrip = Math.min(rawAmount, inclusiveStrip + exclusiveTaxStripped);
+    } else if (orderTaxRecorded > 0) {
+        if (taxInclusive) {
+            taxToStrip = Math.min(rawAmount, orderTaxRecorded);
+        } else if (
+            !taxExplicitlyExcluded &&
+            (taxExplicitlyIncluded || rawAmount + 0.01 >= exTaxNet + orderTaxRecorded)
+        ) {
+            exclusiveTaxStripped = Math.min(rawAmount, orderTaxRecorded);
+            taxToStrip = exclusiveTaxStripped;
+        }
+    }
+
+    let tipToStrip = 0;
+    if (tipRecorded > 0 && order.tipIncludedInTotal !== false) {
+        const maxTip = Math.max(0, rawAmount - taxToStrip);
+        if (order.tipIncludedInTotal === true) {
+            tipToStrip = Math.min(maxTip, tipRecorded);
+        } else if (subtotal > 0) {
+            const remainingExcess = Math.max(0, rawAmount - exTaxNet - exclusiveTaxStripped);
+            if (remainingExcess >= tipRecorded - 0.01) {
+                tipToStrip = Math.min(maxTip, tipRecorded);
+            }
+        }
+    }
+
+    const refundFactor = rawAmount > 0
+        ? Math.min(1, Math.max(0, (rawAmount - refund) / rawAmount))
+        : 0;
+    const taxAmount = taxToStrip * refundFactor;
+    const tipAmount = tipToStrip * refundFactor;
+    const exTaxBasis = Math.max(0, rawAmount - taxToStrip - tipToStrip);
+    const deliveryFeeAmount = Math.min(deliveryFee, exTaxBasis) * refundFactor;
+    const netRevenueExTax = Math.max(0, netBillable - taxAmount - tipAmount);
+
+    return {
+        rawAmount,
+        refund,
+        netBillable,
+        netRevenueExTax,
+        taxAmount,
+        tipAmount,
+        deliveryFeeAmount,
+    };
+}
+
+function getAggregatorCompanyInfo(order) {
+    const rawSource = order?.aggregatorSource || order?.source || order?.Order_source || order?.orderSource || order?.platform || order?.channel || 'other';
+    const sourceKey = normalizeOrderSource(rawSource) || 'other';
+    const rawName = (order?.aggregatorName || '').toString().trim();
+    const displayName = rawName || (sourceKey.charAt(0).toUpperCase() + sourceKey.slice(1).replace(/_/g, ' '));
+    return { sourceKey, displayName };
+}
+
+function getAggregatorDeduction(order) {
+    if (!order) return 0;
+    const baseDeduction = finiteOrZero(
+        order.aggregatorTotalDeduction ||
+        order.aggregatorDeductionAmount ||
+        order.commissionAmount ||
+        order.aggregatorCommissionAmount ||
+        0
+    );
+    const deliveryFeePaidByMerchant = finiteOrZero(order.deliveryFeePaidByMerchant);
+    return baseDeduction + deliveryFeePaidByMerchant;
+}
+
+function getAggregatorOwnRiderCost(order) {
+    if (!order) return 0;
+    const riderMode = String(order.aggregatorRiderMode || order.riderMode || '').toLowerCase().trim();
+    if (riderMode === 'aggregator' || order.usingAggregatorRider === true) return 0;
+    return firstPositive(
+        order.ownRiderDeliveryCost,
+        order.ownRiderCost,
+        order.aggregatorOwnRiderCost
+    );
+}
+
+function formatAggregatorCompanies(companyMap) {
+    return Object.values(companyMap || {})
+        .map((c) => {
+            const grossSales = roundTwo(c.grossSales);
+            const deductions = roundTwo(c.deductions);
+            const ownRiderCost = roundTwo(c.ownRiderCost);
+            return {
+                source: c.source,
+                displayName: c.displayName || c.source,
+                totalOrders: Math.max(0, Number(c.totalOrders) || 0),
+                activeOrders: Math.max(0, Number(c.activeOrders) || 0),
+                deliveredOrders: Math.max(0, Number(c.deliveredOrders) || 0),
+                grossSales,
+                deductions,
+                ownRiderCost,
+                netReceivable: roundTwo(grossSales - deductions),
+                netAfterOwnRiderCost: roundTwo(grossSales - deductions - ownRiderCost),
+            };
+        })
+        .sort((a, b) => (b.grossSales - a.grossSales) || a.source.localeCompare(b.source));
+}
+
 function calculateStatsFromOrders(orders, nowQatarMs) {
     let totalRevenue = 0;
+    let netRevenueExTax = 0;
+    let taxTotal = 0;
+    let tipsTotal = 0;
+    let deliveryFeesTotal = 0;
     let orderCount = 0;
+    let billableOrderCount = 0;
     let activeOrders = 0;
     let deliveredOrders = 0;
     let delayedOrders = 0;
@@ -135,21 +351,26 @@ function calculateStatsFromOrders(orders, nowQatarMs) {
     let aggDeliveredOrders = 0;
     let aggGrossSales = 0;
     let aggDeductions = 0;
+    let aggOwnRiderCost = 0;
+    const aggCompaniesMap = {};
 
     for (const order of orders) {
-        // Critical: Exclude cancelled and refunded orders from all analytical totals
+        // Critical: Exclude cancelled, refunded, void, voided, rejected, and failed orders from all analytical totals
         if (isCancelledOrRefunded(order)) {
             continue;
         }
 
-        const amount = Number(
-            order.totalAmount || order.grandTotal || order.finalTotal || order.amount || order.total
-        ) || 0;
+        const breakdown = computeOrderRevenueBreakdown(order);
+        const amount = breakdown.netBillable;
         const dateObj = parseOrderDate(order);
 
         orderCount++;
 
-        if (isActive(order)) {
+        const active = isActive(order);
+        const delivered = isDelivered(order);
+        const billable = isBillable(order);
+
+        if (active) {
             activeOrders++;
             if (dateObj) {
                 const diffMins = (nowQatarMs - dateObj.getTime()) / (1000 * 60);
@@ -157,12 +378,17 @@ function calculateStatsFromOrders(orders, nowQatarMs) {
             }
         }
 
-        if (isDelivered(order)) {
+        if (delivered) {
             deliveredOrders++;
         }
 
-        if (isBillable(order)) {
+        if (billable) {
+            billableOrderCount++;
             totalRevenue += amount;
+            netRevenueExTax += breakdown.netRevenueExTax;
+            taxTotal += breakdown.taxAmount;
+            tipsTotal += breakdown.tipAmount;
+            deliveryFeesTotal += breakdown.deliveryFeeAmount;
             if (dateObj) {
                 const dt = DateTime.fromJSDate(dateObj, { zone: 'Asia/Qatar' });
                 const hour = String(dt.hour).padStart(2, '0');
@@ -191,24 +417,44 @@ function calculateStatsFromOrders(orders, nowQatarMs) {
         }
 
         if (isAgg) {
+            const { sourceKey, displayName } = getAggregatorCompanyInfo(order);
+            if (!aggCompaniesMap[sourceKey]) {
+                aggCompaniesMap[sourceKey] = {
+                    source: sourceKey,
+                    displayName,
+                    totalOrders: 0,
+                    activeOrders: 0,
+                    deliveredOrders: 0,
+                    grossSales: 0,
+                    deductions: 0,
+                    ownRiderCost: 0,
+                };
+            }
+            const comp = aggCompaniesMap[sourceKey];
             aggTotalOrders++;
-            if (isActive(order)) aggActiveOrders++;
-            if (isDelivered(order)) aggDeliveredOrders++;
-            if (isBillable(order)) {
+            comp.totalOrders++;
+            if (active) {
+                aggActiveOrders++;
+                comp.activeOrders++;
+            }
+            if (delivered) {
+                aggDeliveredOrders++;
+                comp.deliveredOrders++;
+            }
+            if (billable) {
+                const orderDeduction = getAggregatorDeduction(order);
+                const ownRiderCost = getAggregatorOwnRiderCost(order);
                 aggGrossSales += amount;
-                const orderDeduction = Number(
-                    order.aggregatorTotalDeduction ||
-                    order.aggregatorDeductionAmount ||
-                    order.commissionAmount ||
-                    order.aggregatorCommissionAmount ||
-                    0
-                );
                 aggDeductions += orderDeduction;
+                aggOwnRiderCost += ownRiderCost;
+                comp.grossSales += amount;
+                comp.deductions += orderDeduction;
+                comp.ownRiderCost += ownRiderCost;
             }
         }
 
         // Best seller tracking: ONLY count items from billable orders!
-        if (isBillable(order)) {
+        if (billable) {
             const rawItems = order.items || order.orderItems || order.cartItems;
             if (Array.isArray(rawItems)) {
                 for (const item of rawItems) {
@@ -233,17 +479,29 @@ function calculateStatsFromOrders(orders, nowQatarMs) {
         }
     }
 
-    const hourlyData = Object.values(hourlyMap).sort((a, b) => a.hour.localeCompare(b.hour));
+    const hourlyData = Object.values(hourlyMap)
+        .map((h) => ({ hour: h.hour, revenue: roundTwo(h.revenue), orderCount: h.orderCount }))
+        .sort((a, b) => a.hour.localeCompare(b.hour));
+
+    const roundedAggGross = roundTwo(aggGrossSales);
+    const roundedAggDeductions = roundTwo(aggDeductions);
+    const roundedAggOwnRider = roundTwo(aggOwnRiderCost);
 
     return {
-        totalRevenue: Math.round(totalRevenue * 100) / 100,
+        totalRevenue: roundTwo(totalRevenue),
+        netRevenueExTax: roundTwo(netRevenueExTax),
+        taxTotal: roundTwo(taxTotal),
+        tipsTotal: roundTwo(tipsTotal),
+        deliveryFeesTotal: roundTwo(deliveryFeesTotal),
         orderCount,
+        billableOrderCount,
         activeOrders,
         deliveredOrders,
         delayedOrders,
         takeawayOrders,
         walkInOrders,
         onlineOrders,
+        operatingDayCutoffHour: OPERATING_DAY_CUTOFF_HOUR,
         bestSeller,
         itemQuantities: quantities,
         hourlyData,
@@ -251,10 +509,12 @@ function calculateStatsFromOrders(orders, nowQatarMs) {
             totalOrders: aggTotalOrders,
             activeOrders: aggActiveOrders,
             deliveredOrders: aggDeliveredOrders,
-            grossSales: Math.round(aggGrossSales * 100) / 100,
-            deductions: Math.round(aggDeductions * 100) / 100,
-            netReceivable: Math.round((aggGrossSales - aggDeductions) * 100) / 100,
-            companies: [],
+            grossSales: roundedAggGross,
+            deductions: roundedAggDeductions,
+            ownRiderCost: roundedAggOwnRider,
+            netReceivable: roundTwo(roundedAggGross - roundedAggDeductions),
+            netAfterOwnRiderCost: roundTwo(roundedAggGross - roundedAggDeductions - roundedAggOwnRider),
+            companies: formatAggregatorCompanies(aggCompaniesMap),
         },
     };
 }
@@ -287,7 +547,12 @@ function computeBestSellerFromQuantities(quantities = {}) {
 function computeOrderContribution(order, nowQatarMs = Date.now()) {
     const empty = {
         totalRevenue: 0,
+        netRevenueExTax: 0,
+        taxTotal: 0,
+        tipsTotal: 0,
+        deliveryFeesTotal: 0,
         orderCount: 0,
+        billableOrderCount: 0,
         activeOrders: 0,
         deliveredOrders: 0,
         delayedOrders: 0,
@@ -302,13 +567,14 @@ function computeOrderContribution(order, nowQatarMs = Date.now()) {
         aggDeliveredOrders: 0,
         aggGrossSales: 0,
         aggDeductions: 0,
+        aggOwnRiderCost: 0,
+        aggCompany: null,
         itemQuantities: {},
     };
     if (!order || isCancelledOrRefunded(order)) return empty;
 
-    const amount = Number(
-        order.totalAmount || order.grandTotal || order.finalTotal || order.amount || order.total
-    ) || 0;
+    const breakdown = computeOrderRevenueBreakdown(order);
+    const amount = breakdown.netBillable;
     const dateObj = parseOrderDate(order);
     const active = isActive(order);
     const delivered = isDelivered(order);
@@ -340,20 +606,28 @@ function computeOrderContribution(order, nowQatarMs = Date.now()) {
     let aggDeliveredOrders = 0;
     let aggGrossSales = 0;
     let aggDeductions = 0;
+    let aggOwnRiderCost = 0;
+    let aggCompany = null;
     if (isAgg) {
+        const { sourceKey, displayName } = getAggregatorCompanyInfo(order);
         aggTotalOrders = 1;
         if (active) aggActiveOrders = 1;
         if (delivered) aggDeliveredOrders = 1;
         if (billable) {
             aggGrossSales = amount;
-            aggDeductions = Number(
-                order.aggregatorTotalDeduction ||
-                order.aggregatorDeductionAmount ||
-                order.commissionAmount ||
-                order.aggregatorCommissionAmount ||
-                0
-            ) || 0;
+            aggDeductions = getAggregatorDeduction(order);
+            aggOwnRiderCost = getAggregatorOwnRiderCost(order);
         }
+        aggCompany = {
+            source: sourceKey,
+            displayName,
+            totalOrders: aggTotalOrders,
+            activeOrders: aggActiveOrders,
+            deliveredOrders: aggDeliveredOrders,
+            grossSales: aggGrossSales,
+            deductions: aggDeductions,
+            ownRiderCost: aggOwnRiderCost,
+        };
     }
 
     const itemQuantities = {};
@@ -374,7 +648,12 @@ function computeOrderContribution(order, nowQatarMs = Date.now()) {
 
     return {
         totalRevenue: billable ? amount : 0,
+        netRevenueExTax: billable ? breakdown.netRevenueExTax : 0,
+        taxTotal: billable ? breakdown.taxAmount : 0,
+        tipsTotal: billable ? breakdown.tipAmount : 0,
+        deliveryFeesTotal: billable ? breakdown.deliveryFeeAmount : 0,
         orderCount: 1,
+        billableOrderCount: billable ? 1 : 0,
         activeOrders: active ? 1 : 0,
         deliveredOrders: delivered ? 1 : 0,
         delayedOrders: delayed,
@@ -389,6 +668,8 @@ function computeOrderContribution(order, nowQatarMs = Date.now()) {
         aggDeliveredOrders,
         aggGrossSales,
         aggDeductions,
+        aggOwnRiderCost,
+        aggCompany,
         itemQuantities,
     };
 }
@@ -399,7 +680,12 @@ function applyDashboardOrderDelta(existingStats = {}, beforeOrder = null, afterO
 
     const clampNonNeg = (val) => Math.max(0, val);
     const totalRevenue = roundTwo(clampNonNeg((Number(existingStats.totalRevenue) || 0) + (afterC.totalRevenue - beforeC.totalRevenue)));
+    const netRevenueExTax = roundTwo(clampNonNeg((Number(existingStats.netRevenueExTax) || 0) + (afterC.netRevenueExTax - beforeC.netRevenueExTax)));
+    const taxTotal = roundTwo(clampNonNeg((Number(existingStats.taxTotal) || 0) + (afterC.taxTotal - beforeC.taxTotal)));
+    const tipsTotal = roundTwo(clampNonNeg((Number(existingStats.tipsTotal) || 0) + (afterC.tipsTotal - beforeC.tipsTotal)));
+    const deliveryFeesTotal = roundTwo(clampNonNeg((Number(existingStats.deliveryFeesTotal) || 0) + (afterC.deliveryFeesTotal - beforeC.deliveryFeesTotal)));
     const orderCount = clampNonNeg((Number(existingStats.orderCount) || 0) + (afterC.orderCount - beforeC.orderCount));
+    const billableOrderCount = clampNonNeg((Number(existingStats.billableOrderCount) || 0) + (afterC.billableOrderCount - beforeC.billableOrderCount));
     const activeOrders = clampNonNeg((Number(existingStats.activeOrders) || 0) + (afterC.activeOrders - beforeC.activeOrders));
     const deliveredOrders = clampNonNeg((Number(existingStats.deliveredOrders) || 0) + (afterC.deliveredOrders - beforeC.deliveredOrders));
     const delayedOrders = clampNonNeg((Number(existingStats.delayedOrders) || 0) + (afterC.delayedOrders - beforeC.delayedOrders));
@@ -446,16 +732,74 @@ function applyDashboardOrderDelta(existingStats = {}, beforeOrder = null, afterO
     const aggDeliveredOrders = clampNonNeg((Number(prevAgg.deliveredOrders) || 0) + (afterC.aggDeliveredOrders - beforeC.aggDeliveredOrders));
     const aggGrossSales = roundTwo(clampNonNeg((Number(prevAgg.grossSales) || 0) + (afterC.aggGrossSales - beforeC.aggGrossSales)));
     const aggDeductions = roundTwo(clampNonNeg((Number(prevAgg.deductions) || 0) + (afterC.aggDeductions - beforeC.aggDeductions)));
+    const aggOwnRiderCost = roundTwo(clampNonNeg((Number(prevAgg.ownRiderCost) || 0) + (afterC.aggOwnRiderCost - beforeC.aggOwnRiderCost)));
+
+    const companyMap = {};
+    if (Array.isArray(prevAgg.companies)) {
+        for (const c of prevAgg.companies) {
+            if (!c || !c.source) continue;
+            companyMap[c.source] = {
+                source: String(c.source),
+                displayName: String(c.displayName || c.source),
+                totalOrders: Number(c.totalOrders) || 0,
+                activeOrders: Number(c.activeOrders) || 0,
+                deliveredOrders: Number(c.deliveredOrders) || 0,
+                grossSales: Number(c.grossSales) || 0,
+                deductions: Number(c.deductions) || 0,
+                ownRiderCost: Number(c.ownRiderCost) || 0,
+            };
+        }
+    }
+    const adjustCompany = (comp, sign) => {
+        if (!comp) return;
+        const key = comp.source;
+        if (!companyMap[key]) {
+            companyMap[key] = {
+                source: key,
+                displayName: comp.displayName || key,
+                totalOrders: 0,
+                activeOrders: 0,
+                deliveredOrders: 0,
+                grossSales: 0,
+                deductions: 0,
+                ownRiderCost: 0,
+            };
+        }
+        const entry = companyMap[key];
+        if (sign > 0 && comp.displayName) entry.displayName = comp.displayName;
+        entry.totalOrders = clampNonNeg(entry.totalOrders + sign * comp.totalOrders);
+        entry.activeOrders = clampNonNeg(entry.activeOrders + sign * comp.activeOrders);
+        entry.deliveredOrders = clampNonNeg(entry.deliveredOrders + sign * comp.deliveredOrders);
+        entry.grossSales = clampNonNeg(entry.grossSales + sign * comp.grossSales);
+        entry.deductions = clampNonNeg(entry.deductions + sign * comp.deductions);
+        entry.ownRiderCost = clampNonNeg(entry.ownRiderCost + sign * comp.ownRiderCost);
+        if (
+            entry.totalOrders === 0 &&
+            entry.grossSales <= 0.0001 &&
+            entry.deductions <= 0.0001 &&
+            entry.ownRiderCost <= 0.0001
+        ) {
+            delete companyMap[key];
+        }
+    };
+    adjustCompany(beforeC.aggCompany, -1);
+    adjustCompany(afterC.aggCompany, 1);
 
     return {
         totalRevenue,
+        netRevenueExTax,
+        taxTotal,
+        tipsTotal,
+        deliveryFeesTotal,
         orderCount,
+        billableOrderCount,
         activeOrders,
         deliveredOrders,
         delayedOrders,
         takeawayOrders,
         walkInOrders,
         onlineOrders,
+        operatingDayCutoffHour: OPERATING_DAY_CUTOFF_HOUR,
         bestSeller: computeBestSellerFromQuantities(itemQuantities),
         itemQuantities,
         hourlyData: existingHourly,
@@ -465,8 +809,10 @@ function applyDashboardOrderDelta(existingStats = {}, beforeOrder = null, afterO
             deliveredOrders: aggDeliveredOrders,
             grossSales: aggGrossSales,
             deductions: aggDeductions,
+            ownRiderCost: aggOwnRiderCost,
             netReceivable: roundTwo(aggGrossSales - aggDeductions),
-            companies: Array.isArray(prevAgg.companies) ? prevAgg.companies : [],
+            netAfterOwnRiderCost: roundTwo(aggGrossSales - aggDeductions - aggOwnRiderCost),
+            companies: formatAggregatorCompanies(companyMap),
         },
     };
 }
@@ -510,11 +856,68 @@ function hasRelevantDashboardOrderChanges(beforeData, afterData) {
         if (bName !== aName || Math.abs(bQty - aQty) > 0.0001) return true;
     }
 
-    // Check aggregator changes
+    // Check partial refund changes
+    const beforeRefundAmount = Number(beforeData.refundAmount) || 0;
+    const afterRefundAmount = Number(afterData.refundAmount) || 0;
+    const beforeRefundedAmount = Number(beforeData.refundedAmount) || 0;
+    const afterRefundedAmount = Number(afterData.refundedAmount) || 0;
+    if (
+        Math.abs(beforeRefundAmount - afterRefundAmount) > 0.001 ||
+        Math.abs(beforeRefundedAmount - afterRefundedAmount) > 0.001
+    ) {
+        return true;
+    }
+
+    // Check tax, tip, delivery fee, and aggregator changes
+    const numericWatchedFields = [
+        'taxAmount',
+        'vatAmount',
+        'tax',
+        'exclusiveTaxAmount',
+        'inclusiveTaxAmount',
+        'tipAmount',
+        'tip',
+        'tips',
+        'deliveryFee',
+        'deliveryCharge',
+        'delivery_fee',
+        'aggregatorTotalDeduction',
+        'aggregatorDeductionAmount',
+        'commissionAmount',
+        'aggregatorCommissionAmount',
+        'deliveryFeePaidByMerchant',
+        'ownRiderDeliveryCost',
+        'ownRiderCost',
+        'aggregatorOwnRiderCost',
+    ];
     if (isAggregatorOrder(beforeData) !== isAggregatorOrder(afterData)) return true;
-    const beforeDeduction = Number(beforeData.commissionAmount || 0) + Number(beforeData.deliveryFeePaidByMerchant || 0);
-    const afterDeduction = Number(afterData.commissionAmount || 0) + Number(afterData.deliveryFeePaidByMerchant || 0);
-    if (Math.abs(beforeDeduction - afterDeduction) > 0.001) return true;
+    for (const field of numericWatchedFields) {
+        const beforeVal = Number(beforeData[field]) || 0;
+        const afterVal = Number(afterData[field]) || 0;
+        if (Math.abs(beforeVal - afterVal) > 0.001) return true;
+    }
+
+    const booleanWatchedFields = [
+        'taxInclusive',
+        'isTaxInclusive',
+        'pricesIncludeTax',
+        'taxIncludedInTotal',
+        'tipIncludedInTotal',
+        'usingAggregatorRider',
+    ];
+    for (const field of booleanWatchedFields) {
+        if (beforeData[field] !== afterData[field]) return true;
+    }
+
+    if (
+        normalizeOrderSource(beforeData.aggregatorSource || beforeData.source || beforeData.Order_source || beforeData.orderSource) !==
+        normalizeOrderSource(afterData.aggregatorSource || afterData.source || afterData.Order_source || afterData.orderSource)
+    ) {
+        return true;
+    }
+    if (String(beforeData.aggregatorRiderMode || beforeData.riderMode || '') !== String(afterData.aggregatorRiderMode || afterData.riderMode || '')) {
+        return true;
+    }
 
     return false;
 }
@@ -551,7 +954,8 @@ async function recalculateDashboardStatsForBranchAndDate(branchId, dateStr, prel
     await ref.set({
         branchId,
         dateStr,
-        statsVersion: 2,
+        statsVersion: STATS_VERSION,
+        operatingDayCutoffHour: OPERATING_DAY_CUTOFF_HOUR,
         ...stats,
         lastUpdatedAt: FieldValue.serverTimestamp(),
     }, { merge: true });
@@ -574,7 +978,7 @@ function extractOrderBranchSet(orderData) {
     return set;
 }
 
-async function applyIncrementalDashboardDelta(branchId, dateStr, beforeOrder, afterOrder, nowQatarMs) {
+async function applyIncrementalDashboardDelta(branchId, dateStr, beforeOrder, afterOrder, nowQatarMs, eventId = null) {
     const cacheKey = branchId === 'all' ? `all_${dateStr}` : `branch_${branchId}_${dateStr}`;
     const ref = db.collection('DashboardStats').doc(cacheKey);
     return db.runTransaction(async (tx) => {
@@ -583,15 +987,29 @@ async function applyIncrementalDashboardDelta(branchId, dateStr, beforeOrder, af
             return { needsFullRecalc: true, branchId, dateStr };
         }
         const existing = snap.data() || {};
-        if (existing.statsVersion !== 2 || !existing.itemQuantities || !Array.isArray(existing.hourlyData)) {
+        if (eventId) {
+            const processedIds = Array.isArray(existing.processedEventIds) ? existing.processedEventIds : [];
+            if (existing.lastProcessedEventId === eventId || processedIds.includes(eventId)) {
+                return { needsFullRecalc: false, skippedDuplicate: true, branchId, dateStr };
+            }
+        }
+        if (existing.statsVersion !== STATS_VERSION || !existing.itemQuantities || !Array.isArray(existing.hourlyData)) {
             return { needsFullRecalc: true, branchId, dateStr };
         }
         const updated = applyDashboardOrderDelta(existing, beforeOrder, afterOrder, nowQatarMs);
+        const eventMeta = {};
+        if (eventId) {
+            const prevIds = Array.isArray(existing.processedEventIds) ? existing.processedEventIds : [];
+            eventMeta.lastProcessedEventId = eventId;
+            eventMeta.processedEventIds = [...prevIds, eventId].slice(-MAX_PROCESSED_EVENT_IDS);
+        }
         tx.set(ref, {
             branchId,
             dateStr,
-            statsVersion: 2,
+            statsVersion: STATS_VERSION,
+            operatingDayCutoffHour: OPERATING_DAY_CUTOFF_HOUR,
             ...updated,
+            ...eventMeta,
             lastUpdatedAt: FieldValue.serverTimestamp(),
         }, { merge: true });
         return { needsFullRecalc: false, branchId, dateStr };
@@ -640,10 +1058,11 @@ exports.onOrderWritten = onDocumentWritten({
         }
     }
 
+    const eventId = event.id ? String(event.id) : null;
     try {
         const results = await Promise.all(
             deltaTasks.map((t) =>
-                applyIncrementalDashboardDelta(t.branchId, t.dateStr, t.beforeOrder, t.afterOrder, nowQatarMs)
+                applyIncrementalDashboardDelta(t.branchId, t.dateStr, t.beforeOrder, t.afterOrder, nowQatarMs, eventId)
             )
         );
 
@@ -772,3 +1191,10 @@ exports.hasRelevantDashboardOrderChanges = hasRelevantDashboardOrderChanges;
 exports.calculateStatsFromOrders = calculateStatsFromOrders;
 exports.computeOrderContribution = computeOrderContribution;
 exports.applyDashboardOrderDelta = applyDashboardOrderDelta;
+exports.isActive = isActive;
+exports.isDelivered = isDelivered;
+exports.isCancelledOrRefunded = isCancelledOrRefunded;
+exports.isBillable = isBillable;
+exports.getQatarOperatingDayStr = getQatarOperatingDayStr;
+exports.computeOrderRevenueBreakdown = computeOrderRevenueBreakdown;
+exports.OPERATING_DAY_CUTOFF_HOUR = OPERATING_DAY_CUTOFF_HOUR;

@@ -27,7 +27,13 @@ class BranchQuerySnapshotHelper {
   static List<String> normalizeBranchIds(Iterable<dynamic> ids) {
     return ids
         .map((id) => id.toString().trim())
-        .where((id) => id.isNotEmpty)
+        .where((id) {
+          if (id.isEmpty) return false;
+          final lower = id.toLowerCase();
+          return lower != 'all' &&
+              lower != '*' &&
+              lower != '__all_branches__';
+        })
         .toSet()
         .toList()
       ..sort();
@@ -100,21 +106,8 @@ class BranchQuerySnapshotHelper {
           query = query.startAfterDocument(startAfter);
         }
         return query.snapshots().map((snap) {
-          return SafeQuerySnapshot(
-            _filteredSortedDocs(
-              snap.docs,
-              normalized,
-              field,
-              filter,
-              null,
-            ),
-            snap.metadata,
-          );
-        }).onErrorResume((error, stackTrace) {
-          debugPrint(
-              'Branch query chunk failed for $operation, falling back to baseQuery with client-side filter: $error');
-          return baseQuery.snapshots().map((snap) {
-            return SafeQuerySnapshot(
+          return _BranchChunkResult.ok(
+            SafeQuerySnapshot(
               _filteredSortedDocs(
                 snap.docs,
                 normalized,
@@ -123,20 +116,27 @@ class BranchQuerySnapshotHelper {
                 null,
               ),
               snap.metadata,
-            );
-          }).onErrorReturnWith((e, st) {
-            debugPrint('Base query fallback also failed for $operation: $e');
-            return const SafeQuerySnapshot.empty();
-          });
+            ),
+          );
+        }).onErrorReturnWith((error, stackTrace) {
+          debugPrint('Branch query chunk failed for $operation: $error');
+          return _BranchChunkResult.failure(error, stackTrace);
         });
       }).toList();
 
-      return Rx.combineLatestList<QuerySnapshot<Map<String, dynamic>>>(
+      return Rx.combineLatestList<_BranchChunkResult>(
         streams,
-      ).map((snapshots) {
+      ).map((results) {
+        final succeeded = results.where((r) => !r.hasError).toList();
+        if (succeeded.isEmpty) {
+          final firstFailure = results.first;
+          throw firstFailure.error ??
+              StateError('All branch query chunks failed for $operation');
+        }
         final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
         SnapshotMetadata? metadata;
-        for (final snapshot in snapshots) {
+        for (final result in succeeded) {
+          final snapshot = result.snapshot!;
           metadata ??= _metadataOrNull(snapshot);
           for (final doc in snapshot.docs) {
             byId[doc.id] = doc;
@@ -227,6 +227,22 @@ class BranchQuerySnapshotHelper {
       return null;
     }
   }
+}
+
+class _BranchChunkResult {
+  final QuerySnapshot<Map<String, dynamic>>? snapshot;
+  final Object? error;
+  final StackTrace? stackTrace;
+
+  const _BranchChunkResult._({this.snapshot, this.error, this.stackTrace});
+
+  factory _BranchChunkResult.ok(QuerySnapshot<Map<String, dynamic>> snapshot) =>
+      _BranchChunkResult._(snapshot: snapshot);
+
+  factory _BranchChunkResult.failure(Object error, StackTrace stackTrace) =>
+      _BranchChunkResult._(error: error, stackTrace: stackTrace);
+
+  bool get hasError => error != null;
 }
 
 class SafeQuerySnapshot implements QuerySnapshot<Map<String, dynamic>> {

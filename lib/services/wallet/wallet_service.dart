@@ -1,5 +1,10 @@
+import 'dart:math' as math;
+
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/foundation.dart';
+
+import '../../utils/currency_formatter.dart';
 
 class WalletSettings {
   const WalletSettings({
@@ -48,7 +53,7 @@ class WalletSettings {
     );
   }
 
-  double pointsToCurrency(int points) => points * pointValueMinor / 100.0;
+  double pointsToCurrency(int points) => points * pointValueMinor / _minorDivisor();
 }
 
 class WalletBalance {
@@ -84,7 +89,7 @@ class WalletBalance {
 
   bool get isActive => status == 'active';
 
-  double get availableValue => availablePoints * pointValueMinor / 100.0;
+  double get availableValue => availablePoints * pointValueMinor / _minorDivisor();
 
   factory WalletBalance.fromMap(Map<String, dynamic> data) {
     final settings = WalletSettings.fromMap(_map(data['settings']));
@@ -128,7 +133,7 @@ class WalletHold {
   final int rateVersion;
   final DateTime? expiresAt;
 
-  double get value => valueMinor / 100.0;
+  double get value => valueMinor / _minorDivisor();
 
   factory WalletHold.fromMap(Map<String, dynamic> data) {
     return WalletHold(
@@ -139,7 +144,7 @@ class WalletHold {
       valueMinor: _int(data['valueMinor']),
       currency: _string(data['currency'], fallback: 'QAR'),
       rateVersion: _int(data['rateVersion']),
-      expiresAt: DateTime.tryParse(_string(data['expiresAt'])),
+      expiresAt: _date(data['expiresAt']),
     );
   }
 }
@@ -187,7 +192,7 @@ class WalletTransaction {
   final bool canReverse;
   final String reversalTransactionId;
 
-  double get value => valueMinor / 100.0;
+  double get value => valueMinor / _minorDivisor();
 
   factory WalletTransaction.fromMap(Map<String, dynamic> data) {
     final actor = _map(data['actor']);
@@ -226,11 +231,14 @@ class WalletService {
     required String phone,
     String? email,
     String? name,
+    String? branchId,
   }) async {
     final result = await _call('walletGetBalance', {
       'phone': phone,
       if (email != null && email.trim().isNotEmpty) 'email': email.trim(),
       if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+      if (branchId != null && branchId.trim().isNotEmpty)
+        'branchId': branchId.trim(),
     });
     return WalletBalance.fromMap(result);
   }
@@ -245,6 +253,7 @@ class WalletService {
 
   Future<WalletSettings> updateSettings({
     bool enabled = true,
+    String? currency,
     required int pointValueMinor,
     required int maxRedeemPercent,
     required int maxDailyRedeemPoints,
@@ -254,9 +263,10 @@ class WalletService {
     required bool expiryEnabled,
     required int expiryDays,
   }) async {
+    final cleanCurrency = currency?.trim().toUpperCase() ?? '';
     final result = await _call('walletUpdateSettings', {
       'enabled': enabled,
-      'currency': 'QAR',
+      if (cleanCurrency.isNotEmpty) 'currency': cleanCurrency,
       'pointValueMinor': pointValueMinor,
       'maxRedeemPercent': maxRedeemPercent,
       'maxDailyRedeemPoints': maxDailyRedeemPoints,
@@ -266,7 +276,10 @@ class WalletService {
       'expiryEnabled': expiryEnabled,
       'expiryDays': expiryDays,
     });
-    return WalletSettings.fromMap(_map(result['settings']));
+    return WalletSettings.fromMap({
+      ..._map(result['settings']),
+      'configured': result['configured'] != false,
+    });
   }
 
   Future<Map<String, dynamic>> adminAdjustPoints({
@@ -299,6 +312,7 @@ class WalletService {
     String? status,
     String? type,
     int limit = 50,
+    String? startAfterDocId,
   }) async {
     final result = await _call('walletListTransactions', {
       if (walletId != null && walletId.trim().isNotEmpty)
@@ -309,6 +323,8 @@ class WalletService {
       if (status != null && status.trim().isNotEmpty) 'status': status.trim(),
       if (type != null && type.trim().isNotEmpty) 'type': type.trim(),
       'limit': limit,
+      if (startAfterDocId != null && startAfterDocId.trim().isNotEmpty)
+        'startAfterDocId': startAfterDocId.trim(),
     });
     final rows = result['transactions'];
     if (rows is! List) return const <WalletTransaction>[];
@@ -388,6 +404,9 @@ class WalletService {
     });
   }
 
+  /// Refunds captured wallet points back to the customer's wallet.
+  /// **Manager-only:** `walletRefundTransaction` enforces `requireManager` server-side;
+  /// cashiers without manager privileges receive a permission-denied error.
   Future<Map<String, dynamic>> refundTransaction({
     required String operationId,
     required String holdId,
@@ -483,18 +502,40 @@ String _string(dynamic value, {String fallback = ''}) {
   return text.isEmpty || text == 'null' ? fallback : text;
 }
 
+double _minorDivisor() {
+  final dp = CurrencyFormatter.decimalPlaces;
+  final safeDp = dp < 0 ? 2 : dp;
+  return math.pow(10, safeDp).toDouble();
+}
+
 int _int(dynamic value, {int fallback = 0}) {
   if (value is int) return value;
-  if (value is num) return value.toInt();
+  if (value is num) return value.isFinite ? value.toInt() : fallback;
   if (value is String) return int.tryParse(value.trim()) ?? fallback;
   return fallback;
 }
 
 DateTime? _date(dynamic value) {
   if (value == null) return null;
+  if (value is Timestamp) return value.toDate();
   if (value is DateTime) return value;
   if (value is String) return DateTime.tryParse(value);
   if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
-  if (value is num) return DateTime.fromMillisecondsSinceEpoch(value.toInt());
+  if (value is num) {
+    return value.isFinite
+        ? DateTime.fromMillisecondsSinceEpoch(value.toInt())
+        : null;
+  }
+  if (value is Map) {
+    final rawSeconds = value['_seconds'] ?? value['seconds'];
+    if (rawSeconds is num && rawSeconds.isFinite) {
+      final rawNanos = value['_nanoseconds'] ?? value['nanoseconds'];
+      final nanosMs =
+          (rawNanos is num && rawNanos.isFinite) ? rawNanos.toInt() ~/ 1000000 : 0;
+      return DateTime.fromMillisecondsSinceEpoch(
+        rawSeconds.toInt() * 1000 + nanosMs,
+      );
+    }
+  }
   return null;
 }

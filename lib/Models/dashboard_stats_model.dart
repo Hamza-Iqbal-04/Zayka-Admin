@@ -36,29 +36,47 @@ class DashboardStatsModel {
   });
 
   factory DashboardStatsModel.fromMap(Map<String, dynamic> map, {String? docId}) {
-    final rawHourly = map['hourlyData'] as List? ?? [];
+    double safeDouble(dynamic value) {
+      final n = value is num
+          ? value.toDouble()
+          : (double.tryParse(value?.toString() ?? '') ?? 0.0);
+      return n.isFinite ? n : 0.0;
+    }
+
+    int safeInt(dynamic value) {
+      if (value is num) {
+        return value.isFinite ? value.toInt() : 0;
+      }
+      return int.tryParse(value?.toString() ?? '') ?? 0;
+    }
+
+    final rawHourlyObj = map['hourlyData'];
+    final rawHourly = rawHourlyObj is List ? rawHourlyObj : const [];
     final hourlyList = rawHourly.map((item) {
       if (item is Map) {
         final m = Map<String, dynamic>.from(item);
         return HourlyOrderDataModel(
           (m['hour'] ?? '00').toString(),
-          ((m['revenue'] as num?) ?? 0.0).toDouble(),
-          ((m['orderCount'] as num?) ?? 0).toInt(),
+          safeDouble(m['revenue']),
+          safeInt(m['orderCount']),
         );
       }
       return HourlyOrderDataModel('00', 0.0, 0);
     }).toList();
 
-    // Aggregator Summary parsing
-    final rawAgg = map['aggregatorSummary'] as Map? ?? {};
-    final aggMap = Map<String, dynamic>.from(rawAgg);
+    // Aggregator Summary parsing (never hard-cast untrusted Firestore shapes)
+    final rawAggObj = map['aggregatorSummary'];
+    final aggMap = rawAggObj is Map
+        ? Map<String, dynamic>.from(rawAggObj)
+        : const <String, dynamic>{};
     final aggSummary = AggregatorSummary(
-      orderCount: (aggMap['totalOrders'] as num?)?.toInt() ?? (aggMap['orderCount'] as num?)?.toInt() ?? 0,
-      grossSales: ((aggMap['grossSales'] as num?) ?? 0.0).toDouble(),
-      aggregatorDeductions: ((aggMap['deductions'] as num?) ?? (aggMap['aggregatorDeductions'] as num?) ?? 0.0).toDouble(),
-      ownRiderCost: ((aggMap['ownRiderCost'] as num?) ?? 0.0).toDouble(),
-      netReceivable: ((aggMap['netReceivable'] as num?) ?? 0.0).toDouble(),
-      netAfterOwnRiderCost: ((aggMap['netAfterOwnRiderCost'] as num?) ?? 0.0).toDouble(),
+      orderCount: safeInt(aggMap['totalOrders'] ?? aggMap['orderCount']),
+      grossSales: safeDouble(aggMap['grossSales']),
+      aggregatorDeductions:
+          safeDouble(aggMap['deductions'] ?? aggMap['aggregatorDeductions']),
+      ownRiderCost: safeDouble(aggMap['ownRiderCost']),
+      netReceivable: safeDouble(aggMap['netReceivable']),
+      netAfterOwnRiderCost: safeDouble(aggMap['netAfterOwnRiderCost']),
       countBySource: const {},
       deductionsBySource: const {},
       grossBySource: const {},
@@ -78,14 +96,14 @@ class DashboardStatsModel {
     return DashboardStatsModel(
       branchId: (map['branchId'] ?? docId ?? '').toString(),
       dateStr: (map['dateStr'] ?? '').toString(),
-      totalRevenue: ((map['totalRevenue'] as num?) ?? 0.0).toDouble(),
-      orderCount: (map['orderCount'] as num?)?.toInt() ?? 0,
-      activeOrders: (map['activeOrders'] as num?)?.toInt() ?? 0,
-      deliveredOrders: (map['deliveredOrders'] as num?)?.toInt() ?? 0,
-      delayedOrders: (map['delayedOrders'] as num?)?.toInt() ?? 0,
-      takeawayOrders: (map['takeawayOrders'] as num?)?.toInt() ?? 0,
-      walkInOrders: (map['walkInOrders'] as num?)?.toInt() ?? 0,
-      onlineOrders: (map['onlineOrders'] as num?)?.toInt() ?? 0,
+      totalRevenue: safeDouble(map['totalRevenue']),
+      orderCount: safeInt(map['orderCount']),
+      activeOrders: safeInt(map['activeOrders']),
+      deliveredOrders: safeInt(map['deliveredOrders']),
+      delayedOrders: safeInt(map['delayedOrders']),
+      takeawayOrders: safeInt(map['takeawayOrders']),
+      walkInOrders: safeInt(map['walkInOrders']),
+      onlineOrders: safeInt(map['onlineOrders']),
       bestSeller: (map['bestSeller'] ?? 'No sales').toString(),
       hourlyData: hourlyList,
       aggregatorSummary: aggSummary,
@@ -158,9 +176,14 @@ class DashboardStatsModel {
       aggNetReceivable += stats.aggregatorSummary.netReceivable;
 
       for (final h in stats.hourlyData) {
-        final current = hourlyMap[h.hour] ?? HourlyOrderDataModel(h.hour, 0.0, 0);
-        hourlyMap[h.hour] = HourlyOrderDataModel(
-          h.hour,
+        final rawHour = int.tryParse(h.hour.split(':').first.trim());
+        final normHour = (rawHour == null ? 0 : rawHour.clamp(0, 23))
+            .toString()
+            .padLeft(2, '0');
+        final current =
+            hourlyMap[normHour] ?? HourlyOrderDataModel(normHour, 0.0, 0);
+        hourlyMap[normHour] = HourlyOrderDataModel(
+          normHour,
           current.revenue + h.revenue,
           current.orderCount + h.orderCount,
         );
@@ -173,7 +196,8 @@ class DashboardStatsModel {
     final itemQuantities = <String, double>{};
     for (final stats in statsList) {
       final bs = stats.bestSeller.trim();
-      if (bs.isNotEmpty && bs != 'No sales' && bs.contains(' x')) {
+      if (bs.isEmpty || bs == 'No sales') continue;
+      if (bs.contains(' x')) {
         final lastXIndex = bs.lastIndexOf(' x');
         final name = bs.substring(0, lastXIndex).trim();
         final qtyStr = bs.substring(lastXIndex + 2).trim();
@@ -181,6 +205,8 @@ class DashboardStatsModel {
         if (name.isNotEmpty) {
           itemQuantities[name] = (itemQuantities[name] ?? 0) + qty;
         }
+      } else {
+        itemQuantities[bs] = (itemQuantities[bs] ?? 0) + 1.0;
       }
     }
 
@@ -195,8 +221,14 @@ class DashboardStatsModel {
         mergedBestSeller = '${entry.key} x$formattedQty';
       }
     }
-    if (mergedBestSeller == 'No sales' && first.bestSeller != 'No sales') {
-      mergedBestSeller = first.bestSeller;
+    if (mergedBestSeller == 'No sales') {
+      final fallback = statsList.firstWhere(
+        (s) => s.bestSeller.trim().isNotEmpty && s.bestSeller.trim() != 'No sales',
+        orElse: () => first,
+      );
+      if (fallback.bestSeller.trim().isNotEmpty) {
+        mergedBestSeller = fallback.bestSeller.trim();
+      }
     }
 
     return DashboardStatsModel(

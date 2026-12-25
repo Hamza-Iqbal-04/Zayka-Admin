@@ -15,6 +15,7 @@ import '../services/aggregators/aggregator_service.dart';
 import '../services/pos/bulk_order_model.dart';
 import '../services/pos/pos_order_lifecycle.dart';
 import '../services/print/printer_config_service.dart';
+import '../services/promotions/discount_engine.dart';
 import '../utils/order_address_formatter.dart';
 import '../utils/safe_web_map.dart';
 
@@ -131,10 +132,14 @@ class PrintingService {
 
   /// Automatically prints the customer receipt/bill after POS payment when
   /// `PrinterConfigService.instance.autoPrintReceiptOnPayment` is enabled.
+  ///
+  /// Always waits briefly for the freshly committed payment state (`isPaid == true`
+  /// or `paidAmount > 0`) so receipts never print a stale `Paid: QAR 0.00` line.
   static Future<bool> autoPrintReceiptAfterPayment(
     BuildContext context, {
     String? orderId,
     DocumentSnapshot? orderDoc,
+    Map<String, dynamic>? overrideData,
     bool showFeedback = false,
   }) async {
     if (!PrinterConfigService.instance.autoPrintReceiptOnPayment) {
@@ -144,24 +149,52 @@ class PrintingService {
     try {
       DocumentSnapshot? targetDoc = orderDoc;
       final cleanId = (orderId ?? orderDoc?.id ?? '').trim();
-      if ((targetDoc == null || !targetDoc.exists) && cleanId.isNotEmpty) {
-        for (int i = 0; i < 15; i++) {
+      bool hasPaidData(DocumentSnapshot? snap) {
+        final raw = snap?.data();
+        if (raw is! Map) return false;
+        final map = Map<String, dynamic>.from(raw);
+        if (map['isPaid'] == true) return true;
+        final ps = (map['paymentStatus'] ?? '').toString().toLowerCase().trim();
+        if (ps == 'paid' || ps == 'partial' || ps == 'settled') return true;
+        final paid = (map['paidAmount'] as num?)?.toDouble() ??
+            (map['amountPaid'] as num?)?.toDouble() ??
+            0.0;
+        return paid > 0.005;
+      }
+
+      if (cleanId.isNotEmpty && !hasPaidData(targetDoc)) {
+        for (int i = 0; i < 12; i++) {
           final snap = await FirebaseFirestore.instance
               .collection(AppConstants.collectionOrders)
               .doc(cleanId)
               .get();
           if (snap.exists) {
             targetDoc = snap;
-            break;
+            if (hasPaidData(snap)) break;
           }
           await Future.delayed(const Duration(milliseconds: 250));
         }
       }
-      if (targetDoc == null || !targetDoc.exists || !context.mounted) {
-        return false;
+      if (!context.mounted) return false;
+      if (targetDoc != null && targetDoc.exists) {
+        // If Firestore still returned a stale pre-payment snapshot, merge the
+        // caller's committed payment state via the existing print path.
+        if (!hasPaidData(targetDoc) && overrideData != null) {
+          final merged = Map<String, dynamic>.from(
+            targetDoc.data() is Map
+                ? (targetDoc.data() as Map)
+                : const <String, dynamic>{},
+          )..addAll(overrideData);
+          await printReceipt(
+            context,
+            _SnapshotWithOverrideData(targetDoc, merged),
+          );
+          return true;
+        }
+        await printReceipt(context, targetDoc);
+        return true;
       }
-      await printReceipt(context, targetDoc);
-      return true;
+      return false;
     } catch (e) {
       debugPrint('⚠️ [PrintingService] Auto-print receipt after payment failed: $e');
       return false;
@@ -271,7 +304,13 @@ class PrintingService {
 
   static Future<bool> _executeSinglePrintJob(_PrintJob job) async {
     final config = PrinterConfigService.instance;
-    final targetPrinterName = config.getPrinterName(job.slot);
+    if (!config.isLoaded) {
+      await config.initialize();
+    }
+    if (!config.isAgentConnected && config.isConfigured(job.slot)) {
+      await config.ensureAgentConnected();
+    }
+    final targetPrinterName = config.resolveAgentPrinterName(job.slot);
 
     // 1. QoreHardware Agent: Zero-dialog silent printing across multiple printers
     if (config.isAgentConnected &&
@@ -615,14 +654,29 @@ class PrintingService {
     if (_hasPrintableOrderNumber(initialData)) {
       return orderDoc;
     }
+    // Offline orders do not have a server-assigned sequence number yet —
+    // print immediately using the local/device order number instead of
+    // stalling on repeated network fetches.
+    if (initialData['offlineCreated'] == true ||
+        initialData['offlineSyncStatus'] == 'pending_upload' ||
+        initialData['requiresOrderNumberReconciliation'] == true) {
+      return orderDoc;
+    }
 
     for (int attempt = 0; attempt < 6; attempt++) {
       await Future.delayed(const Duration(milliseconds: 500));
-      final refreshed =
-          await orderDoc.reference.get().timeout(AppConstants.firestoreTimeout);
-      final refreshedData = _safeMap(refreshed.data());
-      if (_hasPrintableOrderNumber(refreshedData)) {
-        return refreshed;
+      try {
+        final refreshed = await orderDoc.reference
+            .get()
+            .timeout(const Duration(seconds: 3));
+        final refreshedData = _safeMap(refreshed.data());
+        if (_hasPrintableOrderNumber(refreshedData)) {
+          return refreshed;
+        }
+      } catch (e) {
+        debugPrint(
+            '⚠️ [PrintingService] Offline/timeout refreshing printable order ${orderDoc.id}; printing local snapshot: $e');
+        break;
       }
     }
 
@@ -650,6 +704,16 @@ class PrintingService {
       }
     } catch (e) {
       debugPrint('⚠️ Failed to fetch receipt branch $primaryBranchId: $e');
+      try {
+        final cacheSnap = await FirebaseFirestore.instance
+            .collection(AppConstants.collectionBranch)
+            .doc(primaryBranchId)
+            .get(const GetOptions(source: Source.cache));
+        if (cacheSnap.exists && cacheSnap.data() != null) {
+          _branchCache[primaryBranchId] = _CachedBranch(cacheSnap.data()!);
+          return cacheSnap.data()!;
+        }
+      } catch (_) {}
     }
     return null;
   }
@@ -836,52 +900,46 @@ class PrintingService {
     required bool is58,
   }) async {
     final arabicFont = _cachedArabicFont;
-    final regularFont = _cachedRegularFont ?? pw.Font.helvetica();
-    final mediumFont = _cachedMediumFont ?? regularFont;
     final boldFont = _cachedBoldFont ?? pw.Font.helveticaBold();
     final pdf = pw.Document();
 
+    // Big, bold, high-contrast typography for crisp 58mm / 80mm thermal receipts.
     pw.TextStyle txtStyle(
       String value, {
-      double size = 8.0,
-      int weight = 400, // 400=regular, 500=medium, 700=bold
+      double size = 9.8,
+      int weight = 700,
       PdfColor color = PdfColors.black,
       pw.FontStyle? fontStyle,
       double lineSpacing = 1.15,
     }) {
       final useArabic = arabicFont != null && _containsArabic(value);
-      final primary = useArabic
-          ? arabicFont
-          : (weight >= 700
-              ? boldFont
-              : (weight >= 500 ? mediumFont : regularFont));
+      final primary = useArabic ? arabicFont : boldFont;
       return pw.TextStyle(
         font: primary,
         fontFallback: [
           if (arabicFont != null) arabicFont,
-          regularFont,
+          boldFont,
         ],
         fontSize: size,
-        fontWeight: weight >= 700
-            ? pw.FontWeight.bold
-            : pw.FontWeight.normal,
+        fontWeight: pw.FontWeight.bold,
         color: color,
         fontStyle: fontStyle,
         lineSpacing: lineSpacing,
       );
     }
 
-    final fontMeta = txtStyle('', size: is58 ? 6.6 : 7.3, weight: 400);
-    final fontMetaMed = txtStyle('', size: is58 ? 6.8 : 7.5, weight: 500);
-    final fontMed = txtStyle('', size: is58 ? 7.5 : 8.3, weight: 500);
-    final fontBold = txtStyle('', size: is58 ? 7.6 : 8.4, weight: 700);
+    final fontMeta = txtStyle('', size: is58 ? 8.0 : 9.2, weight: 700);
+    final fontMetaMed = txtStyle('', size: is58 ? 8.2 : 9.4, weight: 700);
+    final fontMed = txtStyle('', size: is58 ? 9.0 : 10.2, weight: 700);
+    final fontBold = txtStyle('', size: is58 ? 9.4 : 10.6, weight: 700);
     final fontArMeta = arabicFont == null
         ? fontMeta
         : pw.TextStyle(
             font: arabicFont,
-            fontFallback: [regularFont],
-            fontSize: is58 ? 6.5 : 7.2,
-            color: PdfColors.grey800,
+            fontFallback: [boldFont],
+            fontSize: is58 ? 7.8 : 9.0,
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.black,
           );
 
     String money(double amount) =>
@@ -889,8 +947,8 @@ class PrintingService {
 
     pw.Widget t(
       String value, {
-      double size = 8.0,
-      int weight = 400,
+      double size = 9.8,
+      int weight = 700,
       PdfColor color = PdfColors.black,
       pw.TextAlign? align,
       pw.FontStyle? fontStyle,
@@ -915,7 +973,7 @@ class PrintingService {
 
     pw.Widget rule({
       bool dashed = true,
-      double thickness = 0.5,
+      double thickness = 0.8,
       double vPad = 5.0,
       PdfColor? color,
     }) {
@@ -924,7 +982,7 @@ class PrintingService {
         child: pw.Divider(
           thickness: thickness,
           height: thickness,
-          color: color ?? (dashed ? PdfColors.grey600 : PdfColors.black),
+          color: color ?? PdfColors.black,
           borderStyle:
               dashed ? pw.BorderStyle.dashed : pw.BorderStyle.solid,
         ),
@@ -941,9 +999,9 @@ class PrintingService {
               english.toUpperCase(),
               style: txtStyle(
                 english,
-                size: is58 ? 6.6 : 7.2,
+                size: is58 ? 8.2 : 9.4,
                 weight: 700,
-                color: PdfColors.grey800,
+                color: PdfColors.black,
               ),
             ),
             if (arabicFont != null && arabic.isNotEmpty)
@@ -964,14 +1022,13 @@ class PrintingService {
         child: pw.Row(
           crossAxisAlignment: pw.CrossAxisAlignment.start,
           children: [
-            pw.Text(label,
-                style: fontMeta.copyWith(color: PdfColors.grey800)),
+            pw.Text(label, style: fontMeta.copyWith(color: PdfColors.black)),
             pw.SizedBox(width: 6),
             pw.Expanded(
               child: t(
                 value,
-                size: is58 ? 6.8 : 7.5,
-                weight: 500,
+                size: is58 ? 8.2 : 9.4,
+                weight: 700,
                 align: pw.TextAlign.right,
                 maxLines: 2,
               ),
@@ -990,17 +1047,17 @@ class PrintingService {
       bool hideEmpty = true,
     }) {
       if (hideEmpty && value.trim().isEmpty) return pw.SizedBox.shrink();
-      final effectiveSize = size ?? (is58 ? 7.2 : 8.0);
+      final effectiveSize = size ?? (is58 ? 8.6 : 9.8);
       final labelStyle = txtStyle(
         english,
         size: effectiveSize,
-        weight: weight,
-        color: weight >= 700 ? PdfColors.black : PdfColors.grey900,
+        weight: 700,
+        color: PdfColors.black,
       );
       final valStyle = txtStyle(
         value,
         size: effectiveSize,
-        weight: weight >= 500 ? weight : 500,
+        weight: 700,
         color: PdfColors.black,
       );
       return pw.Padding(
@@ -1021,7 +1078,7 @@ class PrintingService {
                     pw.Text(
                       arabic,
                       style: fontArMeta.copyWith(
-                        fontSize: (effectiveSize - 1.0).clamp(6.0, 7.6),
+                        fontSize: (effectiveSize - 0.8).clamp(7.5, 9.5),
                       ),
                       textDirection: pw.TextDirection.rtl,
                     ),
@@ -1060,15 +1117,15 @@ class PrintingService {
             pw.Text(
               'ORDER NOTE / ملاحظة',
               style: fontMeta.copyWith(
-                fontSize: is58 ? 6.0 : 6.6,
-                color: PdfColors.grey800,
+                fontSize: is58 ? 7.6 : 8.6,
+                color: PdfColors.black,
               ),
             ),
             pw.SizedBox(height: 1.5),
             t(
               combined,
-              size: is58 ? 7.8 : 9.0,
-              weight: 500,
+              size: is58 ? 9.2 : 10.6,
+              weight: 700,
               align: pw.TextAlign.center,
               maxLines: 6,
             ),
@@ -1097,20 +1154,20 @@ class PrintingService {
           pw.Row(
             children: [
               pw.SizedBox(
-                width: is58 ? 16 : 20,
+                width: is58 ? 19 : 24,
                 child: pw.Text('QTY',
-                    style: fontMeta.copyWith(color: PdfColors.grey800)),
+                    style: fontMeta.copyWith(color: PdfColors.black)),
               ),
               pw.Expanded(
                 child: pw.Row(
                   children: [
                     pw.Text('ITEM',
-                        style: fontMeta.copyWith(color: PdfColors.grey800)),
+                        style: fontMeta.copyWith(color: PdfColors.black)),
                     if (arabicFont != null) ...[
                       pw.SizedBox(width: 4),
                       pw.Text(
                         'الصنف',
-                        style: fontArMeta.copyWith(fontSize: is58 ? 6.0 : 6.6),
+                        style: fontArMeta.copyWith(fontSize: is58 ? 7.4 : 8.4),
                         textDirection: pw.TextDirection.rtl,
                       ),
                     ],
@@ -1119,11 +1176,11 @@ class PrintingService {
               ),
               pw.SizedBox(width: 4),
               pw.Text('AMOUNT',
-                  style: fontMeta.copyWith(color: PdfColors.grey800),
+                  style: fontMeta.copyWith(color: PdfColors.black),
                   textAlign: pw.TextAlign.right),
             ],
           ),
-          rule(dashed: false, thickness: 0.6, vPad: 3),
+          rule(dashed: false, thickness: 1.0, vPad: 3),
           for (int i = 0; i < receipt.items.length; i++) ...[
             (() {
               final item = receipt.items[i];
@@ -1139,7 +1196,7 @@ class PrintingService {
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
                     pw.SizedBox(
-                      width: is58 ? 16 : 20,
+                      width: is58 ? 19 : 24,
                       child: pw.Text(
                         '${_formatQty(item.quantity)}x',
                         style: fontMed.copyWith(
@@ -1169,17 +1226,15 @@ class PrintingService {
                                   ),
                                   child: pw.Text(
                                     'VOID',
-                                    style: fontBold.copyWith(fontSize: 5.8),
+                                    style: fontBold.copyWith(fontSize: 7.0),
                                   ),
                                 ),
                               pw.Expanded(
                                 child: t(
                                   item.name,
-                                  size: is58 ? 7.5 : 8.4,
-                                  weight: 500,
-                                  color: item.isVoided
-                                      ? PdfColors.grey700
-                                      : PdfColors.black,
+                                  size: is58 ? 9.0 : 10.4,
+                                  weight: 700,
+                                  color: PdfColors.black,
                                   maxLines: 3,
                                 ),
                               ),
@@ -1190,9 +1245,9 @@ class PrintingService {
                               padding: const pw.EdgeInsets.only(top: 1),
                               child: t(
                                 item.nameAr,
-                                size: is58 ? 6.8 : 7.4,
-                                weight: 400,
-                                color: PdfColors.grey800,
+                                size: is58 ? 8.0 : 9.0,
+                                weight: 700,
+                                color: PdfColors.black,
                                 maxLines: 2,
                               ),
                             ),
@@ -1225,9 +1280,9 @@ class PrintingService {
                               padding: const pw.EdgeInsets.only(left: 4, top: 1),
                               child: t(
                                 addon.startsWith('+') ? addon : '+ $addon',
-                                size: is58 ? 6.5 : 7.2,
-                                weight: 400,
-                                color: PdfColors.grey800,
+                                size: is58 ? 7.8 : 8.8,
+                                weight: 700,
+                                color: PdfColors.black,
                                 maxLines: 2,
                               ),
                             ),
@@ -1236,9 +1291,9 @@ class PrintingService {
                               padding: const pw.EdgeInsets.only(left: 4, top: 1),
                               child: t(
                                 'Note: ${item.notes}',
-                                size: is58 ? 6.5 : 7.2,
-                                weight: 400,
-                                color: PdfColors.grey800,
+                                size: is58 ? 7.8 : 8.8,
+                                weight: 700,
+                                color: PdfColors.black,
                                 fontStyle: pw.FontStyle.italic,
                                 maxLines: 3,
                               ),
@@ -1313,6 +1368,8 @@ class PrintingService {
           totalRow('Item Disc.', 'خصم الصنف', '- ${money(receipt.itemSavings)}'),
         if (receipt.discountAmount > 0.01)
           totalRow('Discount', 'الخصم', '- ${money(receipt.discountAmount)}'),
+        if (receipt.promoName.isNotEmpty)
+          totalRow('Promo', 'عرض', receipt.promoName),
         if (receipt.couponCode.isNotEmpty)
           totalRow('Coupon', 'القسيمة', receipt.couponCode.toUpperCase()),
         if (receipt.taxAmount > 0.01)
@@ -1396,16 +1453,16 @@ class PrintingService {
         crossAxisAlignment: pw.CrossAxisAlignment.stretch,
         children: [
           ...rows,
-          rule(dashed: false, thickness: 0.9, vPad: 4),
+          rule(dashed: false, thickness: 1.2, vPad: 4),
           totalRow(
             'TOTAL',
             'الإجمالي',
             money(receipt.totalAmount),
             weight: 700,
-            size: is58 ? 9.8 : 11.2,
+            size: is58 ? 11.6 : 13.6,
             hideEmpty: false,
           ),
-          rule(dashed: false, thickness: 0.9, vPad: 4),
+          rule(dashed: false, thickness: 1.2, vPad: 4),
           ...paymentRows,
           if (isSplitPayments) ...[
             pw.SizedBox(height: 5),
@@ -1563,7 +1620,7 @@ class PrintingService {
                   child: pw.Center(
                     child: pw.Text(
                       'DUPLICATE COPY  /  نسخة مكررة',
-                      style: fontBold.copyWith(fontSize: is58 ? 6.8 : 7.5),
+                      style: fontBold.copyWith(fontSize: is58 ? 8.4 : 9.6),
                     ),
                   ),
                 ),
@@ -1579,7 +1636,7 @@ class PrintingService {
                 ),
               t(
                 receipt.branch.name.toUpperCase(),
-                size: is58 ? 10.5 : 12.2,
+                size: is58 ? 12.2 : 14.8,
                 weight: 700,
                 align: pw.TextAlign.center,
               ),
@@ -1588,9 +1645,9 @@ class PrintingService {
                   padding: const pw.EdgeInsets.only(top: 1),
                   child: t(
                     receipt.branch.nameAr,
-                    size: is58 ? 8.2 : 9.0,
-                    weight: 400,
-                    color: PdfColors.grey800,
+                    size: is58 ? 9.4 : 10.6,
+                    weight: 700,
+                    color: PdfColors.black,
                     align: pw.TextAlign.center,
                   ),
                 ),
@@ -1599,9 +1656,9 @@ class PrintingService {
                   padding: const pw.EdgeInsets.only(top: 2),
                   child: t(
                     receipt.branch.address,
-                    size: is58 ? 6.5 : 7.2,
-                    weight: 400,
-                    color: PdfColors.grey800,
+                    size: is58 ? 7.8 : 8.8,
+                    weight: 700,
+                    color: PdfColors.black,
                     align: pw.TextAlign.center,
                     maxLines: 2,
                   ),
@@ -1611,9 +1668,9 @@ class PrintingService {
                   padding: const pw.EdgeInsets.only(top: 1),
                   child: t(
                     'Tel: ${receipt.branch.phone}',
-                    size: is58 ? 6.5 : 7.2,
-                    weight: 400,
-                    color: PdfColors.grey800,
+                    size: is58 ? 7.8 : 8.8,
+                    weight: 700,
+                    color: PdfColors.black,
                     align: pw.TextAlign.center,
                   ),
                 ),
@@ -1625,12 +1682,12 @@ class PrintingService {
                   padding:
                       const pw.EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                   decoration: pw.BoxDecoration(
-                    border: pw.Border.all(color: PdfColors.black, width: 0.9),
+                    border: pw.Border.all(color: PdfColors.black, width: 1.1),
                     borderRadius: pw.BorderRadius.circular(3),
                   ),
                   child: pw.Text(
                     '${receipt.sourceBadge.toUpperCase()}${receipt.aggregatorExternalOrderId.isNotEmpty ? "  #${receipt.aggregatorExternalOrderId}" : ""}',
-                    style: fontBold.copyWith(fontSize: is58 ? 7.0 : 8.0),
+                    style: fontBold.copyWith(fontSize: is58 ? 8.6 : 10.0),
                   ),
                 ),
               ],
@@ -1644,7 +1701,7 @@ class PrintingService {
                 children: [
                   t(
                     'ORDER #${receipt.orderNumber}',
-                    size: is58 ? 11.0 : 13.0,
+                    size: is58 ? 13.0 : 15.5,
                     weight: 700,
                     align: pw.TextAlign.center,
                   ),
@@ -1654,12 +1711,12 @@ class PrintingService {
                       padding: const pw.EdgeInsets.symmetric(
                           horizontal: 4.5, vertical: 1.5),
                       decoration: pw.BoxDecoration(
-                        border: pw.Border.all(color: PdfColors.black, width: 0.8),
+                        border: pw.Border.all(color: PdfColors.black, width: 1.0),
                         borderRadius: pw.BorderRadius.circular(2.5),
                       ),
                       child: pw.Text(
                         'TOKEN #$shortToken',
-                        style: fontBold.copyWith(fontSize: is58 ? 7.2 : 8.2),
+                        style: fontBold.copyWith(fontSize: is58 ? 8.6 : 9.8),
                       ),
                     ),
                   ],
@@ -1670,9 +1727,9 @@ class PrintingService {
                   padding: const pw.EdgeInsets.only(top: 2.5),
                   child: t(
                     serviceSummary,
-                    size: is58 ? 7.0 : 7.8,
-                    weight: 500,
-                    color: PdfColors.grey900,
+                    size: is58 ? 8.4 : 9.5,
+                    weight: 700,
+                    color: PdfColors.black,
                     align: pw.TextAlign.center,
                     maxLines: 2,
                   ),
@@ -1716,8 +1773,8 @@ class PrintingService {
               rule(dashed: true, vPad: 6),
               t(
                 'Thank you for your order!',
-                size: is58 ? 8.2 : 9.4,
-                weight: 500,
+                size: is58 ? 9.6 : 11.0,
+                weight: 700,
                 align: pw.TextAlign.center,
               ),
               if (arabicFont != null)
@@ -1725,26 +1782,26 @@ class PrintingService {
                   padding: const pw.EdgeInsets.only(top: 1.5),
                   child: t(
                     'شكراً لزيارتكم',
-                    size: is58 ? 7.6 : 8.4,
-                    weight: 400,
-                    color: PdfColors.grey800,
+                    size: is58 ? 8.8 : 9.8,
+                    weight: 700,
+                    color: PdfColors.black,
                     align: pw.TextAlign.center,
                   ),
                 ),
               pw.SizedBox(height: 5),
               t(
                 'Order online for special discounts',
-                size: is58 ? 6.4 : 7.1,
-                weight: 400,
-                color: PdfColors.grey800,
+                size: is58 ? 7.6 : 8.6,
+                weight: 700,
+                color: PdfColors.black,
                 align: pw.TextAlign.center,
               ),
               if (arabicFont != null)
                 t(
                   'اطلب من موقعنا للحصول على خصومات خاصة',
-                  size: is58 ? 6.4 : 7.0,
-                  weight: 400,
-                  color: PdfColors.grey800,
+                  size: is58 ? 7.6 : 8.5,
+                  weight: 700,
+                  color: PdfColors.black,
                   align: pw.TextAlign.center,
                 ),
               if (receipt.qrPayload.isNotEmpty) ...[
@@ -1774,8 +1831,8 @@ class PrintingService {
                       pw.SizedBox(height: 2),
                       t(
                         displayUrl,
-                        size: is58 ? 6.2 : 6.9,
-                        weight: 500,
+                        size: is58 ? 7.4 : 8.4,
+                        weight: 700,
                         color: PdfColors.black,
                         align: pw.TextAlign.center,
                       ),
@@ -1786,9 +1843,9 @@ class PrintingService {
               pw.SizedBox(height: 5),
               t(
                 'Powered by QORE',
-                size: 6.4,
-                weight: 400,
-                color: PdfColors.grey700,
+                size: is58 ? 7.4 : 8.2,
+                weight: 700,
+                color: PdfColors.black,
                 align: pw.TextAlign.center,
               ),
             ],
@@ -1845,12 +1902,7 @@ class PrintingService {
       order['itemsSubtotal'],
       items.fold<double>(0, (running, item) => running + item.lineTotal),
     ]);
-    final discount = _firstPositiveDouble([
-      order['discountAmount'],
-      order['discount'],
-      order['couponDiscount'],
-      order['promoDiscount'],
-    ]);
+    final discount = DiscountEngine.resolveOrderDiscount(order);
     final deliveryCharge = _firstPositiveDouble([
       order['deliveryFee'],
       order['deliveryCharge'],
@@ -1870,21 +1922,36 @@ class PrintingService {
       order['vat'],
       _safeMap(order['tax'])['amount'],
     ]);
+    final hasExplicitTaxSplit = (order.containsKey('exclusiveTaxAmount') &&
+            order['exclusiveTaxAmount'] != null) ||
+        (order.containsKey('inclusiveTaxAmount') &&
+            order['inclusiveTaxAmount'] != null);
+    final isTaxInclusiveOrder = order['taxInclusive'] == true ||
+        order['isTaxInclusive'] == true ||
+        order['pricesIncludeTax'] == true ||
+        order['taxIncludedInTotal'] == true;
+    final exclusiveTaxAmount = hasExplicitTaxSplit
+        ? _firstPositiveDouble([order['exclusiveTaxAmount']])
+        : (isTaxInclusiveOrder ? 0.0 : taxAmount);
     final rawTaxPercent = _firstPositiveDouble([
       order['taxPercent'],
       order['taxRate'],
       order['vatPercent'],
     ]);
     final taxPercent = rawTaxPercent > 0 ? rawTaxPercent : null;
-    final computedTotal =
-        subtotal - discount + taxAmount + deliveryCharge + serviceCharge;
+    final computedTotal = subtotal -
+        discount +
+        exclusiveTaxAmount +
+        deliveryCharge +
+        serviceCharge;
     final storedTotal = _firstPositiveDouble([
       order['totalAmount'],
       order['grandTotal'],
       order['netAmount'],
       order['total'],
     ]);
-    final preFeeBase = subtotal - discount + taxAmount + serviceCharge;
+    final preFeeBase =
+        subtotal - discount + exclusiveTaxAmount + serviceCharge;
     final totalAmount = (storedTotal > 0 &&
             deliveryCharge > 0 &&
             (storedTotal - preFeeBase).abs() < 0.01)
@@ -2066,6 +2133,7 @@ class PrintingService {
       changeDue:
           _firstPositiveDouble([order['paymentChange'], order['changeDue']]),
       couponCode: _firstNonEmpty([order['couponCode'], order['promoCode']]),
+      promoName: _firstNonEmpty([order['promoName'], order['promotionName']]),
       itemSavings: itemSavings,
       totalItemCount: totalItemCount,
       items: items,
@@ -2078,7 +2146,7 @@ class PrintingService {
         branchData?['url'],
         order['websiteUrl'],
         order['website'],
-      ], fallback: 'https://chowking-order.web.app'),
+      ]),
       taxAmount: taxAmount,
       taxPercent: taxPercent,
       tokenNumber: tokenNumber,
@@ -2705,7 +2773,7 @@ class PrintingService {
   /// Print Kitchen Order Ticket (KOT)
   /// - Kitchen printer(s): KOTs only
   /// - POS printer: Customer bills only, unless `alsoPrintKotAtPos` is enabled
-  /// - Supports clear stamps: `ADD-ON` (new items only), `CANCEL`, `MODIFY`, `REPRINT`
+  /// - Supports clear stamps: `ADD-ON` (new items only), `CANCEL`, `MODIFY`, `REPRINT`, `RECALL / REMAKE`
   static Future<bool> printKOT(
     BuildContext context,
     DocumentSnapshot orderDoc, {
@@ -2715,6 +2783,7 @@ class PrintingService {
     List<Map<String, dynamic>>? changeItems,
     String? changeReason,
     bool? isReprint,
+    bool isRecall = false,
   }) async {
     final Map<String, dynamic> order = _safeMap(orderDoc.data());
     final int docRound = (order['addOnRound'] as num?)?.toInt() ?? 1;
@@ -2723,9 +2792,9 @@ class PrintingService {
         : (docRound > 1 ? docRound : 1);
     final bool hasChangeOverride =
         ticketType == KotTicketType.cancel || ticketType == KotTicketType.modify;
-    final bool showReprintStamp =
-        (isReprint ?? (forceReprint && !hasChangeOverride)) ||
-            ticketType == KotTicketType.reprint;
+    final bool showReprintStamp = !isRecall &&
+        ((isReprint ?? (forceReprint && !hasChangeOverride)) ||
+            ticketType == KotTicketType.reprint);
     final bool isAddOnOrder =
         effectiveRound > 1 || order['hasActiveAddOns'] == true;
     final String normalizedOrderStatus = AppConstants.normalizeStatus(
@@ -2733,16 +2802,19 @@ class PrintingService {
     ).toLowerCase();
 
     final KotTicketType effectiveType = ticketType ??
-        (showReprintStamp
-            ? KotTicketType.reprint
-            : isAddOnOrder
-                ? KotTicketType.addOn
-                : (normalizedOrderStatus == AppConstants.statusCancelled
-                    ? KotTicketType.cancel
-                    : KotTicketType.initial));
+        (isRecall
+            ? KotTicketType.initial
+            : (showReprintStamp
+                ? KotTicketType.reprint
+                : isAddOnOrder
+                    ? KotTicketType.addOn
+                    : (normalizedOrderStatus == AppConstants.statusCancelled
+                        ? KotTicketType.cancel
+                        : KotTicketType.initial)));
 
     final jobKey = getKotJobKey(orderDoc.id, round: effectiveRound);
     final bool bypassDedup = forceReprint ||
+        isRecall ||
         showReprintStamp ||
         effectiveType == KotTicketType.cancel ||
         effectiveType == KotTicketType.modify;
@@ -2990,7 +3062,12 @@ class PrintingService {
         // Determine clear header stamps
         String? headerStamp;
         String? headerSubStamp;
-        if (showReprintStamp) {
+        if (isRecall) {
+          headerStamp = 'RECALL / REMAKE';
+          headerSubStamp = isAddOnOrder
+              ? 'ADD-ON ROUND #$effectiveRound • RECALLED TO KITCHEN'
+              : 'RECALLED TO KITCHEN • REMAKE ORDER';
+        } else if (showReprintStamp) {
           headerStamp = 'REPRINT';
           headerSubStamp = isAddOnOrder
               ? 'ADD-ON ROUND #$effectiveRound • DO NOT DOUBLE COOK'
@@ -3067,9 +3144,11 @@ class PrintingService {
                     ],
                     pw.Center(
                         child: pw.Text(
-                            effectiveType == KotTicketType.addOn
-                                ? 'KITCHEN ORDER TICKET (ADD-ON #$effectiveRound)'
-                                : 'KITCHEN ORDER TICKET',
+                            isRecall
+                                ? 'KITCHEN ORDER TICKET (RECALL / REMAKE)'
+                                : effectiveType == KotTicketType.addOn
+                                    ? 'KITCHEN ORDER TICKET (ADD-ON #$effectiveRound)'
+                                    : 'KITCHEN ORDER TICKET',
                             style: fontLarge.copyWith(
                                 fontSize: 12,
                                 fontWeight: pw.FontWeight.bold))),
@@ -3328,7 +3407,7 @@ class PrintingService {
     try {
       await _loadAssets();
       pw.Font? arabicFont = _cachedArabicFont;
-      pw.Font? regularFont = _cachedRegularFont;
+      final pw.Font boldFont = _cachedBoldFont ?? pw.Font.helveticaBold();
 
       final pw.ImageProvider? logoImage = await _branchLogoImage(branchData);
 
@@ -3359,20 +3438,27 @@ class PrintingService {
             }
 
             final pdf = pw.Document();
-            const double fontSizeSmall = 8;
-            const double fontSizeRegular = 9;
+            const double fontSizeSmall = 9.5;
+            const double fontSizeRegular = 11.0;
 
-            final pw.TextStyle fontReg =
-                pw.TextStyle(font: regularFont, fontSize: fontSizeRegular);
-            final pw.TextStyle fontBold = pw.TextStyle(
-                font: regularFont,
+            final pw.TextStyle fontReg = pw.TextStyle(
+                font: boldFont,
                 fontSize: fontSizeRegular,
                 fontWeight: pw.FontWeight.bold);
-            final pw.TextStyle fontSmall =
-                pw.TextStyle(font: regularFont, fontSize: fontSizeSmall);
+            final pw.TextStyle fontBold = pw.TextStyle(
+                font: boldFont,
+                fontSize: fontSizeRegular,
+                fontWeight: pw.FontWeight.bold);
+            final pw.TextStyle fontSmall = pw.TextStyle(
+                font: boldFont,
+                fontSize: fontSizeSmall,
+                fontWeight: pw.FontWeight.bold);
 
             final pw.TextStyle fontArReg = arabicFont != null
-                ? pw.TextStyle(font: arabicFont, fontSize: fontSizeRegular)
+                ? pw.TextStyle(
+                    font: arabicFont,
+                    fontSize: fontSizeRegular,
+                    fontWeight: pw.FontWeight.bold)
                 : fontReg;
             final pw.TextStyle fontArBold = arabicFont != null
                 ? pw.TextStyle(
@@ -3416,10 +3502,10 @@ class PrintingService {
                             child: pw.Image(logoImage),
                           ),
                         pw.Text(branchName,
-                            style: fontBold.copyWith(fontSize: 12)),
+                            style: fontBold.copyWith(fontSize: 15)),
                         if (arabicFont != null)
                           pw.Text(branchNameAr,
-                              style: fontArBold.copyWith(fontSize: 12),
+                              style: fontArBold.copyWith(fontSize: 14),
                               textDirection: pw.TextDirection.rtl),
                         if (branchAddress.isNotEmpty)
                           pw.Text(branchAddress,
@@ -3429,12 +3515,12 @@ class PrintingService {
                           pw.Text("Tel: $branchPhone",
                               style: fontReg.copyWith(fontSize: fontSizeSmall)),
                         pw.SizedBox(height: 5),
-                        pw.Divider(thickness: 1),
+                        pw.Divider(thickness: 1.2),
                         pw.Row(
                           mainAxisAlignment: pw.MainAxisAlignment.center,
                           children: [
                             pw.Text("BULK ORDER RECEIPT",
-                                style: fontBold.copyWith(fontSize: 11)),
+                                style: fontBold.copyWith(fontSize: 13)),
                           ],
                         ),
                         pw.SizedBox(height: 5),
@@ -3791,6 +3877,10 @@ class PrintingService {
   static Future<void> printTableQR(BuildContext context,
       {required String tableName, required String qrUrl}) async {
     try {
+      qrUrl = qrUrl.trim().replaceFirst(
+        RegExp(r'^https?://qr-qa-chowking\.web\.app(?=/|$|\?)', caseSensitive: false),
+        'https://chowking-qr.web.app',
+      );
       await _loadAssets();
       pw.Font? regularFont = _cachedRegularFont;
       pw.Font? arabicFont = _cachedArabicFont;
@@ -4095,6 +4185,7 @@ class _ReceiptData {
   final double balanceDue;
   final double changeDue;
   final String couponCode;
+  final String promoName;
   final double itemSavings;
   final double totalItemCount;
   final List<_ReceiptItem> items;
@@ -4150,6 +4241,7 @@ class _ReceiptData {
     required this.balanceDue,
     required this.changeDue,
     required this.couponCode,
+    this.promoName = '',
     required this.itemSavings,
     required this.totalItemCount,
     required this.items,
@@ -4165,4 +4257,35 @@ class _ReceiptData {
     this.hasWalletPayment = false,
     this.totalWalletPoints = 0,
   });
+}
+
+/// Thin wrapper that overlays freshly committed payment fields onto a stale
+/// [DocumentSnapshot] so post-payment receipts never print `Paid: 0.00`.
+class _SnapshotWithOverrideData implements DocumentSnapshot<Map<String, dynamic>> {
+  final DocumentSnapshot _base;
+  final Map<String, dynamic> _data;
+
+  _SnapshotWithOverrideData(this._base, this._data);
+
+  @override
+  String get id => _base.id;
+
+  @override
+  DocumentReference<Map<String, dynamic>> get reference =>
+      _base.reference as DocumentReference<Map<String, dynamic>>;
+
+  @override
+  Map<String, dynamic> data() => _data;
+
+  @override
+  bool get exists => true;
+
+  @override
+  SnapshotMetadata get metadata => _base.metadata;
+
+  @override
+  dynamic get(Object field) => _data[field];
+
+  @override
+  dynamic operator [](Object field) => _data[field];
 }

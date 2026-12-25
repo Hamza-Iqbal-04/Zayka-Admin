@@ -1055,7 +1055,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         AppTab.customerOutreach: AppScreen(
           tab: AppTab.customerOutreach,
-          permissionKey: Permissions.canManageCoupons,
+          permissionKey: Permissions.canManageCustomerOutreach,
           screen: layoutMode == 'phone'
               ? const MobileCustomerOutreachScreen()
               : const CustomerOutreachScreenLarge(),

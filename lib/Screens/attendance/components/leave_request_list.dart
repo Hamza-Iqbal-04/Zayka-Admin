@@ -13,6 +13,8 @@ class LeaveRequestList extends StatefulWidget {
   final Stream<List<LeaveRequest>> stream;
   final LeaveManagementService leaveService;
   final String managerEmail;
+  final List<String> branchIds;
+  final bool isSuperAdmin;
   final Color primaryColor;
   final bool showActions;
   final String emptyMessage;
@@ -23,6 +25,8 @@ class LeaveRequestList extends StatefulWidget {
     required this.stream,
     required this.leaveService,
     required this.managerEmail,
+    this.branchIds = const [],
+    this.isSuperAdmin = false,
     required this.primaryColor,
     required this.showActions,
     required this.emptyMessage,
@@ -290,66 +294,74 @@ class _LeaveRequestListState extends State<LeaveRequestList> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                alignment: WrapAlignment.spaceBetween,
                                 children: [
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 4,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: sc.withValues(alpha: 0.1),
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: Text(
-                                      req.status.key.toUpperCase(),
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w900,
-                                        color: sc,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 4,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: widget.primaryColor.withValues(alpha: 0.08),
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: Text(
-                                      req.leaveType.label,
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w700,
-                                        color: widget.primaryColor,
-                                      ),
-                                    ),
-                                  ),
-                                  if (!req.isPaid)
-                                    Container(
-                                      margin: const EdgeInsets.only(left: 8),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 4,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: Colors.red.withValues(alpha: 0.1),
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: const Text(
-                                        'UNPAID',
-                                        style: TextStyle(
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w900,
-                                          color: Colors.red,
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 4,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: sc.withValues(alpha: 0.1),
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        child: Text(
+                                          req.status.key.toUpperCase(),
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w900,
+                                            color: sc,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                  const Spacer(),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 4,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: widget.primaryColor.withValues(alpha: 0.08),
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        child: Text(
+                                          req.leaveType.label,
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w700,
+                                            color: widget.primaryColor,
+                                          ),
+                                        ),
+                                      ),
+                                      if (!req.isPaid)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 4,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: Colors.red.withValues(alpha: 0.1),
+                                            borderRadius: BorderRadius.circular(8),
+                                          ),
+                                          child: const Text(
+                                            'UNPAID',
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w900,
+                                              color: Colors.red,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
                                   Text(
                                     '${req.totalDays} day${req.totalDays != 1 ? 's' : ''}',
                                     style: TextStyle(
@@ -465,60 +477,119 @@ class _LeaveRequestListState extends State<LeaveRequestList> {
                                 const SizedBox(height: 12),
                                 const Divider(),
                                 const SizedBox(height: 8),
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: OutlinedButton.icon(
-                                        icon: rejectBusy
-                                            ? const SizedBox(
-                                                width: 14,
-                                                height: 14,
-                                                child: CircularProgressIndicator(
-                                                  strokeWidth: 2,
-                                                ),
-                                              )
-                                            : const Icon(Icons.close, size: 14),
-                                        label: Text(
-                                          rejectBusy ? 'REJECTING' : 'REJECT',
+                                Builder(builder: (context) {
+                                  final reqEmail =
+                                      req.staffEmail.trim().toLowerCase();
+                                  final mgrEmail =
+                                      widget.managerEmail.trim().toLowerCase();
+                                  final isOwnRequest = reqEmail.isNotEmpty &&
+                                      mgrEmail.isNotEmpty &&
+                                      reqEmail == mgrEmail;
+                                  final selfActionBlocked =
+                                      isOwnRequest && !widget.isSuperAdmin;
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      if (selfActionBlocked)
+                                        Container(
+                                          margin:
+                                              const EdgeInsets.only(bottom: 8),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 6,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: Colors.orange
+                                                .withValues(alpha: 0.1),
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                          ),
+                                          child: const Text(
+                                            'Self-approval is disabled. Another manager must review your leave request.',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: Colors.orange,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
                                         ),
-                                        style: OutlinedButton.styleFrom(
-                                          foregroundColor: Colors.red,
-                                          side: const BorderSide(color: Colors.red),
-                                          padding: const EdgeInsets.symmetric(vertical: 10),
-                                        ),
-                                        onPressed: busy
-                                            ? null
-                                            : () => _showRejectDialog(context, req),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: OutlinedButton.icon(
+                                              icon: rejectBusy
+                                                  ? const SizedBox(
+                                                      width: 14,
+                                                      height: 14,
+                                                      child:
+                                                          CircularProgressIndicator(
+                                                        strokeWidth: 2,
+                                                      ),
+                                                    )
+                                                  : const Icon(Icons.close,
+                                                      size: 14),
+                                              label: Text(
+                                                rejectBusy
+                                                    ? 'REJECTING'
+                                                    : 'REJECT',
+                                              ),
+                                              style: OutlinedButton.styleFrom(
+                                                foregroundColor: Colors.red,
+                                                side: const BorderSide(
+                                                    color: Colors.red),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        vertical: 10),
+                                              ),
+                                              onPressed:
+                                                  (busy || selfActionBlocked)
+                                                      ? null
+                                                      : () => _showRejectDialog(
+                                                          context, req),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: ElevatedButton.icon(
+                                              icon: approveBusy
+                                                  ? const SizedBox(
+                                                      width: 14,
+                                                      height: 14,
+                                                      child:
+                                                          CircularProgressIndicator(
+                                                        strokeWidth: 2,
+                                                        color: Colors.white,
+                                                      ),
+                                                    )
+                                                  : const Icon(Icons.check,
+                                                      size: 14),
+                                              label: Text(
+                                                approveBusy
+                                                    ? 'APPROVING'
+                                                    : 'APPROVE',
+                                              ),
+                                              style: ElevatedButton.styleFrom(
+                                                backgroundColor:
+                                                    const Color(0xFF22C55E),
+                                                foregroundColor: Colors.white,
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        vertical: 10),
+                                              ),
+                                              onPressed:
+                                                  (busy || selfActionBlocked)
+                                                      ? null
+                                                      : () =>
+                                                          _showApproveDialog(
+                                                              context, req),
+                                            ),
+                                          ),
+                                        ],
                                       ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: ElevatedButton.icon(
-                                        icon: approveBusy
-                                            ? const SizedBox(
-                                                width: 14,
-                                                height: 14,
-                                                child: CircularProgressIndicator(
-                                                  strokeWidth: 2,
-                                                  color: Colors.white,
-                                                ),
-                                              )
-                                            : const Icon(Icons.check, size: 14),
-                                        label: Text(
-                                          approveBusy ? 'APPROVING' : 'APPROVE',
-                                        ),
-                                        style: ElevatedButton.styleFrom(
-                                          backgroundColor: const Color(0xFF22C55E),
-                                          foregroundColor: Colors.white,
-                                          padding: const EdgeInsets.symmetric(vertical: 10),
-                                        ),
-                                        onPressed: busy
-                                            ? null
-                                            : () => _showApproveDialog(context, req),
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                                    ],
+                                  );
+                                }),
                               ],
                               if (!widget.showActions &&
                                   (req.status == LeaveStatus.pending ||
@@ -589,11 +660,27 @@ class _LeaveRequestListState extends State<LeaveRequestList> {
   }
 
   void _showApproveDialog(BuildContext context, LeaveRequest req) {
+    final reqEmail = req.staffEmail.trim().toLowerCase();
+    final mgrEmail = widget.managerEmail.trim().toLowerCase();
+    if (!widget.isSuperAdmin &&
+        reqEmail.isNotEmpty &&
+        mgrEmail.isNotEmpty &&
+        reqEmail == mgrEmail) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('You cannot approve your own leave request.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
     showDialog(
       context: context,
+      barrierDismissible: false,
       builder: (ctx) => ApproveLeaveDialog(
         req: req,
         managerEmail: widget.managerEmail,
+        branchIds: widget.branchIds,
         leaveService: widget.leaveService,
         onBusyChanged: (busy) {
           final key = '${req.id}:approve';
@@ -612,11 +699,27 @@ class _LeaveRequestListState extends State<LeaveRequestList> {
   }
 
   void _showRejectDialog(BuildContext context, LeaveRequest req) {
+    final reqEmail = req.staffEmail.trim().toLowerCase();
+    final mgrEmail = widget.managerEmail.trim().toLowerCase();
+    if (!widget.isSuperAdmin &&
+        reqEmail.isNotEmpty &&
+        mgrEmail.isNotEmpty &&
+        reqEmail == mgrEmail) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('You cannot reject your own leave request.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
     showDialog(
       context: context,
+      barrierDismissible: false,
       builder: (ctx) => RejectLeaveDialog(
         req: req,
         managerEmail: widget.managerEmail,
+        branchIds: widget.branchIds,
         leaveService: widget.leaveService,
         onBusyChanged: (busy) {
           final key = '${req.id}:reject';
@@ -637,9 +740,11 @@ class _LeaveRequestListState extends State<LeaveRequestList> {
   void _showCancelDialog(BuildContext context, LeaveRequest req) {
     showDialog(
       context: context,
+      barrierDismissible: false,
       builder: (ctx) => CancelLeaveDialog(
         req: req,
         managerEmail: widget.managerEmail,
+        branchIds: widget.branchIds,
         leaveService: widget.leaveService,
         onBusyChanged: (busy) {
           final key = '${req.id}:cancel';
@@ -661,6 +766,7 @@ class _LeaveRequestListState extends State<LeaveRequestList> {
 class ApproveLeaveDialog extends StatefulWidget {
   final LeaveRequest req;
   final String managerEmail;
+  final List<String> branchIds;
   final LeaveManagementService leaveService;
   final ValueChanged<bool> onBusyChanged;
 
@@ -668,6 +774,7 @@ class ApproveLeaveDialog extends StatefulWidget {
     super.key,
     required this.req,
     required this.managerEmail,
+    this.branchIds = const [],
     required this.leaveService,
     required this.onBusyChanged,
   });
@@ -689,6 +796,14 @@ class _ApproveLeaveDialogState extends State<ApproveLeaveDialog> {
 
   Future<void> _submit() async {
     if (_saving) return;
+    final reqEmail = widget.req.staffEmail.trim().toLowerCase();
+    final mgrEmail = widget.managerEmail.trim().toLowerCase();
+    if (reqEmail.isNotEmpty && mgrEmail.isNotEmpty && reqEmail == mgrEmail) {
+      setState(() {
+        _errorMessage = 'You cannot approve your own leave request.';
+      });
+      return;
+    }
     setState(() {
       _saving = true;
       _errorMessage = null;
@@ -699,6 +814,7 @@ class _ApproveLeaveDialogState extends State<ApproveLeaveDialog> {
         db: FirebaseFirestore.instance,
         requestId: widget.req.id,
         actionLabel: 'approve leave',
+        branchIds: widget.branchIds,
         allowedStatuses: const {'pending'},
         blockIfAttendancePayrollLocked: true,
       );
@@ -732,8 +848,10 @@ class _ApproveLeaveDialogState extends State<ApproveLeaveDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Approve Leave Request'),
+    return PopScope(
+      canPop: !_saving,
+      child: AlertDialog(
+        title: const Text('Approve Leave Request'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -813,6 +931,7 @@ class _ApproveLeaveDialogState extends State<ApproveLeaveDialog> {
                 ),
         ),
       ],
+      ),
     );
   }
 }
@@ -820,6 +939,7 @@ class _ApproveLeaveDialogState extends State<ApproveLeaveDialog> {
 class RejectLeaveDialog extends StatefulWidget {
   final LeaveRequest req;
   final String managerEmail;
+  final List<String> branchIds;
   final LeaveManagementService leaveService;
   final ValueChanged<bool> onBusyChanged;
 
@@ -827,6 +947,7 @@ class RejectLeaveDialog extends StatefulWidget {
     super.key,
     required this.req,
     required this.managerEmail,
+    this.branchIds = const [],
     required this.leaveService,
     required this.onBusyChanged,
   });
@@ -865,6 +986,7 @@ class _RejectLeaveDialogState extends State<RejectLeaveDialog> {
         db: FirebaseFirestore.instance,
         requestId: widget.req.id,
         actionLabel: 'reject leave',
+        branchIds: widget.branchIds,
         allowedStatuses: const {'pending'},
       );
       guard.throwIfBlocked();
@@ -897,8 +1019,10 @@ class _RejectLeaveDialogState extends State<RejectLeaveDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Reject Leave Request'),
+    return PopScope(
+      canPop: !_saving,
+      child: AlertDialog(
+        title: const Text('Reject Leave Request'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -976,6 +1100,7 @@ class _RejectLeaveDialogState extends State<RejectLeaveDialog> {
                 ),
         ),
       ],
+      ),
     );
   }
 }
@@ -983,6 +1108,7 @@ class _RejectLeaveDialogState extends State<RejectLeaveDialog> {
 class CancelLeaveDialog extends StatefulWidget {
   final LeaveRequest req;
   final String managerEmail;
+  final List<String> branchIds;
   final LeaveManagementService leaveService;
   final ValueChanged<bool> onBusyChanged;
 
@@ -990,6 +1116,7 @@ class CancelLeaveDialog extends StatefulWidget {
     super.key,
     required this.req,
     required this.managerEmail,
+    this.branchIds = const [],
     required this.leaveService,
     required this.onBusyChanged,
   });
@@ -1021,6 +1148,7 @@ class _CancelLeaveDialogState extends State<CancelLeaveDialog> {
         db: FirebaseFirestore.instance,
         requestId: widget.req.id,
         actionLabel: 'cancel leave',
+        branchIds: widget.branchIds,
         allowedStatuses: const {'pending', 'approved'},
         blockIfAttendancePayrollLocked: true,
       );
@@ -1054,8 +1182,10 @@ class _CancelLeaveDialogState extends State<CancelLeaveDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Cancel Leave Request'),
+    return PopScope(
+      canPop: !_saving,
+      child: AlertDialog(
+        title: const Text('Cancel Leave Request'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1132,6 +1262,7 @@ class _CancelLeaveDialogState extends State<CancelLeaveDialog> {
                 ),
         ),
       ],
+      ),
     );
   }
 }

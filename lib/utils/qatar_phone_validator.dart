@@ -4,9 +4,25 @@ class QatarPhoneValidator {
 
   static final RegExp _mobilePattern = RegExp(r'^[3567]\d{7}$');
 
-  /// Strips non-digit characters and removes a leading `974` / `00974` country code if present.
+  /// Converts Arabic-Indic (٠-٩) and Eastern Arabic/Persian (۰-۹) digits to ASCII `0-9`.
+  static String normalizeArabicDigits(String raw) {
+    final buffer = StringBuffer();
+    for (final rune in raw.runes) {
+      if (rune >= 0x0660 && rune <= 0x0669) {
+        buffer.writeCharCode(0x30 + (rune - 0x0660));
+      } else if (rune >= 0x06F0 && rune <= 0x06F9) {
+        buffer.writeCharCode(0x30 + (rune - 0x06F0));
+      } else {
+        buffer.writeCharCode(rune);
+      }
+    }
+    return buffer.toString();
+  }
+
+  /// Strips non-digit characters (normalizing Arabic digits first) and removes
+  /// a leading `974` / `00974` country code if present.
   static String digitsOnly(String raw) {
-    var digits = raw.replaceAll(RegExp(r'\D'), '');
+    var digits = normalizeArabicDigits(raw).replaceAll(RegExp(r'\D'), '');
     if (digits.startsWith('00974') && digits.length > 5) {
       digits = digits.substring(5);
     } else if (digits.startsWith('974') && digits.length > 8) {

@@ -173,15 +173,24 @@ class AuthService {
     }
   }
 
+  bool _lastPinErrorIsCredentialFailure = false;
+
+  /// True only when the last [signInWithPosPin] failure was caused by wrong or
+  /// malformed credentials (not a server, IAM, or network error), so the UI
+  /// does not lock cashiers out for backend hiccups.
+  bool get lastPinErrorIsCredentialFailure => _lastPinErrorIsCredentialFailure;
+
   /// Signs in using a 4-6 digit Staff POS PIN via Cloud Function custom token,
   /// binding the session cleanly to the staff member's real email identity.
   Future<String?> signInWithPosPin(
     String pin, {
     FirebaseFunctions? functions,
   }) async {
+    _lastPinErrorIsCredentialFailure = false;
     try {
       final cleanPin = pin.trim();
       if (!RegExp(r'^\d{4,6}$').hasMatch(cleanPin)) {
+        _lastPinErrorIsCredentialFailure = true;
         return 'Enter a 4 to 6 digit numeric PIN.';
       }
       if (kIsWeb) {
@@ -191,37 +200,111 @@ class AuthService {
       final fn = functions ?? FirebaseFunctions.instanceFor(region: 'us-central1');
       final callable = fn.httpsCallable(
         'loginWithPosPin',
-        options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+        options: HttpsCallableOptions(timeout: const Duration(seconds: 25)),
       );
-      final result = await callable.call<Map<String, dynamic>>({'pin': cleanPin});
-      final token = result.data['customToken']?.toString().trim() ?? '';
+
+      // Retry once automatically on transient network/cold-start errors.
+      HttpsCallableResult<Map<String, dynamic>>? result;
+      FirebaseFunctionsException? lastFnError;
+      for (var attempt = 1; attempt <= 2; attempt++) {
+        try {
+          result = await callable.call<Map<String, dynamic>>({'pin': cleanPin});
+          lastFnError = null;
+          break;
+        } on FirebaseFunctionsException catch (e) {
+          lastFnError = e;
+          final transient = e.code == 'unavailable' ||
+              e.code == 'deadline-exceeded' ||
+              e.code == 'aborted';
+          if (attempt < 2 && transient) {
+            await Future<void>.delayed(const Duration(milliseconds: 400));
+            continue;
+          }
+          rethrow;
+        }
+      }
+      if (result == null && lastFnError != null) {
+        throw lastFnError;
+      }
+
+      final token = result?.data['customToken']?.toString().trim() ?? '';
       if (token.isEmpty) {
-        return 'PIN login did not return a valid session token.';
+        return 'PIN login did not return a valid session token. Please sign in with email and password.';
       }
 
       final cred = await _auth
           .signInWithCustomToken(token)
           .timeout(const Duration(seconds: 20));
       final uid = cred.user?.uid ?? _auth.currentUser?.uid ?? '';
-      if (uid.isNotEmpty) {
-        await startNewSession(uid);
-      } else {
-        await _updateLastActivity();
+      try {
+        if (uid.isNotEmpty) {
+          await startNewSession(uid);
+        } else {
+          await _updateLastActivity();
+        }
+      } catch (sessionErr) {
+        // Non-fatal: auth session succeeded; don't block login over metadata write.
+        AppLogger.warning(
+          'Non-fatal session metadata update failed after PIN login: $sessionErr',
+        );
       }
       _lastLogoutNotice = null;
       return null;
     } on FirebaseFunctionsException catch (e) {
+      final rawMsg = (e.message ?? '').trim();
+      final isBareCode = rawMsg.isEmpty ||
+          rawMsg.toLowerCase() == e.code.toLowerCase() ||
+          rawMsg.toLowerCase() == 'internal';
+      final details = e.details is Map ? Map<String, dynamic>.from(e.details as Map) : const <String, dynamic>{};
+      final reason = details['reason']?.toString() ?? '';
+      final traceId = details['traceId']?.toString() ?? '';
+
       switch (e.code) {
         case 'unauthenticated':
         case 'invalid-argument':
+          _lastPinErrorIsCredentialFailure = true;
+          return isBareCode ? 'Invalid POS PIN.' : rawMsg;
         case 'permission-denied':
         case 'resource-exhausted':
-          return e.message ?? 'Invalid POS PIN.';
+          return isBareCode
+              ? 'PIN sign-in is temporarily unavailable for this account.'
+              : rawMsg;
+        case 'failed-precondition':
+          if (reason == 'custom_token_signing_failed') {
+            return isBareCode
+                ? 'POS PIN sign-in requires server token signing permission. Please sign in with email and password or contact an administrator.'
+                : rawMsg;
+          }
+          return isBareCode
+              ? 'PIN login is not ready on this server yet. Please sign in with email and password.'
+              : rawMsg;
         case 'unavailable':
         case 'deadline-exceeded':
+        case 'aborted':
           return 'Cannot reach authentication server. Check your internet connection and retry.';
+        case 'internal':
+        case 'unknown':
         default:
-          return e.message ?? 'PIN sign-in failed (${e.code}).';
+          AppLogger.error(
+            'POS PIN login backend error code=${e.code} reason=$reason trace=$traceId msg=$rawMsg',
+          );
+          if (!isBareCode) return rawMsg;
+          return traceId.isNotEmpty
+              ? 'PIN sign-in hit a server error ($traceId). Please sign in with email and password or try again.'
+              : 'PIN sign-in hit a server error. Please sign in with email and password or try again.';
+      }
+    } on FirebaseAuthException catch (e) {
+      AppLogger.error('POS PIN custom token sign-in failed: ${e.code} ${e.message}');
+      switch (e.code) {
+        case 'user-disabled':
+          return 'This login has been disabled. Contact an administrator.';
+        case 'network-request-failed':
+          return 'Network error during PIN sign-in. Check your connection and retry.';
+        case 'invalid-custom-token':
+        case 'custom-token-mismatch':
+          return 'PIN session token was rejected by the server. Please sign in with email and password or contact an administrator.';
+        default:
+          return 'Unable to complete PIN sign-in. Please sign in with email and password.';
       }
     } on TimeoutException {
       return 'PIN login timed out. Please check your internet connection and try again.';

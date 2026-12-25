@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import '../../Widgets/TimeUtils.dart';
 import 'payroll_service.dart';
 import 'payroll_config_service.dart';
 
@@ -79,9 +80,13 @@ class PayrollPdfService {
     final adjustedNet = (summary.netPay + bonusTotal - deductionTotal)
         .clamp(0.0, double.infinity)
         .toDouble();
-    final workingDays = summary.dailyRate > 0 && summary.monthlySalary > 0
-        ? (summary.monthlySalary / summary.dailyRate).round()
-        : 26;
+    final configuredWorkingDays =
+        (configSnapshot?['working_days_per_month'] as num?)?.toInt();
+    final workingDays = (configuredWorkingDays != null && configuredWorkingDays > 0)
+        ? configuredWorkingDays
+        : (summary.dailyRate > 0 && summary.monthlySalary > 0
+            ? (summary.monthlySalary / summary.dailyRate).round()
+            : 26);
 
     pdf.addPage(pw.MultiPage(
       pageFormat: PdfPageFormat.a4,
@@ -379,7 +384,7 @@ class PayrollPdfService {
           pw.Text('Powered by QORE ERP',
               style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
           pw.Text(
-              'Generated: ${DateFormat('MMM dd, yyyy HH:mm').format(DateTime.now())}',
+              'Generated: ${DateFormat('MMM dd, yyyy HH:mm').format(TimeUtils.nowQatar())} AST',
               style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey)),
         ]),
       ],
@@ -400,6 +405,9 @@ class PayrollPdfService {
     String? branchId,
     void Function(double progress, String status)? onProgress,
   }) async {
+    if (run.summaries.isEmpty) {
+      throw StateError('Cannot generate a payroll run PDF with no staff summaries.');
+    }
     onProgress?.call(0.1, 'Loading fonts and branch identity...');
     final pdf = pw.Document();
     pw.Font? regular, bold;
@@ -434,6 +442,20 @@ class PayrollPdfService {
     }
     // Fallback currency if summaries are empty
     final globalCur = config.getConfigForBranch(null).currency;
+    double adjBonusTotal = 0;
+    double adjDeductionTotal = 0;
+    for (final s in run.summaries) {
+      for (final a in run.adjustmentsForStaff(s.staffId)) {
+        final amt = (a['amount'] as num?)?.toDouble() ?? 0;
+        if (a['type'] == 'bonus') {
+          adjBonusTotal += amt;
+        } else {
+          adjDeductionTotal += amt;
+        }
+      }
+    }
+    final totalGrossAdjusted = run.totalGrossPay + adjBonusTotal;
+    final totalDeductionsAdjusted = run.totalDeductions + adjDeductionTotal;
     final totalAdj = run.adjustedTotalNetPay;
     final fmt = DateFormat('MMM dd, yyyy');
 
@@ -456,7 +478,7 @@ class PayrollPdfService {
                       pw.Text('Branch: $branchLabel',
                           style: const pw.TextStyle(
                               fontSize: 10, color: PdfColors.grey600)),
-                      pw.Text('Generated: ${fmt.format(DateTime.now())}',
+                      pw.Text('Generated: ${fmt.format(TimeUtils.nowQatar())} AST',
                           style: const pw.TextStyle(
                               fontSize: 9, color: PdfColors.grey)),
                     ]),
@@ -536,11 +558,11 @@ class PayrollPdfService {
                 _kpi('Staff', '${run.summaries.length}', PdfColors.blue),
                 _kpi(
                     'Gross Pay',
-                    '$globalCur ${_intFmt.format(run.totalGrossPay)}',
+                    '$globalCur ${_intFmt.format(totalGrossAdjusted)}',
                     PdfColors.green),
                 _kpi(
                     'Deductions',
-                    '$globalCur ${_intFmt.format(run.totalDeductions)}',
+                    '$globalCur ${_intFmt.format(totalDeductionsAdjusted)}',
                     PdfColors.orange),
                 _kpi('Net Pay', '$globalCur ${_intFmt.format(totalAdj)}',
                     PdfColors.deepPurple),
@@ -684,13 +706,14 @@ class PayrollPdfService {
 
   static Future<Uint8List?> _loadFallbackLogo() async {
     if (_fallbackLogoCache != null) return _fallbackLogoCache;
-    try {
-      final data = await rootBundle.load('assets/chowking.webp');
-      _fallbackLogoCache = data.buffer.asUint8List();
-      return _fallbackLogoCache;
-    } catch (_) {
-      return null;
+    for (final path in const ['assets/Qore.JPG', 'assets/placeholder_avatar.png']) {
+      try {
+        final data = await rootBundle.load(path);
+        _fallbackLogoCache = data.buffer.asUint8List();
+        return _fallbackLogoCache;
+      } catch (_) {}
     }
+    return null;
   }
 
   static Future<_PayrollBranchIdentity> _loadBranchIdentity(

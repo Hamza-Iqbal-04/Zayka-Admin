@@ -10,6 +10,8 @@ import '../expenses/expense_service.dart';
 import '../staff/payroll_service.dart';
 import '../staff/payroll_config_service.dart';
 import '../aggregators/aggregator_service.dart';
+import '../core/app_feature_service.dart';
+import '../promotions/discount_engine.dart';
 
 // ─── Snapshot Models ────────────────────────────────────────────────────────
 
@@ -20,7 +22,11 @@ class ProfitLossSnapshot {
   final double grossSales;
   final double totalDiscounts;
   final double totalTax;
+  /// Refunds attributed to billable orders in this period (order-timestamp
+  /// basis, matching [computeOrderRevenueBreakdown]).
   final double totalRefunds;
+  /// Alias exposing period refunds explicitly for reconciliation and UI.
+  final double refundsInPeriod;
 
   // ── COGS (Cost of Goods Sold from dish costs) ──────────────────────────────
   final double totalCogs;
@@ -28,6 +34,22 @@ class ProfitLossSnapshot {
   final double interBranchTransferCredit;
   final double grossProfit; // Revenue − COGS
   final double foodCostPct; // COGS / Revenue * 100
+  /// Total billable sold item lines (qty > 0) inspected for COGS.
+  final int totalSoldLines;
+  /// Number of sold item lines where no positive dish/recipe cost was found.
+  final int missingCostItemCount;
+  /// Percentage of sold item lines missing a cost (0–100).
+  final double missingCostPct;
+  /// False when recipe stock control is disabled, >5% of sold lines lack costs,
+  /// or any sold lines are missing costs while recipe COGS is 0.
+  final bool isCogsReliable;
+  /// One of `'recipe_cost'`, `'periodic_inventory'`, or `'incomplete_recipe_cost'`.
+  final String cogsBasis;
+  /// Whether `supply_chain.recipes` stock control is enabled.
+  final bool recipeStockControlEnabled;
+  /// Optional periodic inventory COGS estimate (period purchase expenses) when
+  /// recipe COGS is unavailable or incomplete.
+  final double? periodicCogsAmount;
 
   // ── Operating Expenses (from expenses.paymentHistory) ──────────────────────
   final double totalOperatingExpenses; // all expense payments in range
@@ -58,7 +80,7 @@ class ProfitLossSnapshot {
   final double pointsProfit;
 
   // ── Legacy ────────────────────────────────────────────────────────────────
-  /// @deprecated Use totalOperatingExpenses. Kept for backward compatibility.
+  /// @deprecated Use totalOperatingExpenses + totalLabourCost. Kept for backward compatibility.
   double get totalExpenses => totalOperatingExpenses + totalLabourCost;
 
   const ProfitLossSnapshot({
@@ -67,11 +89,19 @@ class ProfitLossSnapshot {
     this.totalDiscounts = 0,
     this.totalTax = 0,
     this.totalRefunds = 0,
+    double? refundsInPeriod,
     required this.totalCogs,
     this.wasteLoss = 0,
     this.interBranchTransferCredit = 0,
     required this.grossProfit,
     required this.foodCostPct,
+    this.totalSoldLines = 0,
+    this.missingCostItemCount = 0,
+    this.missingCostPct = 0.0,
+    this.isCogsReliable = true,
+    this.cogsBasis = 'recipe_cost',
+    this.recipeStockControlEnabled = true,
+    this.periodicCogsAmount,
     required this.totalOperatingExpenses,
     required this.expensesByCategory,
     this.aggregatorOrderCount = 0,
@@ -91,7 +121,7 @@ class ProfitLossSnapshot {
     this.labourCostFromSavedRun = false,
     this.warnings = const [],
     this.errorMessage,
-  });
+  }) : refundsInPeriod = refundsInPeriod ?? totalRefunds;
 
   final List<String> warnings;
   final String? errorMessage;
@@ -103,11 +133,19 @@ class ProfitLossSnapshot {
         totalDiscounts: 0,
         totalTax: 0,
         totalRefunds: 0,
+        refundsInPeriod: 0,
         totalCogs: 0,
         wasteLoss: 0,
         interBranchTransferCredit: 0,
         grossProfit: 0,
         foodCostPct: 0,
+        totalSoldLines: 0,
+        missingCostItemCount: 0,
+        missingCostPct: 0.0,
+        isCogsReliable: true,
+        cogsBasis: 'recipe_cost',
+        recipeStockControlEnabled: true,
+        periodicCogsAmount: null,
         totalOperatingExpenses: 0,
         expensesByCategory: {},
         aggregatorOrderCount: 0,
@@ -134,11 +172,27 @@ class ProfitLossSnapshot {
         totalDiscounts: (map['totalDiscounts'] as num?)?.toDouble() ?? 0,
         totalTax: (map['totalTax'] as num?)?.toDouble() ?? 0,
         totalRefunds: (map['totalRefunds'] as num?)?.toDouble() ?? 0,
+        refundsInPeriod: (map['refundsInPeriod'] as num?)?.toDouble() ??
+            (map['totalRefunds'] as num?)?.toDouble() ??
+            0,
         totalCogs: (map['totalCogs'] as num?)?.toDouble() ?? 0,
         wasteLoss: (map['wasteLoss'] as num?)?.toDouble() ?? 0,
         interBranchTransferCredit: (map['interBranchTransferCredit'] as num?)?.toDouble() ?? 0,
         grossProfit: (map['grossProfit'] as num?)?.toDouble() ?? 0,
         foodCostPct: (map['foodCostPct'] as num?)?.toDouble() ?? 0,
+        totalSoldLines: (map['totalSoldLines'] as num?)?.toInt() ?? 0,
+        missingCostItemCount: (map['missingCostItemCount'] as num?)?.toInt() ?? 0,
+        missingCostPct: (map['missingCostPct'] as num?)?.toDouble() ?? 0.0,
+        isCogsReliable: map['isCogsReliable'] is bool
+            ? map['isCogsReliable'] as bool
+            : true,
+        cogsBasis: (map['cogsBasis'] as String?)?.trim().isNotEmpty == true
+            ? (map['cogsBasis'] as String).trim()
+            : 'recipe_cost',
+        recipeStockControlEnabled: map['recipeStockControlEnabled'] is bool
+            ? map['recipeStockControlEnabled'] as bool
+            : true,
+        periodicCogsAmount: (map['periodicCogsAmount'] as num?)?.toDouble(),
         totalOperatingExpenses: (map['totalOperatingExpenses'] as num?)?.toDouble() ?? 0,
         expensesByCategory: (map['expensesByCategory'] as Map?)?.map((k, v) => MapEntry(k.toString(), (v as num).toDouble())) ?? {},
         aggregatorOrderCount: (map['aggregatorOrderCount'] as num?)?.toInt() ?? 0,
@@ -165,11 +219,19 @@ class ProfitLossSnapshot {
         'totalDiscounts': totalDiscounts,
         'totalTax': totalTax,
         'totalRefunds': totalRefunds,
+        'refundsInPeriod': refundsInPeriod,
         'totalCogs': totalCogs,
         'wasteLoss': wasteLoss,
         'interBranchTransferCredit': interBranchTransferCredit,
         'grossProfit': grossProfit,
         'foodCostPct': foodCostPct,
+        'totalSoldLines': totalSoldLines,
+        'missingCostItemCount': missingCostItemCount,
+        'missingCostPct': missingCostPct,
+        'isCogsReliable': isCogsReliable,
+        'cogsBasis': cogsBasis,
+        'recipeStockControlEnabled': recipeStockControlEnabled,
+        'periodicCogsAmount': periodicCogsAmount,
         'totalOperatingExpenses': totalOperatingExpenses,
         'expensesByCategory': expensesByCategory,
         'aggregatorOrderCount': aggregatorOrderCount,
@@ -196,11 +258,19 @@ class ProfitLossSnapshot {
 class ProfitLossService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
+  static const int _cacheSchemaVersion = 2;
   static const Duration _dishCostCacheTtl = Duration(minutes: 10);
+  static const Duration _featureConfigCacheTtl = Duration(minutes: 5);
   static final Map<String, ({double cost, DateTime fetchedAt})> _dishCostMemo =
       {};
+  static ({bool enabled, DateTime fetchedAt})? _recipeControlMemo;
 
-  static void clearDishCostCache() => _dishCostMemo.clear();
+  static void clearDishCostCache() {
+    _dishCostMemo.clear();
+    _recipeControlMemo = null;
+  }
+
+  static void clearRecipeControlCache() => _recipeControlMemo = null;
 
   /// Compute a full P&L snapshot for [branchIds] over [start]...[end].
   ///
@@ -215,6 +285,7 @@ class ProfitLossService {
     DateTime end, {
     bool useCache = false,
     List<QueryDocumentSnapshot<Map<String, dynamic>>>? preloadedOrders,
+    bool? recipeStockControlEnabled,
   }) async {
     try {
       final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
@@ -226,9 +297,9 @@ class ProfitLossService {
       final cacheScope =
           sortedBranchIds.isEmpty ? 'all' : sortedBranchIds.join('_');
       final cacheId =
-          'mtd_cache_v3_${cacheScope}_${_dateStr(start)}_${_dateStr(end)}';
+          'mtd_cache_v4_${cacheScope}_${_dateStr(start)}_${_dateStr(end)}';
 
-      final now = DateTime.now();
+      final now = TimeUtils.nowQatar();
       final isFullCurrentMtd = useCache &&
           start.day == 1 &&
           start.month == end.month &&
@@ -242,16 +313,19 @@ class ProfitLossService {
           final cacheSnap = await cacheRef.get();
           if (cacheSnap.exists) {
             final data = cacheSnap.data()!;
+            final schemaVersion = (data['schemaVersion'] as num?)?.toInt() ?? 0;
             final cachedAtRaw = data['cachedAt'];
             DateTime? cachedAt;
             if (cachedAtRaw is Timestamp) {
-              cachedAt = cachedAtRaw.toDate();
+              cachedAt = TimeUtils.getRestaurantTime(cachedAtRaw.toDate());
             } else if (cachedAtRaw is String) {
-              cachedAt = DateTime.tryParse(cachedAtRaw);
+              final parsed = DateTime.tryParse(cachedAtRaw);
+              cachedAt = parsed == null ? null : TimeUtils.getRestaurantTime(parsed);
             }
 
             final inc = data['incomeStatement'];
-            if (inc is Map &&
+            if (schemaVersion == _cacheSchemaVersion &&
+                inc is Map &&
                 cachedAt != null &&
                 now.difference(cachedAt).inHours < 2) {
               return ProfitLossSnapshot.fromMap(
@@ -264,16 +338,13 @@ class ProfitLossService {
         }
       }
 
-      // Use calendar-day difference so restaurant-day rollovers across midnight
-      // do not inflate rangeDays by +1.
-      final rangeDays = DateTime(end.year, end.month, end.day)
-              .difference(DateTime(start.year, start.month, start.day))
-              .inDays +
-          1;
+      // Use UTC calendar-day difference so DST transitions and restaurant-day
+      // rollovers across midnight do not shift rangeDays by ±1.
+      final rangeDays = calculateRangeDays(start, end);
 
       // ── 1. Revenue + COGS from completed orders ───────────────────────────
-      // Reuse already-fetched orders from AnalyticsCacheService when supplied
-      // to eliminate duplicate Firestore scans.
+      // Reuse already-fetched orders from AnalyticsCacheService /
+      // FinancialStatementService when supplied to eliminate duplicate scans.
       final orders = preloadedOrders ??
           await _fetchOrders(normalizedBranchIds, startOfDay, endOfDay);
 
@@ -281,35 +352,24 @@ class ProfitLossService {
       double totalDiscounts = 0.0;
       double totalTax = 0.0;
       double totalRefunds = 0.0;
+      double totalRefundsExTax = 0.0;
       double pointsRevenue = 0.0;
-      double realMoneyRevenue = 0.0;
       final billableOrderData = <Map<String, dynamic>>[];
       for (final orderDoc in orders) {
         final orderData = orderDoc.data();
-        final isBillable = AppConstants.isRevenueOrder(orderData);
+        final isBillable = _isCountableRevenueOrder(orderData);
         if (isBillable) {
-          final rawAmt = _doubleFromValue(orderData['totalAmount'] ??
-              orderData['grandTotal'] ??
-              orderData['amount']);
-          final orderRefund = _doubleFromValue(
-            orderData['refundAmount'] ?? orderData['refundedAmount'],
-          ).clamp(0.0, rawAmt);
-          final amt = (rawAmt - orderRefund).clamp(0.0, double.infinity);
-          totalRefunds += orderRefund;
-          totalDiscounts += _firstPositive([
-            orderData['discountAmount'],
-            orderData['promoDiscount'],
-            orderData['discount'],
-            orderData['couponDiscount'],
-          ]);
-          totalTax += _firstPositive([
-            orderData['taxAmount'],
-            orderData['vatAmount'],
-            orderData['tax'],
-          ]);
+          final breakdown = computeOrderRevenueBreakdown(orderData);
+          final amt = breakdown.netRevenue;
+
+          totalRefunds += breakdown.refund;
+          totalRefundsExTax += breakdown.refundExTax;
+          totalDiscounts += breakdown.discount;
+          totalTax += breakdown.netTax;
           totalRevenue += amt;
-          
-          // Calculate Points vs Real Money Revenue
+
+          // Calculate Loyalty/Points vs Real Money Revenue
+          // Exclude prepaid cash/company wallets from pointsRevenue.
           double orderPoints = 0.0;
           final payments = orderData['payments'];
           if (payments is List && payments.isNotEmpty) {
@@ -317,51 +377,72 @@ class ProfitLossService {
               if (rawP is Map) {
                 final p = Map<String, dynamic>.from(rawP);
                 final nested = p['payments'];
-                final parts = (nested is List && nested.isNotEmpty) ? nested : [p];
+                final parts =
+                    (nested is List && nested.isNotEmpty) ? nested : [p];
                 for (var part in parts) {
                   if (part is Map) {
-                    final method = (part['method'] ?? part['paymentMethod'] ?? '')
-                        .toString()
-                        .toLowerCase();
-                    if (method == 'wallet_points' ||
-                        method == 'points' ||
-                        method == 'loyalty' ||
-                        method.contains('point') ||
-                        method.contains('wallet')) {
-                      final applied = (part['appliedAmount'] as num?)?.toDouble();
-                      final amtVal = (part['amount'] as num?)?.toDouble() ?? 0.0;
-                      final chg = (part['change'] as num?)?.toDouble() ?? 0.0;
+                    final method =
+                        (part['method'] ?? part['paymentMethod'] ?? '')
+                            .toString();
+                    if (isPointsOrLoyaltyMethod(method)) {
+                      final appliedRaw = part['appliedAmount'];
+                      final applied = appliedRaw == null
+                          ? null
+                          : _doubleFromValue(appliedRaw);
+                      final amtVal = _doubleFromValue(part['amount']);
+                      final chg = _doubleFromValue(part['change']);
                       final sliceAmt = (applied != null && applied > 0)
                           ? applied
                           : (amtVal - chg > 0 ? amtVal - chg : amtVal);
-                      orderPoints += sliceAmt;
+                      if (sliceAmt > 0) orderPoints += sliceAmt;
                     }
                   }
                 }
               }
             }
           } else {
-            final method = (orderData['paymentMethod'] ?? '').toString().toLowerCase();
-            if (method == 'wallet_points' ||
-                method == 'points' ||
-                method == 'loyalty' ||
-                method.contains('point') ||
-                method.contains('wallet')) {
+            final method = (orderData['paymentMethod'] ?? '').toString();
+            if (isPointsOrLoyaltyMethod(method)) {
               orderPoints = amt;
             }
           }
+          orderPoints = orderPoints.clamp(0.0, amt).toDouble();
           pointsRevenue += orderPoints;
-          realMoneyRevenue += (amt - orderPoints).clamp(0.0, double.infinity);
 
           billableOrderData.add(orderData);
         }
       }
 
       // Pre-fetch unique menu item costs in parallel to eliminate N+1 database roundtrips
+      final effectiveRecipeControl =
+          recipeStockControlEnabled ?? await _isRecipeStockControlEnabled();
+      final branchScopeKey = sortedBranchIds.isEmpty
+          ? 'all'
+          : sortedBranchIds.join(',');
+      const itemCostKeys = [
+        'dishCost',
+        'recipeCost',
+        'costOfDish',
+        'foodCost',
+        'costPrice',
+        'unitCost',
+        'costPerUnit',
+        'cost',
+      ];
+      const subItemCostKeys = [
+        'dishCost',
+        'recipeCost',
+        'foodCost',
+        'costPrice',
+        'unitCost',
+        'costPerUnit',
+        'cost',
+      ];
+
       final Set<String> uniqueMenuItemIds = {};
       for (final orderDoc in orders) {
         final orderData = orderDoc.data();
-        if (!AppConstants.isRevenueOrder(orderData)) {
+        if (!_isCountableRevenueOrder(orderData)) {
           continue;
         }
         final rawItems = orderData['items'] ?? orderData['orderItems'] ?? [];
@@ -369,19 +450,42 @@ class ProfitLossService {
         for (final rawItem in items) {
           if (rawItem is! Map) continue;
           final item = Map<String, dynamic>.from(rawItem);
-          final menuItemId = (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? item['id'] ?? '').toString().trim();
+          final qty = _doubleFromValue(item['quantity']);
+          if (qty <= 0) continue;
 
-          final itemCostSnapshot = _firstPositive([
-            item['dishCost'],
-            item['recipeCost'],
-            item['costOfDish'],
-            item['foodCost'],
-            item['unitCost'],
-            item['costPerUnit'],
-            item['cost'],
-          ]);
-          if (itemCostSnapshot <= 0 && menuItemId.isNotEmpty) {
+          final menuItemId = (item['menuItemId'] ??
+                  item['itemId'] ??
+                  item['productId'] ??
+                  item['id'] ??
+                  '')
+              .toString()
+              .trim();
+
+          final explicitCost = _explicitNonNegativeCost(item, itemCostKeys);
+          // Treat explicit 0.0 (or <= 0) as unresolved so we still try menu/recipe lookups.
+          if ((explicitCost == null || explicitCost <= 0) &&
+              menuItemId.isNotEmpty) {
             uniqueMenuItemIds.add(menuItemId);
+          }
+          final rawSubItems = item['comboSubItems'];
+          if (rawSubItems is Iterable) {
+            for (final sub in rawSubItems) {
+              if (sub is! Map) continue;
+              final subCost = _explicitNonNegativeCost(
+                Map<String, dynamic>.from(sub),
+                subItemCostKeys,
+              );
+              final subId = (sub['menuItemId'] ??
+                      sub['itemId'] ??
+                      sub['productId'] ??
+                      sub['id'] ??
+                      '')
+                  .toString()
+                  .trim();
+              if ((subCost == null || subCost <= 0) && subId.isNotEmpty) {
+                uniqueMenuItemIds.add(subId);
+              }
+            }
           }
         }
       }
@@ -390,17 +494,20 @@ class ProfitLossService {
       if (uniqueMenuItemIds.isNotEmpty) {
         final costResults = await Future.wait(
           uniqueMenuItemIds.map((id) async {
-            final cost = await _resolveDishCost(id);
+            final cost = await _resolveDishCost(id, branchScopeKey: branchScopeKey);
             return MapEntry(id, cost);
           }),
         );
         dishCostCache.addEntries(costResults);
       }
 
+      final warnings = <String>[];
       double totalCogs = 0.0;
+      int totalSoldLines = 0;
+      int missingCostItemCount = 0;
       for (final orderDoc in orders) {
         final orderData = orderDoc.data();
-        if (!AppConstants.isRevenueOrder(orderData)) {
+        if (!_isCountableRevenueOrder(orderData)) {
           continue;
         }
 
@@ -410,38 +517,87 @@ class ProfitLossService {
         for (final rawItem in items) {
           if (rawItem is! Map) continue;
           final item = Map<String, dynamic>.from(rawItem);
-          final menuItemId =
-              (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? item['id'] ?? '')
-                  .toString().trim();
           final qty = _doubleFromValue(item['quantity']);
-          final safeQty = qty > 0 ? qty : 1.0;
+          if (qty <= 0) continue;
+          totalSoldLines++;
 
-          final itemCostSnapshot = _firstPositive([
-            item['dishCost'],
-            item['recipeCost'],
-            item['costOfDish'],
-            item['foodCost'],
-            item['unitCost'],
-            item['costPerUnit'],
-            item['cost'],
-          ]);
+          final menuItemId = (item['menuItemId'] ??
+                  item['itemId'] ??
+                  item['productId'] ??
+                  item['id'] ??
+                  '')
+              .toString()
+              .trim();
 
-          if (itemCostSnapshot > 0) {
-            totalCogs += itemCostSnapshot * safeQty;
+          final explicitCost = _explicitNonNegativeCost(item, itemCostKeys);
+
+          if (explicitCost != null && explicitCost > 0) {
+            totalCogs += explicitCost * qty;
             continue;
           }
 
-          if (menuItemId.isEmpty) continue;
-          totalCogs += (dishCostCache[menuItemId] ?? 0.0) * safeQty;
+          // Expand comboSubItems for COGS when combo item has no positive explicit cost
+          final rawSubItems = item['comboSubItems'];
+          if (rawSubItems is Iterable && rawSubItems.isNotEmpty) {
+            double comboUnitCost = 0.0;
+            bool missingSubCost = false;
+            for (final sub in rawSubItems) {
+              if (sub is! Map) continue;
+              final subMap = Map<String, dynamic>.from(sub);
+              final subQtyRaw = _doubleFromValue(subMap['quantity']);
+              final subQty = subQtyRaw > 0 ? subQtyRaw : 1.0;
+              final subExplicit = _explicitNonNegativeCost(subMap, subItemCostKeys);
+              if (subExplicit != null && subExplicit > 0) {
+                comboUnitCost += subExplicit * subQty;
+                continue;
+              }
+              final subId = (subMap['menuItemId'] ??
+                      subMap['itemId'] ??
+                      subMap['productId'] ??
+                      subMap['id'] ??
+                      '')
+                  .toString()
+                  .trim();
+              final subResolved =
+                  subId.isNotEmpty ? (dishCostCache[subId] ?? 0.0) : 0.0;
+              if (subResolved > 0) {
+                comboUnitCost += subResolved * subQty;
+              } else {
+                missingSubCost = true;
+              }
+            }
+            if (comboUnitCost > 0) {
+              totalCogs += comboUnitCost * qty;
+              if (missingSubCost) missingCostItemCount++;
+              continue;
+            }
+          }
+
+          // Never silently bypass explicit 0.0 — resolve from menu item / recipe cache
+          // and mark missing if still <= 0.
+          if (menuItemId.isEmpty) {
+            missingCostItemCount++;
+            continue;
+          }
+          final resolvedCost = dishCostCache[menuItemId] ?? 0.0;
+          if (resolvedCost <= 0) {
+            missingCostItemCount++;
+            continue;
+          }
+          totalCogs += resolvedCost * qty;
         }
       }
 
-      final warnings = <String>[];
+      final recipeCogs = totalCogs;
+      final missingCostPct = totalSoldLines > 0
+          ? _roundMoney((missingCostItemCount / totalSoldLines) * 100)
+          : 0.0;
+
       // Fetch independent P&L inputs in parallel instead of sequentially.
       final parallelResults = await Future.wait<dynamic>([
         _fetchWasteLoss(normalizedBranchIds, startOfDay, endOfDay),
         _fetchTransferOutCredit(normalizedBranchIds, startOfDay, endOfDay),
-        _getExpenseAccrualRowsForScope(
+        _getExpenseAccrualRowsAndPurchasesForScope(
           normalizedBranchIds,
           startOfDay,
           endOfDay,
@@ -451,9 +607,57 @@ class ProfitLossService {
       ]);
       final wasteLoss = parallelResults[0] as double;
       final transferOutCredit = parallelResults[1] as double;
-      final expenseRows =
-          parallelResults[2] as List<Map<String, dynamic>>;
+      final expenseData = parallelResults[2]
+          as ({List<Map<String, dynamic>> rows, double purchaseExpenses});
+      final expenseRows = expenseData.rows;
+      final purchaseExpensesInPeriod = expenseData.purchaseExpenses;
       final aggregatorConfigs = parallelResults[3] as List<AggregatorConfig>;
+
+      final allLinesMissingRecipeCost = totalSoldLines > 0 &&
+          recipeCogs <= 0 &&
+          missingCostItemCount == totalSoldLines;
+      final bool isCogsReliable;
+      final String cogsBasis;
+      double? periodicCogsAmount;
+
+      if (!effectiveRecipeControl) {
+        cogsBasis = 'periodic_inventory';
+        isCogsReliable = false;
+        periodicCogsAmount =
+            purchaseExpensesInPeriod > 0 ? _roundMoney(purchaseExpensesInPeriod) : null;
+        final periodicNote = periodicCogsAmount != null
+            ? ' Periodic purchase estimate for this period: ${periodicCogsAmount.toStringAsFixed(2)}.'
+            : '';
+        warnings.add(
+          'Recipe stock control is disabled: sales-level recipe COGS is unavailable, so gross profit and food cost % are not reliable.$periodicNote',
+        );
+      } else if (allLinesMissingRecipeCost) {
+        cogsBasis = 'incomplete_recipe_cost';
+        isCogsReliable = false;
+        periodicCogsAmount =
+            purchaseExpensesInPeriod > 0 ? _roundMoney(purchaseExpensesInPeriod) : null;
+        final periodicNote = periodicCogsAmount != null
+            ? ' Periodic purchase estimate for this period: ${periodicCogsAmount.toStringAsFixed(2)}.'
+            : '';
+        warnings.add(
+          'All $totalSoldLines sold item line(s) lacked a dish or recipe cost (100% missing): do NOT interpret gross profit as 100% or food cost as 0%.$periodicNote',
+        );
+      } else if (missingCostPct > 5.0 ||
+          (missingCostItemCount > 0 && recipeCogs <= 0)) {
+        cogsBasis = 'incomplete_recipe_cost';
+        isCogsReliable = false;
+        warnings.add(
+          '$missingCostItemCount of $totalSoldLines sold item line(s) (${missingCostPct.toStringAsFixed(1)}%) lacked a dish or recipe cost; COGS is unreliable and gross profit may be overstated.',
+        );
+      } else {
+        cogsBasis = 'recipe_cost';
+        isCogsReliable = true;
+        if (missingCostItemCount > 0) {
+          warnings.add(
+            '$missingCostItemCount of $totalSoldLines sold item line(s) (${missingCostPct.toStringAsFixed(1)}%) lacked a dish or recipe cost; COGS may be understated.',
+          );
+        }
+      }
 
       // COGS is calculated from completed POS sales + waste loss minus transfer-out credits
       final rawEffectiveCogs = totalCogs + wasteLoss - transferOutCredit;
@@ -465,20 +669,15 @@ class ProfitLossService {
       final effectiveCogs = rawEffectiveCogs
           .clamp(0.0, double.infinity)
           .toDouble();
-      final grossProfit = totalRevenue - effectiveCogs;
-      final foodCostPct =
-          totalRevenue > 0 ? (effectiveCogs / totalRevenue) * 100 : 0.0;
 
       // ── 2. Operating Expenses (accrual basis) ────────────────────────────
       final Map<String, double> expensesByCategory = {};
-      double totalOperatingExpenses = 0.0;
 
       for (final row in expenseRows) {
         final categoryStr = row['category']?.toString() ?? 'other';
         final amount = (row['amount'] as num?)?.toDouble() ?? 0.0;
         expensesByCategory[categoryStr] =
             (expensesByCategory[categoryStr] ?? 0) + amount;
-        totalOperatingExpenses += amount;
       }
 
       final aggregatorSummary = AggregatorService.summarizeOrders(
@@ -486,9 +685,16 @@ class ProfitLossService {
         configs: aggregatorConfigs,
         billableOnly: false,
       );
-      final aggregatorCostImpact = aggregatorSummary.aggregatorDeductions +
-          aggregatorSummary.ownRiderCost;
-      totalOperatingExpenses += aggregatorCostImpact;
+      if (aggregatorSummary.aggregatorDeductions > 0) {
+        expensesByCategory['aggregator_commission'] =
+            _roundMoney((expensesByCategory['aggregator_commission'] ?? 0) +
+                aggregatorSummary.aggregatorDeductions);
+      }
+      if (aggregatorSummary.ownRiderCost > 0) {
+        expensesByCategory['aggregator_own_rider'] =
+            _roundMoney((expensesByCategory['aggregator_own_rider'] ?? 0) +
+                aggregatorSummary.ownRiderCost);
+      }
 
       // ── 3. Labour Cost — Priority: Saved Run > Live Projection ─────────────
       // BUG FIX: Never use a new PayrollConfigService() — its cache is empty.
@@ -600,7 +806,8 @@ class ProfitLossService {
             for (final doc in staffSnap.docs) {
               final data = doc.data();
               final status = (data['status'] ?? '').toString().toLowerCase().trim();
-              if (status.isEmpty || status == 'active') {
+              final isActive = data['isActive'] != false;
+              if (isActive && (status.isEmpty || status == 'active')) {
                 targetStaffIds.add(doc.id);
               }
             }
@@ -731,58 +938,118 @@ class ProfitLossService {
               shifts: shiftsByStaff[staffId] ?? const [],
               joiningDate: _dateFromValue(sd['joiningDate']),
               createdAt: _dateFromValue(sd['createdAt']),
+              terminationDate: _dateFromValue(sd['terminationDate']),
             );
 
-            accruedLabourCost += projection.netPay;
+            double staffProration = 1.0;
+            if (normalizedBranchIds.isNotEmpty && staffBranchIds.length > 1) {
+              final overlapCount = staffBranchIds
+                  .where(normalizedBranchIds.contains)
+                  .length;
+              staffProration =
+                  (overlapCount / staffBranchIds.length).clamp(0.0, 1.0).toDouble();
+            } else if (normalizedBranchIds.isNotEmpty &&
+                payrollBranchIds.length > 1) {
+              final overlapCount = payrollBranchIds
+                  .where(normalizedBranchIds.contains)
+                  .length;
+              staffProration = (overlapCount / payrollBranchIds.length)
+                  .clamp(0.0, 1.0)
+                  .toDouble();
+            }
+
+            accruedLabourCost += projection.netPay * staffProration;
           }
           staffCount =
               staffCount < monthStaffCount ? monthStaffCount : staffCount;
         }
       }
 
-      final totalLabourCost = accruedLabourCost;
+      final roundedTotalRevenue = _roundMoney(totalRevenue);
+      final roundedTotalDiscounts = _roundMoney(totalDiscounts);
+      final roundedTotalTax = _roundMoney(totalTax);
+      final roundedTotalRefunds = _roundMoney(totalRefunds);
+      final roundedPointsRevenue = _roundMoney(pointsRevenue);
+      final roundedRealMoneyRevenue =
+          _roundMoney((roundedTotalRevenue - roundedPointsRevenue).clamp(0.0, double.infinity));
+      final roundedEffectiveCogs = _roundMoney(effectiveCogs);
+      final roundedWasteLoss = _roundMoney(wasteLoss);
+      final roundedTransferCredit = _roundMoney(transferOutCredit);
+      final roundedGrossProfit =
+          _roundMoney(roundedTotalRevenue - roundedEffectiveCogs);
+      final roundedFoodCostPct = roundedTotalRevenue > 0
+          ? _roundMoney((roundedEffectiveCogs / roundedTotalRevenue) * 100)
+          : 0.0;
+      final roundedExpensesByCategory = <String, double>{
+        for (final entry in expensesByCategory.entries)
+          entry.key: _roundMoney(entry.value),
+      };
+      final roundedTotalOperatingExpenses = _roundMoney(
+        roundedExpensesByCategory.values.fold<double>(0.0, (a, b) => a + b),
+      );
+      final roundedTotalLabourCost = _roundMoney(accruedLabourCost);
 
       // ── 4. Net Profit ──────────────────────────────────────────────────────
-      final netProfit = grossProfit - totalOperatingExpenses - totalLabourCost;
-      final netMarginPct =
-          totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0.0;
+      final roundedNetProfit = _roundMoney(
+        roundedGrossProfit - roundedTotalOperatingExpenses - roundedTotalLabourCost,
+      );
+      final roundedNetMarginPct = roundedTotalRevenue > 0
+          ? _roundMoney((roundedNetProfit / roundedTotalRevenue) * 100)
+          : 0.0;
 
-      final totalCosts = effectiveCogs + totalOperatingExpenses + totalLabourCost;
-      final pointsFraction = totalRevenue > 0 ? (pointsRevenue / totalRevenue) : 0.0;
-      final realMoneyFraction = totalRevenue > 0 ? (realMoneyRevenue / totalRevenue) : 0.0;
+      final totalCosts = roundedEffectiveCogs +
+          roundedTotalOperatingExpenses +
+          roundedTotalLabourCost;
+      final pointsFraction = roundedTotalRevenue > 0
+          ? (roundedPointsRevenue / roundedTotalRevenue)
+          : 0.0;
 
-      final pointsProfit = _roundMoney(pointsRevenue - (totalCosts * pointsFraction));
-      final realMoneyProfit = _roundMoney(realMoneyRevenue - (totalCosts * realMoneyFraction));
+      final pointsProfit =
+          _roundMoney(roundedPointsRevenue - (totalCosts * pointsFraction));
+      final realMoneyProfit = _roundMoney(roundedNetProfit - pointsProfit);
 
-      final grossSales = totalRevenue + totalDiscounts + totalRefunds;
+      final roundedTotalRefundsExTax = _roundMoney(totalRefundsExTax);
+      final grossSales = _roundMoney(
+          roundedTotalRevenue + roundedTotalDiscounts + roundedTotalRefundsExTax);
       final snapshot = ProfitLossSnapshot(
-        totalRevenue: totalRevenue,
+        totalRevenue: roundedTotalRevenue,
         grossSales: grossSales,
-        totalDiscounts: totalDiscounts,
-        totalTax: totalTax,
-        totalRefunds: totalRefunds,
-        realMoneyRevenue: realMoneyRevenue,
-        pointsRevenue: pointsRevenue,
+        totalDiscounts: roundedTotalDiscounts,
+        totalTax: roundedTotalTax,
+        totalRefunds: roundedTotalRefunds,
+        refundsInPeriod: roundedTotalRefunds,
+        realMoneyRevenue: roundedRealMoneyRevenue,
+        pointsRevenue: roundedPointsRevenue,
         realMoneyProfit: realMoneyProfit,
         pointsProfit: pointsProfit,
         warnings: warnings,
-        totalCogs: effectiveCogs,
-        wasteLoss: wasteLoss,
-        interBranchTransferCredit: transferOutCredit,
-        grossProfit: grossProfit,
-        foodCostPct: foodCostPct,
-        totalOperatingExpenses: totalOperatingExpenses,
-        expensesByCategory: expensesByCategory,
+        totalCogs: roundedEffectiveCogs,
+        wasteLoss: roundedWasteLoss,
+        interBranchTransferCredit: roundedTransferCredit,
+        grossProfit: roundedGrossProfit,
+        foodCostPct: roundedFoodCostPct,
+        totalSoldLines: totalSoldLines,
+        missingCostItemCount: missingCostItemCount,
+        missingCostPct: missingCostPct,
+        isCogsReliable: isCogsReliable,
+        cogsBasis: cogsBasis,
+        recipeStockControlEnabled: effectiveRecipeControl,
+        periodicCogsAmount: periodicCogsAmount,
+        totalOperatingExpenses: roundedTotalOperatingExpenses,
+        expensesByCategory: roundedExpensesByCategory,
         aggregatorOrderCount: aggregatorSummary.orderCount,
-        aggregatorGrossSales: aggregatorSummary.grossSales,
-        aggregatorDeductions: aggregatorSummary.aggregatorDeductions,
-        aggregatorOwnRiderCost: aggregatorSummary.ownRiderCost,
-        aggregatorDeductionsBySource: aggregatorSummary.deductionsBySource,
-        totalLabourCost: totalLabourCost,
+        aggregatorGrossSales: _roundMoney(aggregatorSummary.grossSales),
+        aggregatorDeductions: _roundMoney(aggregatorSummary.aggregatorDeductions),
+        aggregatorOwnRiderCost: _roundMoney(aggregatorSummary.ownRiderCost),
+        aggregatorDeductionsBySource: {
+          for (final e in aggregatorSummary.deductionsBySource.entries)
+            e.key: _roundMoney(e.value),
+        },
+        totalLabourCost: roundedTotalLabourCost,
         staffCount: staffCount,
         rangeDays: rangeDays,
-        netProfit: netProfit,
-        netMarginPct: netMarginPct,
+        netProfit: roundedNetProfit,
+        netMarginPct: roundedNetMarginPct,
         labourCostFromSavedRun: labourFromSavedRun,
       );
 
@@ -790,12 +1057,13 @@ class ProfitLossService {
         final cacheRef = _db.collection('financial_statement_cache').doc(cacheId);
         try {
           await cacheRef.set({
+            'schemaVersion': _cacheSchemaVersion,
             'incomeStatement': snapshot.toMap(),
             'cachedAt': FieldValue.serverTimestamp(),
             'isCompleted': false,
           }, SetOptions(merge: true));
-        } catch (e) {
-          debugPrint('Failed to write MTD cache: $e');
+        } catch (_) {
+          // Non-superadmin users may lack write access to financial_statement_cache.
         }
       }
 
@@ -810,23 +1078,317 @@ class ProfitLossService {
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 
-  static double _roundMoney(double value) =>
-      (value * 100).roundToDouble() / 100;
+  static double _roundMoney(double value) {
+    if (!value.isFinite) return 0.0;
+    final rounded = (value * 100).roundToDouble() / 100;
+    return rounded == 0 ? 0.0 : rounded;
+  }
 
-  Future<List<Map<String, dynamic>>> _getExpenseAccrualRowsForScope(
+  /// Decomposes a single order into ex-tax, ex-tip net revenue, stripped tax,
+  /// stripped tip, and ex-tax refund so P&L `totalRevenue`, `totalTax`, and
+  /// `grossSales` stay strictly consistent even when orders include delivery
+  /// fees, exclusive/inclusive taxes, tips, or partial/full refunds.
+  @visibleForTesting
+  static ({
+    double rawAmt,
+    double netRevenue,
+    double netTax,
+    double netTip,
+    double taxStripped,
+    double tipStripped,
+    double refund,
+    double refundExTax,
+    double discount,
+  }) computeOrderRevenueBreakdown(Map<String, dynamic> orderData) {
+    double tryParse(dynamic value) {
+      if (value is num) {
+        final d = value.toDouble();
+        return d.isFinite ? d : 0.0;
+      }
+      if (value is String) {
+        final parsed = double.tryParse(value.replaceAll(',', '').trim());
+        return (parsed != null && parsed.isFinite) ? parsed : 0.0;
+      }
+      return 0.0;
+    }
+
+    double firstPos(Iterable<dynamic> values) {
+      for (final value in values) {
+        final parsed = tryParse(value);
+        if (parsed > 0) return parsed;
+      }
+      return 0.0;
+    }
+
+    final rawAmt = firstPos([
+      orderData['totalAmount'],
+      orderData['grandTotal'],
+      orderData['finalTotal'],
+      orderData['netTotal'],
+      orderData['amount'],
+      orderData['total'],
+    ]);
+    final orderRefund = tryParse(
+      orderData['refundAmount'] ?? orderData['refundedAmount'],
+    ).clamp(0.0, rawAmt).toDouble();
+    final orderDiscount = DiscountEngine.resolveOrderDiscount(orderData);
+    final subtotal = firstPos([
+      orderData['subtotal'],
+      orderData['subTotal'],
+      orderData['itemsTotal'],
+    ]);
+    final deliveryFee = firstPos([
+      orderData['deliveryFee'],
+      orderData['deliveryCharge'],
+      orderData['delivery_fee'],
+    ]);
+    final orderTaxRecorded = firstPos([
+      orderData['taxAmount'],
+      orderData['vatAmount'],
+      orderData['tax'],
+    ]);
+    final exclusiveTax = firstPos([orderData['exclusiveTaxAmount']]);
+    final inclusiveTax = firstPos([orderData['inclusiveTaxAmount']]);
+    final tipAmount = firstPos([
+      orderData['tipAmount'],
+      orderData['tip'],
+      orderData['tips'],
+    ]);
+    final taxInclusive = orderData['taxInclusive'] == true ||
+        orderData['isTaxInclusive'] == true ||
+        orderData['pricesIncludeTax'] == true;
+    final taxExplicitlyIncluded = orderData['taxIncludedInTotal'] == true;
+    final taxExplicitlyExcluded = orderData['taxIncludedInTotal'] == false;
+
+    final exTaxNet = subtotal > 0
+        ? (subtotal - orderDiscount + deliveryFee)
+            .clamp(0.0, double.infinity)
+            .toDouble()
+        : deliveryFee;
+
+    double taxToStrip = 0.0;
+    double exclusiveTaxStripped = 0.0;
+    if (inclusiveTax > 0 || exclusiveTax > 0) {
+      final inclusiveStrip = inclusiveTax.clamp(0.0, rawAmt).toDouble();
+      if (exclusiveTax > 0 && !taxExplicitlyExcluded) {
+        final maxExclusive =
+            (rawAmt - inclusiveStrip).clamp(0.0, double.infinity).toDouble();
+        if (taxExplicitlyIncluded ||
+            rawAmt + 0.01 >= exTaxNet + exclusiveTax) {
+          exclusiveTaxStripped =
+              exclusiveTax.clamp(0.0, maxExclusive).toDouble();
+        }
+      }
+      taxToStrip =
+          (inclusiveStrip + exclusiveTaxStripped).clamp(0.0, rawAmt).toDouble();
+    } else if (orderTaxRecorded > 0) {
+      if (taxInclusive) {
+        taxToStrip = orderTaxRecorded.clamp(0.0, rawAmt).toDouble();
+      } else if (!taxExplicitlyExcluded &&
+          (taxExplicitlyIncluded ||
+              rawAmt + 0.01 >= exTaxNet + orderTaxRecorded)) {
+        exclusiveTaxStripped = orderTaxRecorded.clamp(0.0, rawAmt).toDouble();
+        taxToStrip = exclusiveTaxStripped;
+      }
+    }
+
+    double tipToStrip = 0.0;
+    if (tipAmount > 0) {
+      final maxTip =
+          (rawAmt - taxToStrip).clamp(0.0, double.infinity).toDouble();
+      if (orderData['tipIncludedInTotal'] == true) {
+        tipToStrip = tipAmount.clamp(0.0, maxTip).toDouble();
+      } else if (subtotal > 0) {
+        final remainingExcess = (rawAmt - exTaxNet - exclusiveTaxStripped)
+            .clamp(0.0, double.infinity)
+            .toDouble();
+        if (remainingExcess >= tipAmount - 0.01) {
+          tipToStrip = tipAmount.clamp(0.0, maxTip).toDouble();
+        }
+      }
+    }
+
+    final refundFactor = rawAmt > 0
+        ? ((rawAmt - orderRefund) / rawAmt).clamp(0.0, 1.0).toDouble()
+        : 0.0;
+    final netOrderTax = taxToStrip * refundFactor;
+    final netOrderTip = tipToStrip * refundFactor;
+    final amt = (rawAmt - orderRefund - netOrderTax - netOrderTip)
+        .clamp(0.0, double.infinity)
+        .toDouble();
+    final exTaxBasis =
+        (rawAmt - taxToStrip - tipToStrip).clamp(0.0, double.infinity).toDouble();
+    final orderRefundExTax =
+        rawAmt > 0 ? orderRefund * (exTaxBasis / rawAmt) : 0.0;
+
+    return (
+      rawAmt: rawAmt,
+      netRevenue: amt,
+      netTax: netOrderTax,
+      netTip: netOrderTip,
+      taxStripped: taxToStrip,
+      tipStripped: tipToStrip,
+      refund: orderRefund,
+      refundExTax: orderRefundExTax,
+      discount: orderDiscount,
+    );
+  }
+
+  /// DST-safe calendar-day difference (inclusive).
+  @visibleForTesting
+  static int calculateRangeDays(DateTime start, DateTime end) {
+    return DateTime.utc(end.year, end.month, end.day)
+            .difference(DateTime.utc(start.year, start.month, start.day))
+            .inDays +
+        1;
+  }
+
+  /// Returns true only for loyalty/points redemption payment methods,
+  /// excluding prepaid cash/company wallets.
+  static bool isPointsOrLoyaltyMethod(String rawMethod) {
+    final method = rawMethod.toLowerCase().trim();
+    if (method.isEmpty) return false;
+    return method == 'wallet_points' ||
+        method == 'points' ||
+        method == 'loyalty' ||
+        method == 'loyalty_points' ||
+        method == 'reward_points' ||
+        method == 'rewards' ||
+        method.contains('point') ||
+        method.contains('loyalty') ||
+        method.contains('redeem');
+  }
+
+  /// Advance [current] by [frequency], clamping day-of-month to the target
+  /// month's last day (e.g. Jan 31 + 1m → Feb 28 / Feb 29 on leap years).
+  @visibleForTesting
+  static DateTime nextExpenseOccurrence(
+    DateTime current,
+    ExpenseFrequency frequency, {
+    int? anchorDay,
+  }) {
+    DateTime build(int year, int month, int day) => current.isUtc
+        ? DateTime.utc(year, month, day, current.hour, current.minute)
+        : DateTime(year, month, day, current.hour, current.minute);
+
+    DateTime addMonthsClamped(int monthsToAdd) {
+      final totalMonths = current.year * 12 + (current.month - 1) + monthsToAdd;
+      final targetYear = totalMonths ~/ 12;
+      final targetMonth = (totalMonths % 12) + 1;
+      final lastDay = DateTime.utc(targetYear, targetMonth + 1, 0).day;
+      final clampedDay = (anchorDay ?? current.day).clamp(1, lastDay);
+      return build(targetYear, targetMonth, clampedDay);
+    }
+
+    switch (frequency) {
+      case ExpenseFrequency.daily:
+        return build(current.year, current.month, current.day + 1);
+      case ExpenseFrequency.weekly:
+        return build(current.year, current.month, current.day + 7);
+      case ExpenseFrequency.monthly:
+        return addMonthsClamped(1);
+      case ExpenseFrequency.quarterly:
+        return addMonthsClamped(3);
+      case ExpenseFrequency.yearly:
+        return addMonthsClamped(12);
+      case ExpenseFrequency.oneTime:
+        return DateTime(9999);
+    }
+  }
+
+  bool _isCountableRevenueOrder(Map<String, dynamic> orderData) {
+    final status = (orderData['status'] ?? orderData['orderStatus'] ?? '')
+        .toString()
+        .toLowerCase()
+        .trim();
+    final paymentStatus =
+        (orderData['paymentStatus'] ?? '').toString().toLowerCase().trim();
+    if (status == 'void' ||
+        status == 'voided' ||
+        status == 'failed' ||
+        status == 'cancelled' ||
+        status == 'canceled' ||
+        status == 'refunded' ||
+        paymentStatus == 'void' ||
+        paymentStatus == 'voided' ||
+        paymentStatus == 'failed') {
+      return false;
+    }
+    return AppConstants.isRevenueOrder(orderData);
+  }
+
+  Future<bool> _isRecipeStockControlEnabled() async {
+    final memo = _recipeControlMemo;
+    final now = TimeUtils.nowQatar();
+    if (memo != null && now.difference(memo.fetchedAt) < _featureConfigCacheTtl) {
+      return memo.enabled;
+    }
+    try {
+      final doc = await _db
+          .collection(AppFeatureService.configCollection)
+          .doc(AppFeatureService.configDocument)
+          .get();
+      if (!doc.exists || doc.data() == null) {
+        _recipeControlMemo = (enabled: true, fetchedAt: now);
+        return true;
+      }
+      final data = doc.data()!;
+      final root = data['features'] is Map
+          ? Map<String, dynamic>.from(data['features'] as Map)
+          : data;
+      final supplyChain = root['supply_chain'];
+      bool enabled = true;
+      if (supplyChain is Map) {
+        if (supplyChain['enabled'] == false || supplyChain['recipes'] == false) {
+          enabled = false;
+        }
+      }
+      _recipeControlMemo = (enabled: enabled, fetchedAt: now);
+      return enabled;
+    } catch (_) {
+      // Safe default when AppFeatureService config is unavailable (e.g. unit tests
+      // or restricted rules): do not falsely flag recipe control as disabled.
+      return true;
+    }
+  }
+
+  Future<({List<Map<String, dynamic>> rows, double purchaseExpenses})>
+      _getExpenseAccrualRowsAndPurchasesForScope(
     List<String> branchIds,
     DateTime start,
     DateTime end, [
     List<String>? warnings,
   ]) async {
     final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
-    final expenseDocs = await _fetchExpenseDocsForScope(normalizedBranchIds);
+    final expenseDocs = await _fetchExpenseDocsForScope(normalizedBranchIds, end: end);
     final rows = <Map<String, dynamic>>[];
+    double purchaseExpenses = 0.0;
     for (final doc in expenseDocs) {
+      final rawData = doc.data();
+      final rawStatus =
+          (rawData['status'] ?? '').toString().toLowerCase().trim();
       final expense = ExpenseModel.fromFirestore(doc);
       if (_isPayrollExpense(expense)) continue;
-      if (_isInventoryPurchaseExpense(expense)) continue;
       if (ExpenseService.isCancelledOrVoided(expense)) continue;
+      if (expense.status == ExpenseStatus.paused) continue;
+      final payableStatus = (expense.extraFields['payableStatus'] ?? '')
+          .toString()
+          .toLowerCase()
+          .trim();
+      if (rawStatus == 'draft' ||
+          rawStatus == 'rejected' ||
+          rawStatus == 'paused' ||
+          rawStatus == 'void' ||
+          rawStatus == 'voided' ||
+          rawStatus == 'failed' ||
+          payableStatus == 'draft' ||
+          payableStatus == 'rejected' ||
+          payableStatus == 'paused' ||
+          payableStatus == 'void' ||
+          payableStatus == 'voided' ||
+          payableStatus == 'failed') {
+        continue;
+      }
       final proration = normalizedBranchIds.isEmpty
           ? 1.0
           : ExpenseService.prorationFactorForBranches(
@@ -835,20 +1397,23 @@ class ProfitLossService {
             );
       if (proration <= 0) continue;
       final accruedAmount = _expenseAccrualForRange(expense, start, end, warnings);
-      if (accruedAmount > 0) {
-        rows.add({
-          'expenseId': expense.id,
-          'title': expense.title,
-          'category': expense.category.name,
-          'amount': accruedAmount * proration,
-          'rawAmount': accruedAmount,
-          'date': expense.startDate,
-          'branchIds': expense.branchIds,
-          'basis': 'accrual',
-        });
+      if (accruedAmount <= 0) continue;
+      if (_isInventoryPurchaseExpense(expense)) {
+        purchaseExpenses += accruedAmount * proration;
+        continue;
       }
+      rows.add({
+        'expenseId': expense.id,
+        'title': expense.title,
+        'category': expense.category.name,
+        'amount': accruedAmount * proration,
+        'rawAmount': accruedAmount,
+        'date': expense.startDate,
+        'branchIds': expense.branchIds,
+        'basis': 'accrual',
+      });
     }
-    return rows;
+    return (rows: rows, purchaseExpenses: purchaseExpenses);
   }
 
   double _expenseAccrualForRange(
@@ -872,6 +1437,7 @@ class ProfitLossService {
     final stop = expense.endDate != null && expense.endDate!.isBefore(end)
         ? expense.endDate!
         : end;
+    final anchorDay = expense.startDate.day;
     var cursor = DateTime(
       expense.startDate.year,
       expense.startDate.month,
@@ -882,7 +1448,11 @@ class ProfitLossService {
     var occurrences = 0;
     while (!cursor.isAfter(stop) && occurrences < 2400) {
       if (!cursor.isBefore(start)) occurrences++;
-      cursor = _nextExpenseOccurrence(cursor, expense.frequency);
+      cursor = nextExpenseOccurrence(
+        cursor,
+        expense.frequency,
+        anchorDay: anchorDay,
+      );
     }
     // EXP-1 FIX: Log a warning when the iteration cap is reached so admins
     // can detect potential accrual truncation for very long recurring expenses.
@@ -894,54 +1464,24 @@ class ProfitLossService {
     return occurrences * expense.amount;
   }
 
-  DateTime _nextExpenseOccurrence(
-    DateTime current,
-    ExpenseFrequency frequency,
-  ) {
-    switch (frequency) {
-      case ExpenseFrequency.daily:
-        return current.isUtc
-            ? DateTime.utc(current.year, current.month, current.day + 1,
-                current.hour, current.minute)
-            : DateTime(current.year, current.month, current.day + 1,
-                current.hour, current.minute);
-      case ExpenseFrequency.weekly:
-        return current.isUtc
-            ? DateTime.utc(current.year, current.month, current.day + 7,
-                current.hour, current.minute)
-            : DateTime(current.year, current.month, current.day + 7,
-                current.hour, current.minute);
-      case ExpenseFrequency.monthly:
-        return current.isUtc
-            ? DateTime.utc(current.year, current.month + 1, current.day,
-                current.hour, current.minute)
-            : DateTime(current.year, current.month + 1, current.day,
-                current.hour, current.minute);
-      case ExpenseFrequency.quarterly:
-        return current.isUtc
-            ? DateTime.utc(current.year, current.month + 3, current.day,
-                current.hour, current.minute)
-            : DateTime(current.year, current.month + 3, current.day,
-                current.hour, current.minute);
-      case ExpenseFrequency.yearly:
-        return current.isUtc
-            ? DateTime.utc(current.year + 1, current.month, current.day,
-                current.hour, current.minute)
-            : DateTime(current.year + 1, current.month, current.day,
-                current.hour, current.minute);
-      case ExpenseFrequency.oneTime:
-        return DateTime(9999);
-    }
-  }
-
   bool _isDateInRange(DateTime value, DateTime start, DateTime end) =>
       !value.isBefore(start) && !value.isAfter(end);
 
   Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
-      _fetchExpenseDocsForScope(List<String> branchIds) async {
+      _fetchExpenseDocsForScope(
+    List<String> branchIds, {
+    DateTime? end,
+  }) async {
+    final collection = _db.collection(AppConstants.collectionExpenses);
     if (branchIds.isEmpty) {
-      final snapshot =
-          await _db.collection(AppConstants.collectionExpenses).get();
+      Query<Map<String, dynamic>> query = collection;
+      if (end != null) {
+        query = query.where(
+          'startDate',
+          isLessThanOrEqualTo: Timestamp.fromDate(end),
+        );
+      }
+      final snapshot = await query.get();
       return snapshot.docs;
     }
 
@@ -951,10 +1491,23 @@ class ProfitLossService {
         i,
         (i + 10).clamp(0, branchIds.length),
       );
-      final snapshot = await _db
-          .collection(AppConstants.collectionExpenses)
-          .where('branchIds', arrayContainsAny: chunk)
-          .get();
+      QuerySnapshot<Map<String, dynamic>> snapshot;
+      if (end != null) {
+        try {
+          snapshot = await collection
+              .where('branchIds', arrayContainsAny: chunk)
+              .where('startDate', isLessThanOrEqualTo: Timestamp.fromDate(end))
+              .get();
+        } catch (_) {
+          snapshot = await collection
+              .where('branchIds', arrayContainsAny: chunk)
+              .get();
+        }
+      } else {
+        snapshot = await collection
+            .where('branchIds', arrayContainsAny: chunk)
+            .get();
+      }
       for (final doc in snapshot.docs) {
         docsById[doc.id] = doc;
       }
@@ -979,6 +1532,7 @@ class ProfitLossService {
         status == 'canceled' ||
         status == 'void' ||
         status == 'voided' ||
+        status == 'failed' ||
         status == 'deleted' ||
         status == 'draft' ||
         status == 'rejected';
@@ -1173,11 +1727,16 @@ class ProfitLossService {
     return docsById.values.toList();
   }
 
-  Future<double> _resolveDishCost(String menuItemId) async {
+  Future<double> _resolveDishCost(
+    String menuItemId, {
+    String branchScopeKey = 'all',
+  }) async {
     final cleanId = menuItemId.trim();
     if (cleanId.isEmpty) return 0.0;
-    final cached = _dishCostMemo[cleanId];
+    final memoKey = '$branchScopeKey::$cleanId';
+    final cached = _dishCostMemo[memoKey];
     if (cached != null &&
+        cached.cost > 0 &&
         DateTime.now().difference(cached.fetchedAt) < _dishCostCacheTtl) {
       return cached.cost;
     }
@@ -1192,10 +1751,13 @@ class ProfitLossService {
         menuData?['recipeCost'],
         menuData?['costOfDish'],
         menuData?['foodCost'],
+        menuData?['costPrice'],
+        menuData?['unitCost'],
+        menuData?['costPerUnit'],
         menuData?['cost'],
       ]);
       if (menuCost > 0) {
-        _dishCostMemo[cleanId] = (cost: menuCost, fetchedAt: DateTime.now());
+        _dishCostMemo[memoKey] = (cost: menuCost, fetchedAt: DateTime.now());
         return menuCost;
       }
 
@@ -1209,10 +1771,13 @@ class ProfitLossService {
         final rCost = _firstPositive([
           recipeSnap.docs.first.data()['totalCost'],
           recipeSnap.docs.first.data()['dishCost'],
+          recipeSnap.docs.first.data()['costPrice'],
+          recipeSnap.docs.first.data()['unitCost'],
+          recipeSnap.docs.first.data()['costPerUnit'],
           recipeSnap.docs.first.data()['cost'],
         ]);
         if (rCost > 0) {
-          _dishCostMemo[cleanId] = (cost: rCost, fetchedAt: DateTime.now());
+          _dishCostMemo[memoKey] = (cost: rCost, fetchedAt: DateTime.now());
           return rCost;
         }
       }
@@ -1230,16 +1795,22 @@ class ProfitLossService {
             final directCost = _firstPositive([
               rData['totalCost'],
               rData['dishCost'],
+              rData['costPrice'],
+              rData['unitCost'],
+              rData['costPerUnit'],
               rData['cost'],
             ]);
-            _dishCostMemo[cleanId] =
-                (cost: directCost, fetchedAt: DateTime.now());
-            return directCost;
+            if (directCost > 0) {
+              _dishCostMemo[memoKey] =
+                  (cost: directCost, fetchedAt: DateTime.now());
+              return directCost;
+            }
           }
         }
       }
 
-      _dishCostMemo[cleanId] = (cost: 0.0, fetchedAt: DateTime.now());
+      // Do NOT cache 0.0 across requests so updated costs are picked up immediately.
+      _dishCostMemo.remove(memoKey);
       return 0.0;
     } catch (e) {
       debugPrint('⚠️ [ProfitLossService] dish cost lookup failed: $e');
@@ -1309,10 +1880,14 @@ class ProfitLossService {
         if (recordedLoss > 0) {
           total += recordedLoss;
         } else {
-          final qty = _doubleFromValue(data['quantity']);
+          final qty = _doubleFromValue(data['quantity'])
+              .clamp(0.0, double.infinity)
+              .toDouble();
           final unitCost =
               _firstPositive([data['unitCost'], data['costPerUnit']]);
-          total += qty * unitCost;
+          final wasteAmt =
+              (qty * unitCost).clamp(0.0, double.infinity).toDouble();
+          total += wasteAmt;
         }
       }
       return total;
@@ -1336,22 +1911,39 @@ class ProfitLossService {
           i,
           (i + 10).clamp(0, normalized.length),
         );
-        final snap = await _db
-            .collection(AppConstants.collectionStockTransfers)
-            .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
-            .where('createdAt', isLessThanOrEqualTo: Timestamp.fromDate(end))
-            .where('branchIds', arrayContainsAny: chunk)
-            .get();
+        QuerySnapshot<Map<String, dynamic>> snap;
+        try {
+          snap = await _db
+              .collection(AppConstants.collectionStockTransfers)
+              .where('branchIds', arrayContainsAny: chunk)
+              .where('createdAt', isLessThanOrEqualTo: Timestamp.fromDate(end))
+              .orderBy('createdAt', descending: false)
+              .get();
+        } catch (_) {
+          snap = await _db
+              .collection(AppConstants.collectionStockTransfers)
+              .where('branchIds', arrayContainsAny: chunk)
+              .get();
+        }
         for (final doc in snap.docs) {
           docsById[doc.id] = doc;
         }
       }
 
+      const creditableStatuses = {'in_transit', 'received', 'completed'};
       double credit = 0.0;
       for (final doc in docsById.values) {
         final data = doc.data();
-        final status = (data['status'] ?? '').toString().toLowerCase();
-        if (status == 'cancelled' || status == 'rejected' || status == 'draft') {
+        final status = (data['status'] ?? '').toString().toLowerCase().trim();
+        if (!creditableStatuses.contains(status)) {
+          continue;
+        }
+        final effectiveDate = _dateFromValue(data['receivedAt']) ??
+            _dateFromValue(data['dispatchedAt']) ??
+            _dateFromValue(data['createdAt']);
+        if (effectiveDate == null ||
+            effectiveDate.isBefore(start) ||
+            effectiveDate.isAfter(end)) {
           continue;
         }
         final source = (data['sourceBranchId'] ?? data['fromBranchId'] ?? '').toString().trim();
@@ -1452,6 +2044,7 @@ class ProfitLossService {
           shifts: staffShifts,
           joiningDate: _dateFromValue(staffData?['joiningDate']),
           createdAt: _dateFromValue(staffData?['createdAt']),
+          terminationDate: _dateFromValue(staffData?['terminationDate']),
         );
 
         final trackedMonthDays =
@@ -1465,7 +2058,17 @@ class ProfitLossService {
             _staffAdjustmentTotal(run['adjustments'], summary.staffId);
         final staffTotal =
             projection.netPay + (staffAdjustments * adjustmentFactor);
-        total += staffTotal < 0 ? 0.0 : staffTotal;
+        double staffProration = 1.0;
+        final normalizedScope = ExpenseService.normalizeBranchIds(branchIds);
+        final summaryBranches =
+            ExpenseService.normalizeBranchIds(summary.branchIds);
+        if (normalizedScope.isNotEmpty && summaryBranches.length > 1) {
+          final overlap =
+              summaryBranches.where(normalizedScope.contains).length;
+          staffProration =
+              (overlap / summaryBranches.length).clamp(0.0, 1.0).toDouble();
+        }
+        total += (staffTotal < 0 ? 0.0 : staffTotal) * staffProration;
       }
     }
 
@@ -1654,13 +2257,35 @@ class ProfitLossService {
     return 0.0;
   }
 
-  double _doubleFromValue(dynamic value) {
-    if (value is num) return value.toDouble();
-    if (value is String) {
-      return double.tryParse(value.replaceAll(',', '').trim()) ?? 0.0;
+  /// Returns the first non-null, finite, non-negative numeric value among [keys],
+  /// preserving explicit 0.0 so a zero-cost snapshot is not overwritten.
+  double? _explicitNonNegativeCost(
+    Map<String, dynamic> data,
+    List<String> keys,
+  ) {
+    for (final key in keys) {
+      if (!data.containsKey(key) || data[key] == null) continue;
+      final parsed = _tryDoubleFromValue(data[key]);
+      if (parsed != null && parsed.isFinite && parsed >= 0) {
+        return parsed;
+      }
     }
-    return 0.0;
+    return null;
   }
+
+  double? _tryDoubleFromValue(dynamic value) {
+    if (value is num) {
+      final d = value.toDouble();
+      return d.isFinite ? d : null;
+    }
+    if (value is String) {
+      final parsed = double.tryParse(value.replaceAll(',', '').trim());
+      return (parsed != null && parsed.isFinite) ? parsed : null;
+    }
+    return null;
+  }
+
+  double _doubleFromValue(dynamic value) => _tryDoubleFromValue(value) ?? 0.0;
 
   /// Human-readable label for an expense category key.
   static String categoryLabel(String key) {

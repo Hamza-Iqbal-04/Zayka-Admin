@@ -10,6 +10,7 @@ import '../../theme/app_theme_tokens.dart';
 import '../../utils/responsive_helper.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/Permissions.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_order_query_service.dart';
@@ -195,15 +196,23 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
       'table_reservations',
       isDevAdmin: false,
     );
+    final showQrOrdering = FeatureAccessMatrix.isPosSubFeatureAllowed(
+      featureService,
+      'qr_ordering',
+      isDevAdmin: userScope.isDevAdmin,
+    );
 
     final isSuperAdmin = userScope.isSuperAdmin;
     final canManageTables = isSuperAdmin ||
         userScope.isDevAdmin ||
         userScope.role == 'branch_admin' ||
         userScope.role == 'manager' ||
+        userScope.permissions[Permissions.canManageSettings] == true ||
         userScope.permissions['manage_tables'] == true ||
         userScope.permissions['pos_settings'] == true ||
         userScope.permissions['all'] == true;
+    final canManageQr = canManageTables ||
+        userScope.permissions[Permissions.canManagePOS] == true;
 
     // EC-FLOOR-5 FIX: Automatically exit edit mode if management permissions are revoked mid-session
     if (_isEditMode && !canManageTables) {
@@ -470,17 +479,32 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                   builder: (context, ordersSnapshot) {
                     final ordersStreamHealthy = !ordersSnapshot.hasError;
                     final occupiedTableIds = <String>{};
+                    final occupiedTableNames = <String>{};
                     if (ordersSnapshot.hasData) {
                       for (final doc in ordersSnapshot.data!) {
                         final data = doc.data();
-                        final tid = data['tableId']?.toString();
-                        if (tid != null &&
-                            tid.isNotEmpty &&
-                            PosService.isActiveTableOccupyingOrderData(
-                              data,
-                              tableId: tid,
-                            )) {
-                          occupiedTableIds.add(tid);
+                        final tid = data['tableId']?.toString().trim() ?? '';
+                        final tName =
+                            data['tableName']?.toString().trim() ?? '';
+                        final tNum =
+                            data['tableNumber']?.toString().trim() ?? '';
+                        if (PosService.isActiveTableOccupyingOrderData(
+                          data,
+                          tableId: tid.isNotEmpty ? tid : null,
+                          tableName: tName.isNotEmpty
+                              ? tName
+                              : (tNum.isNotEmpty ? tNum : null),
+                        )) {
+                          if (tid.isNotEmpty) {
+                            occupiedTableIds.add(tid);
+                            occupiedTableNames.add(tid.toLowerCase());
+                          }
+                          if (tName.isNotEmpty) {
+                            occupiedTableNames.add(tName.toLowerCase());
+                          }
+                          if (tNum.isNotEmpty) {
+                            occupiedTableNames.add(tNum.toLowerCase());
+                          }
                         }
                       }
                     }
@@ -498,17 +522,6 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                             <String, List<Map<String, dynamic>>>{};
                         for (final doc in requestSnapshot.data?.docs ?? []) {
                           final data = doc.data();
-                          final createdAtRaw = data['createdAt'];
-                          DateTime? createdAt;
-                          if (createdAtRaw is Timestamp) {
-                            createdAt = createdAtRaw.toDate();
-                          }
-                          if (createdAt != null &&
-                              DateTime.now().difference(createdAt).inMinutes >
-                                  15) {
-                            continue; // Ignore stale requests
-                          }
-
                           final tableId = data['tableId']?.toString() ?? '';
                           if (tableId.isEmpty) continue;
                           requestsByTable
@@ -826,6 +839,10 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                                             tableId: entry.key,
                                             tableData: tableData,
                                             occupiedTableIds: occupiedTableIds,
+                                            occupiedTableNames:
+                                                occupiedTableNames,
+                                            showQrOrdering: showQrOrdering,
+                                            canManageQr: canManageQr,
                                             serviceRequests:
                                                 requestsByTable[entry.key] ??
                                                     const [],
@@ -837,6 +854,16 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                                             isEditMode: activeEditMode,
                                             branchId: currentBranchId,
                                             reservationService: _reservationService,
+                                            onServiceRequestTap:
+                                                (tableId, tableName, reqs) {
+                                              _openTableServiceRequest(
+                                                context,
+                                                tableId: tableId,
+                                                tableName: tableName,
+                                                branchId: currentBranchId,
+                                                serviceRequests: reqs,
+                                              );
+                                            },
                                             onSeatReservation: (hold) {
                                               _handleSeatReservation(
                                                   context,
@@ -890,7 +917,10 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                                                     tableId,
                                                     tableName,
                                                     currentBranchId,
-                                                    tableData);
+                                                    tableData,
+                                                    showQrOrdering:
+                                                        showQrOrdering,
+                                                    canManageQr: canManageQr);
                                               }
                                             },
                                           );
@@ -1176,6 +1206,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
           userScope.isDevAdmin ||
           userScope.role == 'branch_admin' ||
           userScope.role == 'manager' ||
+          userScope.permissions[Permissions.canManageSettings] == true ||
           userScope.permissions['manage_tables'] == true ||
           userScope.permissions['pos_settings'] == true ||
           userScope.permissions['all'] == true;
@@ -1191,12 +1222,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
   }) {
     // SEC-1 FIX: Defensive check for table management permission before opening add dialog
     if (!_canManageTables(context)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('You do not have permission to manage tables.'),
-          backgroundColor: Colors.red,
-        ),
-      );
+      /* snackbar suppressed in POS */
       return;
     }
     final tables = allTables ?? _lastKnownTables;
@@ -1231,12 +1257,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
       Map<String, dynamic> allTables) {
     // SEC-1 FIX: Defensive check for table management permission before opening edit dialog
     if (!_canManageTables(context)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('You do not have permission to manage tables.'),
-          backgroundColor: Colors.red,
-        ),
-      );
+      /* snackbar suppressed in POS */
       return;
     }
     final tables = allTables.isNotEmpty ? allTables : _lastKnownTables;
@@ -1355,9 +1376,12 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                         var docs = snapshot.data?.docs.toList() ?? [];
 
                         if (selectedStatus == 'acknowledged') {
-                          final now = DateTime.now();
-                          final startOfToday =
-                              DateTime(now.year, now.month, now.day);
+                          final now = TimeUtils.nowQatar();
+                          final startOfToday = TimeUtils.restaurantDateTime(
+                            now.year,
+                            now.month,
+                            now.day,
+                          );
                           docs = docs.where((doc) {
                             final data = doc.data();
                             final acknowledgedAt =
@@ -1369,7 +1393,9 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                                           ? (data['createdAtMs'] as num).toInt()
                                           : 0,
                                     );
-                            final eventTime = acknowledgedAt ?? createdAt;
+                            final eventTime = TimeUtils.getRestaurantTime(
+                              acknowledgedAt ?? createdAt,
+                            );
                             return !eventTime.isBefore(startOfToday);
                           }).toList();
                         }
@@ -1743,6 +1769,67 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
         : <String>[_currentBranchId.trim()];
   }
 
+  Future<void> _openTableServiceRequest(
+    BuildContext callerContext, {
+    required String tableId,
+    required String tableName,
+    required String branchId,
+    required List<Map<String, dynamic>> serviceRequests,
+  }) async {
+    if (serviceRequests.isEmpty || !mounted) return;
+    final billReq = serviceRequests.cast<Map<String, dynamic>?>().firstWhere(
+          (r) => r?['type'] == 'request_bill',
+          orElse: () => null,
+        );
+    final selectedReq = billReq ?? serviceRequests.first;
+    final requestId = (selectedReq['id'] ?? '').toString();
+    final isBill = selectedReq['type'] == 'request_bill';
+    final branchIds = _serviceRequestBranchIds(selectedReq).isNotEmpty
+        ? _serviceRequestBranchIds(selectedReq)
+        : [branchId];
+
+    final posService = context.read<PosService>();
+    final userScopeService = context.read<UserScopeService>();
+
+    await showDialog<void>(
+      context: callerContext,
+      useRootNavigator: true,
+      barrierDismissible: !isBill,
+      builder: (_) => MultiProvider(
+        providers: [
+          ChangeNotifierProvider<PosService>.value(value: posService),
+          ChangeNotifierProvider<UserScopeService>.value(
+            value: userScopeService,
+          ),
+        ],
+        child: isBill
+            ? QrBillRequestDialog(
+                tableId: tableId,
+                tableName: tableName,
+                branchIds: branchIds,
+                sourceRequestId: requestId,
+                requestData: selectedReq,
+              )
+            : TableOrdersDialog(
+                tableId: tableId,
+                tableName: tableName,
+                branchIds: branchIds,
+                initialAction: TableOrdersInitialAction.none,
+                sourceRequestId: requestId.isNotEmpty ? requestId : null,
+                onAddItems: () {
+                  posService.clearCart();
+                  posService.loadTableContext(
+                    tableId,
+                    tableName,
+                    branchIds: branchIds,
+                  );
+                  widget.onSwitchToPos();
+                },
+              ),
+      ),
+    );
+  }
+
   Future<void> _openRequestTable(
     BuildContext callerContext, {
     required String requestId,
@@ -1762,10 +1849,13 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
       return;
     }
 
-    // ── Snapshot providers while contexts are still alive ──────────
-    // We capture these NOW before any navigation, because after Navigator.pop
-    // the callerContext and dialog contexts may be unmounted.
+    // ── Snapshot providers and caller route while contexts are still alive ──
     if (!mounted) return;
+    final Route<dynamic>? serviceRequestsRoute =
+        callerContext.mounted ? ModalRoute.of(callerContext) : null;
+    final NavigatorState? rootNavigator = callerContext.mounted
+        ? Navigator.maybeOf(callerContext, rootNavigator: true)
+        : null;
     final PosService posService;
     final UserScopeService userScopeService;
     try {
@@ -1786,6 +1876,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
       await showDialog<void>(
         context: callerContext,
         useRootNavigator: true,
+        barrierDismissible: !isBill,
         builder: (tableContext) {
           // Wrap in MultiProvider so TableOrdersDialog / QrBillRequestDialog can
           // always resolve PosService and UserScopeService even when shown at
@@ -1820,11 +1911,15 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
         },
       );
     } finally {
-      // Now that the top dialog is closed, pop the Service Requests dialog.
-      if (callerContext.mounted) {
-        final dialogNavigator = Navigator.maybeOf(callerContext, rootNavigator: true);
-        if (dialogNavigator != null && dialogNavigator.canPop()) {
-          dialogNavigator.pop();
+      // Only close the exact Service Requests route if it is still active.
+      if (serviceRequestsRoute != null &&
+          serviceRequestsRoute.isActive &&
+          rootNavigator != null &&
+          rootNavigator.mounted) {
+        if (serviceRequestsRoute.isCurrent) {
+          rootNavigator.pop();
+        } else {
+          rootNavigator.removeRoute(serviceRequestsRoute);
         }
       }
     }
@@ -1891,13 +1986,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
       if (result == null) return;
 
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              formatForceClearSummary(result, tableName: tableName),
-            ),
-          ),
-        );
+        /* snackbar suppressed in POS */
       }
     } catch (e) {
       if (context.mounted) {
@@ -1914,13 +2003,15 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
     String tableId,
     String tableName,
     String branchId,
-    Map<String, dynamic> tableData,
-  ) async {
+    Map<String, dynamic> tableData, {
+    required bool showQrOrdering,
+    required bool canManageQr,
+  }) async {
     final bool isQrActive = (tableData['qrSessionActive'] == true) &&
         (tableData['qrSessionId']?.toString().trim().isNotEmpty ?? false);
     final sessionId = (tableData['qrSessionId'] ?? '').toString().trim();
 
-    if (!isQrActive) {
+    if (!isQrActive || !showQrOrdering || !canManageQr) {
       await _showForceClearDialog(context, tableId, tableName, branchId);
       return;
     }
@@ -2045,17 +2136,83 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
           reason: 'force_closed_by_staff',
         );
       } else {
-        await FirebaseFirestore.instance.collection('Branch').doc(branchId).update({
-          'Tables.$tableId.qrSessionActive': false,
-          'Tables.$tableId.qrSessionId': FieldValue.delete(),
-          'Tables.$tableId.status': 'dirty',
-          'Tables.$tableId.dirtyAt': FieldValue.serverTimestamp(),
+        // Guard empty-session fallback against active orders & pending requests
+        final orderSnap = await FirebaseFirestore.instance
+            .collection(AppConstants.collectionOrders)
+            .where('branchIds', arrayContains: branchId)
+            .where('tableId', isEqualTo: tableId)
+            .limit(50)
+            .get();
+        final hasActiveOrder = orderSnap.docs.any((doc) {
+          final d = doc.data();
+          return PosService.isActiveTableOccupyingOrderData(
+            d,
+            tableId: tableId,
+            tableName: tableName,
+          );
         });
+        if (hasActiveOrder) {
+          throw StateError(
+            'Cannot reset this table while active orders remain. Settle or use Force Clear with manager PIN.',
+          );
+        }
+
+        final reqSnap = await FirebaseFirestore.instance
+            .collection('qr_service_requests')
+            .where('branchIds', arrayContains: branchId)
+            .where('tableId', isEqualTo: tableId)
+            .limit(20)
+            .get();
+        const openStatuses = {
+          'pending',
+          'acknowledged',
+          'open',
+          'in_progress',
+        };
+        final hasOpenReq = reqSnap.docs.any((doc) => openStatuses
+            .contains((doc.data()['status'] ?? '').toString().toLowerCase()));
+        if (hasOpenReq) {
+          throw StateError(
+            'Cannot reset this table while open QR service requests remain.',
+          );
+        }
+
+        final branchRef = FirebaseFirestore.instance
+            .collection(AppConstants.collectionBranch)
+            .doc(branchId);
+        final branchSnap = await branchRef.get();
+        final branchData = _asStringMap(branchSnap.data());
+        String tablesRoot = 'Tables';
+        for (final root in const ['Tables', 'tables', 'DineInTables']) {
+          final raw = branchData[root];
+          if (raw is Map && raw.containsKey(tableId)) {
+            tablesRoot = root;
+            break;
+          }
+        }
+        final updatePayload = <String, Object?>{
+          '$tablesRoot.$tableId.qrSessionActive': false,
+          '$tablesRoot.$tableId.qrSessionId': FieldValue.delete(),
+          '$tablesRoot.$tableId.status': 'dirty',
+          '$tablesRoot.$tableId.dirtyAt': FieldValue.serverTimestamp(),
+        };
+        final secondaryRoot = tablesRoot == 'Tables'
+            ? (branchData['tables'] is Map ? 'tables' : null)
+            : (tablesRoot == 'tables' && branchData['Tables'] is Map
+                ? 'Tables'
+                : null);
+        if (secondaryRoot != null) {
+          updatePayload['$secondaryRoot.$tableId.qrSessionActive'] = false;
+          updatePayload['$secondaryRoot.$tableId.qrSessionId'] =
+              FieldValue.delete();
+          updatePayload['$secondaryRoot.$tableId.status'] = 'dirty';
+          updatePayload['$secondaryRoot.$tableId.dirtyAt'] =
+              FieldValue.serverTimestamp();
+        }
+        await branchRef.update(updatePayload);
       }
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('QR session closed for $tableName. Table reset.')),
-        );
+        /* snackbar suppressed in POS */
       }
     } catch (e) {
       if (context.mounted) {
@@ -2069,6 +2226,9 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
   final String tableId;
   final Map<String, dynamic> tableData;
   final Set<String> occupiedTableIds;
+  final Set<String> occupiedTableNames;
+  final bool showQrOrdering;
+  final bool canManageQr;
   final List<Map<String, dynamic>> serviceRequests;
   final List<TableReservation> reservations;
   final bool orderStreamHealthy;
@@ -2076,6 +2236,11 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
   final String branchId;
   final ReservationService? reservationService;
   final void Function(TableReservation hold)? onSeatReservation;
+  final void Function(
+    String tableId,
+    String tableName,
+    List<Map<String, dynamic>> requests,
+  )? onServiceRequestTap;
   final void Function(String tableId, String tableName) onSelect;
   final void Function(String tableId, String tableName) onOccupiedTap;
   final void Function(String tableId, String tableName)? onLongPress;
@@ -2085,6 +2250,9 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     required this.tableId,
     required this.tableData,
     required this.occupiedTableIds,
+    this.occupiedTableNames = const <String>{},
+    this.showQrOrdering = true,
+    this.canManageQr = true,
     required this.serviceRequests,
     required this.reservations,
     required this.orderStreamHealthy,
@@ -2092,6 +2260,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     required this.branchId,
     this.reservationService,
     this.onSeatReservation,
+    this.onServiceRequestTap,
     required this.onSelect,
     required this.onOccupiedTap,
     this.onLongPress,
@@ -2128,7 +2297,13 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
       tableStatus = rawFirestoreStatus;
     }
 
-    final bool isOccupiedByOrder = occupiedTableIds.contains(tableId);
+    final normalizedName = tableName.trim().toLowerCase();
+    final tableNumber =
+        (tableData['tableNumber'] ?? '').toString().trim().toLowerCase();
+    final bool isOccupiedByOrder = occupiedTableIds.contains(tableId) ||
+        (normalizedName.isNotEmpty &&
+            occupiedTableNames.contains(normalizedName)) ||
+        (tableNumber.isNotEmpty && occupiedTableNames.contains(tableNumber));
     final nowQatar = TimeUtils.nowQatar();
     final activeReservations = reservations
         .where((reservation) =>
@@ -2192,6 +2367,8 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     final bool isStaleOccupied = orderStreamHealthy &&
         tableStatus == 'occupied' &&
         !isOccupiedByOrder &&
+        !isQrActive &&
+        serviceRequests.isEmpty &&
         !isReservationOccupied &&
         !isReservationSeated &&
         !isRecentlyOccupied &&
@@ -2222,8 +2399,10 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
 
     final hasBillRequest =
         serviceRequests.any((r) => r['type'] == 'request_bill');
-    final hasWaiterRequest =
-        serviceRequests.any((r) => r['type'] != 'request_bill');
+    final hasIssueRequest =
+        serviceRequests.any((r) => r['type'] == 'report_issue');
+    final hasWaiterRequest = serviceRequests
+        .any((r) => r['type'] != 'request_bill' && r['type'] != 'report_issue');
 
     if (isEditMode) {
       borderColor = Colors.blue;
@@ -2233,6 +2412,10 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
       borderColor = Colors.purple;
       bgColor = Colors.purple.withValues(alpha: 0.15);
       textColor = Colors.purple[800]!;
+    } else if (hasIssueRequest) {
+      borderColor = Colors.red;
+      bgColor = Colors.red.withValues(alpha: 0.14);
+      textColor = Colors.red[800]!;
     } else if (hasWaiterRequest) {
       borderColor = Colors.deepOrange;
       bgColor = Colors.deepOrange.withValues(alpha: 0.15);
@@ -2289,27 +2472,35 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
           ? 'Tap to edit'
           : hasBillRequest
               ? 'Bill Requested - tap to view'
-              : hasWaiterRequest
-                  ? 'Waiter Called - tap to view'
-                  : isDirty
-                      ? 'Needs Cleaning - tap Mark Clean when ready'
-                      : isAvailable
-                          ? 'Tap to select'
-                          : isReserved
-                              ? 'Reserved'
-                              : isActiveSeatingHold
-                                  ? 'Table is being seated'
-                                  : isStaleOccupied
-                                      ? 'Stuck occupied - tap to force clear'
-                                      : isReservationOccupied
-                                          ? 'Reservation seated - tap to open'
-                                          : 'Occupied',
+              : hasIssueRequest
+                  ? 'Issue Reported - tap to view'
+                  : hasWaiterRequest
+                      ? 'Waiter Called - tap to view'
+                      : isDirty
+                          ? 'Needs Cleaning - tap Mark Clean when ready'
+                          : isAvailable
+                              ? 'Tap to select'
+                              : isReserved
+                                  ? 'Reserved'
+                                  : isActiveSeatingHold
+                                      ? 'Table is being seated'
+                                      : isStaleOccupied
+                                          ? 'Stuck occupied - tap to force clear'
+                                          : isReservationOccupied
+                                              ? 'Reservation seated - tap to open'
+                                              : 'Occupied',
       child: Material(
         color: Colors.transparent,
         child: InkWell(
           onTap: () async {
             if (isEditMode) {
               onSelect(tableId, tableName);
+            } else if (hasBillRequest || hasIssueRequest || hasWaiterRequest) {
+              if (onServiceRequestTap != null) {
+                onServiceRequestTap!(tableId, tableName, serviceRequests);
+              } else {
+                onOccupiedTap(tableId, tableName);
+              }
             } else if (isDirty) {
               final clean = await showDialog<bool>(
                 context: context,
@@ -2362,6 +2553,40 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                 }
               }
             } else if (isAvailable) {
+              if (isQrActive) {
+                final proceed = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18)),
+                    title: Row(
+                      children: [
+                        Icon(Icons.qr_code_2_rounded, color: Colors.cyan[700]),
+                        const SizedBox(width: 8),
+                        const Expanded(child: Text('Active QR Session')),
+                      ],
+                    ),
+                    content: Text(
+                      'Table $tableName currently has an active customer QR session.\n\nSeat walk-in guests on this table anyway?',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('Cancel'),
+                      ),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.cyan[700],
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('Seat Walk-In'),
+                      ),
+                    ],
+                  ),
+                );
+                if (proceed != true || !context.mounted) return;
+              }
               onSelect(tableId, tableName);
             } else if (isReserved) {
               final hold = await effectiveReservationService.getCurrentTableHold(
@@ -2471,9 +2696,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                     tableId: tableId,
                   );
                   if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Table $tableName released.')),
-                    );
+                    /* snackbar suppressed in POS */
                   }
                 } catch (e) {
                   if (context.mounted) {
@@ -2633,15 +2856,46 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                               return;
                             }
                             try {
-                              final snapshot = await FirebaseFirestore.instance
-                                  .collection(AppConstants.collectionOrders)
-                                  .where('branchIds',
-                                      arrayContains: safeBranchId)
-                                  .where('tableId', isEqualTo: tableId)
-                                  .limit(100)
-                                  .get();
+                              final statusChunks = PosOrderQueryService.chunks(
+                                PosOrderQueryService.activeOperationalStatuses,
+                                10,
+                              );
+                              final docsById = <String,
+                                  QueryDocumentSnapshot<
+                                      Map<String, dynamic>>>{};
+                              try {
+                                final snapshots = await Future.wait(
+                                  statusChunks.map(
+                                    (chunk) => FirebaseFirestore.instance
+                                        .collection(
+                                            AppConstants.collectionOrders)
+                                        .where('branchIds',
+                                            arrayContains: safeBranchId)
+                                        .where('tableId', isEqualTo: tableId)
+                                        .where('status', whereIn: chunk)
+                                        .get(),
+                                  ),
+                                );
+                                for (final snap in snapshots) {
+                                  for (final doc in snap.docs) {
+                                    docsById[doc.id] = doc;
+                                  }
+                                }
+                              } catch (_) {
+                                final fallbackSnapshot = await FirebaseFirestore
+                                    .instance
+                                    .collection(AppConstants.collectionOrders)
+                                    .where('branchIds',
+                                        arrayContains: safeBranchId)
+                                    .where('tableId', isEqualTo: tableId)
+                                    .limit(100)
+                                    .get();
+                                for (final doc in fallbackSnapshot.docs) {
+                                  docsById[doc.id] = doc;
+                                }
+                              }
 
-                              final activeDocs = snapshot.docs
+                              final activeDocs = docsById.values
                                   .where((doc) => PosService
                                           .isActiveTableOccupyingOrderData(
                                         doc.data(),
@@ -2656,11 +2910,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                                       context, doc);
                                 }
                               } else if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                      content: Text(
-                                          'No active orders found to print.')),
-                                );
+                                /* snackbar suppressed in POS */
                               }
                             } catch (e) {
                               if (context.mounted) {
@@ -2746,17 +2996,19 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                                   ? 'Tap to Edit'
                                   : hasBillRequest
                                       ? 'BILL REQUESTED'
-                                      : hasWaiterRequest
-                                          ? 'WAITER CALLED'
-                                          : isDirty
-                                              ? 'NEEDS CLEANING'
-                                              : isAvailable
-                                                  ? 'AVAILABLE'
-                                                  : isReserved
-                                                      ? 'RESERVED'
-                                                      : isStaleOccupied
-                                                          ? 'STUCK'
-                                                          : 'ACTIVE ORDER',
+                                      : hasIssueRequest
+                                          ? 'ISSUE REPORTED'
+                                          : hasWaiterRequest
+                                              ? 'WAITER CALLED'
+                                              : isDirty
+                                                  ? 'NEEDS CLEANING'
+                                                  : isAvailable
+                                                      ? 'AVAILABLE'
+                                                      : isReserved
+                                                          ? 'RESERVED'
+                                                          : isStaleOccupied
+                                                              ? 'STUCK'
+                                                              : 'ACTIVE ORDER',
                               style: GoogleFonts.inter(
                                 fontSize: 10,
                                 fontWeight: FontWeight.w800,
@@ -2771,7 +3023,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                   ),
                 ),
                 // QR Active badge (bottom-left)
-                if (isQrActive && !isEditMode)
+                if (showQrOrdering && isQrActive && !isEditMode)
                   Positioned(
                     bottom: 8,
                     left: 8,
@@ -2798,7 +3050,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                     ),
                   ),
                 // QR Generate/View button (bottom-right)
-                if (!isEditMode)
+                if (showQrOrdering && canManageQr && !isEditMode)
                   Positioned(
                     bottom: 8,
                     right: 8,
@@ -2884,18 +3136,43 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
   }
 
   List<Widget> _buildRequestBadges() {
-    final types = serviceRequests
-        .map((request) => (request['type'] ?? 'call_waiter').toString())
-        .toSet()
-        .toList();
+    final grouped = <String, List<Map<String, dynamic>>>{};
+    for (final request in serviceRequests) {
+      final type = (request['type'] ?? 'call_waiter').toString();
+      grouped.putIfAbsent(type, () => []).add(request);
+    }
+    final types = grouped.keys.toList();
     final visibleTypes = types.take(3).toList();
+    final now = TimeUtils.nowQatar();
     final badges = visibleTypes.map((type) {
-      final color = _requestColor(type);
+      final items = grouped[type] ?? const [];
+      final isOverdue = items.any((req) {
+        final rawCreated = req['createdAt'];
+        DateTime? createdAt;
+        if (rawCreated is Timestamp) {
+          createdAt = rawCreated.toDate();
+        } else if (req['createdAtMs'] is num) {
+          createdAt = DateTime.fromMillisecondsSinceEpoch(
+            (req['createdAtMs'] as num).toInt(),
+          );
+        }
+        if (createdAt == null) return false;
+        return now.difference(TimeUtils.getRestaurantTime(createdAt)).inMinutes >
+            15;
+      });
+      final baseColor = _requestColor(type);
+      final color = isOverdue ? Colors.red.shade800 : baseColor;
+      final label = isOverdue
+          ? '${_requestShortLabel(type)} 15m+'
+          : _requestShortLabel(type);
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
         decoration: BoxDecoration(
           color: color,
           borderRadius: BorderRadius.circular(999),
+          border: isOverdue
+              ? Border.all(color: Colors.white, width: 1.2)
+              : null,
           boxShadow: [
             BoxShadow(
               color: Colors.black.withValues(alpha: 0.12),
@@ -2910,7 +3187,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
             Icon(_requestIcon(type), size: 11, color: Colors.white),
             const SizedBox(width: 3),
             Text(
-              _requestShortLabel(type),
+              label,
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 9,
@@ -2959,7 +3236,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
   Color _requestColor(String type) {
     switch (type) {
       case 'request_bill':
-        return Colors.green.shade600;
+        return Colors.purple.shade600;
       case 'report_issue':
         return Colors.red.shade600;
       case 'call_waiter':

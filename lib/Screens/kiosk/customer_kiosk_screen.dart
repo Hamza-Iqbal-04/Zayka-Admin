@@ -13,17 +13,29 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../providers/customer_kiosk_provider.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
+import '../../services/kiosk/kiosk_fullscreen.dart';
 import '../../Widgets/notification.dart';
 import 'kiosk_attract_screen.dart';
+import 'kiosk_brand_theme.dart';
 import 'kiosk_cart_screen.dart';
 import 'kiosk_confirmation_screen.dart';
-import 'kiosk_dining_option_screen.dart';
 import 'kiosk_manager_panel_dialog.dart';
 import 'kiosk_menu_screen.dart';
 import 'kiosk_out_of_service_screen.dart';
 
 class CustomerKioskScreen extends StatefulWidget {
-  const CustomerKioskScreen({super.key});
+  /// Optional callback invoked when a manager confirms exiting kiosk mode.
+  /// When omitted (embedded in Admin/POS), the route is popped.
+  final VoidCallback? onExitKiosk;
+
+  /// Label displayed on the manager exit button.
+  final String exitButtonLabel;
+
+  const CustomerKioskScreen({
+    super.key,
+    this.onExitKiosk,
+    this.exitButtonLabel = 'EXIT TO POS DESKTOP',
+  });
 
   @override
   State<CustomerKioskScreen> createState() => _CustomerKioskScreenState();
@@ -38,6 +50,8 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
   KioskSettings _settings = const KioskSettings();
   bool _settingsLoaded = false;
   StreamSubscription<KioskSettings>? _settingsSub;
+  bool _fullscreenEscaped = false;
+  bool _iosHintDismissed = false;
 
   @override
   void initState() {
@@ -46,6 +60,8 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
     WidgetsBinding.instance.addObserver(this);
     _enterImmersiveMode();
     _enableWakelock();
+    setKioskFullscreenLockActive(true);
+    setKioskFullscreenExitCallback(_handleFullscreenEscaped);
     _loadSettings();
   }
 
@@ -58,9 +74,24 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
     _settingsSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     CustomerKioskService.instance.stopTelemetryHeartbeat();
+    setKioskFullscreenExitCallback(null);
+    setKioskFullscreenLockActive(false);
     _exitImmersiveMode();
     _disableWakelock();
     super.dispose();
+  }
+
+  void _handleFullscreenEscaped() {
+    if (!mounted) return;
+    setState(() => _fullscreenEscaped = true);
+  }
+
+  Future<void> _resumeFullscreenLock() async {
+    final ok = await enterKioskFullscreenLock();
+    if (!mounted) return;
+    if (ok || isKioskFullscreenActive()) {
+      setState(() => _fullscreenEscaped = false);
+    }
   }
 
   // ── System UI ──────────────────────────────────────────────────────────────
@@ -138,6 +169,7 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
       if (!mounted) return;
       setState(() => _settings = live);
       context.read<CustomerKioskProvider>().updateSettings(live);
+      CustomerKioskService.instance.updateTelemetrySettings(live);
     }, onError: (_) {});
 
     final deviceId =
@@ -150,14 +182,74 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
   }
 
   // ── Inactivity Timer with Grace Countdown ─────────────────────────────────
+  DateTime _lastInteractionAt = DateTime.now();
+  DateTime? _backgroundedAt;
 
-  void _resetInactivityTimer() {
+  void _onUserPointerActivity({bool isTapUp = false}) {
+    if (isTapUp &&
+        kIsWeb &&
+        !isKioskIosBrowserTab() &&
+        isKioskFullscreenSupported() &&
+        !isKioskFullscreenActive()) {
+      unawaited(enterKioskFullscreenLock());
+    }
+    final kiosk = context.read<CustomerKioskProvider>();
+    // Never auto-dismiss the "Are You Still There?" warning on accidental edge
+    // movement — require the user to tap the explicit button.
+    if (kiosk.inactivityWarningVisible) return;
+    final now = DateTime.now();
+    // Throttle resets during continuous drags/scrolls (at most once per second).
+    if (now.difference(_lastInteractionAt).inMilliseconds < 1000) return;
+    _lastInteractionAt = now;
+    _resetInactivityTimer();
+  }
+
+  void _onConfirmStillHere() {
+    _lastInteractionAt = DateTime.now();
+    _resetInactivityTimer(dismissWarning: true);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden) {
+      _backgroundedAt ??= DateTime.now();
+      _inactivityTimer?.cancel();
+      _warningCountdownTimer?.cancel();
+    } else if (state == AppLifecycleState.resumed) {
+      final bg = _backgroundedAt;
+      _backgroundedAt = null;
+      if (bg != null && mounted) {
+        final totalTimeout = _settingsLoaded
+            ? _settings.inactivityTimeoutSeconds
+            : 60;
+        final elapsed = DateTime.now().difference(bg).inSeconds;
+        final kiosk = context.read<CustomerKioskProvider>();
+        if (elapsed >= totalTimeout &&
+            kiosk.currentPage != KioskPage.attract &&
+            kiosk.currentPage != KioskPage.confirmation &&
+            !kiosk.isPaymentInProgress) {
+          _handleCompleteSessionExpiry();
+          return;
+        }
+      }
+      _resetInactivityTimer();
+    }
+  }
+
+  void _resetInactivityTimer({bool dismissWarning = false}) {
     _inactivityTimer?.cancel();
     _warningCountdownTimer?.cancel();
 
     final kiosk = context.read<CustomerKioskProvider>();
     if (kiosk.inactivityWarningVisible) {
-      kiosk.hideInactivityWarning();
+      if (dismissWarning) {
+        kiosk.hideInactivityWarning();
+      } else {
+        return;
+      }
     }
 
     if (kiosk.currentPage == KioskPage.attract ||
@@ -165,19 +257,17 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
         kiosk.isOutOfService ||
         !kiosk.isBranchOpen ||
         kiosk.isPaymentInProgress) {
-      return; // Do not time out on attract, confirmation, out-of-service, or during payment
+      return;
     }
 
-    final totalTimeout = _settingsLoaded
-        ? _settings.inactivityTimeoutSeconds
-        : 60;
-    final warningDuration = _settingsLoaded
-        ? _settings.inactivityWarningSeconds
-        : 15;
+    final totalTimeout =
+        _settingsLoaded ? _settings.inactivityTimeoutSeconds : 60;
+    final warningDuration =
+        _settingsLoaded ? _settings.inactivityWarningSeconds : 15;
+    final primaryWait = (totalTimeout - warningDuration).clamp(15, 300);
 
-    final primaryWait = (totalTimeout - warningDuration).clamp(10, 300);
-
-    _inactivityTimer = Timer(Duration(seconds: primaryWait), _triggerInactivityWarning);
+    _inactivityTimer =
+        Timer(Duration(seconds: primaryWait), _triggerInactivityWarning);
   }
 
   void _triggerInactivityWarning() {
@@ -185,13 +275,15 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
     final kiosk = context.read<CustomerKioskProvider>();
     if (kiosk.currentPage == KioskPage.attract ||
         kiosk.currentPage == KioskPage.confirmation ||
-        kiosk.isPaymentInProgress) {
+        kiosk.isOutOfService ||
+        !kiosk.isBranchOpen ||
+        kiosk.isPaymentInProgress ||
+        kiosk.inactivityWarningVisible) {
       return;
     }
 
-    final warningDuration = _settingsLoaded
-        ? _settings.inactivityWarningSeconds
-        : 15;
+    final warningDuration =
+        _settingsLoaded ? _settings.inactivityWarningSeconds : 15;
 
     setState(() {
       _warningSecondsRemaining = warningDuration;
@@ -199,14 +291,17 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
     kiosk.showInactivityWarning(warningDuration);
 
     _warningCountdownTimer?.cancel();
-    _warningCountdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+    _warningCountdownTimer =
+        Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) {
         timer.cancel();
         return;
       }
 
       final currentKiosk = context.read<CustomerKioskProvider>();
-      if (currentKiosk.isPaymentInProgress) {
+      if (currentKiosk.isPaymentInProgress ||
+          currentKiosk.currentPage == KioskPage.attract ||
+          currentKiosk.currentPage == KioskPage.confirmation) {
         timer.cancel();
         currentKiosk.hideInactivityWarning();
         return;
@@ -253,11 +348,27 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
 
   // ── Manager Control Panel ──────────────────────────────────────────────────
 
+  void _exitKiosk() {
+    if (!mounted) return;
+    unawaited(exitKioskFullscreenLock());
+    context.read<CustomerKioskProvider>().deactivate();
+    if (widget.onExitKiosk != null) {
+      widget.onExitKiosk!();
+    } else {
+      Navigator.of(context).pop();
+    }
+  }
+
   void _showManagerPanel() {
-    KioskManagerPanelDialog.show(context).then((confirmedExit) {
-      if (confirmedExit == true && mounted) {
-        context.read<CustomerKioskProvider>().deactivate();
-        Navigator.of(context).pop();
+    KioskManagerPanelDialog.show(
+      context,
+      exitButtonLabel: widget.exitButtonLabel,
+    ).then((confirmedExit) {
+      if (!mounted) return;
+      if (confirmedExit == true) {
+        _exitKiosk();
+      } else if (_fullscreenEscaped && isKioskFullscreenActive()) {
+        setState(() => _fullscreenEscaped = false);
       }
     });
   }
@@ -269,10 +380,13 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
     return PopScope(
       canPop: false, // Disallow system back gestures
       child: Scaffold(
-        backgroundColor: Colors.white,
+        backgroundColor: KioskBrandTheme.creamCanvas,
         body: Listener(
-          // Reset timer on any screen interaction
-          onPointerDown: (_) => _resetInactivityTimer(),
+          // Reset timer on taps, drags, and scrolling (throttled inside handler)
+          onPointerDown: (_) => _onUserPointerActivity(),
+          onPointerUp: (_) => _onUserPointerActivity(isTapUp: true),
+          onPointerMove: (_) => _onUserPointerActivity(),
+          onPointerSignal: (_) => _onUserPointerActivity(),
           child: Consumer<CustomerKioskProvider>(
             builder: (context, kiosk, _) {
               final isClosed = !kiosk.isBranchOpen || kiosk.isOutOfService;
@@ -291,18 +405,92 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
                   if (isClosed)
                     KioskOutOfServiceScreen(
                       settings: _settings,
-                      onExitConfirmed: () {
-                        kiosk.deactivate();
-                        Navigator.of(context).pop();
-                      },
+                      onExitConfirmed: _exitKiosk,
                     ),
 
                   // Inactivity Grace Countdown Overlay ("Are you still there?")
                   if (kiosk.inactivityWarningVisible && !isClosed)
                     _InactivityWarningOverlay(
                       secondsRemaining: _warningSecondsRemaining,
+                      totalWarningSeconds: _settingsLoaded
+                          ? _settings.inactivityWarningSeconds
+                          : 15,
                       isAr: kiosk.isArabic,
-                      onStillHere: _resetInactivityTimer,
+                      onStillHere: _onConfirmStillHere,
+                      onStartOver: _handleCompleteSessionExpiry,
+                    ),
+
+                  // Fullscreen Escape Lock Shield (cannot dismiss without resuming
+                  // fullscreen or authenticating with Admin PIN/Password)
+                  if (_fullscreenEscaped && kIsWeb)
+                    _FullscreenLockOverlay(
+                      isAr: kiosk.isArabic,
+                      onResumeFullscreen: _resumeFullscreenLock,
+                      onManagerExit: _showManagerPanel,
+                    ),
+
+                  // iPad / iPhone Safari regular-tab hint: iOS requires
+                  // "Add to Home Screen" for true borderless fullscreen.
+                  if (kIsWeb &&
+                      !_iosHintDismissed &&
+                      !_fullscreenEscaped &&
+                      isKioskIosBrowserTab() &&
+                      kiosk.currentPage == KioskPage.attract)
+                    Positioned(
+                      left: 16,
+                      right: 16,
+                      bottom: 14,
+                      child: SafeArea(
+                        top: false,
+                        child: Center(
+                          child: Material(
+                            color: const Color(0xE61E1E1E),
+                            borderRadius: BorderRadius.circular(14),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.ios_share_rounded,
+                                    color: Colors.white,
+                                    size: 18,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  const Flexible(
+                                    child: Text(
+                                      'For true fullscreen on iPad: Share → Add to Home Screen, then turn on Guided Access.',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  IconButton(
+                                    constraints: const BoxConstraints(
+                                      minWidth: 28,
+                                      minHeight: 28,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    icon: const Icon(
+                                      Icons.close_rounded,
+                                      color: Colors.white70,
+                                      size: 18,
+                                    ),
+                                    onPressed: () =>
+                                        setState(() => _iosHintDismissed = true),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
 
                   // Universal Manager Emergency Secret Gesture Area (5 taps at top-center, clear of Back button)
@@ -339,20 +527,18 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
           key: const ValueKey('attract'),
           settings: _settings,
           branchIds: kiosk.activeBranchIds,
-          onTap: () => kiosk.goToPage(KioskPage.diningOption),
-          onSelectOrderType: (type) {
-            kiosk.setOrderType(type);
+          onTap: () {
+            kiosk.setOrderType(KioskOrderType.takeaway);
+            kiosk.goToPage(KioskPage.menu);
+          },
+          onSelectOrderType: (_) {
+            kiosk.setOrderType(KioskOrderType.takeaway);
             kiosk.goToPage(KioskPage.menu);
           },
           onManagerLongPress: _showManagerPanel,
         );
 
       case KioskPage.diningOption:
-        return KioskDiningOptionScreen(
-          key: const ValueKey('dining_option'),
-          settings: _settings,
-        );
-
       case KioskPage.menu:
         return KioskMenuScreen(
           key: const ValueKey('menu'),
@@ -377,121 +563,272 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
 
 // ── McDonald's Style Inactivity Warning Overlay ───────────────────────────────
 
-class _InactivityWarningOverlay extends StatelessWidget {
-  final int secondsRemaining;
+class _FullscreenLockOverlay extends StatelessWidget {
   final bool isAr;
-  final VoidCallback onStillHere;
+  final VoidCallback onResumeFullscreen;
+  final VoidCallback onManagerExit;
 
-  const _InactivityWarningOverlay({
-    required this.secondsRemaining,
+  const _FullscreenLockOverlay({
     required this.isAr,
-    required this.onStillHere,
+    required this.onResumeFullscreen,
+    required this.onManagerExit,
   });
 
   @override
   Widget build(BuildContext context) {
+    return Positioned.fill(
+      child: ColoredBox(
+        color: Colors.black.withValues(alpha: 0.86),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: Container(
+              margin: const EdgeInsets.all(24),
+              padding: const EdgeInsets.fromLTRB(28, 32, 28, 28),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(28),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.4),
+                    blurRadius: 32,
+                    offset: const Offset(0, 14),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 72,
+                    height: 72,
+                    decoration: BoxDecoration(
+                      color: KioskBrandTheme.primaryRedTint,
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.fullscreen_rounded,
+                      color: KioskBrandTheme.primaryRed,
+                      size: 40,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Text(
+                    isAr ? 'وضع ملء الشاشة مقفل' : 'Kiosk Fullscreen Locked',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w900,
+                      color: KioskBrandTheme.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    isAr
+                        ? 'لا يمكن الخروج من الكشك بدون كلمة مرور المدير. اضغط أدناه للمتابعة في وضع ملء الشاشة.'
+                        : 'Exiting kiosk mode requires the admin PIN or password. Tap below to resume fullscreen ordering.',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: KioskBrandTheme.textSecondary,
+                      height: 1.45,
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 54,
+                    child: ElevatedButton.icon(
+                      onPressed: onResumeFullscreen,
+                      icon: const Icon(
+                        Icons.fullscreen_rounded,
+                        color: Colors.white,
+                        size: 24,
+                      ),
+                      label: Text(
+                        isAr ? 'العودة لملء الشاشة' : 'RESUME FULLSCREEN',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.7,
+                        ),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: KioskBrandTheme.primaryRed,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        elevation: 0,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextButton.icon(
+                    onPressed: onManagerExit,
+                    icon: const Icon(
+                      Icons.admin_panel_settings_rounded,
+                      size: 18,
+                      color: KioskBrandTheme.textSecondary,
+                    ),
+                    label: Text(
+                      isAr
+                          ? 'خروج المدير (رمز سري)'
+                          : 'Admin Unlock / Exit',
+                      style: const TextStyle(
+                        color: KioskBrandTheme.textSecondary,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _InactivityWarningOverlay extends StatelessWidget {
+  final int secondsRemaining;
+  final int totalWarningSeconds;
+  final bool isAr;
+  final VoidCallback onStillHere;
+  final VoidCallback onStartOver;
+
+  const _InactivityWarningOverlay({
+    required this.secondsRemaining,
+    required this.totalWarningSeconds,
+    required this.isAr,
+    required this.onStillHere,
+    required this.onStartOver,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final safeTotal = totalWarningSeconds > 0 ? totalWarningSeconds : 15;
+    final progress = (secondsRemaining / safeTotal).clamp(0.0, 1.0);
     return Directionality(
       textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
       child: Container(
-      color: Colors.black.withValues(alpha: 0.75),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 500),
-          child: Container(
-            margin: const EdgeInsets.all(32),
-            padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 36),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(32),
-              boxShadow: const [
-                BoxShadow(
-                  color: Colors.black45,
-                  blurRadius: 40,
-                  offset: Offset(0, 16),
-                ),
-              ],
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // Animated timer circle
-                Container(
-                  width: 90,
-                  height: 90,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFEF3C7),
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: const Color(0xFFFFBC0D),
-                      width: 4,
+        color: Colors.black.withValues(alpha: 0.72),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: Container(
+              margin: const EdgeInsets.all(24),
+              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(28),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Colors.black45,
+                    blurRadius: 40,
+                    offset: Offset(0, 16),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const ChowkingBrandLogo(height: 48),
+                  const SizedBox(height: 18),
+                  SizedBox(
+                    width: 88,
+                    height: 88,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        CircularProgressIndicator(
+                          value: progress,
+                          strokeWidth: 7,
+                          backgroundColor: KioskBrandTheme.primaryRedTint,
+                          valueColor: const AlwaysStoppedAnimation<Color>(
+                            KioskBrandTheme.primaryRed,
+                          ),
+                        ),
+                        Center(
+                          child: Text(
+                            '$secondsRemaining',
+                            style: const TextStyle(
+                              fontSize: 32,
+                              fontWeight: FontWeight.w900,
+                              color: KioskBrandTheme.primaryRed,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  child: Center(
+                  const SizedBox(height: 20),
+                  Text(
+                    isAr ? 'هل ما زلت تطلب؟' : 'Are You Still There?',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 25,
+                      fontWeight: FontWeight.w900,
+                      color: KioskBrandTheme.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    isAr
+                        ? 'ستنتهي جلستك ويتم مسح السلة خلال $secondsRemaining ثانية.'
+                        : 'Your order will reset in $secondsRemaining seconds if there is no response.',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 14.5,
+                      color: KioskBrandTheme.textSecondary,
+                      height: 1.35,
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 54,
+                    child: ElevatedButton(
+                      onPressed: onStillHere,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: KioskBrandTheme.primaryRed,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        elevation: 0,
+                      ),
+                      child: Text(
+                        isAr ? 'نعم، متابعة الطلب' : "I'M STILL HERE",
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.6,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextButton(
+                    onPressed: onStartOver,
+                    style: TextButton.styleFrom(
+                      foregroundColor: KioskBrandTheme.primaryRed,
+                    ),
                     child: Text(
-                      '$secondsRemaining',
+                      isAr ? 'البدء من جديد' : 'Start Over',
                       style: const TextStyle(
-                        fontSize: 36,
-                        fontWeight: FontWeight.w900,
-                        color: Color(0xFFB45309),
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
                       ),
                     ),
                   ),
-                ),
-
-                const SizedBox(height: 24),
-
-                Text(
-                  isAr ? 'هل ما زلت تطلب؟' : 'Are You Still There?',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 26,
-                    fontWeight: FontWeight.w900,
-                    color: Color(0xFF111827),
-                  ),
-                ),
-
-                const SizedBox(height: 10),
-
-                Text(
-                  isAr
-                      ? 'ستنتهي جلستك ويتم مسح السلة لحماية خصوصيتك خلال $secondsRemaining ثانية.'
-                      : 'Your session will expire in $secondsRemaining seconds to protect your privacy.',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    color: Color(0xFF6B7280),
-                    height: 1.3,
-                  ),
-                ),
-
-                const SizedBox(height: 32),
-
-                // "I'M STILL HERE!" McDonald's Yellow Button
-                SizedBox(
-                  width: double.infinity,
-                  height: 60,
-                  child: ElevatedButton(
-                    onPressed: onStillHere,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFFFBC0D),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(18),
-                      ),
-                      elevation: 0,
-                    ),
-                    child: Text(
-                      isAr ? 'نعم، ما زلت هنا!' : "I'M STILL HERE!",
-                      style: const TextStyle(
-                        color: Color(0xFF121212),
-                        fontSize: 17,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 1,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+                ],
+              ),
             ),
           ),
         ),

@@ -2,6 +2,7 @@
 // Industry-grade P&L Waterfall widget.
 // Shows: Revenue → COGS → Gross Profit → Operating Expenses (by category) → Labour → NET PROFIT
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'qore_shimmer.dart';
 import '../services/analytics/financial_statement_service.dart';
@@ -52,7 +53,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
   @override
   void didUpdateWidget(CashFlowPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.branchIds != widget.branchIds ||
+    if (!listEquals(oldWidget.branchIds, widget.branchIds) ||
         oldWidget.dateRange != widget.dateRange) {
       _fetchData();
     }
@@ -164,8 +165,13 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
 
   Widget _buildStatements(FinancialStatementSnapshot statement) {
     final cf = statement.cashFlow;
+    final bs = statement.balanceSheet;
     final hasDiscrepancy = cf.reconciliationDiscrepancy.abs() >= 0.01;
-    final warnings = statement.incomeStatement.warnings;
+    final warnings = <String>{
+      ...statement.incomeStatement.warnings,
+      ...cf.warnings,
+      ...bs.warnings,
+    }.toList();
     return Column(
       children: [
         _statementKpis(statement),
@@ -223,7 +229,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
           ),
         ],
         const SizedBox(height: 18),
-        _buildWaterfall(statement.incomeStatement),
+        _buildWaterfall(statement),
       ],
     );
   }
@@ -345,11 +351,23 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
     );
   }
 
-  Widget _buildWaterfall(ProfitLossSnapshot pnl) {
+  Widget _buildWaterfall(FinancialStatementSnapshot statement) {
+    final pnl = statement.incomeStatement;
+    final cf = statement.cashFlow;
+    final bs = statement.balanceSheet;
+    final hasStatementBalances = cf.beginningCashBalance != 0 ||
+        cf.endingCashBalance != 0 ||
+        cf.registerCashBalance != 0 ||
+        cf.totalOperatingCashInflow != 0 ||
+        cf.totalOperatingCashOutflow != 0 ||
+        bs.totalAssets != 0 ||
+        bs.totalLiabilities != 0 ||
+        bs.totalEquity != 0;
     final noData = pnl.totalRevenue == 0 &&
         pnl.totalOperatingExpenses == 0 &&
         pnl.totalLabourCost == 0 &&
-        pnl.aggregatorOrderCount == 0;
+        pnl.aggregatorOrderCount == 0 &&
+        !hasStatementBalances;
 
     if (noData) {
       return Padding(
@@ -525,9 +543,12 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
               isDeduction: true,
             ),
 
-          // ── Expense categories ─────────────────────────────────────────
+          // ── Expense categories (skip aggregator keys shown above) ─────
           ...pnl.expensesByCategory.entries
-              .where((e) => e.value > 0)
+              .where((e) =>
+                  e.value > 0 &&
+                  e.key != 'aggregator_commission' &&
+                  e.key != 'aggregator_own_rider')
               .map((e) => _waterfallRow(
                     label: ProfitLossService.categoryLabel(e.key),
                     icon: ProfitLossService.categoryIcon(e.key),

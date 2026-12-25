@@ -298,13 +298,15 @@ class _RunPayrollTabState extends State<RunPayrollTab>
       ),
     );
 
+    final reasonText = reasonCtrl.text.trim();
+    reasonCtrl.dispose();
     if (confirmed == true && mounted) {
       setState(() => _isLoading = true);
       try {
         await _payrollService.unlockPayrollRun(
           runId: _lastSavedRunId!,
           unlockedBy: currentUser,
-          reason: reasonCtrl.text.trim(),
+          reason: reasonText,
         );
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -338,7 +340,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
       context: context,
       initialDateRange: initialRange,
       firstDate: DateTime(2020),
-      lastDate: DateTime(DateTime.now().year + 10),
+      lastDate: DateTime(TimeUtils.nowQatar().year + 10),
       builder: (context, child) {
         return Theme(
           data: Theme.of(context).copyWith(
@@ -377,7 +379,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
 
   Future<void> _runGeneration() async {
     if (_isLoading || _globalComputeInProgress) return;
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     if (_lastComputeTime != null && now.difference(_lastComputeTime!) < const Duration(milliseconds: 1500)) {
       debugPrint('ℹ️ [Payroll] Computation rate-limited — please wait a moment.');
       return;
@@ -461,7 +463,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
   }
 
   Future<void> _savePayroll() async {
-    if (_isLoading) return;
+    if (_isLoading || _globalComputeInProgress) return;
     if (_previewData == null || _previewData!.isEmpty) return;
     if (!_canUsePayrollForCurrentTier()) {
       _showPayrollDisabledNotice();
@@ -487,6 +489,11 @@ class _RunPayrollTabState extends State<RunPayrollTab>
     final cur = config.getConfigForBranch(branchId).currency;
     final numberFormat = NumberFormat('#,##0.00');
     final colors = context.appColors;
+
+    final salaryWarnings = _previewData!.where((s) => s.hasSalaryWarning).length;
+    final deductionWarnings = _previewData!.where((s) => s.hasDeductionWarning).length;
+    final minWageWarnings = _previewData!.where((s) => s.hasMinWageWarning).length;
+    final hasWarnings = salaryWarnings > 0 || deductionWarnings > 0 || minWageWarnings > 0;
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -559,6 +566,25 @@ class _RunPayrollTabState extends State<RunPayrollTab>
                 ],
               ),
             ),
+            if (hasWarnings) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: colors.warning.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: colors.warning.withValues(alpha: 0.35)),
+                ),
+                child: Text(
+                  [
+                    if (salaryWarnings > 0) '$salaryWarnings staff with missing/zero salary',
+                    if (deductionWarnings > 0) '$deductionWarnings staff with deductions > 50%',
+                    if (minWageWarnings > 0) '$minWageWarnings staff below min wage floor',
+                  ].join(' • '),
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: colors.warning),
+                ),
+              ),
+            ],
             const SizedBox(height: 14),
             Text(
               '⚠️ This will lock attendance records and create an official payable expense record for finance.',
@@ -586,8 +612,18 @@ class _RunPayrollTabState extends State<RunPayrollTab>
 
     if (confirmed != true || !mounted) return;
 
+    _globalComputeInProgress = true;
     setState(() => _isLoading = true);
     try {
+      PayrollActionGuard.checkManagePermission(
+        permissions: userScope.permissions,
+        role: userScope.role,
+      ).throwIfBlocked();
+      PayrollActionGuard.checkBranchScope(
+        requestedBranchIds: branchIds,
+        allowedBranchIds: userScope.branchIds,
+        isSuperAdmin: userScope.isSuperAdmin,
+      ).throwIfBlocked();
       PayrollActionGuard.checkConfigReady(config, branchId: branchId)
           .throwIfBlocked();
       final latestRunId = await _payrollService.findExistingPayrollRunId(
@@ -619,7 +655,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
         endDate: _endDate,
         branchIds: branchIds,
       );
-      if (overlappingRun != null) {
+      if (overlappingRun != null && overlappingRun.id != latestRunId) {
         final isAll = branchFilter.selectedBranchId == null;
         if (isAll) {
           throw Exception(
@@ -698,6 +734,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
         );
       }
     } finally {
+      _globalComputeInProgress = false;
       if (mounted) setState(() => _isLoading = false);
     }
   }

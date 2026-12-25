@@ -22,6 +22,7 @@ import '../../services/core/app_feature_service.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../services/pos/reservation_service.dart';
 import '../../services/pos/pos_firestore_mutation_service.dart';
+import '../../services/qr/qr_token_service.dart';
 import '../../services/wallet/wallet_pos_payment_settlement.dart';
 import 'force_clear_pin_dialog.dart';
 import 'pos_payment_dialog.dart';
@@ -63,6 +64,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
   // Prevents double-taps on ANY action while a network call is in-flight.
   bool _isBusy = false;
   bool _isPromptingAction = false;
+  bool _sourceRequestResolved = false;
   String? _busyAction; // e.g. 'pay_all', 'transfer', 'complete', 'cancel_<id>'
 
   // Bug 5 fix: changed stream type to List<QueryDocumentSnapshot> to allow
@@ -99,14 +101,19 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     final allActiveStatuses = PosOrderQueryService.activeOperationalStatuses;
     final chunks = PosOrderQueryService.chunks(allActiveStatuses, 10);
 
-    final queries = chunks.map<Query<Map<String, dynamic>>>((chunk) =>
-      ordersRef
-          .where('branchIds', arrayContains: widget.branchIds.first)
-          .where('tableId', isEqualTo: widget.tableId)
-          .where('Order_type', isEqualTo: 'dine_in')
-          .where('status', whereIn: chunk)
-          .orderBy('timestamp', descending: false),
-    ).toList();
+    final queries = <Query<Map<String, dynamic>>>[];
+    for (final typeVariant in const [AppConstants.orderTypeDineIn, 'Dine-In']) {
+      for (final chunk in chunks) {
+        queries.add(
+          ordersRef
+              .where('branchIds', arrayContains: widget.branchIds.first)
+              .where('tableId', isEqualTo: widget.tableId)
+              .where('Order_type', isEqualTo: typeVariant)
+              .where('status', whereIn: chunk)
+              .orderBy('timestamp', descending: false),
+        );
+      }
+    }
 
     return PosOrderQueryService.mergeQueryStreams(
       queries,
@@ -140,34 +147,25 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
   }
 
   void _showError(String message) {
-    if (!mounted) return;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (messenger == null) return;
-    messenger
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(
-        content: Text(message),
-        backgroundColor: Colors.red.shade700,
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 4),
-      ));
+    debugPrint('⚠️ TableOrdersDialog: $message');
   }
 
   void _showSuccess(String message) {
-    if (!mounted) return;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (messenger == null) return;
-    messenger
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(
-        content: Text(message),
-        backgroundColor: Colors.green,
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 2),
-      ));
+    debugPrint('ℹ️ TableOrdersDialog: $message');
   }
 
   double _safeOutstanding(Map<String, dynamic> data) {
+    final total = PosOrderLifecycle.totalAmountFromData(data);
+    final paid = PosOrderLifecycle.paidAmountFromData(data);
+    final computedDue =
+        total > paid + 0.01 ? double.parse((total - paid).toStringAsFixed(2)) : 0.0;
+
+    // Never trust isPaid == true if paid amount is still below total
+    if (total > 0 && paid < total - 0.01) {
+      final lifecycleDue = PosOrderLifecycle.outstandingAmount(data);
+      return lifecycleDue > computedDue ? lifecycleDue : computedDue;
+    }
+
     double outstanding = PosService.getOutstandingAmount(data);
 
     final explicitPaymentStatus =
@@ -182,10 +180,83 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
             normalizedStatus == AppConstants.statusCollected ||
             normalizedStatus == AppConstants.statusDelivered;
 
-    if (isExplicitlyPaid || isImplicitlyPaid) {
+    if ((isExplicitlyPaid || isImplicitlyPaid) &&
+        !(total > 0 && paid < total - 0.01)) {
       outstanding = 0.0;
     }
     return outstanding;
+  }
+
+  bool get _hasUnresolvedSourceRequest {
+    final reqId = widget.sourceRequestId?.trim() ?? '';
+    return reqId.isNotEmpty && !_sourceRequestResolved;
+  }
+
+  Future<void> _resolveSourceRequest(BuildContext context) async {
+    final reqId = widget.sourceRequestId?.trim() ?? '';
+    if (reqId.isEmpty || _sourceRequestResolved) return;
+    final userScope = context.read<UserScopeService>();
+    await _runGuarded('resolve_request', () async {
+      await QrTokenService().resolveServiceRequest(
+        requestId: reqId,
+        staffEmail: userScope.userEmail.isNotEmpty
+            ? userScope.userEmail
+            : userScope.userIdentifier,
+        resolution: 'resolved_from_table_orders',
+      );
+      if (mounted) {
+        setState(() => _sourceRequestResolved = true);
+        _showSuccess('Service request marked resolved.');
+      }
+    });
+  }
+
+  Future<void> _maybeOfferResolveSourceRequest(BuildContext context) async {
+    if (!_hasUnresolvedSourceRequest || !context.mounted) return;
+    final reqId = widget.sourceRequestId!.trim();
+    final userScope = context.read<UserScopeService>();
+    final shouldResolve = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text('Resolve Service Request?'),
+        content: const Text(
+          'This table was opened from a QR service request. Mark the request as resolved now?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Keep Open'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.green,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Mark Resolved'),
+          ),
+        ],
+      ),
+    );
+    if (shouldResolve == true) {
+      try {
+        await QrTokenService().resolveServiceRequest(
+          requestId: reqId,
+          staffEmail: userScope.userEmail.isNotEmpty
+              ? userScope.userEmail
+              : userScope.userIdentifier,
+          resolution: 'resolved_from_table_orders',
+        );
+        if (mounted) {
+          setState(() => _sourceRequestResolved = true);
+        }
+      } catch (e) {
+        if (mounted) {
+          _showError('Could not resolve service request: ${PosService.displayError(e)}');
+        }
+      }
+    }
   }
 
   // ── Build ──────────────────────────────────────────────────────
@@ -234,74 +305,108 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
         border: Border(bottom: BorderSide(color: colors.border)),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: colors.primary.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Icon(Icons.table_bar, color: colors.primary, size: 22),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      child: SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 10,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  widget.tableName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: colors.textPrimary,
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: colors.primary.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
                   ),
+                  child: Icon(Icons.table_bar, color: colors.primary, size: 22),
                 ),
-                const SizedBox(height: 2),
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 7, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: Colors.red.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        'OCCUPIED',
+                const SizedBox(width: 12),
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        widget.tableName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 9,
-                          fontWeight: FontWeight.w700,
-                          color: colors.danger,
-                          letterSpacing: 0.5,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: colors.textPrimary,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        'Active orders',
-                        style:
-                            TextStyle(fontSize: 11, color: colors.textMuted),
-                        overflow: TextOverflow.ellipsis,
+                      const SizedBox(height: 2),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Colors.red.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              'OCCUPIED',
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w700,
+                                color: colors.danger,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            'Active orders',
+                            style: TextStyle(
+                                fontSize: 11, color: colors.textMuted),
+                          ),
+                        ],
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ],
             ),
-          ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Wrap(
+            Wrap(
               spacing: 8,
               runSpacing: 6,
               alignment: WrapAlignment.end,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
+                if (_hasUnresolvedSourceRequest)
+                  OutlinedButton.icon(
+                    onPressed:
+                        _isBusy ? null : () => _resolveSourceRequest(context),
+                    icon: _busyAction == 'resolve_request'
+                        ? const _MiniSpinner(color: Colors.green)
+                        : const Icon(Icons.check_circle_outline,
+                            size: 16, color: Colors.green),
+                    label: const Text(
+                      'Mark Request Resolved',
+                      style: TextStyle(
+                        color: Colors.green,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10)),
+                      side: BorderSide(color: Colors.green.shade300),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 8),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                  ),
                 // Transfer
                 Tooltip(
                   message: 'Transfer Table',
@@ -374,8 +479,8 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
                 ),
               ],
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -479,7 +584,8 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
               orderStatus == PosOrderLifecycle.stageCompleted ||
               orderStatus == 'completed' ||
               orderStatus == 'served';
-          final isPaid = PosService.getPaymentStatus(data) == 'paid' ||
+          final isPaid = (PosService.getPaymentStatus(data) == 'paid' &&
+                  outstanding <= 0.001) ||
               outstanding <= 0.001;
           if (!isServedOrCompleted || !isPaid) {
             allServedAndPaid = false;
@@ -506,8 +612,9 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
                     busyAction: _busyAction,
                     onCancel: () => _handleCancelOrder(context, doc.id, data),
                     onPrint: () => PrintingService.printReceipt(context, doc),
-                    onRemoveItem: (idx) =>
-                        _handleRemoveItem(context, doc.id, idx, data),
+                    onRemoveItem: (idx, lineId) =>
+                        _handleRemoveItem(context, doc.id, idx, data,
+                            lineId: lineId),
                   );
                 },
               ),
@@ -862,7 +969,8 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
 
       if (context.mounted) {
         _showSuccess('Table completed and freed.');
-        Navigator.pop(context);
+        await _maybeOfferResolveSourceRequest(context);
+        if (context.mounted) Navigator.pop(context);
       }
     });
   }
@@ -879,6 +987,9 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
 
     final isAdvancedStage = status == AppConstants.statusPrepared ||
         status == AppConstants.statusServed;
+    final isPaidQrOrder = PosOrderLifecycle.isQrOrder(data) &&
+        (PosOrderLifecycle.isPaymentCaptured(data) ||
+            PosOrderLifecycle.paidAmountFromData(data) > 0.001);
 
     if (_isBusy || _isPromptingAction) return;
     _isPromptingAction = true;
@@ -888,6 +999,57 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     final posService = context.read<PosService>();
     final userScope = context.read<UserScopeService>();
     try {
+      // Warn/confirm before cancelling paid QR orders
+      if (isPaidQrOrder) {
+        final paidAmt = PosOrderLifecycle.paidAmountFromData(data);
+        final confirmPaidQr = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.purple.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.qr_code_2_rounded,
+                      color: Colors.purple),
+                ),
+                const SizedBox(width: 12),
+                const Expanded(child: Text('Cancel Paid QR Order?')),
+              ],
+            ),
+            content: Text(
+              'This QR Table order already has captured payment'
+              '${paidAmt > 0 ? ' (${AppConstants.currencySymbol}${paidAmt.toStringAsFixed(2)})' : ''}.\n\n'
+              'Cancelling will NOT automatically refund the customer. Ensure you arrange any required refund separately.\n\n'
+              'Are you sure you want to proceed?',
+              style: const TextStyle(fontSize: 14, height: 1.4),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Keep Order'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.red,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                ),
+                child: const Text('Proceed to Cancel'),
+              ),
+            ],
+          ),
+        );
+        if (confirmPaidQr != true || !mounted) return;
+      }
+
       // If order is already prepared or served, warn and require Manager Force Cancel
       if (isAdvancedStage) {
         confirmForce = await showDialog<bool>(
@@ -1072,10 +1234,19 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
                   .get(),
             ),
           );
-          final otherActive = snapshots
-              .expand((s) => s.docs)
-              .where((d) =>
-                  d.id != orderId && !PosOrderLifecycle.isCancelled(d.data()));
+          final docsById =
+              <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+          for (final s in snapshots) {
+            for (final d in s.docs) {
+              docsById[d.id] = d;
+            }
+          }
+          final otherActive = docsById.values.where((d) {
+            if (d.id == orderId) return false;
+            final data = d.data();
+            return !PosOrderLifecycle.isCancelled(data) &&
+                !PosOrderLifecycle.isCompleted(data);
+          });
           if (!mounted) return;
           if (otherActive.isEmpty) {
             Navigator.of(context).pop();
@@ -1094,8 +1265,9 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     BuildContext context,
     String orderId,
     int itemIndex,
-    Map<String, dynamic> data,
-  ) async {
+    Map<String, dynamic> data, {
+    String? lineId,
+  }) async {
     final status = AppConstants.normalizeStatus(
         data['status']?.toString() ?? AppConstants.statusPending);
 
@@ -1205,11 +1377,79 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     final finalReason = reason.trim();
     final rootNavContext = Navigator.of(context, rootNavigator: true).context;
 
-    await _runGuarded('remove_${orderId}_$itemIndex', () async {
-      final itemToVoid = items[itemIndex];
+    await _runGuarded('remove_${orderId}_${lineId ?? itemIndex}', () async {
+      // Re-fetch the live order document and match by lineId (or attributes)
+      // so we never void the wrong item if a concurrent removal/add-on shifted indices.
+      final freshSnap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionOrders)
+          .doc(orderId)
+          .get();
+      if (!freshSnap.exists) {
+        throw StateError('Order not found. Refresh the table.');
+      }
+      final freshData = freshSnap.data() ?? <String, dynamic>{};
+      final rawFreshItems = freshData['items'];
+      final freshItems = rawFreshItems is List ? rawFreshItems : const [];
+
+      final originalTarget = (itemIndex >= 0 && itemIndex < items.length)
+          ? items[itemIndex]
+          : null;
+      final originalMap = originalTarget is Map
+          ? Map<String, dynamic>.from(originalTarget)
+          : <String, dynamic>{};
+      final targetLineId = (lineId ??
+              originalMap['lineId'] ??
+              originalMap['itemLineId'] ??
+              originalMap['orderLineId'] ??
+              originalMap['cartLineId'] ??
+              '')
+          .toString()
+          .trim();
+
+      int resolvedIndex = -1;
+      if (targetLineId.isNotEmpty) {
+        resolvedIndex = freshItems.indexWhere((entry) {
+          if (entry is! Map) return false;
+          final entryLineId = (entry['lineId'] ??
+                  entry['itemLineId'] ??
+                  entry['orderLineId'] ??
+                  entry['cartLineId'] ??
+                  '')
+              .toString()
+              .trim();
+          return entryLineId == targetLineId;
+        });
+      }
+      if (resolvedIndex == -1 && originalMap.isNotEmpty) {
+        // Fallback match by name + quantity + price when legacy items lack lineId
+        final targetName = (originalMap['name'] ?? '').toString().trim();
+        final targetQty = originalMap['quantity'];
+        final targetPrice = originalMap['price'];
+        bool matches(dynamic entry) {
+          if (entry is! Map) return false;
+          return (entry['name'] ?? '').toString().trim() == targetName &&
+              entry['quantity'] == targetQty &&
+              entry['price'] == targetPrice &&
+              !PosOrderLifecycle.isItemCancelled(entry);
+        }
+
+        if (itemIndex >= 0 &&
+            itemIndex < freshItems.length &&
+            matches(freshItems[itemIndex])) {
+          resolvedIndex = itemIndex;
+        } else {
+          resolvedIndex = freshItems.indexWhere(matches);
+        }
+      }
+
+      if (resolvedIndex == -1 || resolvedIndex >= freshItems.length) {
+        throw StateError('That item was already removed. Refresh and try again.');
+      }
+
+      final itemToVoid = freshItems[resolvedIndex];
       await posService.removeItemFromOrder(
         orderId: orderId,
-        itemIndex: itemIndex,
+        itemIndex: resolvedIndex,
         userScope: userScope,
         branchIds: widget.branchIds,
         reason: finalReason,
@@ -1272,8 +1512,42 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     final userScope = context.read<UserScopeService>();
 
     Map<String, dynamic> tables;
+    final busyTableIds = <String>{};
     try {
       tables = await ReservationService().getAvailableTables(branchId);
+      final reqSnap = await FirebaseFirestore.instance
+          .collection('qr_service_requests')
+          .where('branchIds', arrayContains: branchId)
+          .limit(100)
+          .get();
+      const openStatuses = {
+        'pending',
+        'acknowledged',
+        'open',
+        'in_progress',
+      };
+      for (final doc in reqSnap.docs) {
+        final d = doc.data();
+        final status = (d['status'] ?? '').toString().trim().toLowerCase();
+        final tid = (d['tableId'] ?? '').toString().trim();
+        if (tid.isNotEmpty && openStatuses.contains(status)) {
+          busyTableIds.add(tid);
+        }
+      }
+      final sesSnap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionQrSessions)
+          .where('branchIds', arrayContains: branchId)
+          .limit(100)
+          .get();
+      const activeSessionStatuses = {'open', 'ordering', 'waiting_payment'};
+      for (final doc in sesSnap.docs) {
+        final d = doc.data();
+        final status = (d['status'] ?? '').toString().trim().toLowerCase();
+        final tid = (d['tableId'] ?? '').toString().trim();
+        if (tid.isNotEmpty && activeSessionStatuses.contains(status)) {
+          busyTableIds.add(tid);
+        }
+      }
     } catch (e) {
       _showError('Failed to fetch floor tables: $e');
       return;
@@ -1284,6 +1558,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     final candidateTables = <Map<String, dynamic>>[];
     for (final entry in tables.entries) {
       if (entry.key == widget.tableId) continue;
+      if (busyTableIds.contains(entry.key)) continue;
       final rawEntryVal = entry.value;
       final tData = rawEntryVal is Map<String, dynamic>
           ? Map<String, dynamic>.from(rawEntryVal)
@@ -1293,7 +1568,8 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
       final tName =
           tData['name']?.toString() ?? tData['tableName']?.toString() ?? entry.key;
       final tStatus = (tData['status'] ?? 'available').toString().toLowerCase();
-      if (tStatus != 'available') continue;
+      final hasQrSession = tData['qrSessionActive'] == true;
+      if (tStatus != 'available' || hasQrSession) continue;
       candidateTables.add({
         'id': entry.key,
         'name': tName,
@@ -1505,7 +1781,8 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         _showSuccess(
           formatForceClearSummary(result, tableName: widget.tableName),
         );
-        Navigator.pop(context);
+        await _maybeOfferResolveSourceRequest(context);
+        if (context.mounted) Navigator.pop(context);
       }
     });
   }
@@ -1562,7 +1839,7 @@ class _OrderCard extends StatelessWidget {
   final String? busyAction;
   final VoidCallback onCancel;
   final VoidCallback onPrint;
-  final void Function(int index) onRemoveItem;
+  final void Function(int index, String? lineId) onRemoveItem;
 
   const _OrderCard({
     required this.orderId,
@@ -1659,56 +1936,98 @@ class _OrderCard extends StatelessWidget {
         statusColor = Colors.grey;
     }
 
+    final isQrOrder = PosOrderLifecycle.isQrOrder(data);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
         color: statusColor.withValues(alpha: 0.04),
         borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
       ),
-      child: Row(
-        children: [
-          Text(
-            'Order #$orderNumber',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.bold,
-              color: Theme.of(context)
-                  .textTheme
-                  .bodyLarge
-                  ?.color
-                  ?.withValues(alpha: 0.87),
+      child: SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                Text(
+                  'Order #$orderNumber',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                    color: Theme.of(context)
+                        .textTheme
+                        .bodyLarge
+                        ?.color
+                        ?.withValues(alpha: 0.87),
+                  ),
+                ),
+                if (isQrOrder)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.purple.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: Colors.purple, width: 0.6),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.qr_code_2_rounded,
+                            size: 11, color: Colors.purple),
+                        SizedBox(width: 2),
+                        Text(
+                          'QR',
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.purple,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
             ),
-          ),
-          const Spacer(),
-          _buildBadge(PosService.getOrderStatus(data)),
-          const SizedBox(width: 8),
-          _buildPaymentBadge(PosService.getPaymentStatus(data)),
-          const SizedBox(width: 8),
-          // Print button
-          IconButton(
-            onPressed: isBusy ? null : onPrint,
-            icon: const Icon(Icons.print_outlined,
-                color: Colors.blueGrey, size: 20),
-            tooltip: 'Print Receipt',
-            constraints: const BoxConstraints(),
-            padding: EdgeInsets.zero,
-          ),
-          const SizedBox(width: 6),
-          // Cancel button
-          IconButton(
-            onPressed: (isBusy) ? null : onCancel,
-            icon: const Icon(Icons.cancel_outlined,
-                color: Colors.redAccent, size: 20),
-            tooltip: 'Cancel Order',
-            constraints: const BoxConstraints(),
-            padding: EdgeInsets.zero,
-          ),
-          if (timestamp != null ||
-              PosOrderLifecycle.lastActivityAt(data) != null) ...[
-            const SizedBox(width: 8),
-            _buildTimeBadge(timestamp),
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                _buildBadge(PosService.getOrderStatus(data)),
+                _buildPaymentBadge(PosOrderLifecycle.paymentStatusFromData(data)),
+                // Print button
+                IconButton(
+                  onPressed: isBusy ? null : onPrint,
+                  icon: const Icon(Icons.print_outlined,
+                      color: Colors.blueGrey, size: 20),
+                  tooltip: 'Print Receipt',
+                  constraints: const BoxConstraints(),
+                  padding: EdgeInsets.zero,
+                ),
+                // Cancel button
+                IconButton(
+                  onPressed: isBusy ? null : onCancel,
+                  icon: const Icon(Icons.cancel_outlined,
+                      color: Colors.redAccent, size: 20),
+                  tooltip: 'Cancel Order',
+                  constraints: const BoxConstraints(),
+                  padding: EdgeInsets.zero,
+                ),
+                if (timestamp != null ||
+                    PosOrderLifecycle.lastActivityAt(data) != null)
+                  _buildTimeBadge(timestamp),
+              ],
+            ),
           ],
-        ],
+        ),
       ),
     );
   }
@@ -1785,14 +2104,26 @@ class _OrderCard extends StatelessWidget {
     }
 
     final isCompleted = PosOrderLifecycle.isCompleted(data);
+    final rawCancelledItems = data['cancelledItems'];
+    final cancelledList = rawCancelledItems is List
+        ? rawCancelledItems.whereType<Map>().toList(growable: false)
+        : const <Map>[];
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: items.asMap().entries.map((entry) {
+        children: [
+          ...items.asMap().entries.map((entry) {
           final index = entry.key;
           final item = entry.value;
           final itemMap = item is Map ? Map<String, dynamic>.from(item) : <String, dynamic>{};
+          final isCancelledItem = PosOrderLifecycle.isItemCancelled(itemMap);
+          final lineId = (itemMap['lineId'] ??
+                  itemMap['itemLineId'] ??
+                  itemMap['orderLineId'] ??
+                  itemMap['cartLineId'])
+              ?.toString()
+              .trim();
           final name = itemMap['name']?.toString() ?? 'Item';
           final rawQty = itemMap['quantity'];
           final int qty = rawQty is num ? rawQty.toInt() : (int.tryParse(rawQty?.toString() ?? '') ?? 1);
@@ -1821,6 +2152,7 @@ class _OrderCard extends StatelessWidget {
           final double lineTotal = rawTotal is num
               ? rawTotal.toDouble()
               : (price + addonTotal) * qty;
+          final isCrossedOut = isCompleted || isCancelledItem;
 
           return Padding(
             padding: const EdgeInsets.symmetric(vertical: 2),
@@ -1842,25 +2174,52 @@ class _OrderCard extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 9,
                             fontWeight: FontWeight.bold,
-                            color: Colors.grey[700],
+                            color: isCancelledItem
+                                ? Colors.red.shade300
+                                : Colors.grey[700],
                           ),
                         ),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Text(
-                        name,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          decoration: isCompleted
-                              ? TextDecoration.lineThrough
-                              : TextDecoration.none,
-                          color: isCompleted ? Colors.grey : null,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              name,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                decoration: isCrossedOut
+                                    ? TextDecoration.lineThrough
+                                    : TextDecoration.none,
+                                color: isCrossedOut ? Colors.grey : null,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (isCancelledItem) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 5, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: Colors.red.withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: const Text(
+                                'VOID',
+                                style: TextStyle(
+                                  fontSize: 8,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.red,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                     Text(
@@ -1868,20 +2227,32 @@ class _OrderCard extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
-                        color: Colors.grey[600],
+                        decoration: isCancelledItem
+                            ? TextDecoration.lineThrough
+                            : TextDecoration.none,
+                        color: isCancelledItem ? Colors.grey[400] : Colors.grey[600],
                       ),
                     ),
                     const SizedBox(width: 4),
                     IconButton(
-                      onPressed: (isBusy || isCompleted)
+                      onPressed: (isBusy || isCompleted || isCancelledItem)
                           ? null
-                          : () => onRemoveItem(index),
+                          : () => onRemoveItem(
+                                index,
+                                (lineId != null && lineId.isNotEmpty)
+                                    ? lineId
+                                    : null,
+                              ),
                       icon: Icon(Icons.delete_outline,
                           size: 16,
-                          color: (isBusy || isCompleted)
+                          color: (isBusy || isCompleted || isCancelledItem)
                               ? Colors.grey[300]
                               : Colors.redAccent),
-                      tooltip: isCompleted ? 'Cannot remove completed item' : 'Remove Item',
+                      tooltip: isCancelledItem
+                          ? 'Item already voided'
+                          : isCompleted
+                              ? 'Cannot remove completed item'
+                              : 'Remove Item',
                       constraints: const BoxConstraints(),
                       padding: const EdgeInsets.all(4),
                     ),
@@ -1904,7 +2275,56 @@ class _OrderCard extends StatelessWidget {
               ],
             ),
           );
-        }).toList(),
+        }),
+          if (cancelledList.isNotEmpty) ...[
+            const Divider(height: 12),
+            Text(
+              'Voided / Cancelled Items',
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                color: Colors.red.shade400,
+              ),
+            ),
+            const SizedBox(height: 4),
+            ...cancelledList.map((rawCancelled) {
+              final cMap = Map<String, dynamic>.from(rawCancelled);
+              final cName = cMap['name']?.toString() ?? 'Item';
+              final cQty = cMap['quantity'] is num
+                  ? (cMap['quantity'] as num).toInt()
+                  : (int.tryParse(cMap['quantity']?.toString() ?? '') ?? 1);
+              final cReason = cMap['reason']?.toString().trim() ?? '';
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 1.5),
+                child: Row(
+                  children: [
+                    Text(
+                      '${cQty}x',
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: Colors.red.shade300,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        cReason.isNotEmpty ? '$cName — $cReason' : cName,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Colors.grey,
+                          decoration: TextDecoration.lineThrough,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+        ],
       ),
     );
   }
@@ -1947,8 +2367,18 @@ class _OrderCard extends StatelessWidget {
   }
 
   Widget _buildPaymentBadge(String status) {
-    final isPaid = status == 'paid';
-    final color = isPaid ? Colors.green : Colors.red;
+    final isPaid = status == PosOrderLifecycle.paymentPaid;
+    final isPartial = status == PosOrderLifecycle.paymentPartial;
+    final color = isPaid
+        ? Colors.green
+        : isPartial
+            ? Colors.amber.shade800
+            : Colors.red;
+    final label = isPaid
+        ? 'PAID'
+        : isPartial
+            ? 'PARTIAL'
+            : 'UNPAID';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
@@ -1957,7 +2387,7 @@ class _OrderCard extends StatelessWidget {
         border: Border.all(color: color, width: 0.5),
       ),
       child: Text(
-        isPaid ? 'PAID' : 'UNPAID',
+        label,
         style:
             TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: color),
       ),
@@ -1965,6 +2395,9 @@ class _OrderCard extends StatelessWidget {
   }
 
   Widget _buildCardFooter(BuildContext context, double totalAmount) {
+    final paidAmount = PosOrderLifecycle.paidAmountFromData(data);
+    final dueAmount = (totalAmount - paidAmount).clamp(0.0, double.infinity);
+    final isPartial = paidAmount > 0.001 && dueAmount > 0.01;
     final normalized =
         AppConstants.normalizeStatus(data['status']?.toString() ?? '');
     final statusColors = {
@@ -1988,17 +2421,32 @@ class _OrderCard extends StatelessWidget {
       ),
       child: Row(
         children: [
-          Text(
-            '${AppConstants.currencySymbol}${totalAmount.toStringAsFixed(2)}',
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: Theme.of(context)
-                  .textTheme
-                  .bodyLarge
-                  ?.color
-                  ?.withValues(alpha: 0.87),
-            ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '${AppConstants.currencySymbol}${totalAmount.toStringAsFixed(2)}',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: Theme.of(context)
+                      .textTheme
+                      .bodyLarge
+                      ?.color
+                      ?.withValues(alpha: 0.87),
+                ),
+              ),
+              if (isPartial)
+                Text(
+                  'Paid ${AppConstants.currencySymbol}${paidAmount.toStringAsFixed(2)} · Due ${AppConstants.currencySymbol}${dueAmount.toStringAsFixed(2)}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.amber.shade800,
+                  ),
+                ),
+            ],
           ),
           const Spacer(),
           Container(

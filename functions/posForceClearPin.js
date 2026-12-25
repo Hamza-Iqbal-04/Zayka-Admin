@@ -32,11 +32,11 @@ function isSuperAdminRole(role) {
 function staffRoleKey(staffData, authToken) {
   return normalizeRoleKey(
     staffData?.role ||
-      staffData?.roleNormalized ||
-      staffData?.staffType ||
-      authToken?.roleNormalized ||
-      authToken?.role ||
-      ''
+    staffData?.roleNormalized ||
+    staffData?.staffType ||
+    authToken?.roleNormalized ||
+    authToken?.role ||
+    ''
   );
 }
 
@@ -170,9 +170,7 @@ function paymentStatusFromOrderData(data = {}) {
 
 function isDineInOrderForForceClear(data = {}) {
   const source = String(data.source || data.orderSource || '').trim().toLowerCase();
-  const hasTableId = String(data.tableId || '').trim().length > 0;
-  // Skip legacy counter-pickup kiosk orders with no tableId; allow Force Clear on real table-linked kiosk orders.
-  if (source === 'kiosk' && !hasTableId) return false;
+  if (source === 'kiosk') return false;
 
   const rawType = String(data.Order_type || data.orderType || '')
     .trim()
@@ -343,10 +341,10 @@ function isManagerOrAdminStaff(staffData, authToken) {
   const perms = staffData?.permissions;
   return Boolean(
     perms &&
-      typeof perms === 'object' &&
-      (perms.canManageSettings === true ||
-        perms.pos_settings === true ||
-        perms.all === true)
+    typeof perms === 'object' &&
+    (perms.canManageSettings === true ||
+      perms.pos_settings === true ||
+      perms.all === true)
   );
 }
 
@@ -687,30 +685,30 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
       const privateRef = branchRef.collection('private').doc('pos_security');
       const privatePatch = tableId
         ? {
-            tablePins: {
-              [tableId]: {
-                pinHash: hash,
-                pinSalt: salt,
-                pinLength: pin.length,
-                pinVersion: 'scrypt_v1',
-                updatedAt: FieldValue.serverTimestamp(),
-                updatedBy: actorId,
-                updatedByUid: actorUid,
-              },
+          tablePins: {
+            [tableId]: {
+              pinHash: hash,
+              pinSalt: salt,
+              pinLength: pin.length,
+              pinVersion: 'scrypt_v1',
+              updatedAt: FieldValue.serverTimestamp(),
+              updatedBy: actorId,
+              updatedByUid: actorUid,
             },
-            updatedAt: FieldValue.serverTimestamp(),
-            updatedBy: actorId,
-            updatedByUid: actorUid,
-          }
+          },
+          updatedAt: FieldValue.serverTimestamp(),
+          updatedBy: actorId,
+          updatedByUid: actorUid,
+        }
         : {
-            pinHash: hash,
-            pinSalt: salt,
-            pinLength: pin.length,
-            pinVersion: 'scrypt_v1',
-            updatedAt: FieldValue.serverTimestamp(),
-            updatedBy: actorId,
-            updatedByUid: actorUid,
-          };
+          pinHash: hash,
+          pinSalt: salt,
+          pinLength: pin.length,
+          pinVersion: 'scrypt_v1',
+          updatedAt: FieldValue.serverTimestamp(),
+          updatedBy: actorId,
+          updatedByUid: actorUid,
+        };
 
       await privateRef.set(privatePatch, { merge: true });
 
@@ -880,7 +878,7 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
     if (txResult.status === 'invalid') {
       const msg = txResult.hasConfiguredCustomPin
         ? `Invalid Force Clear PIN (${txResult.attemptsRemaining} attempts left).`
-        : `Invalid Manager PIN. Default is 1234 (${txResult.attemptsRemaining} attempts left).`;
+        : `Invalid Manager PIN (${txResult.attemptsRemaining} attempts left).`;
       return {
         outcome: {
           success: false,
@@ -903,31 +901,31 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
         const actorId = staff?.id || request.auth.token?.email || request.auth.uid;
         const privateUpgrade =
           txResult.migratedFromLegacy.source === 'table_legacy' &&
-          txResult.migratedFromLegacy.tableId
+            txResult.migratedFromLegacy.tableId
             ? {
-                tablePins: {
-                  [txResult.migratedFromLegacy.tableId]: {
-                    pinHash: hash,
-                    pinSalt: salt,
-                    pinLength: pin.length,
-                    pinVersion: 'scrypt_v1',
-                    migratedFrom: 'table_legacy',
-                    updatedAt: FieldValue.serverTimestamp(),
-                    updatedBy: actorId,
-                    updatedByUid: request.auth.uid,
-                  },
+              tablePins: {
+                [txResult.migratedFromLegacy.tableId]: {
+                  pinHash: hash,
+                  pinSalt: salt,
+                  pinLength: pin.length,
+                  pinVersion: 'scrypt_v1',
+                  migratedFrom: 'table_legacy',
+                  updatedAt: FieldValue.serverTimestamp(),
+                  updatedBy: actorId,
+                  updatedByUid: request.auth.uid,
                 },
-              }
+              },
+            }
             : {
-                pinHash: hash,
-                pinSalt: salt,
-                pinLength: pin.length,
-                pinVersion: 'scrypt_v1',
-                migratedFrom: 'branch_legacy',
-                updatedAt: FieldValue.serverTimestamp(),
-                updatedBy: actorId,
-                updatedByUid: request.auth.uid,
-              };
+              pinHash: hash,
+              pinSalt: salt,
+              pinLength: pin.length,
+              pinVersion: 'scrypt_v1',
+              migratedFrom: 'branch_legacy',
+              updatedAt: FieldValue.serverTimestamp(),
+              updatedBy: actorId,
+              updatedByUid: request.auth.uid,
+            };
         await privateRef.set(privateUpgrade, { merge: true });
         const stripPatch = buildLegacySecretStripPatch(
           branchData,
@@ -954,9 +952,6 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
         verifiedAtMs: txResult.verifiedAtMs,
         hasConfiguredCustomPin: txResult.hasConfiguredCustomPin,
         matchedSource: txResult.matchedSource,
-        approverUid: String(staff?.uid || staff?.id || request?.auth?.uid || '').trim(),
-        approverName: String(staff?.name || staff?.displayName || staff?.fullName || '').trim(),
-        approverEmail: String(staff?.email || '').trim(),
       },
       staff,
       branchRef,
@@ -1174,15 +1169,35 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
         }
         const sessionRefs = Array.from(sessionMap.values());
 
+        const activeQrReqStatuses = ['pending', 'acknowledged', 'open', 'in_progress'];
+        const requestMap = new Map();
         const requestsSnap = await db
           .collection('qr_service_requests')
           .where('branchIds', 'array-contains', branchId)
           .where('tableId', '==', resolvedTableId)
           .limit(100)
           .get();
-        const requestRefs = requestsSnap.docs
-          .filter((d) => ['pending', 'acknowledged'].includes(String(d.data()?.status || '').toLowerCase()))
-          .map((d) => d.ref);
+        for (const d of requestsSnap.docs) {
+          if (activeQrReqStatuses.includes(String(d.data()?.status || '').toLowerCase())) {
+            requestMap.set(d.id, d.ref);
+          }
+        }
+        const hintedSessionIdList = Array.from(hintedQrSessionIds).filter(Boolean);
+        for (let i = 0; i < hintedSessionIdList.length; i += 7) {
+          const chunk = hintedSessionIdList.slice(i, i + 7);
+          const sessionReqsSnap = await db
+            .collection('qr_service_requests')
+            .where('sessionId', 'in', chunk)
+            .where('status', 'in', activeQrReqStatuses)
+            .limit(100)
+            .get();
+          for (const d of sessionReqsSnap.docs) {
+            if (!requestMap.has(d.id)) {
+              requestMap.set(d.id, d.ref);
+            }
+          }
+        }
+        const requestRefs = Array.from(requestMap.values());
 
         const resMap = new Map();
         const [resByTableId, resByTableIds] = await Promise.all([
@@ -1476,8 +1491,11 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
             if (!snap.exists) continue;
             const d = snap.data() || {};
             const st = String(d.status || '').toLowerCase();
-            const matchesReq = d.tableId === effectiveTableId || d.tableId === tableId;
-            if (!matchesReq || !['pending', 'acknowledged'].includes(st)) continue;
+            const matchesReq =
+              d.tableId === effectiveTableId ||
+              d.tableId === tableId ||
+              hintedQrSessionIds.has(d.sessionId);
+            if (!matchesReq || !['pending', 'acknowledged', 'open', 'in_progress'].includes(st)) continue;
             tx.update(snap.ref, {
               status: 'resolved',
               resolvedAt: FieldValue.serverTimestamp(),

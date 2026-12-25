@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import '../core/branch_query_snapshot_helper.dart';
 import '../../Widgets/TimeUtils.dart';
+import 'attendance_action_guard.dart';
 import 'hr_safety.dart';
 
 Stream<T> _shareStream<T>(Stream<T> stream) {
@@ -147,6 +148,10 @@ class LeaveRequest {
 
       final totalDays = HrSafety.integer(d['totalDays'], fallback: 1);
       final requestedAt = _parseNullableDate(d['requestedAt']);
+      final leaveType = LeaveType.fromKey(
+          HrSafety.text(d['leaveType'], fallback: LeaveType.other.key));
+      final rawIsPaid = d['isPaid'] is bool ? d['isPaid'] as bool : true;
+      final effectiveIsPaid = leaveType == LeaveType.unpaid ? false : rawIsPaid;
 
       return LeaveRequest(
         id: id,
@@ -156,17 +161,16 @@ class LeaveRequest {
         branchIds: _parseBranchIds(d),
         startDate: startDate,
         endDate: endDate,
-        leaveType: LeaveType.fromKey(
-            HrSafety.text(d['leaveType'], fallback: LeaveType.other.key)),
+        leaveType: leaveType,
         reason: HrSafety.text(d['reason']),
         status: LeaveStatus.fromKey(HrSafety.normalizeStatus(d['status'],
             fallback: LeaveStatus.pending.key)),
-        requestedAt: requestedAt ?? DateTime.now(),
+        requestedAt: requestedAt ?? TimeUtils.nowQatar(),
         reviewedBy: _optionalText(d['reviewedBy']),
         reviewedAt: _parseNullableDate(d['reviewedAt']),
         reviewNote: _optionalText(d['reviewNote']),
         totalDays: totalDays <= 0 ? 1 : totalDays,
-        isPaid: d['isPaid'] is bool ? d['isPaid'] as bool : true,
+        isPaid: effectiveIsPaid,
       );
     } catch (e, stack) {
       debugPrint('Skipped malformed $source $id: $e\n$stack');
@@ -269,6 +273,7 @@ class LeaveManagementService {
     bool isPaid = true,
   }) async {
     await _assertAttendanceFeatureEnabled(action: 'submit leave requests');
+    final effectiveIsPaid = leaveType == LeaveType.unpaid ? false : isPaid;
 
     // ── 0. Normalise dates to midnight so time-of-day cannot skew overlap checks ─
     final start = DateTime(startDate.year, startDate.month, startDate.day);
@@ -348,7 +353,7 @@ class LeaveManagementService {
     }
 
     // ── 5. Quota enforcement (best-effort pre-check, outside transaction) ────────
-    if (isPaid) {
+    if (effectiveIsPaid) {
       final years = <int>{start.year, end.year};
       for (final y in years) {
         final yearStart = start.year == y ? start : DateTime(y, 1, 1);
@@ -408,9 +413,9 @@ class LeaveManagementService {
         leaveType: leaveType,
         reason: reason,
         status: LeaveStatus.pending,
-        requestedAt: DateTime.now(),
+        requestedAt: TimeUtils.nowQatar(),
         totalDays: totalDays,
-        isPaid: isPaid,
+        isPaid: effectiveIsPaid,
       );
 
       transaction.set(ref, request.toMap());
@@ -426,6 +431,40 @@ class LeaveManagementService {
   }
 
 
+  Future<void> _assertLeaveNotCoveredByLockedPayroll({
+    required DateTime startDate,
+    required DateTime endDate,
+    required List<String> branchIds,
+    required String action,
+  }) async {
+    final normalizedBranches = _normalizeBranchIds(branchIds);
+    if (normalizedBranches.isEmpty) return;
+
+    final checkedPeriods = <String>{};
+    var cursor = DateTime(startDate.year, startDate.month, 1);
+    final lastMonth = DateTime(endDate.year, endDate.month, 1);
+    while (!cursor.isAfter(lastMonth)) {
+      for (final branchId in normalizedBranches) {
+        final key = '${cursor.year}-${cursor.month}:$branchId';
+        if (!checkedPeriods.add(key)) continue;
+        final isLocked = await AttendanceActionGuard.checkPayrollLockedForBranch(
+          db: _db,
+          month: cursor.month,
+          year: cursor.year,
+          branchId: branchId,
+        );
+        if (isLocked) {
+          throw Exception(
+            'Cannot $action: dates fall within a locked payroll period '
+            '(${cursor.month.toString().padLeft(2, '0')}/${cursor.year}) '
+            'for branch $branchId.',
+          );
+        }
+      }
+      cursor = DateTime(cursor.year, cursor.month + 1, 1);
+    }
+  }
+
   // ── Approve ────────────────────────────────────────────────────────────────
 
   /// Approve a leave request and create attendance records for each day.
@@ -437,6 +476,33 @@ class LeaveManagementService {
   }) async {
     await _assertAttendanceFeatureEnabled(action: 'approve leave');
     final docRef = _db.collection(_col).doc(requestId);
+    final preflightSnap = await docRef.get();
+    if (!preflightSnap.exists) throw Exception('Leave request not found.');
+    final preflightReq = LeaveRequest.fromFirestore(preflightSnap);
+    if (preflightReq.status == LeaveStatus.approved) return;
+    if (preflightReq.status != LeaveStatus.pending) {
+      throw Exception('This leave request was already handled.');
+    }
+
+    // Merge leave branchIds with staff branchIds so payroll lock checks cover
+    // every branch this employee belongs to, even when attendance docs do not exist yet.
+    var lockCheckBranches = preflightReq.branchIds;
+    try {
+      final staffSnap =
+          await _db.collection('staff').doc(preflightReq.staffId).get();
+      if (staffSnap.exists) {
+        lockCheckBranches = _normalizeBranchIds([
+          ...preflightReq.branchIds,
+          ...HrSafety.stringList(staffSnap.data()?['branchIds']),
+        ]);
+      }
+    } catch (_) {}
+    await _assertLeaveNotCoveredByLockedPayroll(
+      startDate: preflightReq.startDate,
+      endDate: preflightReq.endDate,
+      branchIds: lockCheckBranches,
+      action: 'approve leave',
+    );
 
     await _db.runTransaction((tx) async {
       final latest = await tx.get(docRef);
@@ -557,6 +623,13 @@ class LeaveManagementService {
       for (final day in days) {
         final dateStr = _dateStr(day);
         final attRef = attendanceRefs[dateStr]!;
+        final existingSnap = attendanceSnaps[dateStr];
+        final existingData = (existingSnap != null && existingSnap.exists)
+            ? HrSafety.map(existingSnap.data())
+            : const <String, dynamic>{};
+        final replacingAbsent =
+            HrSafety.normalizeStatus(existingData['status']) == 'absent';
+
         final attData = <String, dynamic>{
           'staffId': request.staffId,
           'staffEmail': request.staffEmail,
@@ -575,15 +648,22 @@ class LeaveManagementService {
           'earlyLeaveMinutes': 0,
           'overtimeMinutes': 0,
           'totalHoursWorked': 0.0,
-          'scheduledStart': '',
-          'scheduledEnd': '',
-          'shiftId': '',
+          'scheduledStart': replacingAbsent
+              ? (existingData['scheduledStart'] ?? '')
+              : '',
+          'scheduledEnd': replacingAbsent
+              ? (existingData['scheduledEnd'] ?? '')
+              : '',
+          'shiftId': replacingAbsent
+              ? (existingData['shiftId'] ?? '')
+              : '',
           'isApproved': true,
           'approvedBy': reviewedBy,
           'note': 'Approved ${request.leaveType.label} - ${request.reason}',
           'isAutoAbsent': false,
           'updatedAt': FieldValue.serverTimestamp(),
-          'createdAt': FieldValue.serverTimestamp(),
+          if (!replacingAbsent || existingData['createdAt'] == null)
+            'createdAt': FieldValue.serverTimestamp(),
         };
         tx.set(attRef, attData, SetOptions(merge: true));
       }
@@ -644,6 +724,25 @@ class LeaveManagementService {
     if (request.status == LeaveStatus.rejected) {
       throw Exception('Rejected leave requests cannot be cancelled.');
     }
+
+    // Check payroll_runs locks across the full leave span even when attendance docs
+    // are missing (or were never created yet).
+    var lockCheckBranches = request.branchIds;
+    try {
+      final staffSnap = await _db.collection('staff').doc(request.staffId).get();
+      if (staffSnap.exists) {
+        lockCheckBranches = _normalizeBranchIds([
+          ...request.branchIds,
+          ...HrSafety.stringList(staffSnap.data()?['branchIds']),
+        ]);
+      }
+    } catch (_) {}
+    await _assertLeaveNotCoveredByLockedPayroll(
+      startDate: request.startDate,
+      endDate: request.endDate,
+      branchIds: lockCheckBranches,
+      action: 'cancel leave',
+    );
 
     // Pre-flight lookup for attendance records matching leaveRequestId
     final preflightAttRefs = <DocumentReference<Map<String, dynamic>>>{};
@@ -752,6 +851,7 @@ class LeaveManagementService {
     required List<String> branchIds,
     LeaveStatus? statusFilter,
     String? staffId,
+    bool isSuperAdmin = false,
     int limit = 100,
   }) {
     final filterBranchIds = _normalizeBranchIds(branchIds);
@@ -774,7 +874,8 @@ class LeaveManagementService {
         branchIds: staffId != null && staffId.isNotEmpty
             ? const <String>[]
             : filterBranchIds,
-        isSuperAdmin: filterBranchIds.isEmpty,
+        isSuperAdmin:
+            (staffId != null && staffId.isNotEmpty) || isSuperAdmin,
         operation: 'Leave requests stream',
       ).map((snap) {
         var skipped = 0;
@@ -785,8 +886,8 @@ class LeaveManagementService {
             skipped++;
             continue;
           }
-          if (staffId != null ||
-              filterBranchIds.isEmpty ||
+          if ((staffId != null && staffId.isNotEmpty) ||
+              (filterBranchIds.isEmpty && isSuperAdmin) ||
               request.branchIds.any(filterBranchIds.contains)) {
             requests.add(request);
           }
@@ -802,10 +903,15 @@ class LeaveManagementService {
     );
   }
 
-  Stream<List<LeaveRequest>> getPendingLeavesStream(
-      {required List<String> branchIds}) {
+  Stream<List<LeaveRequest>> getPendingLeavesStream({
+    required List<String> branchIds,
+    bool isSuperAdmin = false,
+  }) {
     return getLeaveRequestsStream(
-        branchIds: branchIds, statusFilter: LeaveStatus.pending);
+      branchIds: branchIds,
+      statusFilter: LeaveStatus.pending,
+      isSuperAdmin: isSuperAdmin,
+    );
   }
 
   Stream<List<LeaveRequest>> getStaffLeaveHistoryStream(String staffId) {
@@ -823,9 +929,9 @@ class LeaveManagementService {
       int sickQuota = 14,
   }) async {
     // [Pass 3 Fix: Cross-Year Multi-Month Leave Boundary]
-    // Include leaves starting up to 6 months prior to account for extended leaves
-    // (e.g. 60-day maternity or extended sick leaves starting in Oct/Nov) that overlap into this year.
-    final startLimit = '${year - 1}-06-01';
+    // Include leaves starting from the start of the previous year to account for
+    // extended leaves that overlap into this year.
+    final startLimit = '${year - 1}-01-01';
     final endLimit = '${year + 1}-01-31';
 
     late List<DocumentSnapshot> docs;
@@ -971,8 +1077,9 @@ class LeaveManagementService {
   String _safeDocIdSegment(String value) {
     final sanitized = value
         .trim()
+        .toLowerCase()
         .replaceAll('/', '_')
-        .replaceAll(RegExp(r'[^A-Za-z0-9@._-]'), '_');
+        .replaceAll(RegExp(r'[^a-z0-9@._-]'), '_');
     return sanitized.isEmpty ? 'unknown' : sanitized;
   }
 }

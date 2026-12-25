@@ -134,14 +134,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       start = end;
     }
 
-    if (end.isBefore(start)) {
-      showAttendanceErrorDialog(
-        context,
-        Exception('End date cannot be earlier than start date.'),
-      );
-      return;
-    }
-
     if (end.difference(start).inDays > 90) {
       showAttendanceErrorDialog(
         context,
@@ -178,9 +170,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
               selectedBranchId: scopedSelectedBranchId,
               branchIds: scopedBranchIds)
           .listen((data) {
+            if (_todayCtrl.isClosed) return;
             _lastTodaySnapshot = data;
             _todayCtrl.add(data);
-          }, onError: _todayCtrl.addError, cancelOnError: false);
+          }, onError: (Object err, StackTrace st) {
+            if (!_todayCtrl.isClosed) _todayCtrl.addError(err, st);
+          }, cancelOnError: false);
 
       _pendingSub?.cancel();
       _pendingSub = svc
@@ -188,9 +183,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
               selectedBranchId: scopedSelectedBranchId,
               branchIds: scopedBranchIds)
           .listen((data) {
+            if (_pendingCtrl.isClosed) return;
             _lastPendingSnapshot = data;
             _pendingCtrl.add(data);
-          }, onError: _pendingCtrl.addError, cancelOnError: false);
+          }, onError: (Object err, StackTrace st) {
+            if (!_pendingCtrl.isClosed) _pendingCtrl.addError(err, st);
+          }, cancelOnError: false);
 
       _staleSub?.cancel();
       _staleSub = svc
@@ -198,9 +196,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
               selectedBranchId: scopedSelectedBranchId,
               branchIds: scopedBranchIds)
           .listen((data) {
+            if (_staleCtrl.isClosed) return;
             _lastStaleSnapshot = data;
             _staleCtrl.add(data);
-          }, onError: _staleCtrl.addError, cancelOnError: false);
+          }, onError: (Object err, StackTrace st) {
+            if (!_staleCtrl.isClosed) _staleCtrl.addError(err, st);
+          }, cancelOnError: false);
 
       _lastRealtimeBranchIds = List<String>.from(scopedBranchIds);
       _lastRealtimeSelectedBranchId = scopedSelectedBranchId;
@@ -226,9 +227,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
             branchIds: scopedBranchIds,
           )
           .listen((data) {
+            if (_historyCtrl.isClosed) return;
             _lastHistorySnapshot = data;
             _historyCtrl.add(data);
-          }, onError: _historyCtrl.addError, cancelOnError: false);
+          }, onError: (Object err, StackTrace st) {
+            if (!_historyCtrl.isClosed) _historyCtrl.addError(err, st);
+          }, cancelOnError: false);
 
       _lastHistoryBranchIds = List<String>.from(scopedBranchIds);
       _lastHistorySelectedBranchId = scopedSelectedBranchId;
@@ -300,6 +304,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
               staleStream: _staleCtrl.stream,
               initialStaleSnapshot: _lastStaleSnapshot,
               filterBranchIds: filterBranchIds,
+              isSuperAdmin: userScope.isSuperAdmin,
               primaryColor: primaryColor,
               onViewPending: () => _safeAnimateToTab(0),
             )
@@ -308,6 +313,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
               pendingStream: _pendingCtrl.stream,
               initialPendingSnapshot: _lastPendingSnapshot,
               filterBranchIds: filterBranchIds,
+              isSuperAdmin: userScope.isSuperAdmin,
               primaryColor: primaryColor,
               onViewPending: () => _safeAnimateToTab(0),
               horizontalPadding: horizontalPadding,
@@ -342,6 +348,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                   initialPendingSnapshot: _lastPendingSnapshot,
                   initialStaleSnapshot: _lastStaleSnapshot,
                   filterBranchIds: filterBranchIds,
+                  isSuperAdmin: userScope.isSuperAdmin,
                   primaryColor: primaryColor,
                   staffService: staffService,
                   userEmail: userScope.userEmail,

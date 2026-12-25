@@ -93,6 +93,13 @@ class _SubmitLeaveFormState extends State<SubmitLeaveForm> {
   void didUpdateWidget(covariant SubmitLeaveForm oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!sameBranchScope(oldWidget.branchIds, widget.branchIds)) {
+      _staffId = null;
+      _nameCtrl.clear();
+      _emailCtrl.clear();
+      _leaveBalance = null;
+      _loadingBalance = false;
+      _lastFetchedStaffId = null;
+      _lastFetchedYear = null;
       _initStaffStream();
       _loadWeekendDays();
     }
@@ -185,7 +192,7 @@ class _SubmitLeaveFormState extends State<SubmitLeaveForm> {
       firstDate: DateTime(2020),
       lastDate: DateTime(2035),
     );
-    if (picked != null) {
+    if (picked != null && mounted) {
       final newEnd = _endDate.isBefore(picked)
           ? picked.add(const Duration(days: 1))
           : _endDate;
@@ -209,7 +216,7 @@ class _SubmitLeaveFormState extends State<SubmitLeaveForm> {
       firstDate: _startDate,
       lastDate: DateTime(2035),
     );
-    if (picked != null) {
+    if (picked != null && mounted) {
       setState(() => _endDate = picked);
       _calculateWorkingDays();
     }
@@ -438,6 +445,7 @@ class _SubmitLeaveFormState extends State<SubmitLeaveForm> {
   }
 
   Future<void> _submit() async {
+    if (_saving) return;
     if (_staffId == null || _staffId!.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -514,7 +522,7 @@ class _SubmitLeaveFormState extends State<SubmitLeaveForm> {
       }
 
       if (isBreached) {
-        final confirmed = await showDialog<bool>(
+        final switchToUnpaid = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -522,18 +530,18 @@ class _SubmitLeaveFormState extends State<SubmitLeaveForm> {
               children: [
                 Icon(Icons.warning_amber_rounded, color: Colors.amber),
                 SizedBox(width: 8),
-                Text('Leave Quota Exceeded'),
+                Expanded(child: Text('Leave Quota Exceeded')),
               ],
             ),
             content: Text(
-              'This request for $_workingDays day(s) exceeds the staff quota.\n'
+              'This request for $_workingDays day(s) exceeds the available staff quota.\n'
               '$quotaDetails.\n\n'
-              'Do you want to submit this request anyway as a manager override?',
+              'Please switch to Unpaid Leave or adjust the requested dates.',
             ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Cancel'),
+                child: const Text('Adjust Dates'),
               ),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
@@ -541,12 +549,18 @@ class _SubmitLeaveFormState extends State<SubmitLeaveForm> {
                   foregroundColor: Colors.white,
                 ),
                 onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('SUBMIT OVERRIDE'),
+                child: const Text('Switch to Unpaid Leave'),
               ),
             ],
           ),
         );
-        if (confirmed != true) return;
+        if (switchToUnpaid == true && mounted) {
+          setState(() {
+            _leaveType = LeaveType.unpaid;
+            _isPaid = false;
+          });
+        }
+        return;
       }
     }
 
@@ -659,6 +673,36 @@ class _SubmitLeaveFormState extends State<SubmitLeaveForm> {
                 StreamBuilder<QuerySnapshot>(
                   stream: _activeStaffStream,
                   builder: (context, snap) {
+                    if (snap.hasError) {
+                      return Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: Colors.red.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: Colors.red.withValues(alpha: 0.3),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.error_outline,
+                                color: Colors.red, size: 18),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Could not load active staff list. Please retry or change branch.',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: Theme.of(context).colorScheme.error,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }
+
                     if (snap.connectionState == ConnectionState.waiting && !snap.hasData) {
                       return DropdownButtonFormField<String>(
                         decoration: const InputDecoration(
@@ -711,9 +755,13 @@ class _SubmitLeaveFormState extends State<SubmitLeaveForm> {
                       return true;
                     }).toList();
 
-                    if (_staffId != null && !staffList.any((doc) => doc.id == _staffId)) {
+                    final safeValue = staffList.any((doc) => doc.id == _staffId)
+                        ? _staffId
+                        : null;
+
+                    if (_staffId != null && safeValue == null) {
                       WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) {
+                        if (mounted && _staffId != null) {
                           setState(() {
                             _staffId = null;
                             _nameCtrl.clear();
@@ -737,7 +785,7 @@ class _SubmitLeaveFormState extends State<SubmitLeaveForm> {
                     }
 
                     return DropdownButtonFormField<String>(
-                      value: _staffId,
+                      value: safeValue,
                       decoration: const InputDecoration(
                         labelText: 'Select Staff Member *',
                         border: OutlineInputBorder(),
@@ -793,8 +841,13 @@ class _SubmitLeaveFormState extends State<SubmitLeaveForm> {
                   onChanged: (val) {
                     if (val != null) {
                       setState(() {
+                        final wasUnpaid = _leaveType == LeaveType.unpaid;
                         _leaveType = val;
-                        if (val == LeaveType.unpaid) _isPaid = false;
+                        if (val == LeaveType.unpaid) {
+                          _isPaid = false;
+                        } else if (wasUnpaid) {
+                          _isPaid = true;
+                        }
                       });
                     }
                   },

@@ -85,9 +85,9 @@ function verifyStaffLookupQuota(content) {
 
   assert(
     body.includes("t.get('staffDocId', '')") &&
-      body.includes("t.get('staffCollection', '')") &&
-      body.includes('getStaffDataByClaim(') &&
-      body.includes(".lower()"),
+    body.includes("t.get('staffCollection', '')") &&
+    body.includes('getStaffDataByClaim(') &&
+    body.includes(".lower()"),
     'getStaffDataFromToken() must prioritize server-synced staffDocId claim before email/uid/phone fallbacks',
   );
   console.log(`  ✅ getStaffData() uses flat, short-circuiting claim + fallback resolution (${chainCalls} helper get() definitions)`);
@@ -100,8 +100,8 @@ function verifyRoleAndPermissionAlignment(content) {
   assert(staffRoleResolver, 'staffRole() helper not found');
   assert(
     staffRoleResolver[1].indexOf("staffData.get('role'") <
-      staffRoleResolver[1].indexOf("staffData.get('roleNormalized'") &&
-      staffRoleResolver[1].includes("staffData.get('staffType'"),
+    staffRoleResolver[1].indexOf("staffData.get('roleNormalized'") &&
+    staffRoleResolver[1].includes("staffData.get('staffType'"),
     'Firestore role resolution must match UserScopeService order: role -> roleNormalized -> staffType -> token',
   );
 
@@ -109,7 +109,7 @@ function verifyRoleAndPermissionAlignment(content) {
   assert(activeFlagHelper, 'isTruthyFlag() helper not found');
   assert(
     activeFlagHelper[1].includes('val is number && val != 0') &&
-      activeFlagHelper[1].includes("val.trim().lower() in ['true', 'yes', '1']"),
+    activeFlagHelper[1].includes("val.trim().lower() in ['true', 'yes', '1']"),
     'isTruthyFlag() must accept boolean, numeric, and string truthy flags consistently with UserScopeService',
   );
 
@@ -160,7 +160,6 @@ function verifyPublicStorefrontAndWebsiteAccess(content) {
     '\\/menu_snapshots\\/\\{branchId\\}',
     '\\/combos\\/\\{comboId\\}',
     '\\/promoSales\\/\\{saleId\\}',
-    '\\/coupons\\/\\{couponId\\}',
     '\\/Branch\\/\\{branchId\\}',
     '\\/config\\/app_features',
     '\\/config\\/app_config',
@@ -173,6 +172,11 @@ function verifyPublicStorefrontAndWebsiteAccess(content) {
     assert(match, `Public collection rule ${pattern} not found`);
     assert(match[1].includes('allow read: if true;'), `${pattern} must keep allow read: if true; for public website/QR users`);
   }
+
+  const couponsMatch = content.match(/match\s+\/coupons\/\{couponId\}\s*\{([\s\S]*?)\n\s*\}/);
+  assert(couponsMatch, 'coupons/{couponId} match block not found');
+  assert(!couponsMatch[1].includes('allow read: if true;'), 'coupons/{couponId} must NOT allow unauthenticated public reads');
+  assert(couponsMatch[1].includes('allow read: if isStaff();'), 'coupons/{couponId} must require isStaff() for reads');
 
   const ordersMatch = content.match(/match \/Orders\/\{orderId\}\s*\{([\s\S]*?)\n\s*match \/inventoryOperations/);
   assert(ordersMatch, 'Orders/{orderId} match block not found');

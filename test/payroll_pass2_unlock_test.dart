@@ -205,13 +205,13 @@ void main() {
 
       final result = PayrollWpsService.validateWpsReadiness(run);
       expect(result.isValid, false);
-      expect(result.errors.length, 2);
+      expect(result.errors.length, 5);
       expect(result.errors.any((e) => e.contains('Must be exactly 11 numeric digits')), true);
       expect(result.errors.any((e) => e.contains('Missing 11-digit Qatar ID (QID)')), true);
-      expect(result.warnings.length, 3);
-      expect(result.warnings.any((w) => w.contains('Non-standard Qatar IBAN format')), true);
-      expect(result.warnings.any((w) => w.contains('Missing IBAN')), true);
-      expect(result.warnings.any((w) => w.contains('Net salary is 0.00')), true);
+      expect(result.errors.any((e) => e.contains('Invalid Qatar IBAN format')), true);
+      expect(result.errors.any((e) => e.contains('Missing IBAN')), true);
+      expect(result.errors.any((e) => e.contains('Net salary is 0.00')), true);
+      expect(result.warnings, isEmpty);
     });
 
     test('Disbursement guard: identifies recorded disbursements preventing direct unlock', () {

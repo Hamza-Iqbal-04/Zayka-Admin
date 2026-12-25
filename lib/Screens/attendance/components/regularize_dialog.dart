@@ -1,10 +1,12 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../../Widgets/AttendanceErrorDialog.dart';
 import '../../../Widgets/SafeDropdown.dart';
 import '../../../Widgets/TimeUtils.dart';
 import '../../../services/staff/attendance_action_guard.dart';
+import '../../../services/staff/attendance_config_service.dart';
 import '../../../services/staff/hr_safety.dart';
 import '../../../services/staff/staff_service.dart';
 import '../helpers/attendance_helpers.dart';
@@ -37,6 +39,7 @@ class RegularizeDialog extends StatefulWidget {
   ) {
     showDialog(
       context: context,
+      barrierDismissible: false,
       builder: (_) => RegularizeDialog(
         docId: docId,
         record: record,
@@ -77,10 +80,16 @@ class _RegularizeDialogState extends State<RegularizeDialog> {
   @override
   void initState() {
     super.initState();
-    _newStatus = widget.record['status'] as String? ?? 'regularized';
+    final normalized = HrSafety.normalizeStatus(
+      widget.record['status'],
+      fallback: 'regularized',
+    );
+    _newStatus = _validStatuses.contains(normalized) ? normalized : 'regularized';
     _noteController.text = widget.record['note'] as String? ?? '';
-    final ci = HrSafety.date(widget.record['clockIn']);
-    final co = HrSafety.date(widget.record['clockOut']);
+    final rawCi = HrSafety.date(widget.record['clockIn']);
+    final rawCo = HrSafety.date(widget.record['clockOut']);
+    final ci = rawCi != null ? TimeUtils.getRestaurantTime(rawCi) : null;
+    final co = rawCo != null ? TimeUtils.getRestaurantTime(rawCo) : null;
     if (ci != null) _newClockIn = TimeOfDay.fromDateTime(ci);
     if (co != null) _newClockOut = TimeOfDay.fromDateTime(co);
 
@@ -102,6 +111,26 @@ class _RegularizeDialogState extends State<RegularizeDialog> {
     }
   }
 
+  DateTime _resolveBaseDate() {
+    final dateStr = HrSafety.text(widget.record['date']).trim();
+    final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(dateStr);
+    if (match != null) {
+      final y = int.tryParse(match.group(1)!);
+      final m = int.tryParse(match.group(2)!);
+      final d = int.tryParse(match.group(3)!);
+      if (y != null && m != null && d != null) {
+        return DateTime(y, m, d);
+      }
+    }
+    final baseCi = HrSafety.date(widget.record['clockIn']);
+    if (baseCi != null) {
+      final qt = TimeUtils.getRestaurantTime(baseCi);
+      return DateTime(qt.year, qt.month, qt.day);
+    }
+    final now = TimeUtils.nowQatar();
+    return DateTime(now.year, now.month, now.day);
+  }
+
   @override
   void dispose() {
     _reasonController.dispose();
@@ -111,26 +140,23 @@ class _RegularizeDialogState extends State<RegularizeDialog> {
 
   Future<void> _save() async {
     if (_saving) return;
-    if (_reasonController.text.trim().isEmpty) {
+    final reason = _reasonController.text.trim();
+    if (reason.length < 5) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Reason is required for regularization'),
+          content: Text('Reason must be at least 5 characters for regularization'),
           backgroundColor: Colors.orange,
         ),
       );
       return;
     }
-    setState(() => _saving = true);
 
-    final now = TimeUtils.nowQatar();
-    final baseCi = HrSafety.date(widget.record['clockIn']);
-    final baseCo = HrSafety.date(widget.record['clockOut']);
-    final baseDate = baseCi ?? now;
+    final baseDate = _resolveBaseDate();
 
     DateTime? newCi;
     DateTime? newCo;
     if (_newClockIn != null) {
-      newCi = DateTime(
+      newCi = TimeUtils.restaurantDateTime(
         baseDate.year,
         baseDate.month,
         baseDate.day,
@@ -139,38 +165,50 @@ class _RegularizeDialogState extends State<RegularizeDialog> {
       );
     }
     if (_newClockOut != null) {
-      final coBase = baseCo ?? newCi ?? now;
-      if (_clockOutNextDay) {
-        final nextDay = DateTime(coBase.year, coBase.month, coBase.day)
-            .add(const Duration(days: 1));
-        newCo = DateTime(
-          nextDay.year,
-          nextDay.month,
-          nextDay.day,
-          _newClockOut!.hour,
-          _newClockOut!.minute,
+      final coDay = _clockOutNextDay
+          ? baseDate.add(const Duration(days: 1))
+          : baseDate;
+      newCo = TimeUtils.restaurantDateTime(
+        coDay.year,
+        coDay.month,
+        coDay.day,
+        _newClockOut!.hour,
+        _newClockOut!.minute,
+      );
+    }
+
+    if (newCi != null && newCo != null) {
+      if (!newCo.isAfter(newCi)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Clock-Out time must be after Clock-In time'),
+            backgroundColor: Colors.red,
+          ),
         );
-      } else {
-        newCo = DateTime(
-          coBase.year,
-          coBase.month,
-          coBase.day,
-          _newClockOut!.hour,
-          _newClockOut!.minute,
+        return;
+      }
+
+      int maxHours = 16;
+      try {
+        final cfg = context.read<AttendanceConfigService>();
+        if (cfg.maxHoursPerDay > 0) maxHours = cfg.maxHoursPerDay;
+      } catch (_) {}
+
+      final totalMinutes = newCo.difference(newCi).inMinutes;
+      if (totalMinutes > maxHours * 60) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Shift duration (${(totalMinutes / 60).toStringAsFixed(1)}h) exceeds maximum allowed (${maxHours}h).',
+            ),
+            backgroundColor: Colors.red,
+          ),
         );
+        return;
       }
     }
 
-    if (newCi != null && newCo != null && newCo.isBefore(newCi)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Clock-Out time cannot be before Clock-In time'),
-          backgroundColor: Colors.red,
-        ),
-      );
-      setState(() => _saving = false);
-      return;
-    }
+    setState(() => _saving = true);
 
     try {
       final guard = await AttendanceActionGuard.validateLatestRecord(
@@ -184,7 +222,7 @@ class _RegularizeDialogState extends State<RegularizeDialog> {
       await widget.staffService.regularizeRecord(
         docId: widget.docId,
         managerId: widget.managerEmail,
-        reason: _reasonController.text.trim(),
+        reason: reason,
         newClockIn: newCi,
         newClockOut: newCo,
         newStatus: _newStatus,
@@ -237,18 +275,23 @@ class _RegularizeDialogState extends State<RegularizeDialog> {
       ),
     );
 
-    return AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      title: Row(
-        children: [
-          const Icon(Icons.edit_note, color: Color(0xFF14B8A6)),
-          const SizedBox(width: 8),
-          Text(
-            'Regularize — ${widget.record['staffName'] ?? 'Staff'}',
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-          ),
-        ],
-      ),
+    return PopScope(
+      canPop: !_saving,
+      child: AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(
+          children: [
+            const Icon(Icons.edit_note, color: Color(0xFF14B8A6)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Regularize — ${widget.record['staffName'] ?? 'Staff'}',
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
       content: SizedBox(
         width: 520,
         child: SingleChildScrollView(
@@ -276,18 +319,22 @@ class _RegularizeDialogState extends State<RegularizeDialog> {
                       children: [
                         _label('Clock In'),
                         InkWell(
-                          onTap: () async {
-                            final t = await showTimePicker(
-                              context: context,
-                              initialTime: _newClockIn ??
-                                  (ci != null
-                                      ? TimeOfDay.fromDateTime(ci)
-                                      : TimeOfDay.now()),
-                            );
-                            if (t != null) {
-                              setState(() => _newClockIn = t);
-                            }
-                          },
+                          onTap: _saving
+                              ? null
+                              : () async {
+                                  final t = await showTimePicker(
+                                    context: context,
+                                    initialTime: _newClockIn ??
+                                        (ci != null
+                                            ? TimeOfDay.fromDateTime(
+                                                TimeUtils.getRestaurantTime(ci))
+                                            : TimeOfDay.now()),
+                                  );
+                                  if (!mounted) return;
+                                  if (t != null) {
+                                    setState(() => _newClockIn = t);
+                                  }
+                                },
                           child: Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 12,
@@ -326,18 +373,22 @@ class _RegularizeDialogState extends State<RegularizeDialog> {
                       children: [
                         _label('Clock Out'),
                         InkWell(
-                          onTap: () async {
-                            final t = await showTimePicker(
-                              context: context,
-                              initialTime: _newClockOut ??
-                                  (co != null
-                                      ? TimeOfDay.fromDateTime(co)
-                                      : TimeOfDay.now()),
-                            );
-                            if (t != null) {
-                              setState(() => _newClockOut = t);
-                            }
-                          },
+                          onTap: _saving
+                              ? null
+                              : () async {
+                                  final t = await showTimePicker(
+                                    context: context,
+                                    initialTime: _newClockOut ??
+                                        (co != null
+                                            ? TimeOfDay.fromDateTime(
+                                                TimeUtils.getRestaurantTime(co))
+                                            : TimeOfDay.now()),
+                                  );
+                                  if (!mounted) return;
+                                  if (t != null) {
+                                    setState(() => _newClockOut = t);
+                                  }
+                                },
                           child: Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 12,
@@ -396,16 +447,19 @@ class _RegularizeDialogState extends State<RegularizeDialog> {
                       children: [
                         _label('Scheduled Start'),
                         InkWell(
-                          onTap: () async {
-                            final t = await showTimePicker(
-                              context: context,
-                              initialTime: _newScheduledStart ??
-                                  const TimeOfDay(hour: 9, minute: 0),
-                            );
-                            if (t != null) {
-                              setState(() => _newScheduledStart = t);
-                            }
-                          },
+                          onTap: _saving
+                              ? null
+                              : () async {
+                                  final t = await showTimePicker(
+                                    context: context,
+                                    initialTime: _newScheduledStart ??
+                                        const TimeOfDay(hour: 9, minute: 0),
+                                  );
+                                  if (!mounted) return;
+                                  if (t != null) {
+                                    setState(() => _newScheduledStart = t);
+                                  }
+                                },
                           child: Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 12,
@@ -439,14 +493,19 @@ class _RegularizeDialogState extends State<RegularizeDialog> {
                       children: [
                         _label('Scheduled End'),
                         InkWell(
-                          onTap: () async {
-                            final t = await showTimePicker(
-                              context: context,
-                              initialTime: _newScheduledEnd ??
-                                  const TimeOfDay(hour: 17, minute: 0),
-                            );
-                            if (t != null) setState(() => _newScheduledEnd = t);
-                          },
+                          onTap: _saving
+                              ? null
+                              : () async {
+                                  final t = await showTimePicker(
+                                    context: context,
+                                    initialTime: _newScheduledEnd ??
+                                        const TimeOfDay(hour: 17, minute: 0),
+                                  );
+                                  if (!mounted) return;
+                                  if (t != null) {
+                                    setState(() => _newScheduledEnd = t);
+                                  }
+                                },
                           child: Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 12,
@@ -476,9 +535,10 @@ class _RegularizeDialogState extends State<RegularizeDialog> {
                 ],
               ),
               const SizedBox(height: 16),
-              _label('Reason *'),
+              _label('Reason * (min 5 characters)'),
               TextField(
                 controller: _reasonController,
+                enabled: !_saving,
                 decoration: const InputDecoration(
                   hintText: 'System downtime, approved leave…',
                   isDense: true,
@@ -521,7 +581,7 @@ class _RegularizeDialogState extends State<RegularizeDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(context),
+          onPressed: _saving ? null : () => Navigator.pop(context),
           child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
         ),
         ElevatedButton(
@@ -542,6 +602,7 @@ class _RegularizeDialogState extends State<RegularizeDialog> {
               : const Text('SAVE CHANGES'),
         ),
       ],
+      ),
     );
   }
 

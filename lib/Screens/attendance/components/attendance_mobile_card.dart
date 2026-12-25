@@ -170,20 +170,28 @@ class _AttendanceMobileCardState extends State<AttendanceMobileCard> {
                         ],
                       ),
                     ),
-                    if (widget.record['isSplitShift'] == true ||
-                        (widget.record['sessions'] is List &&
-                            (widget.record['sessions'] as List).length > 1))
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(
-                          '${(widget.record['sessions'] as List).length} shifts',
-                          style: TextStyle(
-                            fontSize: 9,
-                            fontWeight: FontWeight.w700,
-                            color: theme.hintColor,
+                    Builder(
+                      builder: (_) {
+                        final rawSessions = widget.record['sessions'];
+                        final shiftCount =
+                            rawSessions is List ? rawSessions.length : 0;
+                        final isSplit =
+                            widget.record['isSplitShift'] == true ||
+                                shiftCount > 1;
+                        if (!isSplit) return const SizedBox.shrink();
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            shiftCount > 1 ? '$shiftCount shifts' : 'Split shift',
+                            style: TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w700,
+                              color: theme.hintColor,
+                            ),
                           ),
-                        ),
-                      ),
+                        );
+                      },
+                    ),
                   ],
                 ),
               ],
@@ -329,7 +337,7 @@ class _AttendanceMobileCardState extends State<AttendanceMobileCard> {
                       ),
                     if (status != 'approved_leave' &&
                         status != 'unpaid_leave' &&
-                        status != 'auto_closed')
+                        !HrSafety.isPayrollLocked(widget.record))
                       _actionChip(
                         icon: Icons.edit_note,
                         color: Colors.teal,

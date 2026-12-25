@@ -2,6 +2,7 @@
 // Dialog for generating, viewing, and printing QR codes for table ordering.
 
 import 'dart:ui' as ui;
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:file_saver/file_saver.dart';
 import 'package:firebase_core/firebase_core.dart' show Firebase;
 import 'package:flutter/material.dart';
@@ -47,6 +48,7 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
   final _qrService = QrTokenService();
   bool _loading = true;
   bool _generating = false;
+  bool _loadFailed = false;
   String? _qrUrl;
   String? _error;
   Map<String, dynamic>? _activeSession;
@@ -57,30 +59,85 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
     _loadExistingToken();
   }
 
+  String _normalizeTableQrUrl(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return trimmed;
+    final projectId = Firebase.apps.isNotEmpty
+        ? Firebase.app().options.projectId.trim()
+        : '';
+    if (projectId == 'qa-chowking') {
+      return trimmed.replaceFirst(
+        RegExp(r'^https?://qr-qa-chowking\.web\.app(?=/|$|\?)', caseSensitive: false),
+        'https://chowking-qr.web.app',
+      );
+    }
+    return trimmed;
+  }
+
+  Future<String?> _resolveQrDomain() async {
+    if (Firebase.apps.isNotEmpty) {
+      final projectId = Firebase.app().options.projectId.trim();
+      if (projectId == 'qa-chowking') {
+        return 'chowking-qr.web.app';
+      }
+    }
+    try {
+      final qrConfig = await FirebaseFirestore.instance
+          .collection('settings')
+          .doc('qr_config')
+          .get();
+      final rawCustom = qrConfig.data()?['customDomain']?.toString().trim();
+      if (rawCustom != null && rawCustom.isNotEmpty) {
+        final cleaned = rawCustom
+            .replaceFirst(RegExp(r'^https?://'), '')
+            .replaceAll(RegExp(r'/+$'), '');
+        if (cleaned.isNotEmpty) return cleaned;
+      }
+    } catch (e) {
+      debugPrint('Failed to read settings/qr_config customDomain: $e');
+    }
+    if (Firebase.apps.isNotEmpty) {
+      final projectId = Firebase.app().options.projectId.trim();
+      if (projectId.isNotEmpty) {
+        return 'qr-$projectId.web.app';
+      }
+    }
+    return null;
+  }
+
   Future<void> _loadExistingToken() async {
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _loadFailed = false;
+      _error = null;
+    });
     try {
       final token = await _qrService.getActiveToken(
         branchId: widget.branchId,
         tableId: widget.tableId,
       );
+      if (!mounted) return;
       if (token != null) {
         // Prefer the canonical qrUrl stored by the Cloud Function.
         // Fallback to reconstructing only if qrUrl is missing (legacy tokens).
         final storedUrl = token['qrUrl'] as String?;
         if (storedUrl != null && storedUrl.trim().isNotEmpty) {
-          _qrUrl = storedUrl;
+          _qrUrl = _normalizeTableQrUrl(storedUrl);
         } else {
-          // Legacy fallback: reconstruct from token fields
+          // Legacy fallback: reconstruct from token fields + settings/qr_config.customDomain
           final payload = token['payload'] as String?;
           final sig = token['token'] as String?;
           final rotKey = token['rotationKey'];
           if (payload != null && sig != null && rotKey != null) {
-            final projectId = Firebase.apps.isNotEmpty
-                ? Firebase.app().options.projectId
-                : 'mddprod-2954f';
-            _qrUrl =
-                'https://qr-$projectId.web.app/scan/${Uri.encodeComponent(widget.branchId)}/${Uri.encodeComponent(widget.tableId)}?token=${Uri.encodeComponent(sig)}&r=${Uri.encodeComponent(rotKey.toString())}';
+            final domain = await _resolveQrDomain();
+            if (!mounted) return;
+            if (domain != null && domain.isNotEmpty) {
+              _qrUrl =
+                  'https://$domain/scan/${Uri.encodeComponent(widget.branchId)}/${Uri.encodeComponent(widget.tableId)}?token=${Uri.encodeComponent(sig)}&r=${Uri.encodeComponent(rotKey.toString())}';
+            } else {
+              _error =
+                  'Could not determine the QR ordering domain. Configure settings/qr_config or rotate the QR code.';
+            }
           } else {
             // Token exists but is corrupted — flag it so staff knows to rotate
             _error =
@@ -91,12 +148,18 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
       }
 
       // Check for active session
-      _activeSession = await _qrService.getActiveSession(
+      final session = await _qrService.getActiveSession(
         branchId: widget.branchId,
         tableId: widget.tableId,
       );
+      if (!mounted) return;
+      _activeSession = session;
     } catch (e) {
-      if (mounted) _error = e.toString();
+      if (mounted) {
+        _loadFailed = true;
+        _error =
+            'Could not load the existing QR code. Check your connection and retry before generating a new sticker.\n($e)';
+      }
     }
     if (mounted) setState(() => _loading = false);
   }
@@ -112,9 +175,12 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
         tableId: widget.tableId,
         tableName: widget.tableName,
       );
-      _qrUrl = result['qrUrl'] as String?;
+      if (!mounted) return;
+      final rawUrl = result['qrUrl'] as String?;
+      _qrUrl = rawUrl != null ? _normalizeTableQrUrl(rawUrl) : null;
+      _loadFailed = false;
     } catch (e) {
-      _error = 'Failed to generate QR: $e';
+      if (mounted) _error = 'Failed to generate QR: $e';
     }
     if (mounted) setState(() => _generating = false);
   }
@@ -164,7 +230,8 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
         tableId: widget.tableId,
       );
       if (!mounted) return;
-      _qrUrl = result['qrUrl'] as String?;
+      final rawUrl = result['qrUrl'] as String?;
+      _qrUrl = rawUrl != null ? _normalizeTableQrUrl(rawUrl) : null;
       _activeSession = null; // Session was closed by rotation
     } catch (e) {
       if (mounted) _error = 'Failed to rotate QR: $e';
@@ -201,15 +268,11 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
         mimeType: MimeType.png,
       );
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('QR Code downloaded as PNG')),
-        );
+        /* snackbar suppressed in POS */
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: const Text('Could not download QR code. Please try again.')),
-        );
+        /* snackbar suppressed in POS */
       }
     }
   }
@@ -323,16 +386,36 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
                                 border: Border.all(
                                     color: Colors.red.withOpacity(0.3)),
                               ),
-                              child: Row(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  const Icon(Icons.error_outline,
-                                      color: Colors.red, size: 20),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(_error!,
-                                        style: const TextStyle(
-                                            color: Colors.red, fontSize: 13)),
+                                  Row(
+                                    children: [
+                                      const Icon(Icons.error_outline,
+                                          color: Colors.red, size: 20),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(_error!,
+                                            style: const TextStyle(
+                                                color: Colors.red,
+                                                fontSize: 13)),
+                                      ),
+                                    ],
                                   ),
+                                  if (_loadFailed) ...[
+                                    const SizedBox(height: 10),
+                                    Align(
+                                      alignment: Alignment.centerRight,
+                                      child: OutlinedButton.icon(
+                                        onPressed: _loading
+                                            ? null
+                                            : _loadExistingToken,
+                                        icon: const Icon(Icons.refresh,
+                                            size: 16),
+                                        label: const Text('Retry'),
+                                      ),
+                                    ),
+                                  ],
                                 ],
                               ),
                             ),
@@ -423,13 +506,7 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
                                     onPressed: () {
                                       Clipboard.setData(
                                           ClipboardData(text: _qrUrl!));
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        const SnackBar(
-                                          content:
-                                              Text('QR URL copied to clipboard'),
-                                          duration: Duration(seconds: 2),
-                                        ),
-                                      );
+                                      /* snackbar suppressed in POS */
                                     },
                                   ),
                                 ],
@@ -516,6 +593,8 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
                               style: TextStyle(
                                   fontSize: 12, color: Colors.grey[500]),
                             ),
+                          ] else if (_loadFailed) ...[
+                            const SizedBox.shrink(),
                           ] else ...[
                             // No QR exists — show generate button
                             Container(
@@ -571,7 +650,7 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
                                           ? 'Generating...'
                                           : 'Generate QR Code'),
                                       style: ElevatedButton.styleFrom(
-                                        backgroundColor: const Color(0xFF8AB4F8),
+                                        backgroundColor: const Color(0xFF1A73E8),
                                         foregroundColor: Colors.white,
                                         padding: const EdgeInsets.symmetric(
                                             vertical: 16),

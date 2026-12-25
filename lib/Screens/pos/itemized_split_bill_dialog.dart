@@ -21,6 +21,7 @@ import '../../../../services/pos/pos_money.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../../../services/wallet/wallet_service.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../core/ConnectionUtils.dart';
 
 // ─────────────────────────── Data Models ───────────────────────────
 
@@ -104,6 +105,9 @@ class ItemizedSplitBillDialog extends StatefulWidget {
   /// Existing table orders that should be paid.
   final List<DocumentSnapshot> existingOrders;
 
+  /// When true, applies payment strictly to [existingOrders] without mixing in active cart items.
+  final bool? useExplicitOrdersOnly;
+
   /// Callback when payment completes.
   final void Function(String? orderId) onPaymentComplete;
 
@@ -120,6 +124,7 @@ class ItemizedSplitBillDialog extends StatefulWidget {
     this.deliveryFee = 0,
     required this.branchIds,
     this.existingOrders = const [],
+    this.useExplicitOrdersOnly,
     required this.onPaymentComplete,
     this.returnPaymentOnly = false,
   });
@@ -156,12 +161,14 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
   bool _walletSettingsLoading = false;
   bool _walletSettingsUsable = true;
   bool _walletNameLocked = false;
+  bool _walletIsOffline = false;
   String? _walletSettingsMessage;
   String? _walletResolvedPhone;
   bool _walletOrderWriteSucceeded = false;
   bool _walletReturnedPaymentOnly = false;
   WalletBalance? _walletBalance;
   String? _walletError;
+  final Map<String, WalletHold> _walletHoldsById = {};
 
   AppThemeColors get _colors => context.appColors;
 
@@ -236,6 +243,24 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
     });
   }
 
+  void _retryWalletSettings() {
+    setState(() {
+      _walletSettingsChecked = false;
+      _walletSettingsLoading = false;
+      _walletSettingsUsable = true;
+      _walletSettingsMessage = null;
+    });
+    _ensureWalletSettingsLoaded();
+  }
+
+  Future<bool> _checkWalletConnectivity() async {
+    final online = await ConnectionUtils.hasInternetConnection();
+    if (mounted && _walletIsOffline != !online) {
+      setState(() => _walletIsOffline = !online);
+    }
+    return online;
+  }
+
   BoxDecoration _cardDecoration({
     Color? color,
     Color? borderColor,
@@ -308,13 +333,20 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
     });
   }
 
+  static int get _decimalPlaces => PosMoney.globalDecimalPlaces.clamp(0, 3);
+  static double get _minorDivisor => math.pow(10, _decimalPlaces).toDouble();
+  static double get _currencyEpsilon => _decimalPlaces == 3 ? 0.001 : 0.01;
+  static String _fmtFixed(double v) => v.toStringAsFixed(_decimalPlaces);
+
   int _walletPointsForAmount(double amount) {
+    if (amount <= 0) return 0;
     final pointValueMinor = _walletBalance?.pointValueMinor ??
         _walletBalance?.settings.pointValueMinor;
     final value = (pointValueMinor == null || pointValueMinor <= 0)
         ? 100
         : pointValueMinor;
-    return ((amount * 100) / value).ceil();
+    // H4: Floor so customers are never overcharged extra points.
+    return ((amount * _minorDivisor) / value).floor();
   }
 
   void _primeWalletCustomerFields() {
@@ -422,8 +454,33 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
     final assignedQty = _assignments[itemIndex].personQuantities[personId] ?? 0;
     if (assignedQty == 0) return 0;
 
-    final lineTotal = (item['total'] as num?)?.toDouble() ??
-        (((item['price'] as num?)?.toDouble() ?? 0) * totalQty);
+    final rawTotal = (item['total'] as num?)?.toDouble();
+    double lineTotal;
+    if (rawTotal != null && rawTotal > 0) {
+      lineTotal = rawTotal;
+    } else {
+      final price = (item['price'] as num?)?.toDouble() ?? 0.0;
+      final rawAddons = item['addons'] ??
+          item['addOns'] ??
+          item['modifiers'] ??
+          item['extras'];
+      double addonTotal = 0.0;
+      if (rawAddons is Iterable) {
+        for (final a in rawAddons) {
+          if (a is Map) {
+            final rawCount = a['count'] ?? a['quantity'] ?? a['qty'] ?? 1;
+            final count = rawCount is num
+                ? rawCount.toInt()
+                : (int.tryParse(rawCount?.toString() ?? '') ?? 1);
+            final aPrice = ((a['price'] ?? a['amount'] ?? a['variantprice']) as num?)
+                    ?.toDouble() ??
+                0.0;
+            addonTotal += aPrice * (count > 0 ? count : 1);
+          }
+        }
+      }
+      lineTotal = (price + addonTotal) * totalQty;
+    }
     final unitCost = lineTotal / totalQty;
 
     final totalAssigned = _assignments[itemIndex].totalAssigned;
@@ -478,7 +535,8 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
   double _remainingTotal() =>
       _round((widget.totalAmount - _paidTotal()).clamp(0, double.infinity));
 
-  static double _round(double v) => double.parse(v.toStringAsFixed(2));
+  static double _round(double v) =>
+      double.parse(v.toStringAsFixed(_decimalPlaces));
 
   Future<void> _handleDismissAttempt() async {
     if (_isProcessing) return;
@@ -1877,17 +1935,33 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
               ),
             );
           }),
-          // Proportional discount
-          if (widget.discountAmount > 0) ...[
+          // Proportional discount, tax & delivery fee
+          if (widget.discountAmount > 0 ||
+              widget.taxAmount > 0 ||
+              widget.deliveryFee > 0) ...[
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Divider(color: _border),
             ),
-            if (widget.discountAmount > 0) ...[
+            if (widget.discountAmount > 0)
               _buildProportionalRow(
-                  person.id, 'Discount', widget.discountAmount,
-                  isNegative: true),
-            ],
+                person.id,
+                'Discount',
+                widget.discountAmount,
+                isNegative: true,
+              ),
+            if (widget.taxAmount > 0)
+              _buildProportionalRow(
+                person.id,
+                'Tax',
+                widget.taxAmount,
+              ),
+            if (widget.deliveryFee > 0)
+              _buildProportionalRow(
+                person.id,
+                'Delivery Fee',
+                widget.deliveryFee,
+              ),
           ],
         ],
       ),
@@ -1935,10 +2009,16 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
   Widget _buildPayMethodBtn(String method, IconData icon, String label) {
     final isSelected = _paymentMethod == method;
     return InkWell(
-      onTap: () => setState(() {
-        _paymentMethod = method;
-        _cashInput = '';
-      }),
+      onTap: () {
+        if (_isProcessing || _walletLoading) return;
+        setState(() {
+          _paymentMethod = method;
+          _cashInput = '';
+        });
+        if (method == 'wallet_points') {
+          unawaited(_checkWalletConnectivity());
+        }
+      },
       borderRadius: BorderRadius.circular(12),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
@@ -2060,6 +2140,34 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
               ),
             ],
           ),
+          if (_walletIsOffline) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: _tint(_danger, 0.08),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: _tint(_danger, 0.20)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.wifi_off_rounded, size: 16, color: _danger),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'You are offline. Wallet points require an active internet connection.',
+                      style: TextStyle(
+                        color: _danger,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (_walletSettingsLoading || _walletSettingsMessage != null) ...[
             const SizedBox(height: 8),
             Container(
@@ -2078,15 +2186,32 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
                   ),
                 ),
               ),
-              child: Text(
-                _walletSettingsLoading
-                    ? 'Checking wallet settings...'
-                    : _walletSettingsMessage!,
-                style: TextStyle(
-                  color: _walletSettingsLoading ? _info : _warning,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _walletSettingsLoading
+                          ? 'Checking wallet settings...'
+                          : _walletSettingsMessage!,
+                      style: TextStyle(
+                        color: _walletSettingsLoading ? _info : _warning,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (!_walletSettingsLoading && !_walletSettingsUsable) ...[
+                    const SizedBox(width: 8),
+                    TextButton(
+                      onPressed: _retryWalletSettings,
+                      style: TextButton.styleFrom(
+                        foregroundColor: _warning,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ],
               ),
             ),
           ],
@@ -2372,7 +2497,49 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
     });
   }
 
-  void _removePerson(String personId) {
+  Future<bool> _confirmClearCollectedPayments(String reasonLabel) async {
+    if (_collectedPayments.isEmpty) return true;
+    final paidCount = _collectedPayments.length;
+    final paidSum = _paidTotal();
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 26),
+            SizedBox(width: 8),
+            Expanded(child: Text('Clear Collected Payments?')),
+          ],
+        ),
+        content: Text(
+          '$reasonLabel will change everyone\'s share and clear $paidCount collected payment(s) '
+          'totalling ${AppConstants.currencySymbol}${_fmtFixed(paidSum)}. Continue?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text(
+              'Clear & Continue',
+              style: TextStyle(color: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    );
+    return result ?? false;
+  }
+
+  Future<void> _removePerson(String personId) async {
+    if (_collectedPayments.isNotEmpty) {
+      final confirmed =
+          await _confirmClearCollectedPayments('Removing this person');
+      if (!confirmed || !mounted) return;
+    }
     // Remove assignments
     for (final assignment in _assignments) {
       assignment.personQuantities.remove(personId);
@@ -2384,7 +2551,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
     });
   }
 
-  void _incrementAssignment(int itemIndex, String personId) {
+  Future<void> _incrementAssignment(int itemIndex, String personId) async {
     final item = widget.orderItems[itemIndex];
     final totalQty = (item['quantity'] as num?)?.toInt() ?? 1;
     final assignment = _assignments[itemIndex];
@@ -2394,6 +2561,12 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
     // than the physical quantity). The old global cap is removed.
     if (currentPersonQty >= totalQty) return;
 
+    if (_collectedPayments.isNotEmpty) {
+      final confirmed =
+          await _confirmClearCollectedPayments('Changing item assignments');
+      if (!confirmed || !mounted) return;
+    }
+
     setState(() {
       assignment.personQuantities[personId] = currentPersonQty + 1;
       // ISSUE #4 FIX: Invalidate collected payments since totals changed
@@ -2401,10 +2574,16 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
     });
   }
 
-  void _decrementAssignment(int itemIndex, String personId) {
+  Future<void> _decrementAssignment(int itemIndex, String personId) async {
     final assignment = _assignments[itemIndex];
     final current = assignment.personQuantities[personId] ?? 0;
     if (current <= 0) return;
+
+    if (_collectedPayments.isNotEmpty) {
+      final confirmed =
+          await _confirmClearCollectedPayments('Changing item assignments');
+      if (!confirmed || !mounted) return;
+    }
 
     setState(() {
       if (current == 1) {
@@ -2418,10 +2597,12 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
   }
 
   Future<void> _collectPaymentForPerson(_SplitPerson person) async {
+    // M2: Double-tap guard
+    if (_isProcessing || _walletLoading) return;
     // ISSUE #2 FIX: Use corrected totals to avoid penny rounding drift
     final corrected = _correctedPersonTotals();
     final amount = corrected[person.id] ?? _personTotal(person.id);
-    if (amount <= 0) return;
+    if (amount <= _currencyEpsilon) return;
 
     double tendered = amount;
     double change = 0;
@@ -2429,9 +2610,9 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
 
     if (_paymentMethod == 'cash') {
       tendered = double.tryParse(_cashInput) ?? 0;
-      if (tendered < amount - 0.01) {
+      if (tendered < amount - _currencyEpsilon) {
         _showSnack(
-            'Insufficient cash. Need ${AppConstants.currencySymbol}${amount.toStringAsFixed(2)}');
+            'Insufficient cash. Need ${AppConstants.currencySymbol}${_fmtFixed(amount)}');
         return;
       }
       change = _round((tendered - amount).clamp(0, double.infinity));
@@ -2445,6 +2626,12 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
     } else if (_isWalletMethod) {
       if (_primaryBranchId.isEmpty) {
         _showSnack('Select a branch before using wallet payment.');
+        return;
+      }
+      final online = await _checkWalletConnectivity();
+      if (!online) {
+        _showSnack(
+            'You are offline. Wallet points require an active internet connection.');
         return;
       }
       if (!_walletSettingsUsable || _walletSettingsLoading) {
@@ -2477,19 +2664,46 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
               ? balance.displayName
               : _walletNameController.text.trim(),
           points: points,
-          orderAmountMinor: (amount * 100).round(),
+          orderAmountMinor: (amount * _minorDivisor).round(),
           branchId: _primaryBranchId,
         );
-        final walletCoveredAmount = math.min(
-          amount,
-          _round(hold.value),
-        );
+        final walletCoveredAmount = _round(hold.value);
+        if (walletCoveredAmount < amount - _currencyEpsilon) {
+          await _releaseWalletHoldAsync(
+            hold.holdId,
+            'itemized_wallet_shortfall',
+          );
+          if (mounted) {
+            final msg =
+                'Wallet points cover only ${AppConstants.currencySymbol}${_fmtFixed(walletCoveredAmount)} of this ${AppConstants.currencySymbol}${_fmtFixed(amount)} share. Use another method or collect the full share.';
+            setState(() => _walletError = msg);
+            _showSnack(msg);
+          }
+          return;
+        }
+        _walletHoldsById[hold.holdId] = hold;
+        // H1: Clear cached wallet balance so the next person never sees this guest's pre-hold balance.
+        if (mounted) {
+          setState(() {
+            _walletBalance = null;
+            _walletResolvedPhone = null;
+            _walletNameLocked = false;
+            _walletPhoneController.clear();
+            _walletNameController.clear();
+            _walletError = null;
+          });
+        } else {
+          _walletBalance = null;
+          _walletResolvedPhone = null;
+          _walletNameLocked = false;
+        }
+        final appliedWalletAmount = math.min(amount, walletCoveredAmount);
         payment = PosPayment(
           method: 'wallet_points',
           label: '${person.name} Wallet',
-          amount: walletCoveredAmount,
+          amount: appliedWalletAmount,
           change: 0,
-          appliedAmount: walletCoveredAmount,
+          appliedAmount: appliedWalletAmount,
           walletHoldId: hold.holdId,
           walletAccountId: hold.walletId,
           walletPoints: hold.points,
@@ -2525,14 +2739,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
 
     // Show change feedback for cash
     if (change > 0 && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Change for ${person.name}: ${AppConstants.currencySymbol}${change.toStringAsFixed(2)}',
-          ),
-          duration: const Duration(seconds: 2),
-        ),
-      );
+      /* snackbar suppressed in POS */
     }
   }
 
@@ -2562,7 +2769,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
       }
       if (_cashInput.contains('.')) {
         final parts = _cashInput.split('.');
-        if (parts.length > 1 && parts[1].length >= 2) return;
+        if (parts.length > 1 && parts[1].length >= _decimalPlaces) return;
       }
       if (_cashInput == '0' && key != '.') {
         _cashInput = key;
@@ -2613,15 +2820,43 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
         branchIds: widget.branchIds,
         payment: payment,
         existingOrders: widget.existingOrders,
-        useExplicitOrdersOnly: widget.existingOrders.isNotEmpty,
+        useExplicitOrdersOnly:
+            widget.useExplicitOrdersOnly ?? widget.existingOrders.isNotEmpty,
       );
-      _walletOrderWriteSucceeded = true;
+      _walletOrderWriteSucceeded = orderId.trim().isNotEmpty;
       try {
         await _captureWalletHolds(payment, orderId);
       } catch (error) {
         debugPrint(
           'Wallet capture deferred after itemized POS order write for $orderId: $error',
         );
+        final holdIds =
+            _walletHoldIdsFromPayment(payment).toList(growable: false);
+        if (orderId.trim().isNotEmpty && holdIds.isNotEmpty) {
+          try {
+            await FirebaseFirestore.instance
+                .collection(AppConstants.collectionOrders)
+                .doc(orderId)
+                .update({
+              'walletCapturePending': true,
+              'walletPendingHoldIds': holdIds,
+              'walletCaptureLastError': error.toString(),
+            });
+          } catch (persistError) {
+            debugPrint(
+              'Failed to flag walletCapturePending on order $orderId: $persistError',
+            );
+          }
+        }
+        if (mounted) {
+          await showAppErrorDialog(
+            context,
+            Exception(
+              'Order $orderId was saved, but wallet points capture is pending reconciliation. '
+              'Please verify wallet settlement in Wallet Admin ($error).',
+            ),
+          );
+        }
       }
       return orderId;
     } catch (_) {
@@ -2635,6 +2870,26 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
     setState(() => _isProcessing = true);
 
     try {
+      // C2: Hold expiry preflight — ensure no wallet hold has expired or is within 60s of expiry.
+      final now = DateTime.now();
+      for (final entry in _collectedPayments.entries.toList(growable: false)) {
+        final holdIds = _walletHoldIdsFromPayment(entry.value.payment);
+        for (final holdId in holdIds) {
+          final hold = _walletHoldsById[holdId];
+          final expiresAt = hold?.expiresAt;
+          if (expiresAt != null &&
+              expiresAt.difference(now) <= const Duration(seconds: 60)) {
+            _releaseWalletHold(holdId, 'itemized_hold_expiring_preflight');
+            if (mounted) {
+              setState(() => _collectedPayments.remove(entry.key));
+            }
+            throw Exception(
+              'A wallet points hold has expired or is about to expire. Please re-verify and re-hold points for that guest before submitting.',
+            );
+          }
+        }
+      }
+
       // Build a combined split payment from all collected payments
       final payments = _collectedPayments.values
           .map((pp) => pp.payment)
@@ -2700,26 +2955,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
 
       if (!mounted) return;
 
-      // Capture messenger before popping dialog
-      final messenger = ScaffoldMessenger.of(context);
-
       Navigator.pop(context);
-
-      messenger.showSnackBar(
-        SnackBar(
-          content: Row(
-            children: [
-              Icon(Icons.check_circle, color: _onPrimary, size: 20),
-              const SizedBox(width: 8),
-              Text(
-                'Split bill of ${AppConstants.currencySymbol}${widget.totalAmount.toStringAsFixed(2)} completed (${_people.length} people)',
-              ),
-            ],
-          ),
-          backgroundColor: _success,
-          duration: const Duration(seconds: 3),
-        ),
-      );
 
       // Trigger callback outside the main catch block to avoid
       // false failure reports if the callback throws (e.g. BuildContext issues).
@@ -2731,12 +2967,9 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
     } catch (e) {
       final errorMessage = PosService.displayPaymentError(e);
       if (mounted) {
-        // Since we didn't pop if it threw BEFORE navContext capture, we use the original context
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Split bill failed: $errorMessage'),
-            backgroundColor: _danger,
-          ),
+        await showAppErrorDialog(
+          context,
+          Exception('Split payment failed: $errorMessage'),
         );
       }
     } finally {
@@ -2771,9 +3004,20 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
       _walletError = null;
     });
     try {
+      final online = await _checkWalletConnectivity();
+      if (!online) {
+        if (!mounted) return;
+        setState(() {
+          _walletBalance = null;
+          _walletError =
+              'Offline: connect to the internet to load or redeem wallet points.';
+        });
+        return;
+      }
       final balance = await _walletService.getBalance(
         phone: phone,
         name: _walletNameController.text.trim(),
+        branchId: _primaryBranchId.isEmpty ? null : _primaryBranchId,
       );
       if (!mounted) return;
       setState(() {
@@ -2798,6 +3042,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
 
   Future<void> _captureWalletHolds(PosPayment payment, String? orderId) async {
     for (final holdId in _walletHoldIdsFromPayment(payment)) {
+      _walletHoldsById.remove(holdId);
       await _walletService.captureRedemption(
         operationId: _walletCaptureOperationId(holdId, orderId),
         holdId: holdId,
@@ -2810,13 +3055,8 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
   }
 
   Set<String> _walletHoldIdsFromPayment(PosPayment payment) {
-    final ids = <String>{};
-    final parts = payment.splits.isNotEmpty ? payment.splits : [payment];
-    for (final part in parts) {
-      final holdId = part.walletHoldId?.trim() ?? '';
-      if (holdId.isNotEmpty) ids.add(holdId);
-    }
-    return ids;
+    // M10: Recursively collect all wallet hold IDs across nested splits.
+    return payment.walletHoldIds.toSet();
   }
 
   void _releaseCollectedWalletHolds(String reason) {
@@ -2835,18 +3075,22 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog> {
     }
   }
 
-  void _releaseWalletHold(String holdId, String reason) {
-    _walletService
-        .releaseRedemptionHold(
-      operationId: _walletReleaseOperationId(holdId, reason),
-      holdId: holdId,
-      branchId: _primaryBranchId,
-      reason: reason,
-    )
-        .catchError((error) {
+  Future<void> _releaseWalletHoldAsync(String holdId, String reason) async {
+    _walletHoldsById.remove(holdId);
+    try {
+      await _walletService.releaseRedemptionHold(
+        operationId: _walletReleaseOperationId(holdId, reason),
+        holdId: holdId,
+        branchId: _primaryBranchId,
+        reason: reason,
+      );
+    } catch (error) {
       debugPrint('Unable to release itemized wallet hold $holdId: $error');
-      return <String, dynamic>{};
-    });
+    }
+  }
+
+  void _releaseWalletHold(String holdId, String reason) {
+    unawaited(_releaseWalletHoldAsync(holdId, reason));
   }
 
   String _walletCaptureOperationId(String holdId, String? orderId) {

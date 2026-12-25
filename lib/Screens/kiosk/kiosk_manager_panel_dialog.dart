@@ -8,20 +8,28 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../Widgets/Permissions.dart';
-import '../../main.dart'; // UserScopeService
+import '../../services/core/user_scope_service.dart';
 import '../../providers/customer_kiosk_provider.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
+import '../../services/kiosk/kiosk_fullscreen.dart';
 import '../../services/kiosk/kiosk_image_cache_manager.dart';
 import 'kiosk_numeric_pin_pad.dart';
 
 class KioskManagerPanelDialog extends StatefulWidget {
-  const KioskManagerPanelDialog({super.key});
+  final String exitButtonLabel;
+  const KioskManagerPanelDialog({
+    super.key,
+    this.exitButtonLabel = 'EXIT TO POS DESKTOP',
+  });
 
-  static Future<bool?> show(BuildContext context) {
+  static Future<bool?> show(
+    BuildContext context, {
+    String exitButtonLabel = 'EXIT TO POS DESKTOP',
+  }) {
     return showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const KioskManagerPanelDialog(),
+      builder: (_) => KioskManagerPanelDialog(exitButtonLabel: exitButtonLabel),
     );
   }
 
@@ -31,14 +39,30 @@ class KioskManagerPanelDialog extends StatefulWidget {
 }
 
 class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
+  static int _globalFailedAttempts = 0;
+  static DateTime? _globalLockoutUntil;
+
   final TextEditingController _passwordController = TextEditingController();
   bool _isAuthenticated = false;
   bool _isLoading = false;
   String? _errorMessage;
-  int _failedAttempts = 0;
-  DateTime? _lockoutUntil;
   Timer? _lockoutTimer;
   int _lockoutSecondsRemaining = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    final until = _globalLockoutUntil;
+    if (until != null) {
+      if (until.isAfter(DateTime.now())) {
+        _lockoutSecondsRemaining = until.difference(DateTime.now()).inSeconds;
+        _startLockoutTimer();
+      } else {
+        _globalFailedAttempts = 0;
+        _globalLockoutUntil = null;
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -106,9 +130,10 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
       });
     } catch (e) {
       if (!mounted) return;
-      _failedAttempts++;
-      if (_failedAttempts >= 3) {
-        _lockoutUntil = DateTime.now().add(const Duration(seconds: 30));
+      _globalFailedAttempts++;
+      if (_globalFailedAttempts >= 3) {
+        _globalLockoutUntil = DateTime.now().add(const Duration(seconds: 30));
+        _lockoutSecondsRemaining = 30;
         _startLockoutTimer();
       }
       setState(() {
@@ -125,13 +150,14 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
         t.cancel();
         return;
       }
-      final remaining = _lockoutUntil?.difference(DateTime.now()).inSeconds ?? 0;
+      final remaining =
+          _globalLockoutUntil?.difference(DateTime.now()).inSeconds ?? 0;
       if (remaining <= 0) {
         t.cancel();
         setState(() {
-          _failedAttempts = 0;
+          _globalFailedAttempts = 0;
           _lockoutSecondsRemaining = 0;
-          _lockoutUntil = null;
+          _globalLockoutUntil = null;
         });
       } else {
         setState(() => _lockoutSecondsRemaining = remaining);
@@ -183,7 +209,7 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
           child: Row(
             children: [
               const Icon(Icons.admin_panel_settings_rounded,
-                  color: Color(0xFFFFBC0D), size: 28),
+                  color: Color(0xFFC82313), size: 28),
               const SizedBox(width: 14),
               const Expanded(
                 child: Text(
@@ -295,7 +321,8 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
                       ? null
                       : _authenticate,
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFFFBC0D),
+                    backgroundColor: const Color(0xFFC82313),
+                    foregroundColor: Colors.white,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
                     ),
@@ -305,12 +332,12 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
                           width: 24,
                           height: 24,
                           child: CircularProgressIndicator(
-                              strokeWidth: 2.5, color: Color(0xFF121212)),
+                              strokeWidth: 2.5, color: Colors.white),
                         )
                       : const Text(
                           'UNLOCK CONTROLS',
                           style: TextStyle(
-                            color: Color(0xFF121212),
+                            color: Colors.white,
                             fontSize: 16,
                             fontWeight: FontWeight.w900,
                             letterSpacing: 1,
@@ -341,7 +368,7 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
           child: Row(
             children: [
               const Icon(Icons.manage_accounts_rounded,
-                  color: Color(0xFFFFBC0D), size: 28),
+                  color: Color(0xFFC82313), size: 28),
               const SizedBox(width: 14),
               const Expanded(
                 child: Text(
@@ -464,9 +491,15 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
                     child: OutlinedButton.icon(
                       onPressed: () async {
                         final sm = ScaffoldMessenger.of(context);
-                        await KioskImageCacheManager.instance.emptyCache();
+                        PaintingBinding.instance.imageCache.clear();
+                        PaintingBinding.instance.imageCache.clearLiveImages();
+                        CustomerKioskService.instance.clearCategoryCache();
+                        try {
+                          await KioskImageCacheManager.clearAllCaches();
+                        } catch (_) {}
                         sm.showSnackBar(
-                          const SnackBar(content: Text('Menu cache cleared successfully')),
+                          const SnackBar(
+                              content: Text('Menu & category cache cleared successfully')),
                         );
                       },
                       icon: const Icon(Icons.refresh_rounded),
@@ -504,20 +537,57 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
                 ],
               ),
 
-              const SizedBox(height: 20),
+              const SizedBox(height: 14),
+
+              // Admin-gated Fullscreen Lock Toggle
+              if (isKioskFullscreenSupported())
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        if (isKioskFullscreenActive()) {
+                          await exitKioskFullscreenLock();
+                        } else {
+                          await enterKioskFullscreenLock();
+                        }
+                        if (mounted) setState(() {});
+                      },
+                      icon: Icon(
+                        isKioskFullscreenActive()
+                            ? Icons.fullscreen_exit_rounded
+                            : Icons.fullscreen_rounded,
+                      ),
+                      label: Text(
+                        isKioskFullscreenActive()
+                            ? 'Exit Fullscreen Lock'
+                            : 'Enter Fullscreen Lock',
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
 
               // Emergency Exit Kiosk Mode
               SizedBox(
                 width: double.infinity,
                 height: 52,
                 child: ElevatedButton.icon(
-                  onPressed: () {
+                  onPressed: () async {
+                    await exitKioskFullscreenLock();
+                    if (!mounted) return;
                     Navigator.of(context).pop(true); // Confirmed exit
                   },
                   icon: const Icon(Icons.exit_to_app_rounded, color: Colors.white),
-                  label: const Text(
-                    'EXIT TO POS DESKTOP',
-                    style: TextStyle(
+                  label: Text(
+                    widget.exitButtonLabel,
+                    style: const TextStyle(
                       color: Colors.white,
                       fontSize: 15,
                       fontWeight: FontWeight.w900,
@@ -525,7 +595,7 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
                     ),
                   ),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFDA291C), // McDonald's Red
+                    backgroundColor: const Color(0xFFC82313), // McDonald's Red
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
                     ),

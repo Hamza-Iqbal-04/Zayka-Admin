@@ -311,17 +311,26 @@ class FirestoreSeeder {
     await write(
       this._db.collection('config').doc('wallet_settings'),
       {
-        enabled:           featureMap.finance?.wallet === true,
+        enabled:                 featureMap.finance?.wallet === true,
         currency,
-        pointsPerUnit:     1,
-        minRedeemAmount:   10,
-        maxRedeemPercent:  50,
-        pointsExpireDays:  365,
-        welcomeBonus:      0,
-        referralBonus:     0,
-        createdAt:         SERVER_TS(),
-        updatedAt:         SERVER_TS(),
-        updatedBy:         provisionedBy,
+        pointValueMinor:         100,
+        currentRateVersion:      1,
+        minRedeemPoints:         1,
+        maxRedeemPercent:        50,
+        maxDailyRedeemPoints:    0,
+        maxRedeemPointsPerOrder: 0,
+        holdTtlMinutes:          10,
+        expiryEnabled:           false,
+        expiryDays:              365,
+        apps: {
+          admin:    true,
+          pos:      true,
+          user_app: true,
+          qr:       false,
+        },
+        createdAt:               SERVER_TS(),
+        updatedAt:               SERVER_TS(),
+        updatedBy:               provisionedBy,
       }
     );
     this._log.success('config/wallet_settings seeded');

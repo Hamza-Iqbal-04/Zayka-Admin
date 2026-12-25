@@ -83,6 +83,7 @@ class _ConfigTabState extends State<ConfigTab>
   }
 
   Future<void> _save() async {
+    if (_saving) return;
     final validation = AttendanceActionGuard.validateConfig(
       gracePeriodMinutes: _grace,
       earlyArrivalMinutes: _earlyArrival,

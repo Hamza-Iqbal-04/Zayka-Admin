@@ -13,6 +13,7 @@ import '../core/branch_query_snapshot_helper.dart';
 import '../../utils/currency_formatter.dart';
 import '../../utils/unit_utils.dart';
 import '../../utils/excel_sanitizer.dart';
+import '../../utils/spreadsheet_security.dart';
 import '../../utils/web_download_stub.dart'
     if (dart.library.js_interop) '../../utils/web_download_web.dart';
 
@@ -437,18 +438,18 @@ class SupplierPriceService {
         'notes',
       ],
       [
-        supplier?.companyName ?? 'Vendor A',
-        'Onion',
-        'kg',
-        'kg',
-        '1',
-        '5.00',
-        '1',
-        '1',
-        '2026-01-01',
-        '',
-        'ONION-1KG',
-        'Example row',
+        SpreadsheetSecurity.sanitizeCell(supplier?.companyName ?? 'Vendor A'),
+        SpreadsheetSecurity.sanitizeCell('Onion'),
+        SpreadsheetSecurity.sanitizeCell('kg'),
+        SpreadsheetSecurity.sanitizeCell('kg'),
+        SpreadsheetSecurity.sanitizeCell('1'),
+        SpreadsheetSecurity.sanitizeCell('5.00'),
+        SpreadsheetSecurity.sanitizeCell('1'),
+        SpreadsheetSecurity.sanitizeCell('1'),
+        SpreadsheetSecurity.sanitizeCell('2026-01-01'),
+        SpreadsheetSecurity.sanitizeCell(''),
+        SpreadsheetSecurity.sanitizeCell('ONION-1KG'),
+        SpreadsheetSecurity.sanitizeCell('Example row'),
       ],
     ];
     final csv = const ListToCsvConverter().convert(rows);

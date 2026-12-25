@@ -665,8 +665,13 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                   child: isAgent
                       ? DropdownButton<String?>(
                           value: (configuredName != null &&
-                                  agentPrinters.contains(configuredName))
-                              ? configuredName
+                                  configuredName.trim().isNotEmpty)
+                              ? (agentPrinters.firstWhere(
+                                    (p) =>
+                                        p.toLowerCase() ==
+                                        configuredName.trim().toLowerCase(),
+                                    orElse: () => configuredName,
+                                  ))
                               : null,
                           isExpanded: true,
                           hint: Text(
@@ -689,6 +694,33 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                                     color: colors.textSecondary),
                               ),
                             ),
+                            if (configuredName != null &&
+                                configuredName.trim().isNotEmpty &&
+                                !agentPrinters.any((p) =>
+                                    p.toLowerCase() ==
+                                    configuredName.trim().toLowerCase()))
+                              DropdownMenuItem<String?>(
+                                value: configuredName,
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.sync_rounded,
+                                        size: 16,
+                                        color: Colors.amber.shade800),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        '$configuredName (Saved · Reconnecting...)',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          color: colors.textPrimary,
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ...agentPrinters.map((name) {
                               final isPos = name.toLowerCase().contains('pos') ||
                                   name.toLowerCase().contains('thermal') ||
@@ -1318,14 +1350,8 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                     : () async {
                         setState(() => _testingCashDrawer = true);
                         try {
-                          var result =
-                              await printerService.kickCashDrawerDetailed();
-                          if (!result.success) {
-                            result =
-                                await printerService.kickCashDrawerDetailed(
-                              pulseBothPins: true,
-                            );
-                          }
+                          final result =
+                              await printerService.kickCashDrawerWithRetry();
                           if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(

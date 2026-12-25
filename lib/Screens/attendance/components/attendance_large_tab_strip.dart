@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
 import '../../../Widgets/large_segmented_tabs.dart';
+import '../../../services/staff/attendance_read_model.dart';
 import '../../../theme/app_theme_tokens.dart';
 import '../helpers/attendance_helpers.dart';
 
@@ -20,6 +21,7 @@ class AttendanceLargeTabStrip extends StatelessWidget {
     this.staleStream,
     this.initialStaleSnapshot,
     required this.filterBranchIds,
+    this.isSuperAdmin = false,
     required this.primaryColor,
     required this.onViewPending,
   });
@@ -32,6 +34,7 @@ class AttendanceLargeTabStrip extends StatelessWidget {
   final Stream<List<Map<String, dynamic>>>? staleStream;
   final List<Map<String, dynamic>>? initialStaleSnapshot;
   final List<String> filterBranchIds;
+  final bool isSuperAdmin;
   final Color primaryColor;
   final VoidCallback onViewPending;
 
@@ -90,8 +93,11 @@ class AttendanceLargeTabStrip extends StatelessWidget {
             if (snap.hasError || snap.data == null) {
               return const SizedBox.shrink();
             }
-            final count =
-                recordsFromAttendanceSnapshot(snap.data!, filterBranchIds).length;
+            final count = recordsFromAttendanceSnapshot(
+              snap.data!,
+              filterBranchIds,
+              isSuperAdmin: isSuperAdmin,
+            ).length;
             if (count == 0) return const SizedBox.shrink();
             return Container(
               margin: EdgeInsets.fromLTRB(
@@ -139,7 +145,14 @@ class AttendanceLargeTabStrip extends StatelessWidget {
             stream: staleStream,
             initialData: initialStaleSnapshot,
             builder: (context, snap) {
-              final list = snap.data ?? [];
+              if (snap.hasError) return const SizedBox.shrink();
+              final list = (snap.data ?? [])
+                  .where((record) => AttendanceRowModel.matchesBranches(
+                        record,
+                        filterBranchIds,
+                        isSuperAdmin: isSuperAdmin,
+                      ))
+                  .toList();
               if (list.isEmpty) return const SizedBox.shrink();
               return Container(
                 margin: EdgeInsets.fromLTRB(

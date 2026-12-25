@@ -19,11 +19,13 @@ import '../../../../services/pos/pos_models.dart';
 import '../../../../services/pos/pos_money.dart';
 import '../../../../services/pos/pos_order_lifecycle.dart';
 import '../../../../services/pos/pos_service.dart';
+import '../../services/promotions/discount_engine.dart';
 import '../../services/wallet/wallet_service.dart';
 import '../../services/wallet/wallet_pos_payment_settlement.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/app_logger.dart';
 import '../../core/app_scroll_behavior.dart';
+import '../core/ConnectionUtils.dart';
 import 'itemized_split_bill_dialog.dart';
 
 enum _BillPaymentMode { fullBill, splitBill }
@@ -98,7 +100,10 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   CriticalModalLease? _criticalLease;
   // EC-PAY-4 FIX: Increase maximum guest count to 20 for large group bookings
   static const int _maxGuestCount = 20;
-  static const double _currencyEpsilon = 0.001;
+  int get _decimalPlaces => PosMoney.globalDecimalPlaces.clamp(0, 3);
+  double get _minorDivisor => math.pow(10, _decimalPlaces).toDouble();
+  double get _currencyEpsilon => _decimalPlaces == 3 ? 0.001 : 0.01;
+  String _fmtFixed(double value) => value.toStringAsFixed(_decimalPlaces);
 
   String _selectedMethod = 'cash';
   String _inputAmount = '';
@@ -109,6 +114,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   bool _walletSettingsLoading = false;
   bool _walletSettingsUsable = true;
   bool _walletNameLocked = false;
+  bool _walletIsOffline = false;
   String? _walletSettingsMessage;
   String? _walletError;
   String? _walletResolvedPhone;
@@ -121,6 +127,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       TextEditingController();
   Timer? _walletLookupDebounce;
   final List<WalletHold> _openWalletHolds = [];
+  final Set<String> _externalWalletHoldIds = <String>{};
+  String? _attemptOperationId;
   late final WalletPosPaymentSettlement _walletSettlement =
       WalletPosPaymentSettlement(walletService: _walletService);
   bool _walletOrderWriteSucceeded = false;
@@ -244,16 +252,17 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     _walletCashTenderController.dispose();
     _paymentInfoScrollController.dispose();
     _walletLookupDebounce?.cancel();
-    // C3 & E2 FIX: Ensure wallet holds are released with retries and logging
+    // C3 & E2 FIX: Ensure wallet holds (including itemized split holds) are released with retries and logging
     if (!_isSuccess &&
         !_walletOrderWriteSucceeded &&
         !_walletReturnedPaymentOnly &&
-        _openWalletHolds.isNotEmpty) {
+        (_openWalletHolds.isNotEmpty || _externalWalletHoldIds.isNotEmpty)) {
       unawaited(_releaseOpenWalletHolds(reason: 'dialog_disposed'));
     }
     // SEC-4 FIX: Clear points from memory when dialog pops
     _walletBalance = null;
     _openWalletHolds.clear();
+    _externalWalletHoldIds.clear();
     super.dispose();
   }
 
@@ -261,25 +270,30 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     if (_isSuccess ||
         _walletOrderWriteSucceeded ||
         _walletReturnedPaymentOnly ||
-        _openWalletHolds.isEmpty) {
+        (_openWalletHolds.isEmpty && _externalWalletHoldIds.isEmpty)) {
       return;
     }
-    final holds = List<WalletHold>.from(_openWalletHolds);
+    final holdIds = <String>{
+      ..._openWalletHolds.map((h) => h.holdId),
+      ..._externalWalletHoldIds,
+    };
     _openWalletHolds.clear();
-    for (final hold in holds) {
+    _externalWalletHoldIds.clear();
+    for (final holdId in holdIds) {
+      if (holdId.trim().isEmpty) continue;
       for (int attempt = 0; attempt < 3; attempt++) {
         try {
           await _walletService.releaseRedemptionHold(
-            operationId: _walletReleaseOperationId(hold.holdId, reason),
-            holdId: hold.holdId,
+            operationId: _walletReleaseOperationId(holdId, reason),
+            holdId: holdId,
             branchId: _primaryBranchId,
             reason: reason,
           );
-          debugPrint('✅ Released wallet hold ${hold.holdId} on dialog exit');
+          debugPrint('✅ Released wallet hold $holdId on dialog exit');
           break;
         } catch (error, stackTrace) {
           AppLogger.error(
-            'pos_payment_dialog: Failed to release wallet hold ${hold.holdId} (attempt ${attempt + 1})',
+            'pos_payment_dialog: Failed to release wallet hold $holdId (attempt ${attempt + 1})',
             error: error,
             stackTrace: stackTrace,
           );
@@ -451,8 +465,9 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     if (_selectedUnpaidShareIndex < 0) {
       return false;
     }
+    // M3: Disallow collecting a zero-amount split share leg.
     if (_currentTargetAmount <= _currencyEpsilon) {
-      return !_isWalletMethod;
+      return false;
     }
     if (_selectedMethod == 'cash') {
       return _enteredAmount >= (_currentTargetAmount - _currencyEpsilon);
@@ -583,19 +598,21 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   int _walletPointsForAmount(double amount) {
-    return ((amount * 100) / _walletPointValueMinor).ceil();
+    if (amount <= 0) return 0;
+    // H4: Floor so customers are never overcharged extra points.
+    return ((amount * _minorDivisor) / _walletPointValueMinor).floor();
   }
 
   double _walletValueForPoints(int points) {
     if (points <= 0) return 0;
-    return _roundMoney(points * _walletPointValueMinor / 100.0);
+    return _roundMoney(points * _walletPointValueMinor / _minorDivisor);
   }
 
   int _walletMaxRedeemPointsFor(double targetAmount) {
     final balance = _walletBalance;
     if (balance == null || targetAmount <= 0) return 0;
     final settings = balance.settings;
-    final targetMinor = (targetAmount * 100).round();
+    final targetMinor = (targetAmount * _minorDivisor).round();
     var maxPoints = math.min(
       balance.availablePoints,
       _walletPointsForAmount(targetAmount),
@@ -680,6 +697,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   bool get _walletCanPayCurrent {
     if (!_isWalletMethod) return true;
+    if (_walletIsOffline) return false;
     if (!_walletSettingsUsable || _walletSettingsLoading) return false;
     final balance = _walletBalance;
     if (balance == null || !balance.isActive) return false;
@@ -758,6 +776,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   String _sanitizeMoneyInput(String value, {required double maxValue}) {
+    final maxDecimals = _decimalPlaces;
     final buffer = StringBuffer();
     var hasDecimal = false;
     var decimalCount = 0;
@@ -765,11 +784,11 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       final char = String.fromCharCode(unit);
       if (RegExp(r'[0-9]').hasMatch(char)) {
         if (hasDecimal) {
-          if (decimalCount >= 2) continue;
+          if (decimalCount >= maxDecimals) continue;
           decimalCount++;
         }
         buffer.write(char);
-      } else if (char == '.' && !hasDecimal) {
+      } else if (char == '.' && !hasDecimal && maxDecimals > 0) {
         hasDecimal = true;
         buffer.write(buffer.isEmpty ? '0.' : '.');
       }
@@ -778,11 +797,11 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     if (sanitized.isEmpty || sanitized == '0.') return sanitized;
     final parsed = double.tryParse(sanitized) ?? 0;
     if (parsed > maxValue) {
-      sanitized = maxValue.toStringAsFixed(2);
+      sanitized = _fmtFixed(maxValue);
     }
     if (sanitized.length > 12) {
       final parsedCapped = double.tryParse(sanitized) ?? 0;
-      sanitized = parsedCapped.toStringAsFixed(2);
+      sanitized = _fmtFixed(parsedCapped);
     }
     return sanitized;
   }
@@ -830,7 +849,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
     final maxVal = _walletMaxRedeemValueFor(_currentTargetAmount);
     if (numInput > maxVal) {
-      _setControllerText(_walletRedeemController, maxVal.toStringAsFixed(2));
+      _setControllerText(_walletRedeemController, _fmtFixed(maxVal));
     }
 
     setState(() {
@@ -1176,23 +1195,24 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         widget.useExplicitOrdersOnly ? 0.0 : pos.discountAmount;
     double deliveryFee = widget.useExplicitOrdersOnly
         ? 0.0
-        : (pos.orderType == PosOrderType.delivery ? pos.deliveryFee : 0.0);
+        : (pos.orderType == PosOrderType.delivery
+            ? pos.effectiveCartDeliveryFee
+            : 0.0);
     double taxAmount =
-        widget.useExplicitOrdersOnly ? 0.0 : pos.totalTaxAmount;
-    if (widget.useExplicitOrdersOnly) {
-      for (final doc in widget.existingOrders) {
+        widget.useExplicitOrdersOnly ? 0.0 : pos.effectiveTaxAmount;
+    if (widget.useExplicitOrdersOnly || pos.isAppendMode) {
+      for (final doc in _effectiveExistingOrders(pos)) {
         final rawData = doc.data();
         if (rawData == null || rawData is! Map) continue;
+        final rawMap = Map<String, dynamic>.from(rawData);
+        if (PosOrderLifecycle.isPaymentCaptured(rawMap)) continue;
         final normalized = PosService.normalizeOrderDataForPos(
-          Map<String, dynamic>.from(rawData),
+          rawMap,
           fallbackOrderId: doc.id,
         );
-        discountAmount += (normalized['discount'] as num?)?.toDouble() ?? 0.0;
+        discountAmount += DiscountEngine.resolveOrderDiscount(normalized);
         deliveryFee += (normalized['deliveryFee'] as num?)?.toDouble() ?? 0.0;
-        taxAmount +=
-            (normalized['exclusiveTaxAmount'] as num?)?.toDouble() ??
-                (normalized['taxAmount'] as num?)?.toDouble() ??
-                0.0;
+        taxAmount += _extractExclusiveTaxAmount(normalized);
       }
     }
 
@@ -1229,8 +1249,35 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           ...items.map((item) {
             final name = item['name']?.toString() ?? 'Item';
             final qty = (item['quantity'] as num?)?.toInt() ?? 1;
-            final total = (item['total'] as num?)?.toDouble() ??
-                ((item['price'] as num?)?.toDouble() ?? 0) * qty;
+            double? rawTotal = (item['total'] as num?)?.toDouble();
+            double total;
+            if (rawTotal != null && rawTotal > 0) {
+              total = rawTotal;
+            } else {
+              final unitPrice = (item['price'] as num?)?.toDouble() ?? 0.0;
+              final rawAddons = item['addons'] ??
+                  item['addOns'] ??
+                  item['modifiers'] ??
+                  item['extras'];
+              double addonTotal = 0.0;
+              if (rawAddons is Iterable) {
+                for (final a in rawAddons) {
+                  if (a is Map) {
+                    final rawCount = a['count'] ?? a['quantity'] ?? a['qty'] ?? 1;
+                    final count = rawCount is num
+                        ? rawCount.toInt()
+                        : (int.tryParse(rawCount?.toString() ?? '') ?? 1);
+                    final aPrice = ((a['price'] ??
+                                a['amount'] ??
+                                a['variantprice']) as num?)
+                            ?.toDouble() ??
+                        0.0;
+                    addonTotal += aPrice * (count > 0 ? count : 1);
+                  }
+                }
+              }
+              total = (unitPrice + addonTotal) * qty;
+            }
 
             return Padding(
               padding: const EdgeInsets.only(bottom: 8),
@@ -1563,13 +1610,12 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     final List<Map<String, dynamic>> allItems = _allLineItems;
 
     if (allItems.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content:
-              const Text('No items to split. Add items to your order first.'),
-          backgroundColor: _warning,
-        ),
-      );
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception('No items available to split on this bill.'),
+        );
+      }
       return;
     }
 
@@ -1577,10 +1623,9 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     double effectiveDiscount =
         widget.useExplicitOrdersOnly ? 0.0 : pos.discountAmount;
     double effectiveTaxAmount =
-        widget.useExplicitOrdersOnly ? 0.0 : pos.totalTaxAmount;
-    double effectiveDeliveryFee = widget.useExplicitOrdersOnly
-        ? 0.0
-        : (pos.orderType == PosOrderType.delivery ? pos.deliveryFee : 0.0);
+        widget.useExplicitOrdersOnly ? 0.0 : pos.effectiveTaxAmount;
+    double effectiveDeliveryFee =
+        widget.useExplicitOrdersOnly ? 0.0 : pos.effectiveCartDeliveryFee;
     double effectiveSubtotal =
         widget.useExplicitOrdersOnly ? 0.0 : pos.subtotal;
 
@@ -1597,16 +1642,11 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         rawMap,
         fallbackOrderId: doc.id,
       );
-      orderDiscounts += (normalized['discount'] as num?)?.toDouble() ??
-          (rawMap['discountAmount'] as num?)?.toDouble() ??
-          0.0;
+      orderDiscounts += DiscountEngine.resolveOrderDiscount(normalized);
       orderSubtotal += (normalized['subtotal'] as num?)?.toDouble() ??
           (rawMap['totalAmount'] as num?)?.toDouble() ??
           0.0;
-      orderTax +=
-          (normalized['exclusiveTaxAmount'] as num?)?.toDouble() ??
-              (normalized['taxAmount'] as num?)?.toDouble() ??
-              0.0;
+      orderTax += _extractExclusiveTaxAmount(normalized);
       orderDeliveryFee +=
           (normalized['deliveryFee'] as num?)?.toDouble() ?? 0.0;
     }
@@ -1637,6 +1677,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           deliveryFee: effectiveDeliveryFee,
           branchIds: widget.branchIds,
           existingOrders: docs,
+          useExplicitOrdersOnly: widget.useExplicitOrdersOnly,
           returnPaymentOnly: true, // Always return to show animation in parent
           onPaymentComplete: widget.onPaymentComplete,
         ),
@@ -1648,6 +1689,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         _walletReturnedPaymentOnly = true;
         _closeDialog<PosPayment>(result);
       } else {
+        // L3: Track itemized split wallet hold IDs so unexpected dispose releases them.
+        _externalWalletHoldIds.addAll(result.walletHoldIds);
         // Trigger the standard success animation and closing logic
         _processPayment(externalPayment: result);
       }
@@ -2222,6 +2265,13 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
               ),
             ],
           ),
+          if (_walletIsOffline) ...[
+            const SizedBox(height: 10),
+            _buildWalletNotice(
+              'You are offline. Wallet points require an active internet connection.',
+              _danger,
+            ),
+          ],
           if (_walletSettingsLoading || _walletSettingsMessage != null) ...[
             const SizedBox(height: 10),
             _buildWalletNotice(
@@ -3012,7 +3062,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
               border: Border.all(color: _border),
             ),
             child: Text(
-              _inputAmount.isEmpty ? '0.00' : _inputAmount,
+              _inputAmount.isEmpty ? _fmtFixed(0) : _inputAmount,
               textAlign: TextAlign.right,
               style: TextStyle(
                 fontSize: 28,
@@ -3058,7 +3108,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
               ? null
               : () {
                   setState(() {
-                    _inputAmount = _roundMoney(amount).toStringAsFixed(2);
+                    _inputAmount = _fmtFixed(_roundMoney(amount));
                   });
                 },
           borderRadius: BorderRadius.circular(10),
@@ -3168,6 +3218,14 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     });
   }
 
+  Future<bool> _checkWalletConnectivity() async {
+    final online = await ConnectionUtils.hasInternetConnection();
+    if (mounted && _walletIsOffline != !online) {
+      setState(() => _walletIsOffline = !online);
+    }
+    return online;
+  }
+
   void _setPaymentMethod(String method) {
     setState(() {
       _selectedMethod = method;
@@ -3176,10 +3234,13 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         _walletCashTenderController.clear();
       } else if (_walletCashTenderController.text.isEmpty) {
         _walletCashTenderController.text =
-            _walletRemainderAmount.toStringAsFixed(2);
+            _fmtFixed(_walletRemainderAmount);
       }
       _syncInputWithSelection();
     });
+    if (method == 'wallet_points') {
+      unawaited(_checkWalletConnectivity());
+    }
   }
 
   void _useMaxWalletRedemption() {
@@ -3187,10 +3248,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     if (balance == null) return;
     final maxVal = _walletMaxRedeemValueFor(_currentTargetAmount);
     setState(() {
-        var v = maxVal;
-        _walletRedeemController.text = v.toStringAsFixed(2);
-      _walletCashTenderController.text =
-          _walletRemainderAmount.toStringAsFixed(2);
+      _walletRedeemController.text = _fmtFixed(maxVal);
+      _walletCashTenderController.text = _fmtFixed(_walletRemainderAmount);
     });
   }
 
@@ -3295,7 +3354,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       _inputAmount = '';
     } else {
       final target = _currentTargetAmount;
-      _inputAmount = target > 0 ? target.toStringAsFixed(2) : '';
+      _inputAmount = target > 0 ? _fmtFixed(target) : '';
     }
   }
 
@@ -3362,9 +3421,20 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       _walletError = null;
     });
     try {
+      final online = await _checkWalletConnectivity();
+      if (!online) {
+        if (!mounted) return;
+        setState(() {
+          _walletBalance = null;
+          _walletError =
+              'Offline: connect to the internet to load or redeem wallet points.';
+        });
+        return;
+      }
       final balance = await _walletService.getBalance(
         phone: phone,
         name: _walletNameController.text.trim(),
+        branchId: _primaryBranchId.isEmpty ? null : _primaryBranchId,
       );
       if (!mounted) return;
       setState(() {
@@ -3389,6 +3459,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   Future<void> _processPayment({PosPayment? externalPayment}) async {
     if (_isProcessing) return;
+    _attemptOperationId ??=
+        'pospay_${DateTime.now().microsecondsSinceEpoch}_${math.Random().nextInt(1 << 20).toRadixString(36)}';
     setState(() => _isProcessing = true);
 
     try {
@@ -3485,6 +3557,12 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     if (_primaryBranchId.isEmpty) {
       throw Exception('Select a branch before using wallet payment.');
     }
+    final online = await _checkWalletConnectivity();
+    if (!online) {
+      throw Exception(
+        'Wallet payment requires an active internet connection.',
+      );
+    }
     if (!_walletSettingsUsable || _walletSettingsLoading) {
       throw Exception(_walletSettingsMessage ??
           'Wallet settings are not ready. Please retry.');
@@ -3531,11 +3609,29 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     final remainder = _roundMoney(
         (roundedAmount - walletAppliedAmount).clamp(0, double.infinity));
     if (_isSplitBill) {
-      if (remainder > 0.01) {
+      if (remainder > _currencyEpsilon) {
         await _releaseWalletHoldAsync(hold.holdId, 'split_wallet_shortfall');
         throw Exception(
-          'Wallet points cover only ${AppConstants.currencySymbol}${walletAppliedAmount.toStringAsFixed(2)} of this share.',
+          'Wallet points cover only ${AppConstants.currencySymbol}${_fmtFixed(walletAppliedAmount)} of this share.',
         );
+      }
+      // H1: Clear cached wallet lookup state after holding points for a split
+      // share so the next guest never sees the previous guest's pre-hold balance.
+      if (mounted) {
+        setState(() {
+          _walletBalance = null;
+          _walletResolvedPhone = null;
+          _walletNameLocked = false;
+          _walletPhoneController.clear();
+          _walletNameController.clear();
+          _walletRedeemController.clear();
+          _walletCashTenderController.clear();
+          _walletError = null;
+        });
+      } else {
+        _walletBalance = null;
+        _walletResolvedPhone = null;
+        _walletNameLocked = false;
       }
       return PosPayment(
         method: 'wallet_points',
@@ -3596,9 +3692,10 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     required int points,
     required double orderAmount,
   }) {
+    final nonce = math.Random().nextInt(1 << 30).toRadixString(36);
     return _walletService.createRedemptionHold(
       operationId:
-          'wallet_hold_${DateTime.now().microsecondsSinceEpoch}_${balance.walletId}',
+          'wallet_hold_${DateTime.now().microsecondsSinceEpoch}_${nonce}_${balance.walletId}',
       phone: _normalizedWalletPhone.isNotEmpty
           ? _normalizedWalletPhone
           : _walletPhoneController.text.trim(),
@@ -3606,7 +3703,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           ? balance.displayName
           : _walletNameController.text.trim(),
       points: points,
-      orderAmountMinor: (orderAmount * 100).round(),
+      orderAmountMinor: (orderAmount * _minorDivisor).round(),
       branchId: _primaryBranchId,
     );
   }
@@ -3638,8 +3735,46 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   Future<String?> _submitPayment(PosPayment payment) async {
+    // C2: Hold expiry preflight — abort if any wallet hold is expired or within 60 seconds of expiry.
+    final referencedHoldIds = _walletHoldIdsFromPayment(payment);
+    if (referencedHoldIds.isNotEmpty) {
+      final online = await _checkWalletConnectivity();
+      if (!online) {
+        throw Exception(
+          'Wallet payment requires an active internet connection before submitting.',
+        );
+      }
+      final now = DateTime.now();
+      for (final hold in List<WalletHold>.from(_openWalletHolds)) {
+        if (!referencedHoldIds.contains(hold.holdId)) continue;
+        final expiresAt = hold.expiresAt;
+        if (expiresAt != null &&
+            expiresAt.difference(now) <= const Duration(seconds: 60)) {
+          _releaseWalletHold(hold.holdId, 'hold_expiring_preflight');
+          if (_isSplitBill && mounted) {
+            setState(() {
+              final updatedShares = List<_BillShare>.from(_shares);
+              for (var i = 0; i < updatedShares.length; i++) {
+                if (updatedShares[i].payment?.walletHoldId == hold.holdId) {
+                  updatedShares[i] =
+                      updatedShares[i].copyWith(clearPayment: true);
+                  _selectedShareIndex = i;
+                }
+              }
+              _shares = updatedShares;
+              _syncInputWithSelection();
+            });
+          }
+          throw Exception(
+            'A wallet points hold has expired or is about to expire. Please re-verify and re-hold the customer\'s points before submitting.',
+          );
+        }
+      }
+    }
+
     if (widget.returnPaymentOnly) {
       _walletReturnedPaymentOnly = true;
+      _attemptOperationId = null;
       if (mounted) {
         _closeDialog<PosPayment>(payment);
       }
@@ -3649,9 +3784,11 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     final pos = context.read<PosService>();
     final userScope = context.read<UserScopeService>();
     final liveExistingOrders = _effectiveExistingOrders(pos);
+    final attemptId = _attemptOperationId;
 
     final String orderId;
     try {
+      // Note: PosService.submitOrderWithPayment does not currently accept operationId.
       orderId = await pos.submitOrderWithPayment(
         userScope: userScope,
         branchIds: widget.branchIds,
@@ -3659,8 +3796,14 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         existingOrders: liveExistingOrders,
         useExplicitOrdersOnly: widget.useExplicitOrdersOnly,
       );
+      if (attemptId != null) {
+        debugPrint('POS payment attempt $attemptId committed order $orderId');
+      }
     } catch (_) {
-      final holdIds = _walletHoldIdsFromPayment(payment);
+      final holdIds = <String>{
+        ..._walletHoldIdsFromPayment(payment),
+        ..._externalWalletHoldIds,
+      };
       if (holdIds.isEmpty) {
         holdIds.addAll(_openWalletHolds.map((hold) => hold.holdId));
       }
@@ -3668,7 +3811,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         _releaseWalletHold(holdId, 'pos_write_failed');
       }
       if (_isSplitBill && mounted) {
-        final releasedSet = holdIds.toSet();
+        final releasedSet = holdIds;
         var updatedFirstUnpaid = -1;
         final updatedShares = List<_BillShare>.from(_shares);
         for (var i = 0; i < updatedShares.length; i++) {
@@ -3691,6 +3834,9 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
     // EC-PAY-3 FIX: Only set success after verified non-empty order ID
     _walletOrderWriteSucceeded = orderId.trim().isNotEmpty;
+    if (_walletOrderWriteSucceeded) {
+      _attemptOperationId = null;
+    }
     try {
       await _captureWalletHolds(payment, orderId);
     } catch (error, stackTrace) {
@@ -3699,6 +3845,34 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         error: error,
         stackTrace: stackTrace,
       );
+      final holdIds = _walletHoldIdsFromPayment(payment).toList(growable: false);
+      if (orderId.trim().isNotEmpty && holdIds.isNotEmpty) {
+        try {
+          await FirebaseFirestore.instance
+              .collection(AppConstants.collectionOrders)
+              .doc(orderId)
+              .update({
+            'walletCapturePending': true,
+            'walletPendingHoldIds': holdIds,
+            'walletCaptureLastError': error.toString(),
+          });
+        } catch (persistError, persistStack) {
+          AppLogger.error(
+            'Failed to flag walletCapturePending on order $orderId',
+            error: persistError,
+            stackTrace: persistStack,
+          );
+        }
+      }
+      if (mounted) {
+        await showAppErrorDialog(
+          context,
+          Exception(
+            'Order $orderId was saved, but wallet points capture is pending reconciliation. '
+            'Please verify wallet settlement in Wallet Admin ($error).',
+          ),
+        );
+      }
     }
 
     return orderId;
@@ -3708,6 +3882,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     final holdIds = _walletHoldIdsFromPayment(payment);
     for (final holdId in holdIds) {
       _openWalletHolds.removeWhere((hold) => hold.holdId == holdId);
+      _externalWalletHoldIds.remove(holdId);
     }
     await _walletSettlement.capturePayment(
       payment: payment,
@@ -3725,6 +3900,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   Future<void> _releaseWalletHoldAsync(String holdId, String reason) async {
     _openWalletHolds.removeWhere((hold) => hold.holdId == holdId);
+    _externalWalletHoldIds.remove(holdId);
     try {
       await _walletService.releaseRedemptionHold(
         operationId: _walletReleaseOperationId(holdId, reason),
@@ -3755,12 +3931,22 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   void _showInfo(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        duration: const Duration(seconds: 2),
-      ),
-    );
+    if (!mounted) return;
+    showAppErrorDialog(context, Exception(message));
+  }
+
+  double _extractExclusiveTaxAmount(Map<String, dynamic> normalized) {
+    final hasExclusive = normalized.containsKey('exclusiveTaxAmount') &&
+        normalized['exclusiveTaxAmount'] != null;
+    final hasInclusive = normalized.containsKey('inclusiveTaxAmount') &&
+        normalized['inclusiveTaxAmount'] != null;
+    if (hasExclusive) {
+      return (normalized['exclusiveTaxAmount'] as num?)?.toDouble() ?? 0.0;
+    }
+    if (hasInclusive) {
+      return 0.0;
+    }
+    return (normalized['taxAmount'] as num?)?.toDouble() ?? 0.0;
   }
 
   double _roundMoney(double value) => PosMoney.fromDouble(value).toDouble();

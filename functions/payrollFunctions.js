@@ -11,7 +11,14 @@ function registerPayrollFunctions(exports, deps) {
         loadCallableStaffData,
         normalizeStaffRole,
         hasTruthyPermission,
+        requireServerFunctionFeature,
     } = deps;
+
+    async function guardFeature(actionName) {
+        if (typeof requireServerFunctionFeature === "function") {
+            await requireServerFunctionFeature(actionName);
+        }
+    }
 
     const runtimeOptions = Object.freeze({
         region: GCP_LOCATION || "us-central1",
@@ -36,31 +43,88 @@ function registerPayrollFunctions(exports, deps) {
         }
     }
 
-    function getCallerStaff(request) {
+    const ALLOWED_PAYROLL_AUDIT_EVENTS = new Set([
+        "payslip_pdf_downloaded",
+        "payslip_downloaded",
+        "payslip_printed",
+        "wps_file_exported",
+        "payroll_run_saved",
+        "payroll_run_unlocked",
+        "payroll_run_exported",
+        "payroll_adjustment_removed",
+        "payroll_pdf_exported",
+        "payroll_csv_exported",
+        "payroll_sif_exported",
+        "payroll_report_exported",
+        "payroll_run_viewed",
+    ]);
+
+    function isTruthyFlag(val) {
+        if (val === true) return true;
+        if (typeof val === "number") return val !== 0;
+        if (typeof val === "string") {
+            return /^(true|yes|1)$/i.test(val.trim());
+        }
+        return false;
+    }
+
+    function getStaffBranchList(data = {}) {
+        const ids = new Set();
+        for (const field of ["branchIds", "assignedBranchIds", "branchId"]) {
+            const raw = data[field];
+            const values = Array.isArray(raw) ? raw : [raw];
+            for (const v of values) {
+                const s = String(v ?? "").trim();
+                if (s) ids.add(s);
+            }
+        }
+        return [...ids];
+    }
+
+    function getStaffRoleNormalized(data = {}) {
+        return normalizeStaffRole(data.role || data.roleNormalized || data.staffType);
+    }
+
+    async function getCallerStaff(request) {
         if (!request.auth) {
             throw new HttpsError("unauthenticated", "Authentication is required.");
         }
-        return loadCallableStaffData(request.auth);
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff?.data || !isTruthyFlag(staff.data.isActive)) {
+            throw new HttpsError("permission-denied", "Staff profile is inactive or not found.");
+        }
+        return staff;
     }
 
     function isCallerSuperAdmin(staff) {
         if (!staff || !staff.data) return false;
-        const role = normalizeStaffRole(staff.data.role);
-        return ["super_admin", "superadmin", "dev_admin"].includes(role);
+        const role = getStaffRoleNormalized(staff.data);
+        return ["super_admin", "superadmin", "dev_admin", "devadmin", "owner"].includes(role);
     }
 
     function isCallerAuthorizedForBranches(staff, branchIds) {
         if (isCallerSuperAdmin(staff)) return true;
-        const role = normalizeStaffRole(staff.data?.role);
-        const hasRole = ["branch_admin", "manager", "admin"].includes(role);
+        if (!Array.isArray(branchIds) || branchIds.length === 0) return false;
+        const role = getStaffRoleNormalized(staff.data);
+        const hasRole = ["owner", "branch_admin", "branchadmin", "branch_manager", "branchmanager", "manager", "admin"].includes(role);
         const hasPerm = hasTruthyPermission(staff.data, ["canManagePayroll", "canManageStaff"]);
         if (!hasRole && !hasPerm) return false;
 
-        const staffBranches = Array.isArray(staff.data?.branchIds)
-            ? staff.data.branchIds.map(String)
-            : [];
+        const staffBranches = getStaffBranchList(staff.data);
         if (staffBranches.includes("all") || staffBranches.includes("*")) return true;
         return branchIds.every((b) => staffBranches.includes(String(b)));
+    }
+
+    function parseNonNegativeFinite(val, fieldName, staffLabel) {
+        if (val === undefined || val === null || val === "") return 0;
+        const n = typeof val === "number" ? val : Number(val);
+        if (!Number.isFinite(n) || n < 0) {
+            throw new HttpsError(
+                "invalid-argument",
+                `Invalid ${fieldName} for ${staffLabel}: must be a finite non-negative number.`
+            );
+        }
+        return n;
     }
 
     function buildPayrollRunId(startDateStr, endDateStr, branchIds) {
@@ -93,6 +157,7 @@ function registerPayrollFunctions(exports, deps) {
     // 1. FINALIZE PAYROLL RUN (Atomic Server Commit + Attendance Lock)
     // ─────────────────────────────────────────────────────────────────────────
     exports.finalizePayrollRun = onCall(runtimeOptions, async (request) => {
+        await guardFeature("finalizePayrollRun");
         const callerStaff = await getCallerStaff(request);
         const data = request.data || {};
 
@@ -115,16 +180,39 @@ function registerPayrollFunctions(exports, deps) {
         const runDocId = (data.existingRunId || "").toString().trim() || buildPayrollRunId(startDateStr, endDateStr, branchIds);
         const runRef = db.collection("payroll_runs").doc(runDocId);
 
-        // 1. Check existing payroll run
+        // 1. Check existing payroll run & block regeneration when disbursements exist
         const existingRunSnap = await runRef.get();
-        if (existingRunSnap.exists && !forceRegenerate) {
+        if (existingRunSnap.exists) {
             const existingData = existingRunSnap.data() || {};
             const st = (existingData.status || "").toLowerCase().trim();
-            if (st !== "reopened" && st !== "unlocked" && st !== "cancelled" && st !== "voided") {
+            if (st === "manager_review_required") {
+                throw new HttpsError(
+                    "failed-precondition",
+                    `Payroll run ${runDocId} requires manager review and cannot be regenerated.`
+                );
+            }
+            if (!forceRegenerate && st !== "reopened" && st !== "unlocked" && st !== "cancelled" && st !== "voided") {
                 throw new HttpsError(
                     "failed-precondition",
                     `Payroll run ${runDocId} is already approved and locked. Reopen or adjust it instead of regenerating.`
                 );
+            }
+
+            // Always block overwriting a run with recorded disbursements — even on forceRegenerate
+            const existingExpenseId = (existingData.linkedExpenseId || `payroll_${runDocId}`).toString().trim();
+            const existingExpenseSnap = await db.collection("expenses").doc(existingExpenseId).get();
+            if (existingExpenseSnap.exists) {
+                const expData = existingExpenseSnap.data() || {};
+                const payments = Array.isArray(expData.paymentHistory) ? expData.paymentHistory : [];
+                const paidTotal = payments.reduce((sum, p) => sum + (parseFloat(p?.amount) || 0), 0) ||
+                    (parseFloat(expData.paidAmount) || 0);
+                const payableSt = (expData.payableStatus || "").toLowerCase().trim();
+                if (paidTotal > 0.01 || ["paid", "partial", "completed"].includes(payableSt)) {
+                    throw new HttpsError(
+                        "failed-precondition",
+                        `Cannot finalize or regenerate payroll run ${runDocId} because disbursements (${paidTotal.toFixed(2)}) have already been recorded.`
+                    );
+                }
             }
         }
 
@@ -168,8 +256,16 @@ function registerPayrollFunctions(exports, deps) {
                     );
                 }
 
-                // Check for unreviewed / suspicious / auto-closed records
+                // Reject open sessions (clocked in without clock-out) in payroll period
                 const status = (ad.status || "").toLowerCase();
+                if (ad.clockIn !== null && ad.clockIn !== undefined && (ad.clockOut === null || ad.clockOut === undefined) && status !== "absent") {
+                    throw new HttpsError(
+                        "failed-precondition",
+                        `Cannot finalize payroll: Open attendance session for ${ad.staffName || ad.staffId} on ${ad.date} has no clock-out time. Close or regularize it before running payroll.`
+                    );
+                }
+
+                // Check for unreviewed / suspicious / auto-closed records
                 const isApproved = ad.isApproved === true || ad.approved === true;
                 if ((status === "suspicious" || status === "auto_closed" || ad.requiresReview === true || status === "unscheduled_present") && !isApproved) {
                     throw new HttpsError(
@@ -182,20 +278,85 @@ function registerPayrollFunctions(exports, deps) {
             }
         }
 
-        // 3. Summaries payload
+        // 3. Summaries payload validation & anomaly checks against staff docs
         const summaries = Array.isArray(data.summaries) ? data.summaries : [];
         if (summaries.length === 0) {
             throw new HttpsError("invalid-argument", "Payroll summaries are required to finalize the payroll run.");
         }
 
-        const totalNetPay = summaries.reduce((acc, s) => acc + (parseFloat(s.netPay) || 0), 0);
-        const totalGrossPay = summaries.reduce((acc, s) => acc + (parseFloat(s.totalGrossEarnings) || 0), 0);
-        const totalDeductions = summaries.reduce((acc, s) => acc + (parseFloat(s.totalDeductions) || 0), 0);
+        const staffIdsToVerify = [...new Set(
+            summaries.map((s) => (s?.staffId || "").toString().trim()).filter(Boolean)
+        )];
+        const staffDocMap = new Map();
+        for (let i = 0; i < staffIdsToVerify.length; i += 100) {
+            const refs = staffIdsToVerify.slice(i, i + 100).map((sid) => db.collection("staff").doc(sid));
+            const snaps = await db.getAll(...refs);
+            for (const snap of snaps) {
+                if (snap.exists) {
+                    staffDocMap.set(snap.id, snap.data() || {});
+                }
+            }
+        }
+
+        let totalNetPay = 0;
+        let totalGrossPay = 0;
+        let totalDeductions = 0;
+        let totalBasePayRounded = 0;
+        let totalAllowanceRounded = 0;
+        let totalOvertimeRounded = 0;
+
+        for (const s of summaries) {
+            const sid = (s?.staffId || s?.staffEmail || "").toString().trim();
+            if (!sid) {
+                throw new HttpsError("invalid-argument", "Each payroll summary must include a non-empty staffId or staffEmail.");
+            }
+            const netPay = parseNonNegativeFinite(s.netPay, "netPay", sid);
+            const grossEarnings = parseNonNegativeFinite(s.totalGrossEarnings, "totalGrossEarnings", sid);
+            const deductions = parseNonNegativeFinite(s.totalDeductions, "totalDeductions", sid);
+            const grossBasePay = parseNonNegativeFinite(s.grossBasePay, "grossBasePay", sid);
+            const allowancePay = parseNonNegativeFinite(s.totalAllowancePay, "totalAllowancePay", sid);
+            const overtimePay = parseNonNegativeFinite(s.overtimePay, "overtimePay", sid);
+
+            if (netPay > 1000000) {
+                throw new HttpsError(
+                    "failed-precondition",
+                    `Anomalous netPay (${netPay.toFixed(2)}) detected for ${sid}. Exceeds maximum single-employee sanity cap (1,000,000).`
+                );
+            }
+
+            const staffDoc = staffDocMap.get((s?.staffId || "").toString().trim());
+            if (!staffDoc) {
+                logger.warn(`[finalizePayrollRun] Summary references staffId '${sid}' not found in staff collection for run ${runDocId}.`);
+            } else {
+                const rawBaseSalary = Number(staffDoc.baseSalary ?? staffDoc.basicSalary ?? staffDoc.monthlySalary ?? 0);
+                if (Number.isFinite(rawBaseSalary) && rawBaseSalary > 0) {
+                    const hardCap = Math.max(50000, rawBaseSalary * 10);
+                    if (netPay > hardCap) {
+                        throw new HttpsError(
+                            "failed-precondition",
+                            `Anomalous netPay (${netPay.toFixed(2)}) for ${sid} exceeds 10x recorded base salary (${rawBaseSalary.toFixed(2)}).`
+                        );
+                    }
+                    if (netPay > rawBaseSalary * 3) {
+                        logger.warn(
+                            `[finalizePayrollRun] High netPay sanity warning for ${sid}: netPay=${netPay.toFixed(2)} vs baseSalary=${rawBaseSalary.toFixed(2)} in run ${runDocId}.`
+                        );
+                    }
+                }
+            }
+
+            totalNetPay += netPay;
+            totalGrossPay += grossEarnings;
+            totalDeductions += deductions;
+            totalBasePayRounded += grossBasePay;
+            totalAllowanceRounded += allowancePay;
+            totalOvertimeRounded += overtimePay;
+        }
 
         // Derive metadata that must be stored for queries
         const month = data.month || (summaries[0] && summaries[0].month) || null;
         const year = data.year || (summaries[0] && summaries[0].year) || null;
-        const scopeKey = data.scopeKey || branchIds.sort().join("_") || "all";
+        const scopeKey = data.scopeKey || [...branchIds].sort().join("_") || "all";
 
         // 4. Chunked batch commit (>500 op safe)
         const writeOps = [];
@@ -259,9 +420,6 @@ function registerPayrollFunctions(exports, deps) {
         const expenseRef = db.collection("expenses").doc(`payroll_${runDocId}`);
         const totalGrossPayRounded = Math.round(totalGrossPay * 100) / 100;
         const totalDeductionsRounded = Math.round(totalDeductions * 100) / 100;
-        const totalBasePayRounded = summaries.reduce((acc, s) => acc + (parseFloat(s.grossBasePay) || 0), 0);
-        const totalAllowanceRounded = summaries.reduce((acc, s) => acc + (parseFloat(s.totalAllowancePay) || 0), 0);
-        const totalOvertimeRounded = summaries.reduce((acc, s) => acc + (parseFloat(s.overtimePay) || 0), 0);
         const expenseTitle = `Payroll Run: ${startDateStr} to ${endDateStr}`;
 
         writeOps.push({
@@ -313,7 +471,7 @@ function registerPayrollFunctions(exports, deps) {
                 ...(year != null ? { payrollYear: year } : {}),
                 scopeKey,
                 payrollScopeKey: scopeKey,
-                createdAt: FieldValue.serverTimestamp(),
+                ...(existingRunSnap.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
                 updatedAt: FieldValue.serverTimestamp(),
             },
             options: { merge: true },
@@ -373,6 +531,7 @@ function registerPayrollFunctions(exports, deps) {
     // 2. CANCEL PAYROLL RUN (Disbursement Check + Attendance Lock Protection)
     // ─────────────────────────────────────────────────────────────────────────
     exports.cancelPayrollRun = onCall(runtimeOptions, async (request) => {
+        await guardFeature("cancelPayrollRun");
         const callerStaff = await getCallerStaff(request);
         const data = request.data || {};
         const runId = (data.runId || "").toString().trim();
@@ -529,6 +688,7 @@ function registerPayrollFunctions(exports, deps) {
     // 3. UNLOCK / REOPEN PAYROLL RUN
     // ─────────────────────────────────────────────────────────────────────────
     exports.unlockPayrollRun = onCall(runtimeOptions, async (request) => {
+        await guardFeature("unlockPayrollRun");
         const callerStaff = await getCallerStaff(request);
         const data = request.data || {};
         const runId = (data.runId || "").toString().trim();
@@ -653,191 +813,223 @@ function registerPayrollFunctions(exports, deps) {
     // 4. APPLY PAYROLL ADJUSTMENT (Negative Prevention & Ghost Staff Guard)
     // ─────────────────────────────────────────────────────────────────────────
     exports.applyPayrollAdjustment = onCall(runtimeOptions, async (request) => {
+        await guardFeature("applyPayrollAdjustment");
         const callerStaff = await getCallerStaff(request);
         const data = request.data || {};
         const runId = (data.runId || "").toString().trim();
         const staffId = (data.staffId || "").toString().trim();
         const type = (data.type || "").toString().trim().toLowerCase(); // "bonus" | "deduction"
         const label = (data.label || "").toString().trim();
-        const amount = parseFloat(data.amount);
+        const amount = Number(data.amount);
+        const requestedOpId = (data.operationId || "").toString().trim();
 
         if (!runId || !staffId) {
             throw new HttpsError("invalid-argument", "runId and staffId are required.");
         }
-        if (!label) {
-            throw new HttpsError("invalid-argument", "Adjustment label is required.");
+        if (!label || label.length > 200) {
+            throw new HttpsError("invalid-argument", "Adjustment label is required (max 200 chars).");
         }
         if (!["bonus", "deduction"].includes(type)) {
             throw new HttpsError("invalid-argument", "Adjustment type must be 'bonus' or 'deduction'.");
         }
-        if (isNaN(amount) || amount <= 0) {
-            throw new HttpsError("invalid-argument", "Adjustment amount must be a positive number.");
+        if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000) {
+            throw new HttpsError("invalid-argument", "Adjustment amount must be a finite number between 0.01 and 1,000,000.");
         }
 
         const runRef = db.collection("payroll_runs").doc(runId);
-        const runSnap = await runRef.get();
-        if (!runSnap.exists) {
-            throw new HttpsError("not-found", `Payroll run ${runId} does not exist.`);
-        }
-
-        const runData = runSnap.data() || {};
-        const branchIds = Array.isArray(runData.branchIds) ? runData.branchIds.map(String) : [];
-        if (!isCallerAuthorizedForBranches(callerStaff, branchIds)) {
-            throw new HttpsError("permission-denied", "You do not have authorization to adjust this payroll run.");
-        }
-
-        // CRITICAL AUDIT FIX: Verify staffId is part of the run summaries
-        const summaries = Array.isArray(runData.summaries) ? runData.summaries : [];
-        let staffSummary = summaries.find((s) => (s.staffId || s.staffEmail || "") === staffId);
-
-        // If not in root summaries, check subcollection
-        if (!staffSummary) {
-            const subSnap = await runRef.collection("summaries").doc(staffId).get();
-            if (subSnap.exists) {
-                staffSummary = subSnap.data();
-            }
-        }
-
-        if (!staffSummary) {
-            throw new HttpsError(
-                "invalid-argument",
-                `Staff member ${staffId} is not included in this payroll run. Adjustments cannot be applied to arbitrary staff.`
-            );
-        }
-
-        // Check if deduction exceeds staff net pay
-        const staffBaseNet = parseFloat(staffSummary.netPay) || 0;
-        const existingAdjMap = runData.adjustments || {};
-        const staffExistingAdjList = Array.isArray(existingAdjMap[staffId]) ? existingAdjMap[staffId] : [];
-
-        if (staffExistingAdjList.length >= 50) {
-            throw new HttpsError(
-                "failed-precondition",
-                "Maximum of 50 adjustments allowed per staff member per payroll run."
-            );
-        }
-
-        // Canonical adjustment state: staff net pay is derived from base net plus/minus all existing adjustments
-        let currentStaffNet = staffBaseNet;
-        for (const a of staffExistingAdjList) {
-            const aAmt = parseFloat(a.amount) || 0;
-            if (a.type === "bonus") currentStaffNet += aAmt;
-            else if (a.type === "deduction") currentStaffNet -= aAmt;
-        }
-
-        if (type === "deduction" && amount > currentStaffNet) {
-            throw new HttpsError(
-                "failed-precondition",
-                `Deduction amount (${amount.toFixed(2)}) cannot exceed staff member's net pay (${currentStaffNet.toFixed(2)}).`
-            );
-        }
-
-        // Calculate new adjustedTotalNetPay
-        const baseTotal = parseFloat(runData.totalNetPay) || 0;
-        const newAdjMap = { ...existingAdjMap };
-        const updatedStaffAdjList = [...staffExistingAdjList];
-
         const callerEmail = request.auth.token?.email || callerStaff.id;
-        const adjustmentId = `adj_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
-        updatedStaffAdjList.push({
-            id: adjustmentId,
-            operationId: adjustmentId,
-            type,
-            label,
-            amount: Math.round(amount * 100) / 100,
-            addedBy: callerEmail,
-            addedAt: new Date().toISOString(),
-        });
+        const txResult = await db.runTransaction(async (tx) => {
+            const runSnap = await tx.get(runRef);
+            if (!runSnap.exists) {
+                throw new HttpsError("not-found", `Payroll run ${runId} does not exist.`);
+            }
 
-        newAdjMap[staffId] = updatedStaffAdjList;
+            const runData = runSnap.data() || {};
+            const branchIds = Array.isArray(runData.branchIds) ? runData.branchIds.map(String) : [];
+            if (!isCallerAuthorizedForBranches(callerStaff, branchIds)) {
+                throw new HttpsError("permission-denied", "You do not have authorization to adjust this payroll run.");
+            }
 
-        let newAdjustedTotal = baseTotal;
-        for (const list of Object.values(newAdjMap)) {
-            if (Array.isArray(list)) {
-                for (const a of list) {
-                    const aAmt = parseFloat(a.amount) || 0;
-                    if (a.type === "bonus") newAdjustedTotal += aAmt;
-                    else if (a.type === "deduction") newAdjustedTotal -= aAmt;
+            const runStatus = (runData.status || "").toString().toLowerCase().trim();
+            if (["paid", "archived", "cancelled", "voided", "deleted", "manager_review_required"].includes(runStatus)) {
+                throw new HttpsError(
+                    "failed-precondition",
+                    `Cannot apply direct adjustments to a payroll run with status '${runStatus}'.`
+                );
+            }
+
+            const linkedExpenseId = (runData.linkedExpenseId || `payroll_${runId}`).toString().trim();
+            const expenseRef = db.collection("expenses").doc(linkedExpenseId);
+            const expenseSnap = await tx.get(expenseRef);
+            if (expenseSnap.exists) {
+                const expData = expenseSnap.data() || {};
+                const payments = Array.isArray(expData.paymentHistory) ? expData.paymentHistory : [];
+                const paidTotal = payments.reduce((sum, p) => sum + (parseFloat(p?.amount) || 0), 0) ||
+                    (parseFloat(expData.paidAmount) || 0);
+                const payableSt = (expData.payableStatus || "").toLowerCase().trim();
+                if (paidTotal > 0.01 || ["paid", "partial", "completed"].includes(payableSt)) {
+                    throw new HttpsError(
+                        "failed-precondition",
+                        "Cannot directly adjust a payroll run with recorded disbursements. Process a correction payable instead."
+                    );
                 }
             }
-        }
 
-        if (newAdjustedTotal < 0) {
-            throw new HttpsError(
-                "failed-precondition",
-                `Adjustment would result in a negative payroll total (${newAdjustedTotal.toFixed(2)}).`
-            );
-        }
+            // Verify staffId is part of the run summaries (all reads before writes)
+            const summaries = Array.isArray(runData.summaries) ? runData.summaries : [];
+            let staffSummary = summaries.find((s) => (s.staffId || s.staffEmail || "") === staffId);
+            const subRef = runRef.collection("summaries").doc(staffId);
+            const subSnap = await tx.get(subRef);
+            if (!staffSummary && subSnap.exists) {
+                staffSummary = subSnap.data();
+            }
+            if (!staffSummary) {
+                throw new HttpsError(
+                    "invalid-argument",
+                    `Staff member ${staffId} is not included in this payroll run. Adjustments cannot be applied to arbitrary staff.`
+                );
+            }
 
-        newAdjustedTotal = Math.round(newAdjustedTotal * 100) / 100;
-        const staffNewNet = Math.round((type === "bonus" ? currentStaffNet + amount : currentStaffNet - amount) * 100) / 100;
+            const existingAdjMap = runData.adjustments || {};
+            const staffExistingAdjList = Array.isArray(existingAdjMap[staffId]) ? existingAdjMap[staffId] : [];
 
-        const batch = db.batch();
-        batch.update(runRef, {
-            adjustments: newAdjMap,
-            adjustedTotalNetPay: newAdjustedTotal,
-            updatedAt: FieldValue.serverTimestamp(),
-        });
+            // Idempotency check
+            if (requestedOpId) {
+                const dup = staffExistingAdjList.find((a) => a.operationId === requestedOpId || a.id === requestedOpId);
+                if (dup) {
+                    return {
+                        success: true,
+                        adjustmentId: dup.id || requestedOpId,
+                        adjustedTotalNetPay: parseFloat(runData.adjustedTotalNetPay) || parseFloat(runData.totalNetPay) || 0,
+                        staffNetPay: parseFloat(subSnap.data()?.adjustedNetPay ?? staffSummary.netPay) || 0,
+                        idempotentReplay: true,
+                    };
+                }
+            }
 
-        // Also update summaries subcollection with adjusted net pay
-        const subRef = runRef.collection("summaries").doc(staffId);
-        batch.set(subRef, {
-            adjustedNetPay: staffNewNet,
-            updatedAt: FieldValue.serverTimestamp(),
-        }, { merge: true });
+            if (staffExistingAdjList.length >= 50) {
+                throw new HttpsError(
+                    "failed-precondition",
+                    "Maximum of 50 adjustments allowed per staff member per payroll run."
+                );
+            }
 
-        const linkedExpenseId = (runData.linkedExpenseId || `payroll_${runId}`).toString().trim();
-        const expenseRef = db.collection("expenses").doc(linkedExpenseId);
-        const expenseSnap = await expenseRef.get();
-        if (expenseSnap.exists) {
-            const expData = expenseSnap.data() || {};
-            const payments = Array.isArray(expData.paymentHistory) ? expData.paymentHistory : [];
-            const paidAmount = payments.reduce((sum, p) => sum + (parseFloat(p?.amount) || 0), 0) ||
-                              (parseFloat(expData.paidAmount) || 0);
-            const balanceDue = Math.max(0, Math.round((newAdjustedTotal - paidAmount) * 100) / 100);
+            const staffBaseNet = parseFloat(staffSummary.netPay) || 0;
+            let currentStaffNet = staffBaseNet;
+            for (const a of staffExistingAdjList) {
+                const aAmt = parseFloat(a.amount) || 0;
+                if (a.type === "bonus") currentStaffNet += aAmt;
+                else if (a.type === "deduction") currentStaffNet -= aAmt;
+            }
 
-            batch.update(expenseRef, {
-                amount: newAdjustedTotal,
-                basePayrollAmount: baseTotal,
-                "payrollBreakdown.adjustedNetPay": newAdjustedTotal,
-                balanceDue,
+            const roundedAmount = Math.round(amount * 100) / 100;
+            if (type === "deduction" && roundedAmount > currentStaffNet) {
+                throw new HttpsError(
+                    "failed-precondition",
+                    `Deduction amount (${roundedAmount.toFixed(2)}) cannot exceed staff member's net pay (${currentStaffNet.toFixed(2)}).`
+                );
+            }
+
+            const baseTotal = parseFloat(runData.totalNetPay) || 0;
+            const newAdjMap = { ...existingAdjMap };
+            const adjustmentId = requestedOpId || `adj_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+            const updatedStaffAdjList = [
+                ...staffExistingAdjList,
+                {
+                    id: adjustmentId,
+                    operationId: adjustmentId,
+                    type,
+                    label,
+                    amount: roundedAmount,
+                    addedBy: callerEmail,
+                    addedAt: new Date().toISOString(),
+                },
+            ];
+            newAdjMap[staffId] = updatedStaffAdjList;
+
+            let newAdjustedTotal = baseTotal;
+            for (const list of Object.values(newAdjMap)) {
+                if (Array.isArray(list)) {
+                    for (const a of list) {
+                        const aAmt = parseFloat(a.amount) || 0;
+                        if (a.type === "bonus") newAdjustedTotal += aAmt;
+                        else if (a.type === "deduction") newAdjustedTotal -= aAmt;
+                    }
+                }
+            }
+
+            if (newAdjustedTotal < 0) {
+                throw new HttpsError(
+                    "failed-precondition",
+                    `Adjustment would result in a negative payroll total (${newAdjustedTotal.toFixed(2)}).`
+                );
+            }
+
+            newAdjustedTotal = Math.round(newAdjustedTotal * 100) / 100;
+            const staffNewNet = Math.round((type === "bonus" ? currentStaffNet + roundedAmount : currentStaffNet - roundedAmount) * 100) / 100;
+
+            tx.update(runRef, {
+                adjustments: newAdjMap,
+                adjustedTotalNetPay: newAdjustedTotal,
                 updatedAt: FieldValue.serverTimestamp(),
             });
-        }
 
-        const auditRef = db.collection("payroll_audit_events").doc();
-        batch.set(auditRef, {
-            type: "payroll_adjustment_applied",
-            runId,
-            staffId,
-            actor: callerEmail,
-            actorUid: request.auth.uid,
-            timestamp: FieldValue.serverTimestamp(),
-            data: {
+            tx.set(subRef, {
+                adjustedNetPay: staffNewNet,
+                updatedAt: FieldValue.serverTimestamp(),
+            }, { merge: true });
+
+            if (expenseSnap.exists) {
+                const expData = expenseSnap.data() || {};
+                const payments = Array.isArray(expData.paymentHistory) ? expData.paymentHistory : [];
+                const paidAmount = payments.reduce((sum, p) => sum + (parseFloat(p?.amount) || 0), 0) ||
+                    (parseFloat(expData.paidAmount) || 0);
+                const balanceDue = Math.max(0, Math.round((newAdjustedTotal - paidAmount) * 100) / 100);
+
+                tx.update(expenseRef, {
+                    amount: newAdjustedTotal,
+                    basePayrollAmount: baseTotal,
+                    "payrollBreakdown.adjustedNetPay": newAdjustedTotal,
+                    balanceDue,
+                    updatedAt: FieldValue.serverTimestamp(),
+                });
+            }
+
+            const auditRef = db.collection("payroll_audit_events").doc();
+            tx.set(auditRef, {
+                type: "payroll_adjustment_applied",
+                runId,
+                staffId,
+                actor: callerEmail,
+                actorUid: request.auth.uid,
+                timestamp: FieldValue.serverTimestamp(),
+                data: {
+                    adjustmentId,
+                    type,
+                    label,
+                    amount: roundedAmount,
+                    previousTotal: parseFloat(runData.adjustedTotalNetPay) || baseTotal,
+                    newAdjustedTotal,
+                },
+            });
+
+            return {
+                success: true,
                 adjustmentId,
-                type,
-                label,
-                amount,
-                previousTotal: parseFloat(runData.adjustedTotalNetPay) || baseTotal,
-                newAdjustedTotal,
-            },
+                adjustedTotalNetPay: newAdjustedTotal,
+                staffNetPay: staffNewNet,
+            };
         });
 
-        await batch.commit();
-
-        return {
-            success: true,
-            adjustmentId,
-            adjustedTotalNetPay: newAdjustedTotal,
-            staffNetPay: staffNewNet,
-        };
+        return txResult;
     });
 
     // ─────────────────────────────────────────────────────────────────────────
     // 5. REMOVE PAYROLL ADJUSTMENT
     // ─────────────────────────────────────────────────────────────────────────
     exports.removePayrollAdjustment = onCall(runtimeOptions, async (request) => {
+        await guardFeature("removePayrollAdjustment");
         const callerStaff = await getCallerStaff(request);
         const data = request.data || {};
         const runId = (data.runId || "").toString().trim();
@@ -849,122 +1041,136 @@ function registerPayrollFunctions(exports, deps) {
         }
 
         const runRef = db.collection("payroll_runs").doc(runId);
-        const runSnap = await runRef.get();
-        if (!runSnap.exists) {
-            throw new HttpsError("not-found", "Payroll run not found.");
-        }
+        const callerEmail = request.auth.token?.email || callerStaff.id;
 
-        const runData = runSnap.data() || {};
-        const branchIds = Array.isArray(runData.branchIds) ? runData.branchIds.map(String) : [];
-        if (!isCallerAuthorizedForBranches(callerStaff, branchIds)) {
-            throw new HttpsError("permission-denied", "You do not have authorization to modify adjustments on this payroll run.");
-        }
+        const txResult = await db.runTransaction(async (tx) => {
+            const runSnap = await tx.get(runRef);
+            if (!runSnap.exists) {
+                throw new HttpsError("not-found", "Payroll run not found.");
+            }
 
-        const runStatus = (runData.status || "").toString().toLowerCase().trim();
-        if (runStatus === "paid" || runStatus === "archived") {
-            throw new HttpsError("failed-precondition", "Cannot modify adjustments on a paid or archived payroll run.");
-        }
+            const runData = runSnap.data() || {};
+            const branchIds = Array.isArray(runData.branchIds) ? runData.branchIds.map(String) : [];
+            if (!isCallerAuthorizedForBranches(callerStaff, branchIds)) {
+                throw new HttpsError("permission-denied", "You do not have authorization to modify adjustments on this payroll run.");
+            }
 
-        const existingAdjMap = runData.adjustments || {};
-        const staffExistingAdjList = Array.isArray(existingAdjMap[staffId]) ? existingAdjMap[staffId] : [];
-        const adjIndex = staffExistingAdjList.findIndex((a) => a.id === adjustmentId || a.operationId === adjustmentId);
-        if (adjIndex === -1) {
-            throw new HttpsError("not-found", "Adjustment not found on this staff member's record.");
-        }
+            const runStatus = (runData.status || "").toString().toLowerCase().trim();
+            if (["paid", "archived", "cancelled", "voided", "deleted", "manager_review_required"].includes(runStatus)) {
+                throw new HttpsError("failed-precondition", `Cannot modify adjustments on a '${runStatus}' payroll run.`);
+            }
 
-        const removedAdj = staffExistingAdjList[adjIndex];
-        const updatedStaffAdjList = staffExistingAdjList.filter((_, idx) => idx !== adjIndex);
-        const newAdjMap = { ...existingAdjMap };
-        newAdjMap[staffId] = updatedStaffAdjList;
-
-        const baseTotal = parseFloat(runData.totalNetPay) || 0;
-        let newAdjustedTotal = baseTotal;
-        for (const list of Object.values(newAdjMap)) {
-            if (Array.isArray(list)) {
-                for (const a of list) {
-                    const aAmt = parseFloat(a.amount) || 0;
-                    if (a.type === "bonus") newAdjustedTotal += aAmt;
-                    else if (a.type === "deduction") newAdjustedTotal -= aAmt;
+            const linkedExpenseId = (runData.linkedExpenseId || `payroll_${runId}`).toString().trim();
+            const expenseRef = db.collection("expenses").doc(linkedExpenseId);
+            const expenseSnap = await tx.get(expenseRef);
+            if (expenseSnap.exists) {
+                const expData = expenseSnap.data() || {};
+                const payments = Array.isArray(expData.paymentHistory) ? expData.paymentHistory : [];
+                const paidTotal = payments.reduce((sum, p) => sum + (parseFloat(p?.amount) || 0), 0) ||
+                    (parseFloat(expData.paidAmount) || 0);
+                const payableSt = (expData.payableStatus || "").toLowerCase().trim();
+                if (paidTotal > 0.01 || ["paid", "partial", "completed"].includes(payableSt)) {
+                    throw new HttpsError("failed-precondition", "Cannot remove adjustments from a payroll run with recorded disbursements.");
                 }
             }
-        }
-        if (newAdjustedTotal < 0) {
-            throw new HttpsError("failed-precondition", `Removing this adjustment would result in a negative payroll total (${newAdjustedTotal.toFixed(2)}).`);
-        }
-        newAdjustedTotal = Math.round(newAdjustedTotal * 100) / 100;
 
-        const batch = db.batch();
-        batch.update(runRef, {
-            adjustments: newAdjMap,
-            adjustedTotalNetPay: newAdjustedTotal,
-            updatedAt: FieldValue.serverTimestamp(),
-        });
+            const subRef = runRef.collection("summaries").doc(staffId);
+            const subSnap = await tx.get(subRef);
 
-        // Update summaries subcollection if exists
-        const subRef = runRef.collection("summaries").doc(staffId);
-        const subSnap = await subRef.get();
-        if (subSnap.exists) {
-            const subData = subSnap.data() || {};
-            const staffBaseNet = parseFloat(subData.netPay) || 0;
-            let staffUpdatedNet = staffBaseNet;
-            for (const a of updatedStaffAdjList) {
-                const aAmt = parseFloat(a.amount) || 0;
-                if (a.type === "bonus") staffUpdatedNet += aAmt;
-                else if (a.type === "deduction") staffUpdatedNet -= aAmt;
+            const existingAdjMap = runData.adjustments || {};
+            const staffExistingAdjList = Array.isArray(existingAdjMap[staffId]) ? existingAdjMap[staffId] : [];
+            const adjIndex = staffExistingAdjList.findIndex((a) => a.id === adjustmentId || a.operationId === adjustmentId);
+            if (adjIndex === -1) {
+                throw new HttpsError("not-found", "Adjustment not found on this staff member's record.");
             }
-            batch.update(subRef, {
-                adjustedNetPay: Math.round(staffUpdatedNet * 100) / 100,
+
+            const removedAdj = staffExistingAdjList[adjIndex];
+            const updatedStaffAdjList = staffExistingAdjList.filter((_, idx) => idx !== adjIndex);
+            const newAdjMap = { ...existingAdjMap };
+            newAdjMap[staffId] = updatedStaffAdjList;
+
+            const baseTotal = parseFloat(runData.totalNetPay) || 0;
+            let newAdjustedTotal = baseTotal;
+            for (const list of Object.values(newAdjMap)) {
+                if (Array.isArray(list)) {
+                    for (const a of list) {
+                        const aAmt = parseFloat(a.amount) || 0;
+                        if (a.type === "bonus") newAdjustedTotal += aAmt;
+                        else if (a.type === "deduction") newAdjustedTotal -= aAmt;
+                    }
+                }
+            }
+            if (newAdjustedTotal < 0) {
+                throw new HttpsError("failed-precondition", `Removing this adjustment would result in a negative payroll total (${newAdjustedTotal.toFixed(2)}).`);
+            }
+            newAdjustedTotal = Math.round(newAdjustedTotal * 100) / 100;
+
+            tx.update(runRef, {
+                adjustments: newAdjMap,
+                adjustedTotalNetPay: newAdjustedTotal,
                 updatedAt: FieldValue.serverTimestamp(),
             });
-        }
 
-        const linkedExpenseId = (runData.linkedExpenseId || `payroll_${runId}`).toString().trim();
-        const expenseRef = db.collection("expenses").doc(linkedExpenseId);
-        const expenseSnap = await expenseRef.get();
-        if (expenseSnap.exists) {
-            const expData = expenseSnap.data() || {};
-            const payments = Array.isArray(expData.paymentHistory) ? expData.paymentHistory : [];
-            const paidAmount = payments.reduce((sum, p) => sum + (parseFloat(p?.amount) || 0), 0) ||
-                              (parseFloat(expData.paidAmount) || 0);
-            const balanceDue = Math.max(0, Math.round((newAdjustedTotal - paidAmount) * 100) / 100);
+            if (subSnap.exists) {
+                const subData = subSnap.data() || {};
+                const staffBaseNet = parseFloat(subData.netPay) || 0;
+                let staffUpdatedNet = staffBaseNet;
+                for (const a of updatedStaffAdjList) {
+                    const aAmt = parseFloat(a.amount) || 0;
+                    if (a.type === "bonus") staffUpdatedNet += aAmt;
+                    else if (a.type === "deduction") staffUpdatedNet -= aAmt;
+                }
+                tx.update(subRef, {
+                    adjustedNetPay: Math.round(staffUpdatedNet * 100) / 100,
+                    updatedAt: FieldValue.serverTimestamp(),
+                });
+            }
 
-            batch.update(expenseRef, {
-                amount: newAdjustedTotal,
-                basePayrollAmount: baseTotal,
-                "payrollBreakdown.adjustedNetPay": newAdjustedTotal,
-                balanceDue,
-                updatedAt: FieldValue.serverTimestamp(),
+            if (expenseSnap.exists) {
+                const expData = expenseSnap.data() || {};
+                const payments = Array.isArray(expData.paymentHistory) ? expData.paymentHistory : [];
+                const paidAmount = payments.reduce((sum, p) => sum + (parseFloat(p?.amount) || 0), 0) ||
+                    (parseFloat(expData.paidAmount) || 0);
+                const balanceDue = Math.max(0, Math.round((newAdjustedTotal - paidAmount) * 100) / 100);
+
+                tx.update(expenseRef, {
+                    amount: newAdjustedTotal,
+                    basePayrollAmount: baseTotal,
+                    "payrollBreakdown.adjustedNetPay": newAdjustedTotal,
+                    balanceDue,
+                    updatedAt: FieldValue.serverTimestamp(),
+                });
+            }
+
+            const auditRef = db.collection("payroll_audit_events").doc();
+            tx.set(auditRef, {
+                type: "payroll_adjustment_removed",
+                runId,
+                staffId,
+                actor: callerEmail,
+                actorUid: request.auth.uid,
+                timestamp: FieldValue.serverTimestamp(),
+                data: {
+                    removedAdjustment: removedAdj,
+                    previousTotal: parseFloat(runData.adjustedTotalNetPay) || baseTotal,
+                    newAdjustedTotal,
+                },
             });
-        }
 
-        const callerEmail = request.auth.token?.email || callerStaff.id;
-        const auditRef = db.collection("payroll_audit_events").doc();
-        batch.set(auditRef, {
-            type: "payroll_adjustment_removed",
-            runId,
-            staffId,
-            actor: callerEmail,
-            actorUid: request.auth.uid,
-            timestamp: FieldValue.serverTimestamp(),
-            data: {
-                removedAdjustment: removedAdj,
-                previousTotal: parseFloat(runData.adjustedTotalNetPay) || baseTotal,
-                newAdjustedTotal,
-            },
+            return {
+                success: true,
+                adjustedTotalNetPay: newAdjustedTotal,
+            };
         });
 
-        await batch.commit();
-
-        return {
-            success: true,
-            adjustedTotalNetPay: newAdjustedTotal,
-        };
+        return txResult;
     });
 
     // ─────────────────────────────────────────────────────────────────────────
     // 6. LOG PAYROLL AUDIT EVENT (Client Export / Activity Audit Trail)
     // ─────────────────────────────────────────────────────────────────────────
     exports.logPayrollAuditEvent = onCall(runtimeOptions, async (request) => {
+        await guardFeature("logPayrollAuditEvent");
         const callerStaff = await getCallerStaff(request);
         const data = request.data || {};
         const type = (data.type || "").toString().trim();
@@ -972,6 +1178,21 @@ function registerPayrollFunctions(exports, deps) {
 
         if (!type || !runId) {
             throw new HttpsError("invalid-argument", "type and runId are required.");
+        }
+        if (!ALLOWED_PAYROLL_AUDIT_EVENTS.has(type)) {
+            throw new HttpsError("invalid-argument", `Unsupported payroll audit event type '${type}'.`);
+        }
+
+        const runSnap = await db.collection("payroll_runs").doc(runId).get();
+        if (!runSnap.exists) {
+            throw new HttpsError("not-found", `Payroll run ${runId} does not exist.`);
+        }
+        const runData = runSnap.data() || {};
+        const runBranchIds = Array.isArray(runData.branchIds)
+            ? runData.branchIds.map(String).filter(Boolean)
+            : (runData.branchId ? [String(runData.branchId)] : []);
+        if (!isCallerAuthorizedForBranches(callerStaff, runBranchIds)) {
+            throw new HttpsError("permission-denied", "You are not authorized to log audit events for this payroll run.");
         }
 
         const callerEmail = request.auth.token?.email || callerStaff.id;
@@ -982,7 +1203,7 @@ function registerPayrollFunctions(exports, deps) {
             actor: callerEmail,
             actorUid: request.auth.uid,
             timestamp: FieldValue.serverTimestamp(),
-            data: data.data || {},
+            data: data.data && typeof data.data === "object" ? data.data : {},
         });
 
         return { success: true };
@@ -992,12 +1213,13 @@ function registerPayrollFunctions(exports, deps) {
     // 7. SAVE PAYROLL EMPLOYER CREDENTIALS (WPS Compliance)
     // ─────────────────────────────────────────────────────────────────────────
     exports.savePayrollEmployerCredentials = onCall(runtimeOptions, async (request) => {
+        await guardFeature("savePayrollEmployerCredentials");
         const callerStaff = await getCallerStaff(request);
         if (!isCallerSuperAdmin(callerStaff)) {
-            const role = normalizeStaffRole(callerStaff.data?.role);
-            if (!["branch_admin", "manager"].includes(role)) {
-                throw new HttpsError("permission-denied", "Only administrators can configure WPS employer credentials.");
-            }
+            throw new HttpsError(
+                "permission-denied",
+                "Only super administrators or dev administrators can configure global WPS employer credentials."
+            );
         }
 
         const data = request.data || {};

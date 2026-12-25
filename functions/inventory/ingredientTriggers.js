@@ -11,26 +11,33 @@ const CONVERSIONS = {
     g: { kg: 0.001, lb: 0.00220462, oz: 0.035274 },
     lb: { kg: 0.453592, g: 453.592, oz: 16 },
     oz: { kg: 0.0283495, g: 28.3495, lb: 0.0625 },
-    L: { mL: 1000, gal: 0.264172, quart: 1.05669, pint: 2.11338, cup: 4.16667, tbsp: 67.628, tsp: 202.884 },
-    mL: { L: 0.001, gal: 0.000264172, quart: 0.00105669, pint: 0.00211338, cup: 0.00416667, tbsp: 0.067628, tsp: 0.202884 },
-    cup: { mL: 236.588, L: 0.236588, tbsp: 16, tsp: 48 },
-    tbsp: { mL: 14.7868, L: 0.0147868, cup: 0.0625, tsp: 3 },
-    tsp: { mL: 4.92892, L: 0.00492892, cup: 0.0208333, tbsp: 0.333333 },
-    gal: { L: 3.78541, mL: 3785.41, quart: 4, pint: 8, cup: 16 },
-    quart: { L: 0.946353, mL: 946.353, gal: 0.25, pint: 2, cup: 4 },
-    pint: { L: 0.473176, mL: 473.176, gal: 0.125, quart: 0.5, cup: 2 },
+    l: { ml: 1000, gal: 0.264172, quart: 1.05669, pint: 2.11338, cup: 4.22675, tbsp: 67.628, tsp: 202.884 },
+    ml: { l: 0.001, gal: 0.000264172, quart: 0.00105669, pint: 0.00211338, cup: 1 / 236.588, tbsp: 0.067628, tsp: 0.202884 },
+    cup: { ml: 236.588, l: 0.236588, gal: 1 / 16, quart: 0.25, pint: 0.5, tbsp: 16, tsp: 48 },
+    tbsp: { ml: 14.7868, l: 0.0147868, gal: 1 / 256, quart: 1 / 64, pint: 1 / 32, cup: 0.0625, tsp: 3 },
+    tsp: { ml: 4.92892, l: 0.00492892, gal: 1 / 768, quart: 1 / 192, pint: 1 / 96, cup: 1 / 48, tbsp: 1 / 3 },
+    gal: { l: 3.78541, ml: 3785.41, quart: 4, pint: 8, cup: 16, tbsp: 256, tsp: 768 },
+    quart: { l: 0.946353, ml: 946.353, gal: 0.25, pint: 2, cup: 4, tbsp: 64, tsp: 192 },
+    pint: { l: 0.473176, ml: 473.176, gal: 0.125, quart: 0.5, cup: 2, tbsp: 32, tsp: 96 },
+    dozen: { pieces: 12 },
+    pieces: { dozen: 1 / 12 },
 };
 
 const UNIT_NORMALIZE = {
-    kilogram: 'kg', kilograms: 'kg', kgs: 'kg',
-    gram: 'g', grams: 'g', gm: 'g', gms: 'g',
-    pound: 'lb', pounds: 'lb', lbs: 'lb',
-    ounce: 'oz', ounces: 'oz', ozs: 'oz',
-    liter: 'L', litre: 'L', liters: 'L', litres: 'L', lt: 'L', ltr: 'L', ltrs: 'L',
-    milliliter: 'mL', millilitre: 'mL', milliliters: 'mL', millilitres: 'mL', ml: 'mL',
-    gallon: 'gal', gallons: 'gal',
-    tablespoon: 'tbsp', tablespoons: 'tbsp', tbs: 'tbsp',
-    teaspoon: 'tsp', teaspoons: 'tsp', ts: 'tsp',
+    kg: 'kg', kilogram: 'kg', kilograms: 'kg', kgs: 'kg',
+    g: 'g', gram: 'g', grams: 'g', gm: 'g', gms: 'g',
+    lb: 'lb', pound: 'lb', pounds: 'lb', lbs: 'lb',
+    oz: 'oz', ounce: 'oz', ounces: 'oz', ozs: 'oz',
+    l: 'l', liter: 'l', litre: 'l', liters: 'l', litres: 'l', lt: 'l', ltr: 'l', ltrs: 'l',
+    ml: 'ml', milliliter: 'ml', millilitre: 'ml', milliliters: 'ml', millilitres: 'ml',
+    gal: 'gal', gallon: 'gal', gallons: 'gal',
+    quart: 'quart', quarts: 'quart',
+    pint: 'pint', pints: 'pint',
+    cup: 'cup', cups: 'cup',
+    tbsp: 'tbsp', tablespoon: 'tbsp', tablespoons: 'tbsp', tbs: 'tbsp',
+    tsp: 'tsp', teaspoon: 'tsp', teaspoons: 'tsp', ts: 'tsp',
+    dozen: 'dozen', doz: 'dozen',
+    pieces: 'pieces', pcs: 'pieces', piece: 'pieces', unit: 'pieces', units: 'pieces',
 };
 
 function normalizeUnit(unit) {
@@ -52,7 +59,7 @@ function convertUnit(qty, fromRaw, toRaw) {
  * Compute recipe cost from ingredient lines and a pre-fetched ingredient data map.
  * Mirrors RecipeService._computeCostFromData in Dart.
  */
-function computeRecipeCost(lines, ingredientDataMap) {
+function computeRecipeCost(lines, ingredientDataMap, recipeId = '') {
     let total = 0.0;
     for (const line of (lines || [])) {
         const { ingredientId, quantity, unit: lineUnit } = line;
@@ -61,13 +68,21 @@ function computeRecipeCost(lines, ingredientDataMap) {
         const data = ingredientDataMap[ingredientId];
         if (!data) continue;
 
-        const costPerUnit = Number(data.costPerUnit) || 0;
+        const rawCostPerUnit = Number(data.costPerUnit);
+        const costPerUnit = Number.isFinite(rawCostPerUnit) ? Math.max(0, rawCostPerUnit) : 0;
         const ingUnit = (data.unit || '').trim();
 
-        let qty = quantity;
+        let qty = Number(quantity);
+        if (!Number.isFinite(qty) || qty <= 0) continue;
         if (lineUnit && ingUnit && lineUnit !== ingUnit) {
             const converted = convertUnit(qty, lineUnit, ingUnit);
-            if (converted === null) continue; // incompatible units — skip line
+            if (converted === null) {
+                logger.warn(
+                    `[computeRecipeCost] Cannot convert unit "${lineUnit}" to "${ingUnit}" for ingredient "${ingredientId}"` +
+                    `${recipeId ? ` in recipe "${recipeId}"` : ''}. Skipping line.`
+                );
+                continue; // incompatible units — skip line
+            }
             qty = converted;
         }
 
@@ -90,8 +105,8 @@ exports.onIngredientUpdated = onDocumentUpdated({
 
     if (!before || !after) return;
 
-    const oldCost = Number(before.costPerUnit) || 0;
-    const newCost = Number(after.costPerUnit) || 0;
+    const oldCost = Math.max(0, Number.isFinite(Number(before.costPerUnit)) ? Number(before.costPerUnit) : 0);
+    const newCost = Math.max(0, Number.isFinite(Number(after.costPerUnit)) ? Number(after.costPerUnit) : 0);
 
     // Skip if cost didn't actually change
     if (Math.abs(oldCost - newCost) < 0.000001) return;
@@ -107,6 +122,11 @@ exports.onIngredientUpdated = onDocumentUpdated({
         const message = `Price Alert: ${ingredientName} cost has ${direction} by ${percentChange.toFixed(1)}%. ` +
             `(From ${oldCost.toFixed(3)} to ${newCost.toFixed(3)}). ` +
             `Recipe costs have been automatically recalculated.`;
+        const rawBranchIds = Array.isArray(after.branchIds)
+            ? after.branchIds
+            : (after.branchId ? [after.branchId] : []);
+        const branchIds = [...new Set(rawBranchIds.map((id) => String(id || '').trim()).filter(Boolean))];
+        const nowMs = Date.now();
         try {
             await db.collection('app_notifications').add({
                 title: `Ingredient Price ${direction === 'increased' ? 'Increase' : 'Decrease'}: ${ingredientName}`,
@@ -115,9 +135,13 @@ exports.onIngredientUpdated = onDocumentUpdated({
                 isRead: false,
                 severity: direction === 'increased' ? 'high' : 'info',
                 ingredientId,
+                branchIds,
                 oldCost,
                 newCost,
                 percentChange: Math.round(percentChange * 10) / 10,
+                dedupeKey: `ingredient_price:${ingredientId}:${newCost.toFixed(3)}`,
+                createdAtMs: nowMs,
+                createdAt: FieldValue.serverTimestamp(),
                 timestamp: FieldValue.serverTimestamp(),
             });
         } catch (err) {
@@ -204,7 +228,7 @@ exports.onIngredientUpdated = onDocumentUpdated({
         const recipe = recipeDoc.data();
         const lines = recipe.ingredients || [];
 
-        const newCostCalc = computeRecipeCost(lines, ingredientDataMap);
+        const newCostCalc = computeRecipeCost(lines, ingredientDataMap, recipeDoc.id);
         const oldRecipeCost = Number(recipe.totalCost) || 0;
 
         // Skip write if cost hasn't actually changed (floating point safe)
@@ -240,3 +264,7 @@ exports.onIngredientUpdated = onDocumentUpdated({
 
     logger.info(`[onIngredientUpdated] Done. Updated ${totalUpdated} recipe(s) for ingredient "${ingredientName}".`);
 });
+
+exports.normalizeUnit = normalizeUnit;
+exports.convertUnit = convertUnit;
+exports.computeRecipeCost = computeRecipeCost;

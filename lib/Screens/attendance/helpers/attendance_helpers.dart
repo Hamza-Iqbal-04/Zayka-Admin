@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
+import '../../../Widgets/TimeUtils.dart';
 import '../../../services/staff/attendance_read_model.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -69,9 +70,10 @@ const Map<String, IconData> attendanceStatusIcon = {
 // ─────────────────────────────────────────────────────────────────────────────
 
 String fmtAttendanceTime(DateTime dt) {
-  final h = dt.hour > 12 ? dt.hour - 12 : (dt.hour == 0 ? 12 : dt.hour);
-  final m = dt.minute.toString().padLeft(2, '0');
-  final ampm = dt.hour >= 12 ? 'PM' : 'AM';
+  final qt = TimeUtils.getRestaurantTime(dt);
+  final h = qt.hour > 12 ? qt.hour - 12 : (qt.hour == 0 ? 12 : qt.hour);
+  final m = qt.minute.toString().padLeft(2, '0');
+  final ampm = qt.hour >= 12 ? 'PM' : 'AM';
   return '$h:$m $ampm';
 }
 
@@ -177,9 +179,14 @@ bool sameBranchScope(Iterable<dynamic>? a, Iterable<dynamic>? b) {
 /// Extracts records from a Firestore snapshot filtered by allowed branches.
 List<Map<String, dynamic>> recordsFromAttendanceSnapshot(
   QuerySnapshot snapshot,
-  List<String> filterBranchIds,
-) {
-  return AttendanceRowModel.recordsFromSnapshot(snapshot, filterBranchIds);
+  List<String> filterBranchIds, {
+  bool isSuperAdmin = false,
+}) {
+  return AttendanceRowModel.recordsFromSnapshot(
+    snapshot,
+    filterBranchIds,
+    isSuperAdmin: isSuperAdmin,
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

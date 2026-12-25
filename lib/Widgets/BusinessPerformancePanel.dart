@@ -5,8 +5,11 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import '../constants.dart';
 import '../Models/IngredientModel.dart';
+import '../Widgets/OrderService.dart';
+import '../Widgets/TimeUtils.dart';
 import '../services/inventory/inventory_branch_query_helper.dart';
 import '../utils/currency_formatter.dart';
+import '../utils/safe_firestore_value.dart';
 import '../theme/app_theme_tokens.dart';
 
 class BusinessPerformancePanel extends StatelessWidget {
@@ -21,6 +24,7 @@ class BusinessPerformancePanel extends StatelessWidget {
   final bool showSalesStats;
   final bool showInventoryAlerts;
   final bool showMarginStats;
+  final String? periodLabel;
 
   const BusinessPerformancePanel({
     super.key,
@@ -35,12 +39,12 @@ class BusinessPerformancePanel extends StatelessWidget {
     this.showSalesStats = true,
     this.showInventoryAlerts = true,
     this.showMarginStats = true,
+    this.periodLabel,
   });
 
   @override
   Widget build(BuildContext context) {
-    final today = DateTime.now();
-    final startOfDay = DateTime(today.year, today.month, today.day);
+    final startOfDay = TimeUtils.getBusinessStartDateTime();
 
     if (ordersOverride != null || isOrdersLoading || ordersError != null) {
       return _buildContent(
@@ -86,7 +90,13 @@ class BusinessPerformancePanel extends StatelessWidget {
   ) {
     final scoped = rawBranchIds
         .map((id) => id.trim())
-        .where((id) => id.isNotEmpty)
+        .where((id) {
+          if (id.isEmpty) return false;
+          final lower = id.toLowerCase();
+          return lower != 'all' &&
+              lower != '*' &&
+              lower != '__all_branches__';
+        })
         .toSet()
         .toList(growable: false)
       ..sort();
@@ -181,19 +191,28 @@ class BusinessPerformancePanel extends StatelessWidget {
     if (!isLoading && error == null) {
       for (var doc in orders) {
         final data = doc.data();
-        final status = (data['status']?.toString() ?? '').toLowerCase();
-        final amount = _safeDouble(data['totalAmount'] ?? data['grandTotal'] ?? data['amount']);
-        final ts = data['timestamp'] as Timestamp?;
+        final status = AppConstants.normalizeStatus(
+          (data['status'] ?? data['orderStatus'] ?? '').toString(),
+        ).toLowerCase().trim();
+        final tsDate =
+            SafeFirestoreValue.timestamp(data['timestamp'] ?? data['createdAt']);
 
-        if (status == 'cancelled' || status == 'refunded') {
+        if (const {
+          'cancelled',
+          'canceled',
+          'refunded',
+          'void',
+          'voided',
+          'rejected',
+        }.contains(status)) {
           cancelled++;
-        } else {
-          totalRevenue += amount;
+        } else if (AppConstants.isRevenueOrder(data)) {
+          totalRevenue += OrderService.orderRevenueAmount(data);
           completed++;
         }
 
-        if (ts != null) {
-          final h = ts.toDate().hour;
+        if (tsDate != null) {
+          final h = TimeUtils.getRestaurantTime(tsDate).hour;
           ordersByHour[h] = (ordersByHour[h] ?? 0) + 1;
         }
       }
@@ -218,7 +237,7 @@ class BusinessPerformancePanel extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.only(left: 4, bottom: 16),
           child: Text(
-            'Business Performance (Today)',
+            'Business Performance (${periodLabel ?? 'Today'})',
             style: TextStyle(
                 fontSize: isMobile ? 18 : 20,
                 fontWeight: FontWeight.bold,

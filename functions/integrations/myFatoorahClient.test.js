@@ -107,10 +107,10 @@ test("MyFatoorah verifyWebhookSignature rejects tampered payload, missing signat
     );
 });
 
-test("orderMatchesAuthUser authorizes customerId, userId, email, or phone while blocking mismatched users", () => {
+test("orderMatchesAuthUser authorizes customerId, userId, verified email, or phone while blocking mismatched users", () => {
     const auth = {
         uid: "uid_123",
-        token: { email: "User@Example.com", phone_number: "+97455001122" },
+        token: { email: "User@Example.com", email_verified: true, phone_number: "+97455001122" },
     };
 
     assert.equal(payPrivate.orderMatchesAuthUser({ customerId: "uid_123" }, auth), true);
@@ -118,4 +118,11 @@ test("orderMatchesAuthUser authorizes customerId, userId, email, or phone while 
     assert.equal(payPrivate.orderMatchesAuthUser({ customerEmail: "user@example.com" }, auth), true);
     assert.equal(payPrivate.orderMatchesAuthUser({ customerPhone: "+97455001122" }, auth), true);
     assert.equal(payPrivate.orderMatchesAuthUser({ customerId: "other_user", userId: "other_uid" }, auth), false);
+    assert.equal(
+        payPrivate.orderMatchesAuthUser(
+            { customerEmail: "user@example.com" },
+            { uid: "other", token: { email: "User@Example.com", email_verified: false } }
+        ),
+        false
+    );
 });

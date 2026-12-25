@@ -33,6 +33,7 @@ import '../settings/BackupRestoreScreen.dart'; // ✅ Backup & Restore
 import '../settings/DataMaintenanceScreen.dart'; // ✅ Data Maintenance
 import '../settings/RiderAssignmentSettingsScreen.dart'; // ✅ Rider Assignment Settings
 import '../settings/KioskSettingsScreen.dart'; // ✅ Kiosk Settings
+import '../settings/PosOrderSettingsScreen.dart'; // ✅ POS Auto-Accept Settings
 
 class SettingsScreenLarge extends StatefulWidget {
   const SettingsScreenLarge({super.key});
@@ -215,6 +216,9 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     if ((isAdmin || userScope.role == 'branch_admin') && allowed('tables')) {
       sections.add('tables');
     }
+    if (isAdmin || userScope.role == 'branch_admin') {
+      sections.add('pos_order_settings');
+    }
     if (isAdmin) {
       sections.add('rider_assignment');
       sections.add('backup_restore');
@@ -274,6 +278,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return 'Data Maintenance & Sync';
       case 'kiosk_settings':
         return 'Kiosk Settings';
+      case 'pos_order_settings':
+        return 'POS Order Settings';
       case 'terms_conditions':
         return 'Terms & Conditions';
       default:
@@ -305,6 +311,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return 'Repair dish branch associations, recalculate recipe costs, and sync inventory.';
       case 'kiosk_settings':
         return 'Manage self-service kiosks, timeouts, pricing rules, and fleet telemetry.';
+      case 'pos_order_settings':
+        return 'Configure POS-only auto-accept delay or send orders directly to Preparing.';
       case 'terms_conditions':
         return 'Review Zayka platform agreement and legal policies.';
       default:
@@ -336,6 +344,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return 'MAINTENANCE';
       case 'kiosk_settings':
         return 'KIOSK';
+      case 'pos_order_settings':
+        return 'POS';
       case 'terms_conditions':
         return 'LEGAL';
       default:
@@ -660,6 +670,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return const DataMaintenanceScreen();
       case 'kiosk_settings':
         return const KioskSettingsScreen();
+      case 'pos_order_settings':
+        return const PosOrderSettingsScreen();
       case 'terms_conditions':
         return const _TermsConditionsDisplayWidget();
       default:
@@ -786,6 +798,17 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                       isDark: isDark,
                       onTap: () =>
                           setState(() => _selectedSection = 'promotions'),
+                    ),
+                  if (allowedSections.contains('pos_order_settings'))
+                    _buildSettingsNavItem(
+                      icon: Icons.timer_outlined,
+                      label: 'POS Auto-Accept',
+                      id: 'pos_order_settings',
+                      isSelected: _selectedSection == 'pos_order_settings',
+                      isDark: isDark,
+                      iconColor: const Color(0xFFEF4444),
+                      onTap: () =>
+                          setState(() => _selectedSection = 'pos_order_settings'),
                     ),
                   if (allowedSections.contains('tables'))
                     _buildSettingsNavItem(

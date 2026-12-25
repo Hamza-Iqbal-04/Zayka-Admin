@@ -13,6 +13,7 @@ import '../../Screens/core/ConnectionUtils.dart';
 import '../../constants.dart';
 import '../../utils/perishable_batch_utils.dart';
 import '../../utils/excel_sanitizer.dart';
+import '../../utils/spreadsheet_security.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../Widgets/inventory_barcode_scanner.dart';
 import '../ingredients/recipe_service.dart';
@@ -512,9 +513,9 @@ class ExcelImportService {
       ...preview.issues.map(
         (issue) => [
           issue.rowNumber.toString(),
-          issue.severity.name,
-          issue.field,
-          issue.message,
+          SpreadsheetSecurity.sanitizeCell(issue.severity.name),
+          SpreadsheetSecurity.sanitizeCell(issue.field),
+          SpreadsheetSecurity.sanitizeCell(issue.message),
         ],
       ),
     ];

@@ -19,7 +19,7 @@ import '../analytics/AnalyticsScreen.dart';
 import '../management/BranchManagement.dart';
 import '../mobile/mobile_promotions_hub_screen.dart';
 import '../mobile/mobile_reports_screen.dart';
-import '../promotions/PromoSettingsScreen.dart';
+import '../large/promotions_screen_large.dart';
 import '../orders/OrderHistory.dart';
 import '../operations/RestaurantTimingScreen.dart';
 import '../large/SettingsScreenLarge.dart'; // âœ… Added
@@ -29,6 +29,7 @@ import 'AggregatorSettingsScreen.dart';
 import 'ThemeSettingsScreen.dart';
 import 'TermsAndConditionsScreen.dart';
 import 'PrinterSettingsDialog.dart';
+import 'PosOrderSettingsScreen.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../kiosk/kiosk_launch_dialog.dart'; // ✅ Customer Kiosk
@@ -249,9 +250,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute(
                             builder: (context) =>
-                                ResponsiveHelper.isMobile(context)
-                                    ? const MobilePromotionsHubScreen()
-                                    : const PromoSettingsScreen(),
+                                ResponsiveHelper.isLargeWorkspace(context)
+                                    ? const PromotionsScreenLarge()
+                                    : const MobilePromotionsHubScreen(),
                           ),
                         ),
                       ),
@@ -412,6 +413,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     iconColor: const Color(0xFF3B82F6),
                     onTap: () => PrinterSettingsDialog.show(context),
                   ),
+                  if (isAdmin || userScope.role == 'branch_admin')
+                    _SettingsItem(
+                      icon: Icons.timer_outlined,
+                      title: 'POS Auto-Accept',
+                      subtitle: 'Set delay or send POS orders directly to Preparing',
+                      iconColor: const Color(0xFFEF4444),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              const PosOrderSettingsScreen(embedded: false),
+                        ),
+                      ),
+                    ),
                   _SettingsItem(
                     icon: Icons.notifications_outlined,
                     title: 'Notifications',

@@ -31,6 +31,7 @@ class _WalletTopUpScreenState extends State<WalletTopUpScreen> {
   bool _isPageLoading = true;
   bool _isVerifying = false;
   bool _paymentCompleted = false;
+  bool _invalidUrl = false;
 
   // Firestore real-time listener — auto-detects when the backend credits the wallet
   StreamSubscription? _walletTopupSubscription;
@@ -38,7 +39,15 @@ class _WalletTopUpScreenState extends State<WalletTopUpScreen> {
   @override
   void initState() {
     super.initState();
-    if (!kIsWeb) _initWebView();
+    final parsedUri = Uri.tryParse(widget.paymentUrl.trim());
+    if (parsedUri == null ||
+        parsedUri.scheme.toLowerCase() != 'https' ||
+        parsedUri.host.trim().isEmpty) {
+      _invalidUrl = true;
+      _isPageLoading = false;
+      return;
+    }
+    if (!kIsWeb) _initWebView(parsedUri);
     _listenToTopupStatus();
   }
 
@@ -81,7 +90,7 @@ class _WalletTopUpScreenState extends State<WalletTopUpScreen> {
   // WebView setup
   // ---------------------------------------------------------------------------
 
-  void _initWebView() {
+  void _initWebView(Uri initialUri) {
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(Colors.transparent)
@@ -107,43 +116,60 @@ class _WalletTopUpScreenState extends State<WalletTopUpScreen> {
           },
         ),
       )
-      ..loadRequest(Uri.parse(widget.paymentUrl));
+      ..loadRequest(initialUri);
   }
 
-  /// Heuristic check for MyFatoorah payment result/callback URLs.
+  /// Checks whether [rawUrl] is a MyFatoorah payment result/callback URL.
+  /// Requires a matching callback host/path so 3DS bank ACS redirects containing
+  /// generic query parameters like `paymentId` or `InvoiceId` are not blocked.
   bool _isMyfatoorahCallback(String rawUrl) {
-    try {
-      final uri = Uri.parse(rawUrl);
-      final path = uri.path.toLowerCase();
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null) return false;
+    final host = uri.host.toLowerCase();
+    final path = uri.path.toLowerCase();
 
-      const knownPaths = [
-        'paymentsucceeded',
-        'paymentfailed',
-        'paymentcancelled',
-        'invoicepayment',
-        'resultpage',
-        'payment-result',
-        'payment-success',
-        'payment-failed',
-        'payment-cancel',
-        'checkoutsuccess',
-        'checkoutfail',
-      ];
-      if (knownPaths.any((p) => path.contains(p))) return true;
+    final isBackendCallbackHost = host.endsWith('.cloudfunctions.net') ||
+        host.endsWith('.a.run.app') ||
+        host.endsWith('.web.app') ||
+        host.endsWith('.firebaseapp.com') ||
+        host.contains('mddprod-2954f');
 
+    if (isBackendCallbackHost && path.contains('myfatoorahwebhook')) {
+      return true;
+    }
+
+    const knownPaths = [
+      'paymentsucceeded',
+      'paymentfailed',
+      'paymentcancelled',
+      'invoicepayment',
+      'resultpage',
+      'payment-result',
+      'payment-success',
+      'payment-failed',
+      'payment-cancel',
+      'checkoutsuccess',
+      'checkoutfail',
+    ];
+    final isKnownCallbackHost =
+        isBackendCallbackHost || host.endsWith('myfatoorah.com');
+    if (isKnownCallbackHost && knownPaths.any((p) => path.contains(p))) {
+      return true;
+    }
+
+    if (isBackendCallbackHost) {
       final q = uri.queryParameters;
       if (q.containsKey('paymentId') ||
+          q.containsKey('PaymentId') ||
           q.containsKey('InvoiceId') ||
           q.containsKey('invoiceId') ||
           q.containsKey('paymentStatus') ||
           (q.containsKey('Id') && q.containsKey('status'))) {
         return true;
       }
-
-      return false;
-    } catch (_) {
-      return false;
     }
+
+    return false;
   }
 
   // ---------------------------------------------------------------------------
@@ -183,6 +209,39 @@ class _WalletTopUpScreenState extends State<WalletTopUpScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_invalidUrl) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Secure Payment')),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.error_outline_rounded, size: 56, color: Colors.red.shade600),
+                const SizedBox(height: 16),
+                const Text(
+                  'Invalid Payment Link',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'The payment gateway did not return a valid HTTPS URL. Please go back and try again.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.grey),
+                ),
+                const SizedBox(height: 20),
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('Go Back'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     if (kIsWeb) {
       return Scaffold(
         body: Center(
@@ -204,9 +263,9 @@ class _WalletTopUpScreenState extends State<WalletTopUpScreen> {
     }
 
     return PopScope(
-      canPop: !_isVerifying,
+      canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
-        if (didPop) return;
+        if (didPop || _isVerifying) return;
         final nav = Navigator.of(context);
         final confirm = await showDialog<bool>(
           context: context,

@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
 import '../../../Widgets/AttendanceErrorDialog.dart';
+import '../../../Widgets/TimeUtils.dart';
 import '../../../services/staff/attendance_action_guard.dart';
 import '../../../services/staff/hr_safety.dart';
 import '../../../services/staff/staff_service.dart';
@@ -38,6 +39,16 @@ class AttendanceActions {
         throw Exception('Staff ID is missing from this record. Cannot clock in.');
       }
 
+      final recordDate = HrSafety.text(record['date']).trim();
+      final nowQatar = TimeUtils.nowQatar();
+      final todayStr =
+          '${nowQatar.year}-${nowQatar.month.toString().padLeft(2, '0')}-${nowQatar.day.toString().padLeft(2, '0')}';
+      if (recordDate.isNotEmpty && recordDate != todayStr) {
+        throw Exception(
+          'Manual clock-in is only allowed for today ($todayStr). Use Regularize to adjust attendance for $recordDate.',
+        );
+      }
+
       final docId = HrSafety.text(record['_docId']);
       if (docId.isNotEmpty) {
         final guard = await AttendanceActionGuard.validateLatestRecord(
@@ -61,7 +72,7 @@ class AttendanceActions {
         staffId: staffId,
         staffEmail: rawStaffEmail,
         staffName: staffName,
-        branchIds: List<String>.from(record['branchIds'] as List? ?? []),
+        branchIds: HrSafety.stringList(record['branchIds']),
         scheduledStart: (scheduledStart != null && scheduledStart.isNotEmpty)
             ? scheduledStart
             : null,

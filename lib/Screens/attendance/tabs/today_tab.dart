@@ -19,6 +19,7 @@ class PendingBanner extends StatelessWidget {
   final Stream<QuerySnapshot> pendingStream;
   final QuerySnapshot? initialPendingSnapshot;
   final List<String> filterBranchIds;
+  final bool isSuperAdmin;
   final Color primaryColor;
   final VoidCallback onViewPending;
   final double horizontalPadding;
@@ -28,6 +29,7 @@ class PendingBanner extends StatelessWidget {
     required this.pendingStream,
     this.initialPendingSnapshot,
     required this.filterBranchIds,
+    this.isSuperAdmin = false,
     required this.primaryColor,
     required this.onViewPending,
     this.horizontalPadding = 32.0,
@@ -52,7 +54,11 @@ class PendingBanner extends StatelessWidget {
         }
         final count = snap.data == null
             ? 0
-            : recordsFromAttendanceSnapshot(snap.data!, filterBranchIds).length;
+            : recordsFromAttendanceSnapshot(
+                snap.data!,
+                filterBranchIds,
+                isSuperAdmin: isSuperAdmin,
+              ).length;
         if (count == 0) return const SizedBox.shrink();
         return Container(
           margin: EdgeInsets.fromLTRB(horizontalPadding, 0, horizontalPadding, 16),
@@ -73,8 +79,10 @@ class PendingBanner extends StatelessWidget {
               Expanded(
                 child: Text(
                   '$count unscheduled arrival${count > 1 ? 's' : ''} pending manager approval.',
-                  style: const TextStyle(
-                    color: Color(0xFF92400E),
+                  style: TextStyle(
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFFFCD34D)
+                        : const Color(0xFF92400E),
                     fontWeight: FontWeight.w700,
                     fontSize: 13,
                   ),
@@ -108,6 +116,7 @@ class TodayTab extends StatefulWidget {
   final QuerySnapshot? initialPendingSnapshot;
   final List<Map<String, dynamic>>? initialStaleSnapshot;
   final List<String> filterBranchIds;
+  final bool isSuperAdmin;
   final Color primaryColor;
   final StaffService staffService;
   final String userEmail;
@@ -122,6 +131,7 @@ class TodayTab extends StatefulWidget {
     this.initialPendingSnapshot,
     this.initialStaleSnapshot,
     required this.filterBranchIds,
+    this.isSuperAdmin = false,
     required this.primaryColor,
     required this.staffService,
     required this.userEmail,
@@ -155,7 +165,11 @@ class _TodayTabState extends State<TodayTab>
     }
     _lastTodaySnapshot = snap;
     _lastFilterBranchIds = List.from(branchIds);
-    _memoizedTodayRecords = recordsFromAttendanceSnapshot(snap, branchIds);
+    _memoizedTodayRecords = recordsFromAttendanceSnapshot(
+      snap,
+      branchIds,
+      isSuperAdmin: widget.isSuperAdmin,
+    );
     return _memoizedTodayRecords;
   }
 
@@ -167,7 +181,11 @@ class _TodayTabState extends State<TodayTab>
     }
     _lastPendingSnapshot = snap;
     _lastPendingFilterBranchIds = List.from(branchIds);
-    _memoizedPendingRecords = recordsFromAttendanceSnapshot(snap, branchIds);
+    _memoizedPendingRecords = recordsFromAttendanceSnapshot(
+      snap,
+      branchIds,
+      isSuperAdmin: widget.isSuperAdmin,
+    );
     return _memoizedPendingRecords;
   }
 
@@ -188,9 +206,17 @@ class _TodayTabState extends State<TodayTab>
       initialData: widget.initialStaleSnapshot,
       builder: (context, staleSnap) {
         final staleSessions = (staleSnap.data ?? [])
-            .where((record) => AttendanceRowModel.matchesBranches(record, widget.filterBranchIds))
+            .where((record) => AttendanceRowModel.matchesBranches(
+                  record,
+                  widget.filterBranchIds,
+                  isSuperAdmin: widget.isSuperAdmin,
+                ))
             .toList();
         final staleCount = staleSessions.length;
+        final staleIds = staleSessions
+            .map((s) => (s['_docId'] ?? s['id'] ?? '').toString())
+            .where((id) => id.isNotEmpty)
+            .toSet();
 
         return StreamBuilder<QuerySnapshot>(
           stream: widget.todayStream,
@@ -267,6 +293,10 @@ class _TodayTabState extends State<TodayTab>
                     break;
                   case 'pending':
                     if (!statusEnum.isPendingApproval) return false;
+                    break;
+                  case 'stale':
+                    final id = (r['_docId'] ?? r['id'] ?? '').toString();
+                    if (!staleIds.contains(id)) return false;
                     break;
                   default:
                     break;
@@ -437,6 +467,7 @@ class _TodayTabState extends State<TodayTab>
                       staleStream: widget.staleStream,
                       initialStaleSnapshot: widget.initialStaleSnapshot,
                       filterBranchIds: widget.filterBranchIds,
+                      isSuperAdmin: widget.isSuperAdmin,
                       staffService: widget.staffService,
                       managerEmail: widget.userEmail,
                       primaryColor: widget.primaryColor,

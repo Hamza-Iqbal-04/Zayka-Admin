@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -15,10 +16,12 @@ import '../services/pos/pos_service.dart';
 import '../services/qr/qr_token_service.dart';
 import '../theme/app_theme_tokens.dart';
 import 'BranchFilterService.dart';
+import 'notification.dart';
 
 class QrServiceRequestNotificationService with ChangeNotifier {
   static const int _maxSeenIds = 250;
   static const int _maxBacklogAgeMs = 15 * 60 * 1000;
+  static const int _pendingQueryLimit = 50;
   static const Duration _requestActionTimeout = Duration(seconds: 14);
 
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -27,6 +30,8 @@ class QrServiceRequestNotificationService with ChangeNotifier {
   final Queue<String> _queue = Queue<String>();
   final Map<String, int> _seenRequestTimestamps = <String, int>{};
   final Map<String, Map<String, dynamic>> _pendingRequestData = {};
+  AudioPlayer? _audioPlayer;
+  bool _isDisposed = false;
 
   UserScopeService? _scopeService;
   AppFeatureService? _featureService;
@@ -94,7 +99,10 @@ class QrServiceRequestNotificationService with ChangeNotifier {
 
   @override
   void dispose() {
+    _isDisposed = true;
     reset();
+    _audioPlayer?.dispose();
+    _audioPlayer = null;
     super.dispose();
   }
 
@@ -103,6 +111,7 @@ class QrServiceRequestNotificationService with ChangeNotifier {
       sub.cancel();
     }
     _subscriptions.clear();
+    unawaited(_stopAlertSound());
     if (_scopeService != null && _scopeListener != null) {
       _scopeService!.removeListener(_scopeListener!);
     }
@@ -132,7 +141,11 @@ class QrServiceRequestNotificationService with ChangeNotifier {
 
   void _onScopeChanged(UserScopeService scopeService) {
     if (!scopeService.isLoaded) return;
-    final nextBranchIds = List<String>.from(scopeService.branchIds)..sort();
+    final filtered = _branchFilterService?.getFilterBranchIds(
+          scopeService.branchIds,
+        ) ??
+        scopeService.branchIds;
+    final nextBranchIds = List<String>.from(filtered)..sort();
     if (_sameBranchIds(_lastBranchIds, nextBranchIds)) return;
     _startListeners(scopeService);
   }
@@ -167,8 +180,11 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     _lastQrEnabled = _qrOrderingEnabled(scopeService);
     if (_lastQrEnabled != true) {
       _queue.clear();
-      _isDialogOpen = false;
-      _isProcessingQueue = false;
+      _pendingRequestData.clear();
+      unawaited(_stopAlertSound());
+      if (!_isDialogOpen) {
+        _isProcessingQueue = false;
+      }
       return;
     }
 
@@ -179,6 +195,7 @@ class QrServiceRequestNotificationService with ChangeNotifier {
           _db
               .collection('qr_service_requests')
               .where('status', isEqualTo: 'pending')
+              .limit(_pendingQueryLimit)
               .snapshots()
               .listen(
                 (snapshot) => _handleSnapshot(snapshot, scopeService),
@@ -200,10 +217,12 @@ class QrServiceRequestNotificationService with ChangeNotifier {
                 .collection('qr_service_requests')
                 .where('branchIds', arrayContains: chunk.first)
                 .where('status', isEqualTo: 'pending')
+                .limit(_pendingQueryLimit)
             : _db
                 .collection('qr_service_requests')
                 .where('branchIds', arrayContainsAny: chunk)
-                .where('status', isEqualTo: 'pending');
+                .where('status', isEqualTo: 'pending')
+                .limit(_pendingQueryLimit);
 
         _subscriptions.add(
           query.snapshots().listen(
@@ -233,6 +252,16 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     QuerySnapshot<Map<String, dynamic>> snapshot,
     UserScopeService scopeService,
   ) {
+    if (_isDisposed) return;
+    if (OrderNotificationService.isCustomerKioskActive) {
+      for (final change in snapshot.docChanges) {
+        final data = change.doc.data() ?? <String, dynamic>{};
+        _markSeen(change.doc.id, _createdAtMs(data));
+      }
+      _pendingRequestData.clear();
+      _queue.clear();
+      return;
+    }
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     for (final change in snapshot.docChanges) {
       if (change.type != DocumentChangeType.added && change.type != DocumentChangeType.modified) continue;
@@ -273,8 +302,15 @@ class QrServiceRequestNotificationService with ChangeNotifier {
   }
 
   Future<void> _processQueue(UserScopeService scopeService) async {
+    if (_isDisposed) return;
+    if (OrderNotificationService.isCustomerKioskActive) {
+      _pendingRequestData.clear();
+      _queue.clear();
+      return;
+    }
     if (_isDialogOpen || _isProcessingQueue || _queue.isEmpty) return;
     if (!_qrOrderingEnabled(scopeService)) {
+      _pendingRequestData.clear();
       _queue.clear();
       return;
     }
@@ -285,25 +321,40 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     final cachedData = _pendingRequestData.remove(requestId);
 
     try {
-      final Map<String, dynamic> data;
-      if (cachedData != null && cachedData.isNotEmpty) {
-        data = cachedData;
-      } else {
-        final snap =
-            await _db.collection('qr_service_requests').doc(requestId).get();
+      Map<String, dynamic> data;
+      try {
+        final snap = await _db
+            .collection('qr_service_requests')
+            .doc(requestId)
+            .get()
+            .timeout(_requestActionTimeout);
         if (!snap.exists) return;
-        data = snap.data() ?? {};
+        data = snap.data() ?? <String, dynamic>{};
+      } catch (e) {
+        debugPrint('QR request fresh status check failed: $e');
+        if (cachedData == null || cachedData.isEmpty) return;
+        data = cachedData;
       }
-      if ((data['status'] ?? '').toString() != 'pending') return;
+      final status = (data['status'] ?? '').toString();
+      if (status != 'pending') return;
+
+      if (_isDisposed || OrderNotificationService.isCustomerKioskActive) {
+        _pendingRequestData.clear();
+        _queue.clear();
+        return;
+      }
 
       final context = _navigatorKey?.currentContext;
       if (context == null || !context.mounted) return;
       if (_deferQueueForCriticalModal(scopeService)) {
         if (!_queue.contains(requestId)) {
+          _pendingRequestData[requestId] = data;
           _queue.addFirst(requestId);
         }
         return;
       }
+
+      unawaited(_playAlertSound(context));
 
       await showDialog<void>(
         context: context,
@@ -333,12 +384,40 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     } catch (e) {
       debugPrint('QR request popup failed: $e');
     } finally {
+      unawaited(_stopAlertSound());
       _isDialogOpen = false;
       _isProcessingQueue = false;
-      if (_queue.isNotEmpty && _scopeService != null) {
+      if (!_isDisposed && _queue.isNotEmpty && _scopeService != null) {
         _processQueue(_scopeService!);
       }
     }
+  }
+
+  Future<void> _playAlertSound(BuildContext context) async {
+    if (_isDisposed || OrderNotificationService.isCustomerKioskActive) return;
+    bool soundEnabled = true;
+    try {
+      soundEnabled = context.read<OrderNotificationService>().playSound;
+    } catch (_) {
+      // Provider may be unavailable in isolated test trees; default to enabled.
+    }
+    if (!soundEnabled) return;
+    try {
+      final player = _audioPlayer ??= AudioPlayer();
+      await player.stop();
+      await player.setReleaseMode(ReleaseMode.stop);
+      await player.play(AssetSource('notification.mp3'));
+    } catch (e) {
+      debugPrint('QR request alert audio error: $e');
+    }
+  }
+
+  Future<void> _stopAlertSound() async {
+    final player = _audioPlayer;
+    if (player == null) return;
+    try {
+      await player.stop();
+    } catch (_) {}
   }
 
   bool _deferQueueForCriticalModal(UserScopeService scopeService) {
@@ -361,9 +440,6 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     String staffEmail,
   ) async {
     try {
-      await _qrService.readActionableRequest(requestId).timeout(
-            _requestActionTimeout,
-          );
       await _qrService.acknowledgeServiceRequest(
         requestId: requestId,
         staffEmail: staffEmail,
@@ -371,15 +447,13 @@ class QrServiceRequestNotificationService with ChangeNotifier {
       if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
     } on TimeoutException {
       throw StateError('Connection is taking too long. Please try again.');
-    } catch (e) {
-      if (e is QrRequestAlreadyHandledException) {
-        if (context.mounted) {
-          Navigator.of(context, rootNavigator: true).pop();
-          _showAlreadyHandled(
-              _navigatorKey?.currentContext ?? context, e.handledBy);
-        }
-        return;
+    } on QrRequestAlreadyHandledException catch (e) {
+      if (context.mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        _showAlreadyHandled(
+            _navigatorKey?.currentContext ?? context, e.handledBy);
       }
+    } catch (e) {
       throw StateError('Could not acknowledge this request. ${_friendlyActionError(e)}');
     }
   }
@@ -390,8 +464,6 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     String staffEmail,
   ) async {
     try {
-      await _qrService.readActionableRequest(requestId,
-          allowAcknowledged: true).timeout(_requestActionTimeout);
       await _qrService.resolveServiceRequest(
         requestId: requestId,
         staffEmail: staffEmail,
@@ -400,15 +472,13 @@ class QrServiceRequestNotificationService with ChangeNotifier {
       if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
     } on TimeoutException {
       throw StateError('Connection is taking too long. Please try again.');
-    } catch (e) {
-      if (e is QrRequestAlreadyHandledException) {
-        if (context.mounted) {
-          Navigator.of(context, rootNavigator: true).pop();
-          _showAlreadyHandled(
-              _navigatorKey?.currentContext ?? context, e.handledBy);
-        }
-        return;
+    } on QrRequestAlreadyHandledException catch (e) {
+      if (context.mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        _showAlreadyHandled(
+            _navigatorKey?.currentContext ?? context, e.handledBy);
       }
+    } catch (e) {
       throw StateError('Could not resolve this request. ${_friendlyActionError(e)}');
     }
   }
@@ -465,6 +535,7 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     try {
       await showDialog<void>(
         context: targetContext,
+        barrierDismissible: !isBill,
         useRootNavigator: true,
         builder: (tableContext) {
           if (isBill) {
@@ -578,24 +649,43 @@ class _QrServiceRequestDialog extends StatefulWidget {
 class _QrServiceRequestDialogState extends State<_QrServiceRequestDialog> {
   String? _busyAction;
   String? _errorText;
+  late Stream<DocumentSnapshot<Map<String, dynamic>>> _requestStream;
 
   String get requestId => widget.requestId;
   Map<String, dynamic> get data => widget.data;
 
   @override
-  Widget build(BuildContext context) {
-    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      stream: FirebaseFirestore.instance
+  void initState() {
+    super.initState();
+    _requestStream = FirebaseFirestore.instance
+        .collection('qr_service_requests')
+        .doc(requestId)
+        .snapshots();
+  }
+
+  @override
+  void didUpdateWidget(covariant _QrServiceRequestDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.requestId != widget.requestId) {
+      _requestStream = FirebaseFirestore.instance
           .collection('qr_service_requests')
           .doc(requestId)
-          .snapshots(),
+          .snapshots();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: _requestStream,
       builder: (context, snapshot) {
         final liveData = snapshot.data?.data() ?? data;
         final status = (liveData['status'] ?? 'pending').toString();
-        
-        // Only morph into "Already Handled" if the request is truly resolved.
+
+        // Morph into "Already Handled" if the request is resolved or cancelled.
         // Acknowledged requests remain open so staff can still tap Open Bill or Resolve.
-        if (status == 'resolved' && _busyAction == null) {
+        if ((status == 'resolved' || status == 'cancelled') &&
+            _busyAction == null) {
           return _buildHandledDialog(context, liveData, status);
         }
         return _buildPendingDialog(context, liveData);
@@ -832,7 +922,12 @@ class _QrServiceRequestDialogState extends State<_QrServiceRequestDialog> {
     String status,
   ) {
     final colors = context.appColors;
-    final statusColor = status == 'resolved' ? colors.success : colors.info;
+    final isCancelled = status == 'cancelled';
+    final statusColor = isCancelled
+        ? colors.danger
+        : status == 'resolved'
+            ? colors.success
+            : colors.info;
     final handledBy = [
       data['handledByName'],
       data['handledBy'],

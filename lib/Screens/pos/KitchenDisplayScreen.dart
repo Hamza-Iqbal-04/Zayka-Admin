@@ -1,6 +1,6 @@
 // lib/Screens/pos/KitchenDisplayScreen.dart
 // Odoo-style KDS — Exact Odoo Kitchen Display replica
-// Tabs: All | To Cook | Ready | Completed | Recall | Close
+// Tabs: All | To Cook | Ready | Scheduled | Recall
 // Grid: 3-col responsive, color-coded cards, add-on pink border, green = fresh
 
 import 'dart:async';
@@ -169,6 +169,24 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       effective.remove('preparedAt');
       effective.remove('servedAt');
       effective.remove('completedAt');
+      effective['completedItems'] = const <dynamic>[];
+      effective['completedItemLineIds'] = const <String>[];
+      for (final listKey in const ['items', 'orderItems']) {
+        final rawList = rawData[listKey];
+        if (rawList is List) {
+          effective[listKey] = rawList.map((entry) {
+            if (entry is Map) {
+              final cloned = Map<String, dynamic>.from(entry);
+              if (!KdsData.isItemCancelled(cloned)) {
+                cloned['kdsCompleted'] = false;
+                cloned['completed'] = false;
+              }
+              return cloned;
+            }
+            return entry;
+          }).toList();
+        }
+      }
       if (rawTimestamps != null) {
         effective['timestamps'] = rawTimestamps;
       }
@@ -197,13 +215,15 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   List<QueryDocumentSnapshot<Map<String, dynamic>>> _pendingSnapshotAllDocs =
       const [];
   List<QueryDocumentSnapshot<Map<String, dynamic>>>
+      _pendingSnapshotActiveDocs = const [];
+  List<QueryDocumentSnapshot<Map<String, dynamic>>>
       _pendingSnapshotToCookDocs = const [];
   // H1 FIX: Suppress alert flood on stream reconnection. When the stream is
   // recreated (branch switch, date change, or network reconnect), all orders
   // appear as "new". This flag seeds the tracking sets silently on first load.
   bool _isInitialStreamLoad = true;
 
-  DateTime _lastStreamBuiltAt = DateTime.now();
+  bool _streamSyncScheduled = false;
   bool? _wasOnline;
   ConnectivityService? _connectivityService;
   Timer? _retryTimer;
@@ -396,48 +416,63 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   }
 
   /// Checks whether the Firestore stream needs to be recreated.
-  /// Safe to call from didChangeDependencies, build, and explicit refresh
-  /// triggers because it only swaps cached stream references when the target
-  /// branch/date key has actually changed.
+  /// When called from [build] ([fromBuild] == true), stream swaps and retry
+  /// timer cancellations are deferred to a post-frame callback so build() stays
+  /// side-effect free.
   void _ensureStreamTarget(
     UserScopeService userScope,
     BranchFilterService branchFilter, {
     bool force = false,
     bool clearTracking = true,
+    bool fromBuild = false,
   }) {
     final branchIds = _effectiveKitchenBranchIds(userScope, branchFilter);
+    final qatarToday = TimeUtils.startOfRestaurantDay(_currentNow());
+    final cacheKey = branchIds.isEmpty
+        ? ''
+        : '${branchIds.join(',')}_${_dateRange}_${qatarToday.year}-${qatarToday.month}-${qatarToday.day}';
+    final previousCacheKey = _lastCacheKey;
+    final needsEmptyReset = branchIds.isEmpty && _ordersStream != null;
+    final needsRebuild = needsEmptyReset ||
+        (branchIds.isNotEmpty && (cacheKey != previousCacheKey || force));
+
+    if (!needsRebuild) {
+      return;
+    }
+
+    if (fromBuild) {
+      if (!_streamSyncScheduled) {
+        _streamSyncScheduled = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _streamSyncScheduled = false;
+          if (!mounted) return;
+          final bf = Provider.of<BranchFilterService>(context, listen: false);
+          final us = Provider.of<UserScopeService>(context, listen: false);
+          setState(() {
+            _ensureStreamTarget(us, bf, force: force, clearTracking: clearTracking);
+          });
+        });
+      }
+      return;
+    }
+
     if (branchIds.isEmpty) {
+      _retryTimer?.cancel();
       _ordersStream = null;
       _lastCacheKey = '';
       _resetTrackingState();
       return;
     }
 
-    final qatarToday = TimeUtils.startOfRestaurantDay(_currentNow());
-    final cacheKey =
-        '${branchIds.join(',')}_${_dateRange}_${qatarToday.year}-${qatarToday.month}-${qatarToday.day}';
-    final now = _currentNow();
-    final isPeriodicRebuild = _ordersStream != null &&
-        now.difference(_lastStreamBuiltAt).inMinutes >= 5;
+    _retryTimer?.cancel();
+    _lastCacheKey = cacheKey;
+    _ordersStream = _buildOrdersStream(branchIds);
 
-    // Save the previous cache key BEFORE overwriting it so the tracking-set
-    // clear condition below can compare correctly.
-    final previousCacheKey = _lastCacheKey;
-
-    if (cacheKey != previousCacheKey || force || isPeriodicRebuild) {
-      _retryTimer?.cancel();
-      _lastCacheKey = cacheKey;
-      _ordersStream = _buildOrdersStream(branchIds);
-      _lastStreamBuiltAt = now;
-
-      // Only wipe tracking state when the query itself changed (branch/date
-      // switch) or the caller explicitly requested a full reset. Periodic
-      // self-healing rebuilds preserve tracking state so already-processed
-      // orders don't trigger sounds/auto-accepts again.
-      final queryChanged = cacheKey != previousCacheKey;
-      if (queryChanged || (force && clearTracking)) {
-        _resetTrackingState();
-      }
+    // Only wipe tracking state when the query itself changed (branch/date
+    // switch) or the caller explicitly requested a full reset.
+    final queryChanged = cacheKey != previousCacheKey;
+    if (queryChanged || (force && clearTracking)) {
+      _resetTrackingState();
     }
   }
 
@@ -577,12 +612,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       final played = await _playNewOrderSound(force: true);
       if (!mounted) return;
       if (!played) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
-          content: Text(
-              'KDS sound is enabled. Tap again if your browser blocks audio.'),
-          behavior: SnackBarBehavior.floating,
-          duration: Duration(seconds: 3),
-        ));
+        /* snackbar suppressed in POS */
       }
     }
   }
@@ -616,9 +646,11 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
 
   void _handleSnapshotEffects(
     List<QueryDocumentSnapshot<Map<String, dynamic>>> allDocs,
-    List<QueryDocumentSnapshot<Map<String, dynamic>>> toCookDocs,
-  ) {
-    final currentIds = allDocs.map((doc) => doc.id).toSet();
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> toCookDocs, {
+    List<QueryDocumentSnapshot<Map<String, dynamic>>>? activeDocs,
+  }) {
+    final trackedActiveDocs = activeDocs ?? allDocs;
+    final currentIds = trackedActiveDocs.map((doc) => doc.id).toSet();
     final docById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{
       for (final d in allDocs) d.id: d,
     };
@@ -657,7 +689,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
           opt == AppConstants.statusServed &&
               PosOrderLifecycle.isCompleted(raw);
       final isRecallTransitionPending =
-          normalizedRaw == AppConstants.statusPreparing &&
+          opt == AppConstants.statusPreparing &&
               _confirmedTransitions.contains(id);
       final isExternallyFinalized = !isRecallTransitionPending &&
           (PosOrderLifecycle.isCancelled(raw) ||
@@ -745,10 +777,10 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     if (_isInitialStreamLoad) {
       _isInitialStreamLoad = false;
       _processedOrderIds.addAll(currentIds);
-      _previousOrderCount = allDocs.length;
+      _previousOrderCount = trackedActiveDocs.length;
 
-      // Seed _alertedOrderIds with ALL already-stale orders and seed add-on revisions
-      for (final doc in allDocs) {
+      // Seed _alertedOrderIds with already-stale active orders and seed add-on revisions
+      for (final doc in trackedActiveDocs) {
         final data = _effectiveOrderData(doc);
         final addOnRev = data['addOnRevision']?.toString() ?? '';
         final addOnRound = KdsData.intValue(data['addOnRound'], fallback: 1);
@@ -783,7 +815,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     if (_previousOrderCount >= 0) {
       final newIds = currentIds.difference(_processedOrderIds);
       bool hasNewAddOn = false;
-      for (final doc in allDocs) {
+      for (final doc in trackedActiveDocs) {
         final data = _effectiveOrderData(doc);
         final addOnRev = data['addOnRevision']?.toString() ?? '';
         final addOnRound = KdsData.intValue(data['addOnRound'], fallback: 1);
@@ -806,9 +838,13 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       if (newIds.isNotEmpty || hasNewAddOn) {
         bool hasAggregator = false;
         bool hasImmediateOrder = hasNewAddOn;
-        for (final doc in allDocs) {
-          if (newIds.contains(doc.id)) {
-            final data = _effectiveOrderData(doc);
+        final printConfig = PrinterConfigService.instance;
+        final shouldAutoPrintDirectKot =
+            printConfig.autoPrintKotOnAccept || printConfig.autoPrintKotOnPosSubmit;
+        for (final doc in trackedActiveDocs) {
+          final data = _effectiveOrderData(doc);
+          final isNewDoc = newIds.contains(doc.id);
+          if (isNewDoc) {
             final isFuture =
                 PosOrderLifecycle.isFutureScheduled(data, now: _kdsNow);
             if (!isFuture) {
@@ -818,6 +854,24 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
               }
             }
           }
+          // Direct-to-preparing POS orders (POS Auto-Accept turned OFF) arrive
+          // already in `preparing` with `acceptedBy == 'pos_auto_accept'`.
+          // Trigger KOT immediately (deduplicated against POS submit print).
+          final isDirectPosPreparing =
+              (isNewDoc || (hasNewAddOn && data['hasActiveAddOns'] == true)) &&
+                  PosOrderLifecycle.isPosOrder(data) &&
+                  !PosOrderLifecycle.isKioskOrder(data) &&
+                  PosService.getOrderStatus(data) ==
+                      AppConstants.statusPreparing &&
+                  (data['acceptedBy']?.toString() == 'pos_auto_accept' ||
+                      data['isAutoAccepted'] == true);
+          if (isDirectPosPreparing && shouldAutoPrintDirectKot && mounted) {
+            unawaited(_autoPrintKotForKdsOrder(
+              doc.id,
+              data,
+              docSnapshot: doc,
+            ));
+          }
         }
         if (hasImmediateOrder) {
           _playNewOrderSound(isAggregator: hasAggregator);
@@ -826,7 +880,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     }
 
     _processedOrderIds.addAll(currentIds);
-    _previousOrderCount = allDocs.length;
+    _previousOrderCount = trackedActiveDocs.length;
     final activeToCookDocs = toCookDocs
         .where((doc) =>
             PosService.getOrderStatus(_effectiveOrderData(doc)) !=
@@ -840,9 +894,17 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
 
   void _queueSnapshotEffects(
     List<QueryDocumentSnapshot<Map<String, dynamic>>> allDocs,
-    List<QueryDocumentSnapshot<Map<String, dynamic>>> toCookDocs,
-  ) {
-    final signature = allDocs.map((doc) {
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> toCookDocs, {
+    List<QueryDocumentSnapshot<Map<String, dynamic>>>? activeDocs,
+  }) {
+    final docsForSignature = activeDocs ?? allDocs;
+    final activeIds = docsForSignature.map((d) => d.id).toSet();
+    final pendingIds = <String>{
+      ..._optimisticOrderStatuses.keys,
+      ..._optimisticDismissedOrderIds,
+      ..._confirmedTransitions,
+    };
+    final activeSig = docsForSignature.map((doc) {
       final data = doc.data();
       final status = data['status']?.toString() ?? '';
       final orderStatus = data['orderStatus']?.toString() ?? '';
@@ -857,10 +919,26 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       final hasPending = doc.metadata.hasPendingWrites ? 'P' : 'S';
       return '${doc.id}:$status:$orderStatus:$isDismissed:$updatedMs:${items.length}:$addOnRevision:$addOnRound:$hasPending';
     }).join('|');
+    // Lightweight reconciliation signature for any pending optimistic/confirmed
+    // docs that have moved into history/recall (avoids scanning items on recall docs).
+    final pendingSig = pendingIds.isEmpty
+        ? ''
+        : allDocs
+            .where((d) => pendingIds.contains(d.id) && !activeIds.contains(d.id))
+            .map((doc) {
+            final data = doc.data();
+            final status = data['status']?.toString() ?? '';
+            final orderStatus = data['orderStatus']?.toString() ?? '';
+            final isDismissed = data['isKdsDismissed'] == true ? '1' : '0';
+            final hasPending = doc.metadata.hasPendingWrites ? 'P' : 'S';
+            return '${doc.id}:$status:$orderStatus:$isDismissed:$hasPending';
+          }).join(',');
+    final signature = pendingSig.isEmpty ? activeSig : '$activeSig||$pendingSig';
     if (signature == _lastSnapshotEffectSignature) {
       return;
     }
     _pendingSnapshotAllDocs = allDocs;
+    _pendingSnapshotActiveDocs = docsForSignature;
     _pendingSnapshotToCookDocs = toCookDocs;
     if (_snapshotEffectsQueued) {
       return;
@@ -874,6 +952,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       _handleSnapshotEffects(
         _pendingSnapshotAllDocs,
         _pendingSnapshotToCookDocs,
+        activeDocs: _pendingSnapshotActiveDocs,
       );
     });
   }
@@ -941,15 +1020,19 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     String orderId,
     Map<String, dynamic>? orderData, {
     DocumentSnapshot<Map<String, dynamic>>? docSnapshot,
+    bool isRecall = false,
   }) async {
     final int round = (orderData?['addOnRound'] as num?)?.toInt() ?? 1;
     final String kotKey = '${orderId}_R$round';
-    if (_printedKotOrderIds.contains(kotKey) ||
-        PrintingService.hasRecentlyPrintedKot(orderId, round: round)) {
+    if (!isRecall &&
+        (_printedKotOrderIds.contains(kotKey) ||
+            PrintingService.hasRecentlyPrintedKot(orderId, round: round))) {
       debugPrint('🖨️ [KDS] Skipping auto-print KOT for $kotKey: already printed recently');
       return;
     }
-    _printedKotOrderIds.add(kotKey);
+    if (!isRecall) {
+      _printedKotOrderIds.add(kotKey);
+    }
 
     try {
       DocumentSnapshot<Map<String, dynamic>>? doc = docSnapshot;
@@ -961,20 +1044,33 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       }
 
       if (doc.exists && mounted) {
-        debugPrint('🖨️ [KDS] Auto-printing KOT for accepted order $orderId (R$round)');
-        final ok = await (widget.printKotFn ?? PrintingService.printKOT)(
-          context,
-          doc,
-          targetRound: round,
+        debugPrint(
+          '🖨️ [KDS] Auto-printing ${isRecall ? "RECALL/REMAKE " : ""}KOT for order $orderId (R$round)',
         );
-        if (!ok) {
+        final ok = isRecall && widget.printKotFn == null
+            ? await PrintingService.printKOT(
+                context,
+                doc,
+                targetRound: round,
+                forceReprint: true,
+                isRecall: true,
+              )
+            : await (widget.printKotFn ?? PrintingService.printKOT)(
+                context,
+                doc,
+                targetRound: round,
+                forceReprint: isRecall,
+              );
+        if (!ok && !isRecall) {
           _printedKotOrderIds.remove(kotKey);
         }
-      } else {
+      } else if (!isRecall) {
         _printedKotOrderIds.remove(kotKey);
       }
     } catch (e) {
-      _printedKotOrderIds.remove(kotKey);
+      if (!isRecall) {
+        _printedKotOrderIds.remove(kotKey);
+      }
       debugPrint('⚠️ [KDS] Error auto-printing KOT for $orderId: $e');
     }
   }
@@ -1078,7 +1174,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
 
     // Defensive sync: provider changes normally hit didChangeDependencies, but
     // this prevents a stale stream if the app shell rebuilds KDS out of order.
-    _ensureStreamTarget(userScope, branchFilter);
+    _ensureStreamTarget(userScope, branchFilter, fromBuild: true);
 
     return Scaffold(
       backgroundColor: colors.pageBackground,
@@ -1115,7 +1211,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                                 final ts = KdsData.dateTime(
                                   data['timestamp'] ?? data['createdAt'],
                                 );
-                                if (ts == null) return true;
+                                if (ts == null) return false;
                                 return ts.toUtc().isBefore(todayMidnight.toUtc());
                               }).toList()
                             : rawDocs;
@@ -1132,7 +1228,9 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                         // 1. Scheduled & Future Bulk Orders
                         final scheduledDocs = allDocs.where((d) {
                           final data = getEffective(d);
-                          if (data['kioskUnpaid'] == true) return false;
+                          if (PosOrderLifecycle.isUnpaidKioskOrder(data)) {
+                            return false;
+                          }
                           if (!KdsData.isOrderForStation(data, _selectedStation)) {
                             return false;
                           }
@@ -1150,7 +1248,9 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                         // 2. To Cook Orders (Live cooking queue)
                         final toCookDocs = allDocs.where((d) {
                           final data = getEffective(d);
-                          if (data['kioskUnpaid'] == true) return false;
+                          if (PosOrderLifecycle.isUnpaidKioskOrder(data)) {
+                            return false;
+                          }
                           if (!KdsData.isOrderForStation(data, _selectedStation)) {
                             return false;
                           }
@@ -1189,7 +1289,9 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                         // 3. Ready Orders (Ready for packing / warming / pickup)
                         final readyDocs = allDocs.where((d) {
                           final data = getEffective(d);
-                          if (data['kioskUnpaid'] == true) return false;
+                          if (PosOrderLifecycle.isUnpaidKioskOrder(data)) {
+                            return false;
+                          }
                           if (!KdsData.isOrderForStation(data, _selectedStation)) {
                             return false;
                           }
@@ -1206,7 +1308,9 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                         // 4. Recall / History Orders
                         final servedDocs = allDocs.where((d) {
                           final data = getEffective(d);
-                          if (data['kioskUnpaid'] == true) return false;
+                          if (PosOrderLifecycle.isUnpaidKioskOrder(data)) {
+                            return false;
+                          }
                           if (!KdsData.isOrderForStation(data, _selectedStation)) {
                             return false;
                           }
@@ -1237,7 +1341,9 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                         // 5. Live Active Orders (For "All" Tab: excludes future scheduled & completed/in-transit)
                         final liveActiveDocs = allDocs.where((d) {
                           final data = getEffective(d);
-                          if (data['kioskUnpaid'] == true) return false;
+                          if (PosOrderLifecycle.isUnpaidKioskOrder(data)) {
+                            return false;
+                          }
                           if (!KdsData.isOrderForStation(data, _selectedStation)) {
                             return false;
                           }
@@ -1262,7 +1368,15 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
 
                         final duplicateTableIds =
                             _findDuplicateTableIds(liveActiveDocs);
-                        _queueSnapshotEffects(allDocs, toCookDocs);
+                        final activeDocsForEffects = [
+                          ...liveActiveDocs,
+                          ...scheduledDocs,
+                        ];
+                        _queueSnapshotEffects(
+                          allDocs,
+                          toCookDocs,
+                          activeDocs: activeDocsForEffects,
+                        );
 
                         // Which docs to show
                         List<QueryDocumentSnapshot<Map<String, dynamic>>>
@@ -2902,6 +3016,243 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   // C1 FIX: Non-static instance field to avoid cross-tab/multi-window state leaks
   final Set<String> _inFlightKdsTransitions = {};
 
+  static const Set<String> _recallSourceStatuses = {
+    AppConstants.statusPrepared,
+    AppConstants.statusServed,
+    AppConstants.statusPaid,
+    AppConstants.statusCollected,
+    AppConstants.statusDelivered,
+    AppConstants.statusPickedUp,
+    AppConstants.statusPickedUpLegacy,
+    'completed',
+    'ready',
+  };
+
+  static bool _isRecallSourceStatus(String normalizedStatus, String stage) {
+    final s = normalizedStatus.toLowerCase();
+    final st = stage.toLowerCase();
+    return _recallSourceStatuses.contains(normalizedStatus) ||
+        _recallSourceStatuses.contains(s) ||
+        _recallSourceStatuses.contains(stage) ||
+        _recallSourceStatuses.contains(st);
+  }
+
+  static bool _isPickedUpOrDeliveredStatus(
+    String normalizedStatus,
+    String stage,
+  ) {
+    final s = normalizedStatus.toLowerCase();
+    final st = stage.toLowerCase();
+    final pickedUpLower = AppConstants.statusPickedUp.toLowerCase();
+    final pickedUpLegacyLower = AppConstants.statusPickedUpLegacy.toLowerCase();
+    final deliveredLower = AppConstants.statusDelivered.toLowerCase();
+    return s == pickedUpLower ||
+        s == pickedUpLegacyLower ||
+        s == deliveredLower ||
+        st == pickedUpLower ||
+        st == pickedUpLegacyLower ||
+        st == deliveredLower;
+  }
+
+  static String _recallStatusLabel(Map<String, dynamic> data) {
+    final normalizedRaw =
+        AppConstants.normalizeStatus(data['status']?.toString()).toLowerCase();
+    final stage = PosService.getOrderStatus(data).toLowerCase();
+    final deliveredLower = AppConstants.statusDelivered.toLowerCase();
+    final pickedUpLower = AppConstants.statusPickedUp.toLowerCase();
+    final pickedUpLegacyLower = AppConstants.statusPickedUpLegacy.toLowerCase();
+    if (normalizedRaw == deliveredLower || stage == deliveredLower) {
+      return 'DELIVERED';
+    }
+    if (normalizedRaw == pickedUpLower ||
+        normalizedRaw == pickedUpLegacyLower ||
+        stage == pickedUpLower ||
+        stage == pickedUpLegacyLower) {
+      return 'PICKED UP';
+    }
+    if (normalizedRaw == AppConstants.statusServed.toLowerCase() ||
+        stage == AppConstants.statusServed.toLowerCase()) {
+      return 'SERVED';
+    }
+    if (normalizedRaw == AppConstants.statusCollected.toLowerCase()) {
+      return 'COLLECTED';
+    }
+    if (normalizedRaw == AppConstants.statusPaid.toLowerCase() ||
+        stage == 'completed') {
+      return 'COMPLETED';
+    }
+    if (normalizedRaw == AppConstants.statusPrepared.toLowerCase() ||
+        stage == AppConstants.statusPrepared.toLowerCase()) {
+      return 'READY';
+    }
+    return stage.replaceAll('_', ' ').toUpperCase();
+  }
+
+  Future<bool> _confirmRecallDialog({
+    required BuildContext dialogContext,
+    required String orderNumber,
+    required String orderTypeLabel,
+    required String currentStatusLabel,
+    required bool isPaid,
+    required bool isDineIn,
+    required bool isDeliveryOr3plRestricted,
+  }) async {
+    final warnings = <String>[];
+    if (isDeliveryOr3plRestricted) {
+      warnings.add(
+        'This order is already picked up, delivered, or uses a 3PL/Rafeeq rider. Recalling it will NOT re-dispatch or notify a rider.',
+      );
+    }
+    if (isDineIn) {
+      warnings.add(
+        'This is a Dine-In order — the table may already have new guests seated. Verify before sending back to the kitchen.',
+      );
+    }
+    if (warnings.isEmpty) {
+      warnings.add(
+        'This order will move back to To Cook and print a RECALL / REMAKE ticket for the kitchen.',
+      );
+    }
+
+    final result = await showDialog<bool>(
+      context: dialogContext,
+      builder: (ctx) {
+        final colors = ctx.appColors;
+        return AlertDialog(
+          backgroundColor: colors.surface,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          title: Row(
+            children: [
+              Icon(
+                isDeliveryOr3plRestricted || isDineIn
+                    ? Icons.warning_amber_rounded
+                    : Icons.replay_rounded,
+                color: isDeliveryOr3plRestricted
+                    ? Colors.red.shade700
+                    : Colors.orange.shade700,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Confirm Recall — #$orderNumber',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    color: colors.textPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    _buildCompactRecallChip(
+                      label: orderTypeLabel.isNotEmpty
+                          ? orderTypeLabel
+                          : 'ORDER',
+                      color: colors.primary,
+                    ),
+                    _buildCompactRecallChip(
+                      label: currentStatusLabel,
+                      color: Colors.blueGrey.shade700,
+                    ),
+                    _buildCompactRecallChip(
+                      label: isPaid ? 'PAID' : 'UNPAID',
+                      color: isPaid
+                          ? Colors.green.shade700
+                          : Colors.orange.shade800,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                for (final w in warnings)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: (isDeliveryOr3plRestricted
+                              ? Colors.red
+                              : Colors.orange)
+                          .withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: (isDeliveryOr3plRestricted
+                                ? Colors.red
+                                : Colors.orange)
+                            .withValues(alpha: 0.4),
+                      ),
+                    ),
+                    child: Text(
+                      w,
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.35,
+                        fontWeight: FontWeight.w600,
+                        color: isDeliveryOr3plRestricted
+                            ? Colors.red.shade800
+                            : Colors.orange.shade900,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: isDeliveryOr3plRestricted
+                    ? Colors.red.shade700
+                    : Colors.orange.shade700,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              icon: const Icon(Icons.replay_rounded, size: 16),
+              label: Text(
+                isDeliveryOr3plRestricted ? 'Recall Anyway (Manager)' : 'Recall to Kitchen',
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    return result == true;
+  }
+
+  Widget _buildCompactRecallChip({
+    required String label,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w800,
+          color: color,
+        ),
+      ),
+    );
+  }
+
   Future<bool> _updateOrderStatus(
     String orderId,
     String newStatus, {
@@ -2933,13 +3284,75 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         (newStatus == _kdsForceStaleCancel ||
             newStatus == _kdsApproveCancellationAction ||
             newStatus == _kdsRejectCancellationAction)) {
-      _activeMessenger(primary: dialogMessenger, fallback: rootMessenger)
-          ?.showSnackBar(const SnackBar(
-        content: Text('Manager authorization is required for this action.'),
-        backgroundColor: Colors.red,
-        behavior: SnackBarBehavior.floating,
-      ));
+      debugPrint(
+        '⚠️ KDS: Manager authorization is required for action $newStatus.',
+      );
       return false;
+    }
+
+    // Detect Recall (moving from prepared/served/paid/collected/delivered/pickedUp/completed back to preparing)
+    final rawCurrentStatus = orderData != null
+        ? AppConstants.normalizeStatus(orderData['status']?.toString())
+        : '';
+    final rawCurrentStage =
+        orderData != null ? PosService.getOrderStatus(orderData) : '';
+    final targetNormalized =
+        AppConstants.normalizeStatus(newStatus).toLowerCase();
+    final isRecall = orderData != null &&
+        targetNormalized == AppConstants.statusPreparing.toLowerCase() &&
+        _isRecallSourceStatus(rawCurrentStatus, rawCurrentStage);
+
+    Map<String, dynamic>? extraUpdates;
+    if (isRecall) {
+      final isPickedUpOrDelivered =
+          _isPickedUpOrDeliveredStatus(rawCurrentStatus, rawCurrentStage);
+      final isRafeeq = RafeeqDeliveryService.isRafeeqOrder(
+        orderData,
+        configs: _aggregatorConfigs,
+      );
+      final aggCharge = AggregatorService.calculateOrderCharge(
+        orderData,
+        configs: _aggregatorConfigs,
+      );
+      final isActive3pl = isRafeeq ||
+          (aggCharge.isAggregator && aggCharge.isThirdPartyRiderFlow);
+      final isDeliveryOr3plRestricted = isPickedUpOrDelivered || isActive3pl;
+      final rawOrderType =
+          (orderData['Order_type'] ?? orderData['orderType'] ?? '').toString();
+      final isDineIn = AppConstants.isDineInOrder(rawOrderType);
+      final isPaid = PosOrderLifecycle.isPaymentCaptured(orderData);
+      final orderNum =
+          OrderNumberHelper.getDisplayNumber(orderData, orderId: orderId);
+      final orderTypeLabel =
+          rawOrderType.trim().replaceAll('_', ' ').toUpperCase();
+      final currentStatusLabel = _recallStatusLabel(orderData);
+
+      if (isDeliveryOr3plRestricted && !canApprove) {
+        debugPrint(
+          '⚠️ KDS: Recall blocked — manager authorization required for picked-up/delivered/3PL orders.',
+        );
+        return false;
+      }
+
+      final confirmCtx =
+          (feedbackContext != null && feedbackContext.mounted)
+              ? feedbackContext
+              : context;
+      final confirmed = await _confirmRecallDialog(
+        dialogContext: confirmCtx,
+        orderNumber: orderNum,
+        orderTypeLabel: orderTypeLabel,
+        currentStatusLabel: currentStatusLabel,
+        isPaid: isPaid,
+        isDineIn: isDineIn,
+        isDeliveryOr3plRestricted: isDeliveryOr3plRestricted,
+      );
+      if (!confirmed || !mounted) return false;
+
+      extraUpdates = <String, dynamic>{
+        'isRecall': true,
+        if (isDeliveryOr3plRestricted) 'suppressAutoAssign': true,
+      };
     }
 
     bool writeSucceeded = false;
@@ -2968,6 +3381,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
           userScope: userScope,
           isManagerAuthorized: canApprove,
           extraUpdates: const {'kdsFiredEarly': true},
+          cachedOrderData: orderData,
         );
         if (!isPreCooked &&
             PrinterConfigService.instance.autoPrintKotOnAccept &&
@@ -2996,11 +3410,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                 (feedbackContext != null && feedbackContext.mounted)
                     ? feedbackContext
                     : context;
-            ScaffoldMessenger.maybeOf(messengerCtx)?.showSnackBar(const SnackBar(
-              content: Text(
-                  'Access denied: You do not have permission to force-cancel orders for this branch.'),
-              backgroundColor: Colors.red,
-            ));
+            /* snackbar suppressed in POS */
           }
           return false;
         }
@@ -3087,9 +3497,11 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         userScope: userScope,
         requestCancellationOnly: requestCancellationOnly,
         isManagerAuthorized: canApprove,
+        extraUpdates: extraUpdates,
+        cachedOrderData: orderData,
       );
 
-      debugPrint('KDS: Updated $orderId -> $newStatus');
+      debugPrint('KDS: Updated $orderId -> $newStatus${isRecall ? " (RECALL)" : ""}');
 
       final normalizedEffective = effectiveStatus.trim().toLowerCase();
       final isAcceptAction = normalizedEffective == AppConstants.statusPreparing ||
@@ -3097,12 +3509,20 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
           normalizedEffective == 'accept' ||
           normalizedEffective == 'accepted';
 
+      final printConfigForAccept = PrinterConfigService.instance;
       if (isAcceptAction &&
-          PrinterConfigService.instance.autoPrintKotOnAccept &&
-          mounted) {
+          mounted &&
+          (printConfigForAccept.autoPrintKotOnAccept ||
+              (isRecall &&
+                  printConfigForAccept.resolveKotTargetSlots().isNotEmpty &&
+                  printConfigForAccept.autoPrintKotOnPosSubmit))) {
         debugPrint(
-            '🖨️ [KDS] Manual Accept triggered for order $orderId -> Printing KOT...');
-        unawaited(_autoPrintKotForKdsOrder(orderId, orderData));
+            '🖨️ [KDS] ${isRecall ? "Recall" : "Manual Accept"} triggered for order $orderId -> Printing KOT...');
+        unawaited(_autoPrintKotForKdsOrder(
+          orderId,
+          orderData,
+          isRecall: isRecall,
+        ));
       }
 
       if (effectiveStatus == AppConstants.statusNeedsAssignment ||
@@ -3158,15 +3578,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
           final displayMessage = isBulk && isActualCancellation
               ? 'Bulk Order cancelled. Stock and table holds released.'
               : successMessage;
-          _activeMessenger(primary: dialogMessenger, fallback: rootMessenger)
-              ?.showSnackBar(SnackBar(
-            content: Text(displayMessage),
-            backgroundColor: isActualCancellation
-                ? Colors.red.shade700
-                : Colors.orange.shade700,
-            behavior: SnackBarBehavior.floating,
-            duration: Duration(seconds: isBulk && isActualCancellation ? 3 : 2),
-          ));
+          debugPrint('ℹ️ KDS: $displayMessage');
         }
       }
       writeSucceeded = true;
@@ -3192,11 +3604,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
               Exception(PosService.displayKdsError(e)),
             );
           } else {
-            ScaffoldMessenger.maybeOf(feedbackContext)?.showSnackBar(SnackBar(
-              content: Text(PosService.displayKdsError(e)),
-              backgroundColor: Colors.red.shade700,
-              behavior: SnackBarBehavior.floating,
-            ));
+            /* snackbar suppressed in POS */
           }
         } else {
           final isCurrentRoute = ModalRoute.of(context)?.isCurrent ?? true;
@@ -3206,11 +3614,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
               Exception(PosService.displayKdsError(e)),
             );
           } else {
-            ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
-              content: Text(PosService.displayKdsError(e)),
-              backgroundColor: Colors.red.shade700,
-              behavior: SnackBarBehavior.floating,
-            ));
+            /* snackbar suppressed in POS */
           }
         }
       }
@@ -3433,7 +3837,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
 
   Widget _withLiveNow(Widget Function(DateTime now) builder) {
     final listenable = widget.nowListenable;
-    if (listenable == null) {
+    if (widget.isRecall || listenable == null) {
       return builder(widget.now);
     }
     return ValueListenableBuilder<DateTime>(
@@ -3636,17 +4040,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
             'KDS: Item bump queued offline on local store (will sync on reconnect): $e');
         if (mounted && messenger != null && messenger.mounted) {
           messenger.hideCurrentSnackBar();
-          messenger.showSnackBar(
-            SnackBar(
-              content: Text(
-                'Dish marked ${!wasBumped ? "completed" : "active"} (offline mode — syncing in background)',
-                style: const TextStyle(fontSize: 12),
-              ),
-              duration: const Duration(seconds: 2),
-              behavior: SnackBarBehavior.floating,
-              backgroundColor: const Color(0xFF333333),
-            ),
-          );
+          /* snackbar suppressed in POS */
         }
       } else {
         _hasUnsyncedOfflineBump = false;
@@ -3793,7 +4187,10 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     );
     final orderNumLabel =
         orderNum.isEmpty ? OrderNumberHelper.loadingText : '#$orderNum';
-    final tableName = _data['tableName']?.toString().trim() ?? '';
+    final rawTableName = _data['tableName']?.toString().trim() ?? '';
+    final tableName = rawTableName.isNotEmpty
+        ? rawTableName
+        : (_data['tableNumber']?.toString().trim() ?? '');
     final tablePrefix = tableName.isNotEmpty ? tableName : 'Order';
     final previousTableName = _data['previousTableName']?.toString() ?? '';
     final rawCreatedBy = _firstNonEmptyText([
@@ -3810,8 +4207,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     final orderType =
         (_data['Order_type'] ?? _data['orderType'] ?? '').toString();
     final source = KdsData.source(_data);
-    final orderSource = _data['orderSource']?.toString();
-    final bool isQrOrder = orderSource == 'qr_table' || source == 'qr_table';
+    final bool isQrOrder = PosOrderLifecycle.isQrOrder(_data);
     final hasActiveAddOns = _data['hasActiveAddOns'] == true;
     final addOnRound = KdsData.intValue(_data['addOnRound']);
     final previousItemCount = hasActiveAddOns
@@ -4103,6 +4499,8 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                 ],
               ),
             ),
+
+            if (widget.isRecall) _buildRecallSafetyStrip(colors),
 
             if (RafeeqDeliveryService.isRafeeqOrder(
               _data,
@@ -4630,14 +5028,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                           if (!printed) {
                             final messenger = ScaffoldMessenger.maybeOf(context);
                             messenger?.hideCurrentSnackBar();
-                            messenger?.showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                    'Could not print KOT — check printer connection'),
-                                backgroundColor: Colors.red,
-                                duration: Duration(seconds: 2),
-                              ),
-                            );
+                            /* snackbar suppressed in POS */
                           }
                         } catch (e) {
                           if (!mounted) return;
@@ -5106,6 +5497,93 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                   ? Colors.white
                   : const Color(0xFF1F2937),
               fontWeight: FontWeight.w500)),
+    );
+  }
+
+  Widget _buildRecallSafetyStrip(AppThemeColors colors) {
+    final isPaid = PosOrderLifecycle.isPaymentCaptured(_data);
+    final normalizedRaw =
+        AppConstants.normalizeStatus(_data['status']?.toString()).toLowerCase();
+    final stage = PosService.getOrderStatus(_data).toLowerCase();
+    final String statusLabel;
+    final Color statusColor;
+    final deliveredLower = AppConstants.statusDelivered.toLowerCase();
+    final pickedUpLower = AppConstants.statusPickedUp.toLowerCase();
+    final pickedUpLegacyLower = AppConstants.statusPickedUpLegacy.toLowerCase();
+    if (normalizedRaw == deliveredLower || stage == deliveredLower) {
+      statusLabel = 'DELIVERED';
+      statusColor = Colors.red.shade700;
+    } else if (normalizedRaw == pickedUpLower ||
+        normalizedRaw == pickedUpLegacyLower ||
+        stage == pickedUpLower ||
+        stage == pickedUpLegacyLower) {
+      statusLabel = 'PICKED UP';
+      statusColor = Colors.deepOrange.shade700;
+    } else if (normalizedRaw == AppConstants.statusServed.toLowerCase() ||
+        stage == AppConstants.statusServed.toLowerCase()) {
+      statusLabel = 'SERVED';
+      statusColor = Colors.blue.shade700;
+    } else if (normalizedRaw == AppConstants.statusCollected.toLowerCase()) {
+      statusLabel = 'COLLECTED';
+      statusColor = Colors.teal.shade700;
+    } else if (normalizedRaw == AppConstants.statusPaid.toLowerCase() ||
+        stage == 'completed') {
+      statusLabel = 'COMPLETED';
+      statusColor = Colors.blueGrey.shade700;
+    } else {
+      statusLabel = stage.replaceAll('_', ' ').toUpperCase();
+      statusColor = Colors.blueGrey.shade700;
+    }
+
+    final isRafeeq = RafeeqDeliveryService.isRafeeqOrder(
+      _data,
+      configs: widget.aggregatorConfigs,
+    );
+    final aggCharge = AggregatorService.calculateOrderCharge(
+      _data,
+      configs: widget.aggregatorConfigs,
+    );
+    final is3pl =
+        isRafeeq || (aggCharge.isAggregator && aggCharge.isThirdPartyRiderFlow);
+    final rawType =
+        (_data['Order_type'] ?? _data['orderType'] ?? '').toString().trim();
+
+    Widget badge(String text, Color color) => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(5),
+            border: Border.all(color: color.withValues(alpha: 0.45)),
+          ),
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+              color: color,
+            ),
+          ),
+        );
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      child: Wrap(
+        spacing: 5,
+        runSpacing: 4,
+        children: [
+          badge(
+            isPaid ? 'PAID' : 'UNPAID',
+            isPaid ? Colors.green.shade700 : Colors.orange.shade800,
+          ),
+          badge(statusLabel, statusColor),
+          if (is3pl) badge('3PL', Colors.purple.shade700),
+          if (rawType.isNotEmpty)
+            badge(
+              rawType.replaceAll('_', ' ').toUpperCase(),
+              colors.textSecondary,
+            ),
+        ],
+      ),
     );
   }
 

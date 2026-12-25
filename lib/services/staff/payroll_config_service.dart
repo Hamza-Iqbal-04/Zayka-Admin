@@ -272,7 +272,10 @@ class PayrollConfigService extends ChangeNotifier {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
   final Map<String, PayrollConfigData> _configs = {};
+  StreamSubscription<QuerySnapshot>? _subscription;
   bool isLoaded = false;
+  String? _loadError;
+  String? get loadError => _loadError;
 
   static const String _collection = 'payroll_config';
   static const String _defaultDocId = 'default';
@@ -302,19 +305,28 @@ class PayrollConfigService extends ChangeNotifier {
   // ── Lifecycle ────────────────────────────────────────────────────────────
 
   Future<void> load() async {
-    if (kIsWeb) {
-      await Future.delayed(const Duration(milliseconds: 1500));
-    }
-
+    _loadError = null;
     try {
-      final snap = await _db.collection(_collection).get();
-      _onSnapshot(snap);
+      await _subscription?.cancel();
+      _subscription = _db.collection(_collection).snapshots().listen(
+        _onSnapshot,
+        onError: (e) {
+          _loadError = e.toString();
+          isLoaded = true;
+          debugPrint('⛔ PayrollConfigService listener error: $e');
+          notifyListeners();
+        },
+      );
     } catch (e) {
-      debugPrint('⛔ Ignored PayrollConfigService listener error: $e');
+      _loadError = e.toString();
+      isLoaded = true;
+      debugPrint('⛔ PayrollConfigService load error: $e');
+      notifyListeners();
     }
   }
 
   void _onSnapshot(QuerySnapshot snap) {
+    _loadError = null;
     _configs.clear();
     for (final doc in snap.docs) {
       final d = doc.data() as Map<String, dynamic>?;
@@ -323,19 +335,18 @@ class PayrollConfigService extends ChangeNotifier {
       }
     }
 
-    // Ensure default exists in our local map. If it's missing in Firestore,
-    // we should create it to initialize the system properly.
-    if (!_configs.containsKey(_defaultDocId)) {
-      _createDefaults(_defaultDocId);
-    }
+    // Populate in-memory defaults without attempting a client write (rules restrict
+    // payroll_config writes to super admins).
+    _configs.putIfAbsent(_defaultDocId, () => const PayrollConfigData());
 
     isLoaded = true;
     notifyListeners();
   }
 
-  Future<void> _createDefaults(String docId) async {
-    final def = const PayrollConfigData();
-    await _db.collection(_collection).doc(docId).set(def.toMap());
+  @override
+  void dispose() {
+    _subscription?.cancel();
+    super.dispose();
   }
 
   // ── Public Write ─────────────────────────────────────────────────────────

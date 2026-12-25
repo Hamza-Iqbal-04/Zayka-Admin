@@ -12,6 +12,7 @@ import '../../Widgets/TimeUtils.dart';
 import 'pos_order_query_service.dart';
 import 'pos_firestore_mutation_service.dart';
 import 'pos_money.dart';
+import '../promotions/discount_engine.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 
 class PosRegisterSession {
@@ -46,6 +47,8 @@ class PosRegisterSession {
   final double grossSales;
   final double totalDiscounts;
   final double totalTax;
+  final double totalExclusiveTax;
+  final double totalInclusiveTax;
   final double totalServiceCharge;
   final double totalDeliveryFees;
   final double totalTips;
@@ -54,6 +57,13 @@ class PosRegisterSession {
   final double totalCashDrops;
   final double totalPaidOuts;
   final double totalPaidIns;
+  final double totalPartialDeposits;
+  final int partialOrderCount;
+  final bool metricsTruncated;
+  final double? initialBlindCount;
+  final int recountCount;
+  final List<Map<String, dynamic>> recountHistory;
+  final String? businessDate;
   final int sessionDurationMinutes;
   final bool isForceClosed;
   final String? overriddenBy;
@@ -90,6 +100,8 @@ class PosRegisterSession {
     this.grossSales = 0.0,
     this.totalDiscounts = 0.0,
     this.totalTax = 0.0,
+    this.totalExclusiveTax = 0.0,
+    this.totalInclusiveTax = 0.0,
     this.totalServiceCharge = 0.0,
     this.totalDeliveryFees = 0.0,
     this.totalTips = 0.0,
@@ -98,6 +110,13 @@ class PosRegisterSession {
     this.totalCashDrops = 0.0,
     this.totalPaidOuts = 0.0,
     this.totalPaidIns = 0.0,
+    this.totalPartialDeposits = 0.0,
+    this.partialOrderCount = 0,
+    this.metricsTruncated = false,
+    this.initialBlindCount,
+    this.recountCount = 0,
+    this.recountHistory = const [],
+    this.businessDate,
     this.sessionDurationMinutes = 0,
     this.isForceClosed = false,
     this.overriddenBy,
@@ -184,8 +203,8 @@ class PosRegisterSession {
       openedBy: data['openedBy'] ?? '',
       openingBalance: (data['openingBalance'] as num?)?.toDouble() ?? 0.0,
       openedAt:
-          (data['openedAt'] as Timestamp?)?.toDate() ?? TimeUtils.nowQatar(),
-      closedAt: (data['closedAt'] as Timestamp?)?.toDate(),
+          _parseFlexibleDate(data['openedAt']) ?? TimeUtils.nowQatar(),
+      closedAt: _parseFlexibleDate(data['closedAt']),
       closingBalance: (data['closingBalance'] as num?)?.toDouble(),
       expectedBalance: (data['expectedBalance'] as num?)?.toDouble(),
       closedBy: data['closedBy'],
@@ -213,6 +232,8 @@ class PosRegisterSession {
       grossSales: (data['grossSales'] as num?)?.toDouble() ?? 0.0,
       totalDiscounts: (data['totalDiscounts'] as num?)?.toDouble() ?? 0.0,
       totalTax: (data['totalTax'] as num?)?.toDouble() ?? 0.0,
+      totalExclusiveTax: (data['totalExclusiveTax'] as num?)?.toDouble() ?? 0.0,
+      totalInclusiveTax: (data['totalInclusiveTax'] as num?)?.toDouble() ?? 0.0,
       totalServiceCharge:
           (data['totalServiceCharge'] as num?)?.toDouble() ?? 0.0,
       totalDeliveryFees: (data['totalDeliveryFees'] as num?)?.toDouble() ?? 0.0,
@@ -222,12 +243,42 @@ class PosRegisterSession {
       totalCashDrops: (data['totalCashDrops'] as num?)?.toDouble() ?? 0.0,
       totalPaidOuts: (data['totalPaidOuts'] as num?)?.toDouble() ?? 0.0,
       totalPaidIns: (data['totalPaidIns'] as num?)?.toDouble() ?? 0.0,
+      totalPartialDeposits:
+          (data['totalPartialDeposits'] as num?)?.toDouble() ?? 0.0,
+      partialOrderCount: (data['partialOrderCount'] as num?)?.toInt() ?? 0,
+      metricsTruncated: data['metricsTruncated'] == true,
+      initialBlindCount: (data['initialBlindCount'] as num?)?.toDouble(),
+      recountCount: (data['recountCount'] as num?)?.toInt() ?? 0,
+      recountHistory: _parseMapList(data['recountHistory']),
+      businessDate:
+          data['businessDate']?.toString() ?? data['date']?.toString(),
       sessionDurationMinutes:
           (data['sessionDurationMinutes'] as num?)?.toInt() ?? 0,
       isForceClosed: data['isForceClosed'] == true,
       overriddenBy: data['overriddenBy'],
       activeOrdersAtClose: (data['activeOrdersAtClose'] as num?)?.toInt() ?? 0,
     );
+  }
+
+  static DateTime? _parseFlexibleDate(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is Timestamp) return raw.toDate();
+    if (raw is DateTime) return raw;
+    if (raw is num && raw > 0) {
+      return DateTime.fromMillisecondsSinceEpoch(raw.toInt());
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
+      return DateTime.tryParse(raw.trim());
+    }
+    return null;
+  }
+
+  static List<Map<String, dynamic>> _parseMapList(dynamic raw) {
+    if (raw is! Iterable) return const [];
+    return raw
+        .whereType<Map>()
+        .map((m) => Map<String, dynamic>.from(m))
+        .toList(growable: false);
   }
 
   static Map<String, double> _parseDoubleMap(dynamic raw) {
@@ -259,6 +310,8 @@ class PosRegisterSession {
         grossSales: grossSales,
         totalDiscounts: totalDiscounts,
         totalTax: totalTax,
+        totalExclusiveTax: totalExclusiveTax,
+        totalInclusiveTax: totalInclusiveTax,
         totalServiceCharge: totalServiceCharge,
         totalDeliveryFees: totalDeliveryFees,
         totalTips: totalTips,
@@ -267,6 +320,9 @@ class PosRegisterSession {
         totalCashDrops: totalCashDrops,
         totalPaidOuts: totalPaidOuts,
         totalPaidIns: totalPaidIns,
+        totalPartialDeposits: totalPartialDeposits,
+        partialOrderCount: partialOrderCount,
+        metricsTruncated: metricsTruncated,
         totalSales: totalSales,
       );
 }
@@ -282,6 +338,8 @@ class PosCashMovement {
   final String category; // 'bank_drop', 'supplies', 'tip_out', 'float_add'
   final String performedBy;
   final String? approvedByManager;
+  final String? orderId;
+  final String? operationId;
   final DateTime timestamp;
 
   const PosCashMovement({
@@ -294,10 +352,12 @@ class PosCashMovement {
     required this.category,
     required this.performedBy,
     this.approvedByManager,
+    this.orderId,
+    this.operationId,
     required this.timestamp,
   });
 
-  Map<String, dynamic> toMap() => {
+  Map<String, dynamic> toMap({bool useServerTimestamp = true}) => {
         'registerSessionId': registerSessionId,
         'branchId': branchId,
         'type': type,
@@ -305,8 +365,16 @@ class PosCashMovement {
         'reason': reason,
         'category': category,
         'performedBy': performedBy,
-        if (approvedByManager != null) 'approvedByManager': approvedByManager,
-        'timestamp': Timestamp.fromDate(timestamp),
+        if (approvedByManager != null && approvedByManager!.trim().isNotEmpty)
+          'approvedByManager': approvedByManager!.trim(),
+        if (orderId != null && orderId!.trim().isNotEmpty)
+          'orderId': orderId!.trim(),
+        if (operationId != null && operationId!.trim().isNotEmpty)
+          'operationId': operationId!.trim(),
+        'clientTimestamp': Timestamp.fromDate(timestamp),
+        'timestamp': useServerTimestamp
+            ? FieldValue.serverTimestamp()
+            : Timestamp.fromDate(timestamp),
       };
 
   factory PosCashMovement.fromFirestore(DocumentSnapshot doc) {
@@ -322,7 +390,11 @@ class PosCashMovement {
       category: data['category']?.toString() ?? '',
       performedBy: data['performedBy']?.toString() ?? '',
       approvedByManager: data['approvedByManager']?.toString(),
-      timestamp: (data['timestamp'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      orderId: data['orderId']?.toString(),
+      operationId: data['operationId']?.toString(),
+      timestamp: PosRegisterSession._parseFlexibleDate(data['timestamp']) ??
+          PosRegisterSession._parseFlexibleDate(data['clientTimestamp']) ??
+          TimeUtils.nowQatar(),
     );
   }
 }
@@ -342,6 +414,8 @@ class RegisterSessionMetrics {
   final double grossSales;
   final double totalDiscounts;
   final double totalTax;
+  final double totalExclusiveTax;
+  final double totalInclusiveTax;
   final double totalServiceCharge;
   final double totalDeliveryFees;
   final double totalTips;
@@ -350,6 +424,9 @@ class RegisterSessionMetrics {
   final double totalCashDrops;
   final double totalPaidOuts;
   final double totalPaidIns;
+  final double totalPartialDeposits;
+  final int partialOrderCount;
+  final bool metricsTruncated;
   final double totalSales;
   final List<PosCashMovement> cashMovements;
 
@@ -367,6 +444,8 @@ class RegisterSessionMetrics {
     this.grossSales = 0.0,
     this.totalDiscounts = 0.0,
     this.totalTax = 0.0,
+    this.totalExclusiveTax = 0.0,
+    this.totalInclusiveTax = 0.0,
     this.totalServiceCharge = 0.0,
     this.totalDeliveryFees = 0.0,
     this.totalTips = 0.0,
@@ -375,6 +454,9 @@ class RegisterSessionMetrics {
     this.totalCashDrops = 0.0,
     this.totalPaidOuts = 0.0,
     this.totalPaidIns = 0.0,
+    this.totalPartialDeposits = 0.0,
+    this.partialOrderCount = 0,
+    this.metricsTruncated = false,
     required this.totalSales,
     this.cashMovements = const [],
   });
@@ -411,6 +493,8 @@ class RegisterSessionMetrics {
         grossSales: 0,
         totalDiscounts: 0,
         totalTax: 0,
+        totalExclusiveTax: 0,
+        totalInclusiveTax: 0,
         totalServiceCharge: 0,
         totalDeliveryFees: 0,
         totalTips: 0,
@@ -419,6 +503,9 @@ class RegisterSessionMetrics {
         totalCashDrops: 0,
         totalPaidOuts: 0,
         totalPaidIns: 0,
+        totalPartialDeposits: 0,
+        partialOrderCount: 0,
+        metricsTruncated: false,
         totalSales: 0,
         cashMovements: [],
       );
@@ -437,6 +524,8 @@ class RegisterSessionMetrics {
         'grossSales': grossSales,
         'totalDiscounts': totalDiscounts,
         'totalTax': totalTax,
+        'totalExclusiveTax': totalExclusiveTax,
+        'totalInclusiveTax': totalInclusiveTax,
         'totalServiceCharge': totalServiceCharge,
         'totalDeliveryFees': totalDeliveryFees,
         'totalTips': totalTips,
@@ -445,6 +534,9 @@ class RegisterSessionMetrics {
         'totalCashDrops': totalCashDrops,
         'totalPaidOuts': totalPaidOuts,
         'totalPaidIns': totalPaidIns,
+        'totalPartialDeposits': totalPartialDeposits,
+        'partialOrderCount': partialOrderCount,
+        'metricsTruncated': metricsTruncated,
       };
 }
 
@@ -457,15 +549,31 @@ class PosRegisterService {
   // Static set to persist across service instances and app lifecycle
   static final Set<String> _locallyForceClosedSessionIds = {};
 
-  /// Check if there's an open register session for this branch today
+  /// Default business-day rollover hour in Qatar local time (04:00 AM).
+  /// Shifts opened before midnight stay active past 00:00 until 04:00 AM
+  /// instead of vanishing mid-service and being flagged as stale.
+  static const int businessDayCutoffHour = 4;
+
+  static String businessDateString({
+    DateTime? now,
+    int cutoffHour = businessDayCutoffHour,
+  }) {
+    final qatarNow = now ?? TimeUtils.nowQatar();
+    final shifted = qatarNow.subtract(Duration(hours: cutoffHour));
+    return '${shifted.year}-${shifted.month.toString().padLeft(2, '0')}-${shifted.day.toString().padLeft(2, '0')}';
+  }
+
+  /// Check if there's an open register session for this branch (today's business
+  /// day preferred, falling back to any open overnight session).
   Future<PosRegisterSession?> getOpenSession(String branchId) async {
     final cleanBranchId = branchId.trim();
     if (cleanBranchId.isEmpty) return null;
-    final today = _todayString();
+    final bizDate = businessDateString();
+
     final query = await _db
         .collection('pos_registers')
         .where('branchId', isEqualTo: cleanBranchId)
-        .where('date', isEqualTo: today)
+        .where('date', isEqualTo: bizDate)
         .where('closedAt', isNull: true)
         .limit(1)
         .get();
@@ -477,12 +585,35 @@ class PosRegisterService {
     final fallback = await _db
         .collection('pos_registers')
         .where('branchIds', arrayContains: cleanBranchId)
-        .where('date', isEqualTo: today)
+        .where('date', isEqualTo: bizDate)
         .where('closedAt', isNull: true)
         .limit(1)
         .get();
-    if (fallback.docs.isEmpty) return null;
-    return PosRegisterSession.fromFirestore(fallback.docs.first);
+    if (fallback.docs.isNotEmpty) {
+      return PosRegisterSession.fromFirestore(fallback.docs.first);
+    }
+
+    // Check for any open session whose shift started before midnight/cutoff.
+    final anyOpen = await _db
+        .collection('pos_registers')
+        .where('branchId', isEqualTo: cleanBranchId)
+        .where('closedAt', isNull: true)
+        .limit(5)
+        .get();
+    for (final doc in anyOpen.docs) {
+      final d = doc.data();
+      final docBizDate =
+          d['businessDate']?.toString().trim() ?? d['date']?.toString().trim() ?? '';
+      if (docBizDate == bizDate) {
+        return PosRegisterSession.fromFirestore(doc);
+      }
+      final openedAt = PosRegisterSession._parseFlexibleDate(d['openedAt']);
+      if (openedAt != null &&
+          TimeUtils.nowQatar().difference(openedAt).inHours < 20) {
+        return PosRegisterSession.fromFirestore(doc);
+      }
+    }
+    return null;
   }
 
   /// INDUSTRY GRADE: Detect stale register sessions from previous days that
@@ -536,8 +667,15 @@ class PosRegisterService {
         continue;
       }
       final data = doc.data();
-      final sessionDate = data['date']?.toString().trim() ?? '';
-      if (sessionDate == today) continue; // Today's session — not stale
+      final sessionDate = data['businessDate']?.toString().trim() ??
+          data['date']?.toString().trim() ??
+          '';
+      if (sessionDate == today) continue; // Current business day — not stale
+      final openedAt = PosRegisterSession._parseFlexibleDate(data['openedAt']);
+      if (openedAt != null &&
+          TimeUtils.nowQatar().difference(openedAt).inHours < 20) {
+        continue; // Active overnight shift within 20h window
+      }
       return PosRegisterSession.fromFirestore(doc);
     }
     return null;
@@ -564,9 +702,13 @@ class PosRegisterService {
           .timeout(const Duration(seconds: 20));
 
       final staleIds = <String>{};
+      final nowQatar = TimeUtils.nowQatar();
       for (final doc in snap.docs) {
-        final dateStr = doc.data()['date']?.toString().trim() ?? '';
-        if (dateStr != today) {
+        final d = doc.data();
+        final dateStr = (d['businessDate'] ?? d['date'] ?? '').toString().trim();
+        final openedAt = PosRegisterSession._parseFlexibleDate(d['openedAt']);
+        final hoursOpen = openedAt != null ? nowQatar.difference(openedAt).inHours : 999;
+        if (dateStr != today && hoursOpen >= 20) {
           staleIds.add(doc.id);
         }
       }
@@ -579,8 +721,11 @@ class PosRegisterService {
           .get(const GetOptions(source: Source.server))
           .timeout(const Duration(seconds: 20));
       for (final doc in branchIdsSnap.docs) {
-        final dateStr = doc.data()['date']?.toString().trim() ?? '';
-        if (dateStr != today) {
+        final d = doc.data();
+        final dateStr = (d['businessDate'] ?? d['date'] ?? '').toString().trim();
+        final openedAt = PosRegisterSession._parseFlexibleDate(d['openedAt']);
+        final hoursOpen = openedAt != null ? nowQatar.difference(openedAt).inHours : 999;
+        if (dateStr != today && hoursOpen >= 20) {
           staleIds.add(doc.id);
         }
       }
@@ -593,9 +738,35 @@ class PosRegisterService {
       // a later session fails, so retry only needs to repair the remaining ones.
       final orderedStaleIds = staleIds.toList()..sort();
       for (final id in orderedStaleIds) {
+        // Best-effort metrics snapshot so force-closed stale shifts still leave
+        // a complete Z-report financial history instead of empty fields.
+        RegisterSessionMetrics? staleMetrics;
+        double? staleExpected;
+        try {
+          final docSnap = await _db.collection('pos_registers').doc(id).get();
+          if (docSnap.exists) {
+            final staleDoc = PosRegisterSession.fromFirestore(docSnap);
+            staleMetrics = await computeSessionMetrics(
+              branchId,
+              staleDoc.openedAt,
+              sessionId: id,
+            );
+            staleExpected = PosMoney.fromDouble(staleDoc.openingBalance +
+                    staleMetrics.totalCashSales +
+                    staleMetrics.totalPaidIns -
+                    staleMetrics.totalCashDrops -
+                    staleMetrics.totalPaidOuts -
+                    staleMetrics.effectiveCashRefunds)
+                .toDouble();
+          }
+        } catch (e) {
+          debugPrint('⚠️ Stale register metrics snapshot skipped for $id: $e');
+        }
         await PosFirestoreMutationService.instance.forceCloseRegister(
           branchId: branchId,
           sessionId: id,
+          expectedBalance: staleExpected,
+          metrics: staleMetrics?.toPersistMap(),
           operationId: _operationId('repair_register_$id'),
           actor: PosMutationActor.current(
             fallbackId: 'pos_register_repair',
@@ -609,20 +780,28 @@ class PosRegisterService {
     }
   }
 
-  /// Stream open register session for this branch today
+  /// Stream open register session for this branch (handles overnight shifts past 00:00).
   Stream<PosRegisterSession?> streamOpenSession(String branchId) {
     if (branchId.isEmpty) return Stream.value(null);
-    final today = _todayString();
     return _db
         .collection('pos_registers')
         .where('branchId', isEqualTo: branchId)
-        .where('date', isEqualTo: today)
         .where('closedAt', isNull: true)
-        .limit(1)
+        .limit(5)
         .snapshots()
         .map((snap) {
       if (snap.docs.isEmpty) return null;
-      return PosRegisterSession.fromFirestore(snap.docs.first);
+      final bizDate = businessDateString();
+      final sessions = snap.docs
+          .where((d) => !_locallyForceClosedSessionIds.contains(d.id))
+          .map(PosRegisterSession.fromFirestore)
+          .toList();
+      if (sessions.isEmpty) return null;
+      sessions.sort((a, b) => b.openedAt.compareTo(a.openedAt));
+      for (final s in sessions) {
+        if ((s.businessDate ?? '') == bizDate) return s;
+      }
+      return sessions.first;
     });
   }
 
@@ -749,35 +928,68 @@ class PosRegisterService {
     DateTime openedAt, {
     String? sessionId,
   }) async {
+    const queryLimit = 5000;
+    bool truncated = false;
     final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
 
     if (sessionId != null && sessionId.isNotEmpty) {
+      // 1. Orders created inside this register session
       final sessionSnap = await _db
           .collection(AppConstants.collectionOrders)
           .where('branchIds', arrayContains: branchId)
           .where('registerSessionId', isEqualTo: sessionId)
-          .limit(5000)
+          .limit(queryLimit)
           .get();
+      if (sessionSnap.docs.length >= queryLimit) truncated = true;
       for (final doc in sessionSnap.docs) {
         docsById[doc.id] = doc;
       }
+
+      // 2. Orders created in an earlier shift / kiosk / QR and PAID in this session.
+      // Uses `branchId ==` + `paymentRegisterSessionIds arrayContains` to stay
+      // within Firestore's single array-contains clause limit.
+      try {
+        final paymentSnap = await _db
+            .collection(AppConstants.collectionOrders)
+            .where('branchId', isEqualTo: branchId)
+            .where('paymentRegisterSessionIds', arrayContains: sessionId)
+            .limit(queryLimit)
+            .get();
+        if (paymentSnap.docs.length >= queryLimit) truncated = true;
+        for (final doc in paymentSnap.docs) {
+          docsById[doc.id] = doc;
+        }
+      } catch (e) {
+        debugPrint(
+            '⚠️ paymentRegisterSessionIds lookup skipped (index may be pending): $e');
+      }
     }
 
+    // 3. Fallback for legacy orders created after openedAt without sessionId
     final fallbackSnap = await _db
         .collection(AppConstants.collectionOrders)
         .where('branchIds', arrayContains: branchId)
         .where('timestamp',
             isGreaterThanOrEqualTo: Timestamp.fromDate(openedAt))
-        .limit(5000)
+        .limit(queryLimit)
         .get();
+    if (fallbackSnap.docs.length >= queryLimit) truncated = true;
     for (final doc in fallbackSnap.docs) {
       final data = doc.data();
       final orderSessionId = data['registerSessionId']?.toString();
-      if (sessionId != null &&
-          sessionId.isNotEmpty &&
-          orderSessionId != null &&
-          orderSessionId != sessionId) {
-        continue;
+      final rawPaymentSessions = data['paymentRegisterSessionIds'];
+      final paymentSessions = rawPaymentSessions is Iterable
+          ? rawPaymentSessions.map((e) => e.toString()).toSet()
+          : const <String>{};
+      if (sessionId != null && sessionId.isNotEmpty) {
+        final matchesOrderSession = orderSessionId == sessionId;
+        final matchesPaymentSession = paymentSessions.contains(sessionId);
+        final isUnattributed =
+            (orderSessionId == null || orderSessionId.isEmpty) &&
+                paymentSessions.isEmpty;
+        if (!matchesOrderSession && !matchesPaymentSession && !isUnattributed) {
+          continue;
+        }
       }
       docsById[doc.id] = doc;
     }
@@ -785,6 +997,9 @@ class PosRegisterService {
     return computeMetricsFromOrders(
       orders: docsById.values.map((doc) => doc.data()).toList(),
       movements: await _fetchCashMovements(branchId, sessionId),
+      sessionId: sessionId,
+      sessionOpenedAt: openedAt,
+      metricsTruncated: truncated,
     );
   }
 
@@ -841,7 +1056,13 @@ class PosRegisterService {
   ///
   /// Key invariants:
   /// - Cancelled/voided orders never inflate completed order counts or sales.
-  /// - Fully refunded orders (`status == 'refunded'`) still record their refund amount.
+  /// - Same-shift fully refunded cash orders include their original tender in
+  ///   `totalCashSales` AND subtract `refundedAmount` in `totalCashRefunds` so net
+  ///   drawer impact is `0.00` (no false shortage!).
+  /// - Partially paid orders put actual cash/card received in tender totals and
+  ///   `totalPartialDeposits`, WITHOUT inflating `totalOrders` or `grossSales`.
+  /// - Per-payment `registerSessionId` (when present) isolates split/multi-shift
+  ///   payments to the exact drawer that physically collected the money.
   /// - Non-cash refunds (card/online/wallet) NEVER subtract from Expected Cash in Drawer.
   /// - Aggregator orders (Talabat, Snoonu, Keeta, Rafeeq) are isolated in `aggregatorSales`
   ///   and NEVER affect POS till cash.
@@ -849,19 +1070,27 @@ class PosRegisterService {
   static RegisterSessionMetrics computeMetricsFromOrders({
     required List<Map<String, dynamic>> orders,
     List<PosCashMovement> movements = const [],
+    String? sessionId,
+    DateTime? sessionOpenedAt,
+    bool metricsTruncated = false,
   }) {
+    final cleanSessionId = sessionId?.trim() ?? '';
     int totalCompletedOrders = 0;
     int totalCancelled = 0;
     int totalRefundedOrders = 0;
+    int partialOrderCount = 0;
     double totalCash = 0;
     double totalCard = 0;
     double totalOnline = 0;
     double totalWallet = 0;
     double totalCashRefunds = 0;
     double totalNonCashRefunds = 0;
+    double totalPartialDeposits = 0;
     double grossSales = 0;
     double totalDiscounts = 0;
     double totalTax = 0;
+    double totalExclusiveTax = 0;
+    double totalInclusiveTax = 0;
     double totalServiceCharge = 0;
     double totalDeliveryFees = 0;
     double totalTips = 0;
@@ -880,28 +1109,116 @@ class PosRegisterService {
       'dismiss_cancelled',
       'acknowledge_cancelled',
     };
+    // Exclude 'served' from paidStates — unpaid dine-in orders that were served
+    // must NEVER inflate paid sales or get bucketed into totalOnlineSales.
     const paidStates = {
       'paid',
       'delivered',
       'collected',
-      'served',
       'completed',
     };
+    const inactivePaymentStates = {
+      'failed',
+      'cancelled',
+      'canceled',
+      'voided',
+      'refunded',
+    };
 
+    bool belongsToThisSession(Map<String, dynamic> paymentMap, Map<String, dynamic> orderData) {
+      if (cleanSessionId.isEmpty) return true;
+      final paySid = paymentMap['registerSessionId']?.toString().trim() ?? '';
+      if (paySid.isNotEmpty) return paySid == cleanSessionId;
+      final orderSid = orderData['registerSessionId']?.toString().trim() ?? '';
+      if (orderSid.isNotEmpty) return orderSid == cleanSessionId;
+      return true;
+    }
+
+    bool orderCreatedInThisSession(Map<String, dynamic> orderData) {
+      if (cleanSessionId.isEmpty) return true;
+      final orderSid = orderData['registerSessionId']?.toString().trim() ?? '';
+      if (orderSid.isNotEmpty) return orderSid == cleanSessionId;
+      if (sessionOpenedAt != null) {
+        final createdAt = PosRegisterSession._parseFlexibleDate(
+          orderData['paidAt'] ?? orderData['timestamp'] ?? orderData['createdAt'],
+        );
+        if (createdAt != null) return !createdAt.isBefore(sessionOpenedAt);
+      }
+      return true;
+    }
+
+    void accumulatePaymentsForOrder(
+      Map<String, dynamic> data,
+      double orderTotal, {
+      required void Function(double amt, String method) onLeaf,
+    }) {
+      final payments = data['payments'] as List<dynamic>? ?? [];
+      if (payments.isNotEmpty) {
+        for (final p in payments) {
+          if (p is! Map) continue;
+          final pMap = Map<String, dynamic>.from(p);
+          final pStatus = (pMap['status'] ?? '').toString().trim().toLowerCase();
+          if (inactivePaymentStates.contains(pStatus)) continue;
+          if (!belongsToThisSession(pMap, data)) continue;
+          final method = (pMap['method'] ?? '').toString().toLowerCase();
+          final pRawAmt = (pMap['amount'] as num?)?.toDouble() ?? 0.0;
+          final pChg = (pMap['change'] as num?)?.toDouble() ?? 0.0;
+          final applied = (pMap['appliedAmount'] as num?)?.toDouble() ??
+              ((pRawAmt - pChg) > 0 ? (pRawAmt - pChg) : 0.0);
+
+          final nestedPayments = (pMap['payments'] as List<dynamic>?) ??
+              (pMap['splits'] as List<dynamic>?);
+          if (nestedPayments != null && nestedPayments.isNotEmpty) {
+            for (final np in nestedPayments) {
+              if (np is! Map) continue;
+              final npMap = Map<String, dynamic>.from(np);
+              final npStatus =
+                  (npMap['status'] ?? '').toString().trim().toLowerCase();
+              if (inactivePaymentStates.contains(npStatus)) continue;
+              if (!belongsToThisSession(npMap, data)) continue;
+              final nestedMethod =
+                  (npMap['method'] ?? '').toString().toLowerCase();
+              final npRawAmt = (npMap['amount'] as num?)?.toDouble() ?? 0.0;
+              final npChg = (npMap['change'] as num?)?.toDouble() ?? 0.0;
+              final nestedApplied =
+                  (npMap['appliedAmount'] as num?)?.toDouble() ??
+                      ((npRawAmt - npChg) > 0 ? (npRawAmt - npChg) : 0.0);
+              onLeaf(nestedApplied, nestedMethod);
+            }
+          } else {
+            onLeaf(applied, method);
+          }
+        }
+      } else if (orderCreatedInThisSession(data) &&
+          (data['isPaid'] == true ||
+              (data['paymentStatus'] ?? '').toString().toLowerCase().trim() ==
+                  'paid')) {
+        final method = (data['paymentMethod'] ?? '').toString().toLowerCase();
+        onLeaf(orderTotal, method);
+      }
+    }
+
+    final refundedOrderIds = <String>{};
     for (final data in orders) {
+      final orderIdForDedup = (data['id'] ?? data['docId'] ?? data['orderId'] ?? '')
+          .toString()
+          .trim();
       final status = (data['status'] ?? data['orderStatus'] ?? '')
           .toString()
           .trim()
           .toLowerCase();
       final orderStatus =
           (data['orderStatus'] ?? '').toString().trim().toLowerCase();
+      final paymentStatus =
+          (data['paymentStatus'] ?? '').toString().trim().toLowerCase();
 
-      final isRefundedStatus =
-          status == 'refunded' || orderStatus == 'refunded';
+      final isRefundedStatus = status == 'refunded' ||
+          orderStatus == 'refunded' ||
+          paymentStatus == 'refunded';
       final isCancelled = cancelledStates.contains(status) ||
           cancelledStates.contains(orderStatus);
 
-      if (isCancelled) {
+      if (isCancelled && !isRefundedStatus) {
         totalCancelled++;
         continue;
       }
@@ -909,36 +1226,99 @@ class PosRegisterService {
       final aggregatorName = _detectAggregatorName(data);
       final isAggregatorOrder = aggregatorName != null;
 
-      // Always extract refunds — even when status == 'refunded'
+      // Always extract refunds — even when status == 'refunded' or cancelled+refunded
       final explicitRefundAmt =
           (data['refundedAmount'] as num?)?.toDouble() ?? 0.0;
       final orderTotal = (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
       final refundedAmt = explicitRefundAmt > 0
           ? explicitRefundAmt
-          : (isRefundedStatus ? orderTotal : 0.0);
+          : (isRefundedStatus && !isCancelled ? orderTotal : 0.0);
 
       if (refundedAmt > 0) {
         totalRefundedOrders++;
+        if (orderIdForDedup.isNotEmpty) {
+          refundedOrderIds.add(orderIdForDedup);
+        }
         if (isAggregatorOrder) {
           totalNonCashRefunds += refundedAmt;
         } else {
           final cashShare = _estimateCashRefundAmount(data, refundedAmt);
           totalCashRefunds += cashShare;
-          totalNonCashRefunds += (refundedAmt - cashShare).clamp(0.0, refundedAmt);
+          totalNonCashRefunds +=
+              (refundedAmt - cashShare).clamp(0.0, refundedAmt);
         }
       }
 
       if (isRefundedStatus) {
-        // Fully refunded orders do not count as completed sales revenue
+        // CRITICAL FIX: If the refunded order was originally paid in THIS
+        // same shift, include its original tender so `+sale - refund = 0.00`
+        // net till impact instead of causing a false shortage on the Z-Report.
+        if (!isAggregatorOrder) {
+          final hasPayments =
+              (data['payments'] as List<dynamic>?)?.isNotEmpty == true;
+          final hadOriginalTender =
+              hasPayments || data['isPaid'] == true || paymentStatus == 'paid' || paymentStatus == 'refunded';
+          if (hadOriginalTender && orderCreatedInThisSession(data)) {
+            accumulatePaymentsForOrder(
+              data,
+              orderTotal,
+              onLeaf: (amt, method) {
+                _addToMethod(method, amt,
+                    cashRef: (v) => totalCash += v,
+                    cardRef: (v) => totalCard += v,
+                    onlineRef: (v) => totalOnline += v,
+                    walletRef: (v) => totalWallet += v);
+              },
+            );
+          }
+        }
+        // Fully refunded orders never count as completed sales revenue.
         continue;
       }
 
-      // Check payment presence
+      // Check payment presence & detect partial vs fully paid orders.
       final payments = data['payments'] as List<dynamic>? ?? [];
+      double orderPaidInAllSessions =
+          (data['paidAmount'] as num?)?.toDouble() ?? 0.0;
+      if (orderPaidInAllSessions <= 0 && payments.isNotEmpty) {
+        for (final p in payments) {
+          if (p is! Map) continue;
+          final pStatus = (p['status'] ?? '').toString().trim().toLowerCase();
+          if (inactivePaymentStates.contains(pStatus)) continue;
+          final nested = (p['payments'] as List<dynamic>?) ??
+              (p['splits'] as List<dynamic>?);
+          if (nested != null && nested.isNotEmpty) {
+            for (final np in nested) {
+              if (np is! Map) continue;
+              final npStatus =
+                  (np['status'] ?? '').toString().trim().toLowerCase();
+              if (inactivePaymentStates.contains(npStatus)) continue;
+              final npRawAmt = (np['amount'] as num?)?.toDouble() ?? 0.0;
+              final npChg = (np['change'] as num?)?.toDouble() ?? 0.0;
+              orderPaidInAllSessions +=
+                  (np['appliedAmount'] as num?)?.toDouble() ??
+                      ((npRawAmt - npChg) > 0 ? (npRawAmt - npChg) : 0.0);
+            }
+          } else {
+            final pRawAmt = (p['amount'] as num?)?.toDouble() ?? 0.0;
+            final pChg = (p['change'] as num?)?.toDouble() ?? 0.0;
+            orderPaidInAllSessions +=
+                (p['appliedAmount'] as num?)?.toDouble() ??
+                    ((pRawAmt - pChg) > 0 ? (pRawAmt - pChg) : 0.0);
+          }
+        }
+      }
+      final isExplicitlyPartial = paymentStatus == 'partial' ||
+          (orderPaidInAllSessions > 0.01 &&
+              orderTotal > 0.01 &&
+              orderPaidInAllSessions < orderTotal - 0.01 &&
+              data['isPaid'] != true &&
+              paymentStatus != 'paid');
+
       final isPaid = payments.isNotEmpty ||
           paidStates.contains(status) ||
           data['isPaid'] == true ||
-          data['paymentStatus']?.toString().toLowerCase() == 'paid';
+          paymentStatus == 'paid';
       if (!isPaid) {
         continue;
       }
@@ -952,15 +1332,63 @@ class PosRegisterService {
         continue;
       }
 
+      // Record tenders actually received in THIS register session
+      double receivedThisSession = 0.0;
+      accumulatePaymentsForOrder(
+        data,
+        orderTotal,
+        onLeaf: (amt, method) {
+          receivedThisSession += amt;
+          _addToMethod(method, amt,
+              cashRef: (v) => totalCash += v,
+              cardRef: (v) => totalCard += v,
+              onlineRef: (v) => totalOnline += v,
+              walletRef: (v) => totalWallet += v);
+        },
+      );
+
+      // Partial payments put cash/card in the till today WITHOUT inflating
+      // completed order counts or full-bill gross/net sales waterfall.
+      if (isExplicitlyPartial) {
+        partialOrderCount++;
+        totalPartialDeposits += receivedThisSession;
+        continue;
+      }
+
+      // Only count order revenue/waterfall on the session where it settled
+      // (prevents double-counting order count across shifts when split-paid).
+      if (cleanSessionId.isNotEmpty &&
+          receivedThisSession <= 0.001 &&
+          !orderCreatedInThisSession(data)) {
+        continue;
+      }
+
       totalCompletedOrders++;
 
       // Waterfall components
-      final discount = (data['discount'] as num?)?.toDouble() ??
-          (data['discountAmount'] as num?)?.toDouble() ??
-          0.0;
+      final orderDiscount = DiscountEngine.resolveOrderDiscount(data);
+      final rawItems = data['items'] ?? data['orderItems'];
+      final itemDiscounts = rawItems is Iterable
+          ? DiscountEngine.resolveItemDiscountTotal(rawItems)
+          : 0.0;
+      final discount = orderDiscount + itemDiscounts;
       final tax = (data['taxAmount'] as num?)?.toDouble() ??
           (data['tax'] as num?)?.toDouble() ??
           0.0;
+      final hasTaxSplit = (data.containsKey('exclusiveTaxAmount') &&
+              data['exclusiveTaxAmount'] != null) ||
+          (data.containsKey('inclusiveTaxAmount') &&
+              data['inclusiveTaxAmount'] != null);
+      final isInclusiveOrder = data['taxInclusive'] == true ||
+          data['isTaxInclusive'] == true ||
+          data['pricesIncludeTax'] == true ||
+          data['taxIncludedInTotal'] == true;
+      final exclusiveTax = hasTaxSplit
+          ? ((data['exclusiveTaxAmount'] as num?)?.toDouble() ?? 0.0)
+          : (isInclusiveOrder ? 0.0 : tax);
+      final inclusiveTax = hasTaxSplit
+          ? ((data['inclusiveTaxAmount'] as num?)?.toDouble() ?? 0.0)
+          : (isInclusiveOrder ? tax : 0.0);
       final serviceCharge =
           (data['serviceCharge'] as num?)?.toDouble() ?? 0.0;
       final deliveryFee = (data['deliveryFee'] as num?)?.toDouble() ?? 0.0;
@@ -969,13 +1397,15 @@ class PosRegisterService {
           0.0;
       final rawSubtotal = (data['subtotal'] as num?)?.toDouble() ?? 0.0;
       final itemSubtotal = rawSubtotal > 0
-          ? rawSubtotal
-          : (orderTotal - tax - serviceCharge - deliveryFee + discount)
+          ? (rawSubtotal + itemDiscounts)
+          : (orderTotal - exclusiveTax - serviceCharge - deliveryFee + discount)
               .clamp(0.0, double.infinity);
 
       grossSales += itemSubtotal;
       totalDiscounts += discount;
       totalTax += tax;
+      totalExclusiveTax += exclusiveTax;
+      totalInclusiveTax += inclusiveTax;
       totalServiceCharge += serviceCharge;
       totalDeliveryFees += deliveryFee;
       totalTips += tip;
@@ -984,45 +1414,6 @@ class PosRegisterService {
       final channel = _detectChannelName(data);
       channelBreakdown[channel] =
           _round((channelBreakdown[channel] ?? 0.0) + orderTotal);
-
-      // Tender breakdown
-      if (payments.isNotEmpty) {
-        for (final p in payments) {
-          if (p is! Map) continue;
-          final method = (p['method'] ?? '').toString().toLowerCase();
-          final applied = (p['appliedAmount'] as num?)?.toDouble() ?? 0.0;
-
-          final nestedPayments = (p['payments'] as List<dynamic>?) ??
-              (p['splits'] as List<dynamic>?);
-          if (nestedPayments != null && nestedPayments.isNotEmpty) {
-            for (final np in nestedPayments) {
-              if (np is! Map) continue;
-              final nestedMethod =
-                  (np['method'] ?? '').toString().toLowerCase();
-              final nestedApplied =
-                  (np['appliedAmount'] as num?)?.toDouble() ?? 0.0;
-              _addToMethod(nestedMethod, nestedApplied,
-                  cashRef: (v) => totalCash += v,
-                  cardRef: (v) => totalCard += v,
-                  onlineRef: (v) => totalOnline += v,
-                  walletRef: (v) => totalWallet += v);
-            }
-          } else {
-            _addToMethod(method, applied,
-                cashRef: (v) => totalCash += v,
-                cardRef: (v) => totalCard += v,
-                onlineRef: (v) => totalOnline += v,
-                walletRef: (v) => totalWallet += v);
-          }
-        }
-      } else {
-        final method = (data['paymentMethod'] ?? '').toString().toLowerCase();
-        _addToMethod(method, orderTotal,
-            cashRef: (v) => totalCash += v,
-            cardRef: (v) => totalCard += v,
-            onlineRef: (v) => totalOnline += v,
-            walletRef: (v) => totalWallet += v);
-      }
     }
 
     double totalCashDrops = 0;
@@ -1038,7 +1429,11 @@ class PosRegisterService {
       } else if (type == 'paid_in') {
         totalPaidIns += m.amount;
       } else if (type == 'refund' || type == 'cash_refund') {
-        totalCashRefunds += m.amount;
+        final mvOrderId = (m.orderId ?? '').trim();
+        // Avoid double-counting when the order's refundedAmount was already subtracted above.
+        if (mvOrderId.isEmpty || !refundedOrderIds.contains(mvOrderId)) {
+          totalCashRefunds += m.amount;
+        }
       }
     }
 
@@ -1057,6 +1452,8 @@ class PosRegisterService {
       grossSales: _round(grossSales),
       totalDiscounts: _round(totalDiscounts),
       totalTax: _round(totalTax),
+      totalExclusiveTax: _round(totalExclusiveTax),
+      totalInclusiveTax: _round(totalInclusiveTax),
       totalServiceCharge: _round(totalServiceCharge),
       totalDeliveryFees: _round(totalDeliveryFees),
       totalTips: _round(totalTips),
@@ -1065,6 +1462,9 @@ class PosRegisterService {
       totalCashDrops: _round(totalCashDrops),
       totalPaidOuts: _round(totalPaidOuts),
       totalPaidIns: _round(totalPaidIns),
+      totalPartialDeposits: _round(totalPartialDeposits),
+      partialOrderCount: partialOrderCount,
+      metricsTruncated: metricsTruncated,
       totalSales: _round(totalCash + totalCard + totalOnline + totalWallet),
       cashMovements: movements,
     );
@@ -1121,26 +1521,39 @@ class PosRegisterService {
 
     final payments = data['payments'] as List<dynamic>? ?? [];
     if (payments.isNotEmpty) {
+      const inactiveStates = {
+        'failed',
+        'cancelled',
+        'canceled',
+        'voided',
+        'refunded',
+      };
       double cashPaid = 0.0;
       double totalPaid = 0.0;
-      for (final p in payments) {
-        if (p is! Map) continue;
+
+      void visitPayment(Map p) {
+        final pStatus = (p['status'] ?? '').toString().trim().toLowerCase();
+        if (inactiveStates.contains(pStatus)) return;
         final nested = (p['payments'] as List<dynamic>?) ??
             (p['splits'] as List<dynamic>?);
         if (nested != null && nested.isNotEmpty) {
           for (final np in nested) {
-            if (np is! Map) continue;
-            final amt = (np['appliedAmount'] as num?)?.toDouble() ?? 0.0;
-            final m = (np['method'] ?? '').toString().trim().toLowerCase();
-            totalPaid += amt;
-            if (m == 'cash') cashPaid += amt;
+            if (np is Map) visitPayment(np);
           }
-        } else {
-          final amt = (p['appliedAmount'] as num?)?.toDouble() ?? 0.0;
-          final m = (p['method'] ?? '').toString().trim().toLowerCase();
-          totalPaid += amt;
-          if (m == 'cash') cashPaid += amt;
+          return;
         }
+        final rawAmt = (p['amount'] as num?)?.toDouble() ?? 0.0;
+        final chg = (p['change'] as num?)?.toDouble() ?? 0.0;
+        final amt = (p['appliedAmount'] as num?)?.toDouble() ??
+            ((rawAmt - chg) > 0 ? (rawAmt - chg) : 0.0);
+        if (amt <= 0) return;
+        final m = (p['method'] ?? '').toString().trim().toLowerCase();
+        totalPaid += amt;
+        if (m == 'cash') cashPaid += amt;
+      }
+
+      for (final p in payments) {
+        if (p is Map) visitPayment(p);
       }
       if (totalPaid > 0) {
         return _round(refundedAmt * (cashPaid / totalPaid));
@@ -1160,19 +1573,24 @@ class PosRegisterService {
     required String reason,
     required String performedBy,
     String? approvedByManager,
+    String? operationId,
   }) async {
     if (amount <= 0) throw ArgumentError('Drop amount must be greater than zero.');
+    final id = operationId?.trim().isNotEmpty == true
+        ? operationId!.trim()
+        : _operationId('cash_drop');
     final movement = PosCashMovement(
-      id: _operationId('cash_drop'),
+      id: id,
       registerSessionId: sessionId,
       branchId: branchId,
       type: 'cash_drop',
-      amount: amount,
+      amount: _round(amount),
       reason: reason,
       category: 'bank_drop',
       performedBy: performedBy,
       approvedByManager: approvedByManager,
-      timestamp: DateTime.now(),
+      operationId: id,
+      timestamp: TimeUtils.nowQatar(),
     );
     await _db.collection('pos_cash_movements').doc(movement.id).set(movement.toMap());
   }
@@ -1186,19 +1604,24 @@ class PosRegisterService {
     required String category,
     required String performedBy,
     String? approvedByManager,
+    String? operationId,
   }) async {
     if (amount <= 0) throw ArgumentError('Paid out amount must be greater than zero.');
+    final id = operationId?.trim().isNotEmpty == true
+        ? operationId!.trim()
+        : _operationId('paid_out');
     final movement = PosCashMovement(
-      id: _operationId('paid_out'),
+      id: id,
       registerSessionId: sessionId,
       branchId: branchId,
       type: 'paid_out',
-      amount: amount,
+      amount: _round(amount),
       reason: reason,
       category: category,
       performedBy: performedBy,
       approvedByManager: approvedByManager,
-      timestamp: DateTime.now(),
+      operationId: id,
+      timestamp: TimeUtils.nowQatar(),
     );
     await _db.collection('pos_cash_movements').doc(movement.id).set(movement.toMap());
   }
@@ -1210,24 +1633,68 @@ class PosRegisterService {
     required double amount,
     required String reason,
     required String performedBy,
+    String? approvedByManager,
+    String? operationId,
   }) async {
     if (amount <= 0) throw ArgumentError('Paid in amount must be greater than zero.');
+    final id = operationId?.trim().isNotEmpty == true
+        ? operationId!.trim()
+        : _operationId('paid_in');
     final movement = PosCashMovement(
-      id: _operationId('paid_in'),
+      id: id,
       registerSessionId: sessionId,
       branchId: branchId,
       type: 'paid_in',
-      amount: amount,
+      amount: _round(amount),
       reason: reason,
       category: 'float_add',
       performedBy: performedBy,
-      timestamp: DateTime.now(),
+      approvedByManager: approvedByManager,
+      operationId: id,
+      timestamp: TimeUtils.nowQatar(),
     );
     await _db.collection('pos_cash_movements').doc(movement.id).set(movement.toMap());
   }
 
+  /// Records a cash refund paid out from the till (supports cross-shift refunds).
+  Future<void> recordCashRefund({
+    required String branchId,
+    required String sessionId,
+    required double amount,
+    required String reason,
+    required String performedBy,
+    String? approvedByManager,
+    String? orderId,
+    String? operationId,
+  }) async {
+    if (amount <= 0) {
+      throw ArgumentError('Refund amount must be greater than zero.');
+    }
+    final id = operationId?.trim().isNotEmpty == true
+        ? operationId!.trim()
+        : _operationId('cash_refund');
+    final movement = PosCashMovement(
+      id: id,
+      registerSessionId: sessionId,
+      branchId: branchId,
+      type: 'cash_refund',
+      amount: _round(amount),
+      reason: reason,
+      category: 'refund',
+      performedBy: performedBy,
+      approvedByManager: approvedByManager,
+      orderId: orderId,
+      operationId: id,
+      timestamp: TimeUtils.nowQatar(),
+    );
+    await _db
+        .collection('pos_cash_movements')
+        .doc(movement.id)
+        .set(movement.toMap());
+  }
+
   /// Closes register with mandatory manager PIN override verification (MOD sign-off)
-  Future<void> closeRegisterWithAudit({
+  Future<String?> closeRegisterWithAudit({
     required String sessionId,
     required double closingBalance,
     required double expectedBalance,
@@ -1240,6 +1707,9 @@ class PosRegisterService {
     String? zReportNumber,
     String? notes,
     RegisterSessionMetrics? metrics,
+    double? initialBlindCount,
+    int recountCount = 0,
+    List<Map<String, dynamic>> recountHistory = const [],
     bool isForceClosed = false,
     int activeOrdersAtClose = 0,
     int sessionDurationMinutes = 0,
@@ -1257,7 +1727,7 @@ class PosRegisterService {
       }
     }
 
-    await closeRegister(
+    return closeRegister(
       sessionId: sessionId,
       closingBalance: closingBalance,
       expectedBalance: expectedBalance,
@@ -1269,6 +1739,9 @@ class PosRegisterService {
       modApprovedBy: modApprovedBy ?? managerPinOverride,
       modApprovedUid: modApprovedUid,
       metrics: metrics,
+      initialBlindCount: initialBlindCount,
+      recountCount: recountCount,
+      recountHistory: recountHistory,
       isForceClosed: isForceClosed,
       overriddenBy: managerPinOverride ?? modApprovedBy,
       activeOrdersAtClose: activeOrdersAtClose,
@@ -1296,9 +1769,10 @@ class PosRegisterService {
     }
   }
 
-  /// INDUSTRY GRADE: Close the register session with transaction guard.
-  /// Verifies the session is still open before closing to prevent double-close.
-  Future<void> closeRegister({
+  /// INDUSTRY GRADE: Close the register session with transaction guard &
+  /// atomic sequential Z-Report numbering.
+  /// Returns the assigned Z-Report number.
+  Future<String?> closeRegister({
     required String sessionId,
     required double closingBalance,
     required double expectedBalance,
@@ -1310,13 +1784,16 @@ class PosRegisterService {
     String? modApprovedBy,
     String? modApprovedUid,
     RegisterSessionMetrics? metrics,
+    double? initialBlindCount,
+    int recountCount = 0,
+    List<Map<String, dynamic>> recountHistory = const [],
     bool isForceClosed = false,
     String? overriddenBy,
     int activeOrdersAtClose = 0,
     int sessionDurationMinutes = 0,
   }) async {
     try {
-      await PosFirestoreMutationService.instance.closeRegister(
+      return await PosFirestoreMutationService.instance.closeRegister(
         sessionId: sessionId,
         closingBalance: closingBalance,
         expectedBalance: expectedBalance,
@@ -1327,6 +1804,9 @@ class PosRegisterService {
         zReportNumber: zReportNumber,
         modApprovedBy: modApprovedBy,
         modApprovedUid: modApprovedUid,
+        initialBlindCount: initialBlindCount,
+        recountCount: recountCount,
+        recountHistory: recountHistory,
         isForceClosed: isForceClosed,
         overriddenBy: overriddenBy,
         activeOrdersAtClose: activeOrdersAtClose,
@@ -1404,15 +1884,30 @@ class PosRegisterService {
 
     final cleanBranchIds = PosOrderQueryService.normalizeBranchIds(branchIds);
     final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+    final startBoundary = TimeUtils.restaurantDateTime(
+      startDate.year,
+      startDate.month,
+      startDate.day,
+      0,
+      0,
+      0,
+    );
+    final endBoundary = TimeUtils.restaurantDateTime(
+      endDate.year,
+      endDate.month,
+      endDate.day,
+      23,
+      59,
+      59,
+    ).add(const Duration(milliseconds: 999));
     for (final ids in PosOrderQueryService.chunks(cleanBranchIds, 10)) {
       final query = await _db
           .collection('pos_registers')
           .where('branchId', whereIn: ids)
           .where('openedAt',
-              isGreaterThanOrEqualTo: Timestamp.fromDate(startDate))
+              isGreaterThanOrEqualTo: Timestamp.fromDate(startBoundary))
           .where('openedAt',
-              isLessThanOrEqualTo: Timestamp.fromDate(DateTime(
-                  endDate.year, endDate.month, endDate.day, 23, 59, 59)))
+              isLessThanOrEqualTo: Timestamp.fromDate(endBoundary))
           .limit(limit)
           .get();
       for (final doc in query.docs) {
@@ -1435,10 +1930,7 @@ class PosRegisterService {
         .toList();
   }
 
-  String _todayString() {
-    final now = TimeUtils.nowQatar();
-    return '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-  }
+  String _todayString() => businessDateString();
 
   static double _round(double v) => PosMoney.fromDouble(v).toDouble();
 
@@ -1494,10 +1986,38 @@ class PosRegisterService {
       modApprovedUid: data['modApprovedUid']?.toString(),
       totalOrders: (data['totalOrders'] as num?)?.toInt() ?? 0,
       totalCancelled: (data['totalCancelled'] as num?)?.toInt() ?? 0,
+      totalRefundedOrders: (data['totalRefundedOrders'] as num?)?.toInt() ?? 0,
       totalCashSales: (data['totalCashSales'] as num?)?.toDouble() ?? 0.0,
       totalCardSales: (data['totalCardSales'] as num?)?.toDouble() ?? 0.0,
       totalOnlineSales: (data['totalOnlineSales'] as num?)?.toDouble() ?? 0.0,
+      totalWalletSales: (data['totalWalletSales'] as num?)?.toDouble() ?? 0.0,
       totalRefunds: (data['totalRefunds'] as num?)?.toDouble() ?? 0.0,
+      totalCashRefunds: (data['totalCashRefunds'] as num?)?.toDouble() ?? 0.0,
+      totalNonCashRefunds:
+          (data['totalNonCashRefunds'] as num?)?.toDouble() ?? 0.0,
+      grossSales: (data['grossSales'] as num?)?.toDouble() ?? 0.0,
+      totalDiscounts: (data['totalDiscounts'] as num?)?.toDouble() ?? 0.0,
+      totalTax: (data['totalTax'] as num?)?.toDouble() ?? 0.0,
+      totalExclusiveTax: (data['totalExclusiveTax'] as num?)?.toDouble() ?? 0.0,
+      totalInclusiveTax: (data['totalInclusiveTax'] as num?)?.toDouble() ?? 0.0,
+      totalServiceCharge:
+          (data['totalServiceCharge'] as num?)?.toDouble() ?? 0.0,
+      totalDeliveryFees: (data['totalDeliveryFees'] as num?)?.toDouble() ?? 0.0,
+      totalTips: (data['totalTips'] as num?)?.toDouble() ?? 0.0,
+      aggregatorSales: PosRegisterSession._parseDoubleMap(data['aggregatorSales']),
+      channelBreakdown: PosRegisterSession._parseDoubleMap(data['channelBreakdown']),
+      totalCashDrops: (data['totalCashDrops'] as num?)?.toDouble() ?? 0.0,
+      totalPaidOuts: (data['totalPaidOuts'] as num?)?.toDouble() ?? 0.0,
+      totalPaidIns: (data['totalPaidIns'] as num?)?.toDouble() ?? 0.0,
+      totalPartialDeposits:
+          (data['totalPartialDeposits'] as num?)?.toDouble() ?? 0.0,
+      partialOrderCount: (data['partialOrderCount'] as num?)?.toInt() ?? 0,
+      metricsTruncated: data['metricsTruncated'] == true,
+      initialBlindCount: (data['initialBlindCount'] as num?)?.toDouble(),
+      recountCount: (data['recountCount'] as num?)?.toInt() ?? 0,
+      recountHistory: PosRegisterSession._parseMapList(data['recountHistory']),
+      businessDate:
+          data['businessDate']?.toString() ?? data['date']?.toString(),
       sessionDurationMinutes:
           (data['sessionDurationMinutes'] as num?)?.toInt() ?? 0,
       isForceClosed: data['isForceClosed'] == true,
@@ -1523,7 +2043,33 @@ class PosRegisterService {
   /// User-friendly error messages for register operations.
   static String displayError(dynamic error) {
     if (error == null) return 'Unknown error';
+    debugPrint('❌ [PosRegisterService] Raw error: $error');
     final unboxed = _extractBoxedError(error);
+    if (!identical(unboxed, error)) {
+      debugPrint('❌ [PosRegisterService] Unboxed error: $unboxed');
+    }
+    if (unboxed is PosTableActionException) {
+      final msg = unboxed.message.trim();
+      switch (unboxed.reason) {
+        case 'force_clear_pin_incorrect':
+          return msg.isNotEmpty
+              ? msg
+              : 'Incorrect Manager PIN. Please try again.';
+        case 'force_clear_pin_not_configured':
+          return msg.isNotEmpty
+              ? msg
+              : 'Manager PIN is not configured for this branch.';
+        case 'branch_denied':
+          return msg.isNotEmpty
+              ? msg
+              : 'You do not have access to this branch register.';
+        case 'staff_inactive':
+          return msg.isNotEmpty
+              ? msg
+              : 'Active staff profile required to verify Manager PIN.';
+      }
+      if (msg.isNotEmpty) return msg;
+    }
     try {
       final details = (unboxed as dynamic).details;
       final reason = details is Map ? details['reason']?.toString() ?? '' : '';

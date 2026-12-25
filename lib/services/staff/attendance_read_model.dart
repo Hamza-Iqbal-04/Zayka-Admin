@@ -28,6 +28,11 @@ const attendanceDisplayStatuses = <String>{
   // unpaid_leave: leave approved but unpaid — treated as absent in payroll
   //   (daily rate deducted). Must show as "Unpaid Leave", NOT "Present".
   'unpaid_leave',
+  // cancelled_leave_review: previously approved leave cancelled for today/past;
+  //   requires explicit manager review before payroll payout.
+  'cancelled_leave_review',
+  // unknown: unrecognized status code; never silently treated as paid present.
+  'unknown',
 };
 
 class AttendanceRowModel {
@@ -48,6 +53,13 @@ class AttendanceRowModel {
   final int overtimeMinutes;
   final double totalHoursWorked;
   final String? attendanceDocId;
+  final String? shiftId;
+  final bool isOnBreak;
+  final String? currentBreakType;
+  final List<Map<String, dynamic>> breaks;
+  final int totalBreakMinutes;
+  final bool isSplitShift;
+  final List<Map<String, dynamic>> sessions;
   final String? leaveType;
   final String? leaveRequestId;
   final String? note;
@@ -73,6 +85,13 @@ class AttendanceRowModel {
     this.overtimeMinutes = 0,
     this.totalHoursWorked = 0,
     this.attendanceDocId,
+    this.shiftId,
+    this.isOnBreak = false,
+    this.currentBreakType,
+    this.breaks = const [],
+    this.totalBreakMinutes = 0,
+    this.isSplitShift = false,
+    this.sessions = const [],
     this.leaveType,
     this.leaveRequestId,
     this.note,
@@ -169,6 +188,37 @@ class AttendanceRowModel {
     // maxHoursPerDay and adjusted by regularization, matching payroll.
     // [DATA-03 FIX] Recalculate hours dynamically by summing actual breaks array
     // rather than relying only on a stale scalar, falling back to totalBreakMinutes or clock diff.
+    final parsedBreaks = _parseMapList(data['breaks']).map((b) {
+      final rawDur = b['durationMinutes'];
+      if (rawDur is num) {
+        final clamped = rawDur.toInt() < 0 ? 0 : rawDur.toInt();
+        return {...b, 'durationMinutes': clamped};
+      }
+      return b;
+    }).toList();
+
+    int computedBreakMinutes = 0;
+    for (final b in parsedBreaks) {
+      final dur = b['durationMinutes'];
+      if (dur is num) {
+        computedBreakMinutes += dur.toInt() < 0 ? 0 : dur.toInt();
+      } else if (b['start'] != null && b['end'] != null) {
+        final s = HrSafety.date(b['start']);
+        final e = HrSafety.date(b['end']);
+        if (s != null && e != null && e.isAfter(s)) {
+          computedBreakMinutes += e.difference(s).inMinutes;
+        }
+      }
+    }
+    final rawTotalBreak = data['totalBreakMinutes'];
+    final storedBreakMinutes = rawTotalBreak is num
+        ? rawTotalBreak.toInt()
+        : (int.tryParse(rawTotalBreak?.toString() ?? '') ?? 0);
+    final safeStoredBreakMinutes =
+        storedBreakMinutes < 0 ? 0 : storedBreakMinutes;
+    final resolvedTotalBreakMinutes =
+        computedBreakMinutes > 0 ? computedBreakMinutes : safeStoredBreakMinutes;
+
     final rawStored = data['totalHoursWorked'];
     final storedHours = rawStored is num
         ? rawStored.toDouble()
@@ -178,34 +228,14 @@ class AttendanceRowModel {
       totalHours = storedHours;
     } else if (clockIn != null && clockOut != null) {
       final rawDiff = clockOut.difference(clockIn).inSeconds / 3600.0;
-      int breakMinutes = 0;
-      if (data['breaks'] is List) {
-        for (final b in (data['breaks'] as List)) {
-          if (b is Map) {
-            final dur = b['durationMinutes'];
-            if (dur is num) {
-              breakMinutes += dur.toInt();
-            } else if (b['start'] != null && b['end'] != null) {
-              final s = HrSafety.date(b['start']);
-              final e = HrSafety.date(b['end']);
-              if (s != null && e != null && e.isAfter(s)) {
-                breakMinutes += e.difference(s).inMinutes;
-              }
-            }
-          }
-        }
-      }
-      if (breakMinutes == 0) {
-        final rawBreak = data['totalBreakMinutes'];
-        breakMinutes = rawBreak is num
-            ? rawBreak.toInt()
-            : (int.tryParse(rawBreak?.toString() ?? '') ?? 0);
-      }
-      final net = rawDiff - (breakMinutes / 60.0);
+      final net = rawDiff - (resolvedTotalBreakMinutes / 60.0);
       totalHours = net < 0 ? 0.0 : net;
     }
 
     final resolvedDocId = _nonEmpty(HrSafety.text(data['_docId'] ?? data['id'] ?? data['docId']));
+    final parsedSessions = _parseMapList(data['sessions']);
+    final isSplitShift = data['isSplitShift'] == true || parsedSessions.length > 1;
+    final isOnBreak = data['isOnBreak'] == true;
 
     return AttendanceRowModel(
       date: date,
@@ -227,12 +257,19 @@ class AttendanceRowModel {
       isScheduled: isScheduled,
       clockIn: HrSafety.date(data['clockIn']),
       clockOut: HrSafety.date(data['clockOut']),
-      status: normalizeStatus(data['status'], fallback: 'present'),
+      status: normalizeStatus(data['status'], fallback: 'unknown'),
       lateMinutes: HrSafety.integer(data['lateMinutes']),
       earlyLeaveMinutes: HrSafety.integer(data['earlyLeaveMinutes']),
       overtimeMinutes: HrSafety.integer(data['overtimeMinutes']),
       totalHoursWorked: totalHours.isFinite ? totalHours : 0,
       attendanceDocId: resolvedDocId,
+      shiftId: _nonEmpty(HrSafety.text(data['shiftId'])),
+      isOnBreak: isOnBreak,
+      currentBreakType: _nonEmpty(HrSafety.text(data['currentBreakType'])),
+      breaks: parsedBreaks,
+      totalBreakMinutes: resolvedTotalBreakMinutes,
+      isSplitShift: isSplitShift,
+      sessions: parsedSessions,
       leaveType: _nonEmpty(HrSafety.text(data['leaveType'])),
       leaveRequestId: _nonEmpty(HrSafety.text(data['leaveRequestId'])),
       note: _nonEmpty(HrSafety.text(data['note'])),
@@ -259,6 +296,16 @@ class AttendanceRowModel {
       'earlyLeaveMinutes': earlyLeaveMinutes,
       'overtimeMinutes': overtimeMinutes,
       'totalHoursWorked': totalHoursWorked,
+      'isOnBreak': isOnBreak,
+      if (currentBreakType != null) 'currentBreakType': currentBreakType,
+      'breaks': breaks,
+      'totalBreakMinutes': totalBreakMinutes,
+      'isSplitShift': isSplitShift,
+      'sessions': sessions,
+      if (note != null) 'note': note,
+      if (shiftId != null) 'shiftId': shiftId,
+      if (leaveType != null) 'leaveType': leaveType,
+      if (leaveRequestId != null) 'leaveRequestId': leaveRequestId,
       if (attendanceDocId != null) ...{
         '_docId': attendanceDocId,
         'docId': attendanceDocId,
@@ -299,12 +346,13 @@ class AttendanceRowModel {
     QuerySnapshot snapshot,
     List<String> filterBranchIds, {
     String source = 'attendance',
+    bool isSuperAdmin = false,
   }) {
     final records = <Map<String, dynamic>>[];
     for (final doc in snapshot.docs) {
       final record = safeRecordFromDoc(doc, source: source);
       if (record == null) continue;
-      if (matchesBranches(record, filterBranchIds)) {
+      if (matchesBranches(record, filterBranchIds, isSuperAdmin: isSuperAdmin)) {
         records.add(record);
       }
     }
@@ -313,10 +361,11 @@ class AttendanceRowModel {
 
   static bool matchesBranches(
     Map<String, dynamic> record,
-    List<String> filterBranchIds,
-  ) {
+    List<String> filterBranchIds, {
+    bool isSuperAdmin = false,
+  }) {
     final filter = normalizeBranchIds(filterBranchIds);
-    if (filter.isEmpty) return true;
+    if (filter.isEmpty) return isSuperAdmin;
     final recordBranchIds = HrSafety.stringList(record['branchIds']);
     return recordBranchIds.any(filter.contains);
   }
@@ -356,5 +405,18 @@ class AttendanceRowModel {
 
   static List<String> _mergeBranchIds(List<String> a, List<String> b) {
     return normalizeBranchIds([...a, ...b]);
+  }
+
+  static List<Map<String, dynamic>> _parseMapList(dynamic value) {
+    if (value is! List) return const [];
+    final result = <Map<String, dynamic>>[];
+    for (final item in value) {
+      if (item is Map<String, dynamic>) {
+        result.add(Map<String, dynamic>.from(item));
+      } else if (item is Map) {
+        result.add(item.map((k, v) => MapEntry(k.toString(), v)));
+      }
+    }
+    return result;
   }
 }

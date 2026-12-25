@@ -56,7 +56,9 @@ test('POS order delivery access uses active status and standard POS permissions'
   assert.equal(canManagePosOrderDelivery({ role: 'POS User', status: 'inactive' }), false);
   assert.equal(canManagePosOrderDelivery({ role: 'POS User', status: ' INACTIVE ' }), false);
   assert.equal(canManagePosOrderDelivery({ role: 'POS User', isActive: 'false' }), false);
-  assert.equal(canManagePosOrderDelivery({ role: 'chef', permissions: {} }), false);
+  assert.equal(canManagePosOrderDelivery({ role: 'chef', permissions: {} }), true);
+  assert.equal(canManagePosOrderDelivery({ role: 'kitchen_staff', permissions: {} }), true);
+  assert.equal(canManagePosOrderDelivery({ role: 'cleaner', permissions: {} }), false);
 });
 
 test('staff activity check accepts legacy missing flags and rejects malformed explicit flags', () => {

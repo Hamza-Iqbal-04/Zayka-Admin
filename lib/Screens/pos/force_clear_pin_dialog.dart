@@ -13,7 +13,7 @@ Future<String?> showForceClearPinDialog(
   BuildContext context, {
   required String tableName,
   String message =
-      'This will forcefully reset the table status to available and unbind any stuck orders or QR sessions. Default PIN is 1234 if not customized.',
+      'This will forcefully reset the table status to available and unbind any stuck orders or QR sessions.',
 }) {
   return showDialog<String>(
     context: context,
@@ -177,9 +177,9 @@ class _ForceClearPinDialogState extends State<_ForceClearPinDialog> {
                 },
                 decoration: InputDecoration(
                   labelText: 'Manager PIN',
-                  hintText: '4-8 digits (default: 1234)',
+                  hintText: 'Enter 4-8 digit PIN',
                   helperText:
-                      'Default PIN is 1234 if not customized in Table Management',
+                      'Use the branch manager PIN configured in Table Management',
                   prefixIcon: const Icon(Icons.pin_rounded),
                   suffixIcon: IconButton(
                     tooltip: _obscure ? 'Show PIN' : 'Hide PIN',

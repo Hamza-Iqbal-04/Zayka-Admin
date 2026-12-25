@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
@@ -5,6 +7,7 @@ import '../../Models/IngredientModel.dart';
 import '../../Models/expense_model.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../constants.dart';
+import '../../utils/currency_formatter.dart';
 import '../aggregators/aggregator_service.dart';
 import '../expenses/expense_service.dart';
 import 'profit_loss_service.dart';
@@ -23,6 +26,11 @@ class FinancialStatementSnapshot {
   });
 
   bool get hasError => errorMessage != null;
+  bool get recipeStockControlEnabled =>
+      balanceSheet.recipeStockControlEnabled &&
+      incomeStatement.recipeStockControlEnabled;
+  bool get inventoryBasisReliable => balanceSheet.inventoryBasisReliable;
+  bool get isCogsReliable => incomeStatement.isCogsReliable;
 
   factory FinancialStatementSnapshot.empty({String? errorMessage}) {
     final cashFlow = CashFlowStatement.empty();
@@ -55,11 +63,18 @@ class CashFlowStatement {
   final double endingCashBalance;
   final double registerCashBalance;
   final double registerVariance;
+  /// Sum of POS register paid-ins in range (operating drawer cash adjustment).
+  final double registerPaidIns;
+  /// Sum of POS register paid-outs in range (operating drawer cash adjustment).
+  final double registerPaidOuts;
+  /// Sum of POS register cash drops in range (drawer-to-safe transfers).
+  final double registerCashDrops;
   final double aggregatorDeductionsWithheld;
   final double aggregatorReceivableCreated;
   final int cashCollectionOrderCount;
   final int expensePaymentCount;
   final double reconciliationDiscrepancy;
+  final List<String> warnings;
 
   const CashFlowStatement({
     required this.beginningCashBalance,
@@ -81,11 +96,15 @@ class CashFlowStatement {
     required this.endingCashBalance,
     required this.registerCashBalance,
     required this.registerVariance,
+    this.registerPaidIns = 0,
+    this.registerPaidOuts = 0,
+    this.registerCashDrops = 0,
     required this.aggregatorDeductionsWithheld,
     required this.aggregatorReceivableCreated,
     required this.cashCollectionOrderCount,
     required this.expensePaymentCount,
     this.reconciliationDiscrepancy = 0,
+    this.warnings = const [],
   });
 
   factory CashFlowStatement.empty() => const CashFlowStatement(
@@ -108,11 +127,15 @@ class CashFlowStatement {
         endingCashBalance: 0,
         registerCashBalance: 0,
         registerVariance: 0,
+        registerPaidIns: 0,
+        registerPaidOuts: 0,
+        registerCashDrops: 0,
         aggregatorDeductionsWithheld: 0,
         aggregatorReceivableCreated: 0,
         cashCollectionOrderCount: 0,
         expensePaymentCount: 0,
         reconciliationDiscrepancy: 0,
+        warnings: [],
       );
 }
 
@@ -128,6 +151,10 @@ class BalanceSheetStatement {
   final double supplierPayable;
   final double payrollPayable;
   final double accruedExpenses;
+  /// Collected output tax/VAT liability less recorded tax remittances as of [asOf].
+  final double taxPayable;
+  /// Collected staff tips liability less recorded tip payouts as of [asOf].
+  final double tipsPayable;
   final double totalLiabilities;
   final double currentPeriodNetIncome;
   final double retainedEarningsEstimate;
@@ -136,6 +163,16 @@ class BalanceSheetStatement {
   final double balanceCheck;
   final int openCustomerInvoiceCount;
   final int openSupplierDocumentCount;
+  final double walletPointsLiability;
+  final double companyPrepaidWalletBalance;
+  /// False when recipe stock control is disabled (purchase-only inventory) or
+  /// when historical inventory-as-of lookup fell back/failed.
+  final bool inventoryBasisReliable;
+  /// Whether `supply_chain.recipes` stock control is enabled.
+  final bool recipeStockControlEnabled;
+  /// True when the historical inventory-as-of ledger query failed.
+  final bool inventoryAsOfFallbackUsed;
+  final List<String> warnings;
 
   const BalanceSheetStatement({
     required this.asOf,
@@ -149,6 +186,8 @@ class BalanceSheetStatement {
     required this.supplierPayable,
     required this.payrollPayable,
     required this.accruedExpenses,
+    this.taxPayable = 0.0,
+    this.tipsPayable = 0.0,
     required this.totalLiabilities,
     required this.currentPeriodNetIncome,
     required this.retainedEarningsEstimate,
@@ -157,6 +196,12 @@ class BalanceSheetStatement {
     required this.balanceCheck,
     required this.openCustomerInvoiceCount,
     required this.openSupplierDocumentCount,
+    this.walletPointsLiability = 0.0,
+    this.companyPrepaidWalletBalance = 0.0,
+    this.inventoryBasisReliable = true,
+    this.recipeStockControlEnabled = true,
+    this.inventoryAsOfFallbackUsed = false,
+    this.warnings = const [],
   });
 
   factory BalanceSheetStatement.empty({DateTime? asOf}) {
@@ -173,6 +218,8 @@ class BalanceSheetStatement {
       supplierPayable: 0,
       payrollPayable: 0,
       accruedExpenses: 0,
+      taxPayable: 0,
+      tipsPayable: 0,
       totalLiabilities: 0,
       currentPeriodNetIncome: 0,
       retainedEarningsEstimate: 0,
@@ -181,6 +228,12 @@ class BalanceSheetStatement {
       balanceCheck: 0,
       openCustomerInvoiceCount: 0,
       openSupplierDocumentCount: 0,
+      walletPointsLiability: 0,
+      companyPrepaidWalletBalance: 0,
+      inventoryBasisReliable: true,
+      recipeStockControlEnabled: true,
+      inventoryAsOfFallbackUsed: false,
+      warnings: const [],
     );
   }
 
@@ -195,10 +248,26 @@ class _PaymentBreakdown {
   double aggregator = 0;
   double other = 0;
 
+  double get cashEquivalentTotal =>
+      cash + card + online + aggregator + other;
+
   double get total => cash + card + online + wallet + aggregator + other;
+
+  void scale(double factor) {
+    final safe = factor.isFinite ? factor.clamp(0.0, 1.0).toDouble() : 0.0;
+    cash *= safe;
+    card *= safe;
+    online *= safe;
+    wallet *= safe;
+    aggregator *= safe;
+    other *= safe;
+  }
 }
 
 class FinancialStatementService {
+  static const int _kCacheSchemaVersion = 2;
+  static const int _kStockMovementFallbackMaxPages = 5;
+
   final FirebaseFirestore _db;
 
   FinancialStatementService({FirebaseFirestore? firestore})
@@ -217,12 +286,15 @@ class FinancialStatementService {
       final endOfDay = TimeUtils.endOfRestaurantDay(end);
 
       final isFullMonth = _isFullCalendarMonth(startOfDay, endOfDay);
-      final now = DateTime.now();
+      final now = TimeUtils.nowQatar();
+      final endInTz = TimeUtils.getRestaurantTime(endOfDay);
       final isCompleted = isFullMonth &&
-          (endOfDay.year < now.year ||
-              (endOfDay.year == now.year && endOfDay.month < now.month));
+          (endInTz.year < now.year ||
+              (endInTz.year == now.year && endInTz.month < now.month));
 
-      final cacheId = _cacheKey(normalizedBranchIds, startOfDay.year, startOfDay.month);
+      final startInTz = TimeUtils.getRestaurantTime(startOfDay);
+      final cacheId =
+          _cacheKey(normalizedBranchIds, startInTz.year, startInTz.month);
       final cacheRef = _db.collection('financial_statement_cache').doc(cacheId);
 
       if (isCompleted) {
@@ -230,10 +302,14 @@ class FinancialStatementService {
           final cacheSnap = await cacheRef.get();
           if (cacheSnap.exists) {
             final data = cacheSnap.data()!;
+            final schemaVersion = _safeInt(data['schemaVersion']);
             final inc = data['incomeStatement'];
             final cf = data['cashFlow'];
             final bs = data['balanceSheet'];
-            if (inc is Map && cf is Map && bs is Map) {
+            if (schemaVersion == _kCacheSchemaVersion &&
+                inc is Map &&
+                cf is Map &&
+                bs is Map) {
               return FinancialStatementSnapshot(
                 incomeStatement: ProfitLossSnapshot.fromMap(
                     Map<String, dynamic>.from(inc)),
@@ -250,12 +326,7 @@ class FinancialStatementService {
 
       final results = await Future.wait([
         AggregatorService().getConfigsOnce(),
-        ProfitLossService().getPnLSnapshot(
-          normalizedBranchIds,
-          startOfDay,
-          endOfDay,
-        ),
-        _fetchOrdersForRange(
+        _fetchOrderDocsForRange(
           normalizedBranchIds,
           startOfDay,
           endOfDay,
@@ -264,9 +335,20 @@ class FinancialStatementService {
       ]);
 
       final configs = results[0] as List<AggregatorConfig>;
-      final pnl = results[1] as ProfitLossSnapshot;
-      final periodOrders = results[2] as List<Map<String, dynamic>>;
-      final expenseDocs = results[3] as List<ExpenseModel>;
+      final periodOrderDocs =
+          results[1] as List<QueryDocumentSnapshot<Map<String, dynamic>>>;
+      final periodOrders = periodOrderDocs
+          .map((doc) => <String, dynamic>{'docId': doc.id, ...doc.data()})
+          .toList();
+      final expenseDocs = results[2] as List<ExpenseModel>;
+
+      // Reuse already-loaded order docs inside P&L to eliminate duplicate Scans.
+      final pnl = await ProfitLossService().getPnLSnapshot(
+        normalizedBranchIds,
+        startOfDay,
+        endOfDay,
+        preloadedOrders: periodOrderDocs,
+      );
 
       final cashFlow = await _buildCashFlow(
         branchIds: normalizedBranchIds,
@@ -279,8 +361,10 @@ class FinancialStatementService {
 
       final balanceSheet = await _buildBalanceSheet(
         branchIds: normalizedBranchIds,
+        start: startOfDay,
         asOf: endOfDay,
         pnl: pnl,
+        endingCashBalance: cashFlow.endingCashBalance,
         expenseDocs: expenseDocs,
         configs: configs,
       );
@@ -294,6 +378,7 @@ class FinancialStatementService {
       if (isCompleted) {
         try {
           await cacheRef.set({
+            'schemaVersion': _kCacheSchemaVersion,
             'incomeStatement': pnl.toMap(),
             'cashFlow': cashFlowToMap(cashFlow),
             'balanceSheet': balanceSheetToMap(balanceSheet),
@@ -322,24 +407,39 @@ class FinancialStatementService {
     required List<ExpenseModel> expenseDocs,
     required List<AggregatorConfig> configs,
   }) async {
+    final warnings = <String>[];
     final beginningCash = await _cashEquivalentBalanceAsOf(
       start.subtract(const Duration(microseconds: 1)),
       branchIds,
       configs,
       expenseDocs: expenseDocs,
+      warnings: warnings,
     );
     final endingCash = await _cashEquivalentBalanceAsOf(
       end,
       branchIds,
       configs,
       expenseDocs: expenseDocs,
+      warnings: warnings,
     );
-    final registerCash = await _cashBalanceAsOf(end, branchIds);
-    final registerVariance = await _registerVarianceForRange(
+    final registerCash = await _cashBalanceAsOf(end, branchIds, warnings: warnings);
+    final registerActivity = await _registerActivityForRange(
       start: start,
       end: end,
       branchIds: branchIds,
+      warnings: warnings,
     );
+    final registerVariance = registerActivity.variance;
+    if (registerActivity.paidIns > 0 ||
+        registerActivity.paidOuts > 0 ||
+        registerActivity.cashDrops > 0) {
+      warnings.add(
+        'POS register drawer adjustments in period: '
+        'paid-ins ${registerActivity.paidIns.toStringAsFixed(2)}, '
+        'paid-outs ${registerActivity.paidOuts.toStringAsFixed(2)}, '
+        'cash drops ${registerActivity.cashDrops.toStringAsFixed(2)}.',
+      );
+    }
 
     final collections = _PaymentBreakdown();
     double aggregatorDeductionsWithheld = 0;
@@ -353,14 +453,16 @@ class FinancialStatementService {
         configs: configs,
       );
       final payments = _paymentBreakdownForOrder(order, charge);
-      if (payments.total > 0) {
+      if (payments.cashEquivalentTotal > 0 || payments.wallet > 0) {
         collections.cash += payments.cash;
         collections.card += payments.card;
         collections.online += payments.online;
         collections.wallet += payments.wallet;
         collections.aggregator += payments.aggregator;
         collections.other += payments.other;
-        cashCollectionOrderCount++;
+        if (payments.cashEquivalentTotal > 0) {
+          cashCollectionOrderCount++;
+        }
       }
 
       if (charge.isAggregator) {
@@ -397,7 +499,8 @@ class FinancialStatementService {
       }
     }
 
-    final inflow = _roundMoney(collections.total);
+    // Exclude non-cash loyalty/points/wallet redemptions from Cash & Cash Equivalents inflow.
+    final inflow = _roundMoney(collections.cashEquivalentTotal);
     final outflow = _roundMoney(paidOperating + paidSupplier + paidPayroll);
     final netOperations = _roundMoney(inflow - outflow);
     const investing = 0.0;
@@ -429,21 +532,28 @@ class FinancialStatementService {
       endingCashBalance: _roundMoney(endingCash),
       registerCashBalance: _roundMoney(registerCash),
       registerVariance: _roundMoney(registerVariance),
+      registerPaidIns: registerActivity.paidIns,
+      registerPaidOuts: registerActivity.paidOuts,
+      registerCashDrops: registerActivity.cashDrops,
       aggregatorDeductionsWithheld: _roundMoney(aggregatorDeductionsWithheld),
       aggregatorReceivableCreated: _roundMoney(aggregatorReceivableCreated),
       cashCollectionOrderCount: cashCollectionOrderCount,
       expensePaymentCount: expensePaymentCount,
       reconciliationDiscrepancy: reconciliationDiscrepancy,
+      warnings: warnings,
     );
   }
 
   Future<BalanceSheetStatement> _buildBalanceSheet({
     required List<String> branchIds,
+    required DateTime start,
     required DateTime asOf,
     required ProfitLossSnapshot pnl,
+    required double endingCashBalance,
     required List<ExpenseModel> expenseDocs,
     required List<AggregatorConfig> configs,
   }) async {
+    final warnings = <String>[];
     // ── BS-1 FIX: Use receivable-focused queries instead of fetching all
     // historical orders with a hard 5000-doc limit. This ensures no
     // receivables are missed for high-volume businesses.
@@ -451,12 +561,45 @@ class FinancialStatementService {
       branchIds: branchIds,
       asOf: asOf,
       configs: configs,
+      warnings: warnings,
     );
     final customerReceivable = receivableResult.customerReceivable;
     final aggregatorReceivable = receivableResult.aggregatorReceivable;
     final openCustomerInvoices = receivableResult.openInvoiceCount;
 
-    final inventoryValue = await _inventoryValueAsOf(branchIds, asOf);
+    final settledTaxAndTips = _settledTaxAndTipsAsOf(expenseDocs, asOf, branchIds);
+    final taxPayable = _roundMoney(
+      (receivableResult.collectedTax - settledTaxAndTips.taxSettled)
+          .clamp(0.0, double.infinity)
+          .toDouble(),
+    );
+    final tipsPayable = _roundMoney(
+      (receivableResult.collectedTips - settledTaxAndTips.tipsSettled)
+          .clamp(0.0, double.infinity)
+          .toDouble(),
+    );
+
+    final recipeStockControlEnabled = pnl.recipeStockControlEnabled;
+    final inventoryResult = await _inventoryValueAsOf(
+      branchIds,
+      asOf,
+      warnings: warnings,
+    );
+    final inventoryValue = inventoryResult.value;
+    final inventoryAsOfFallbackUsed = inventoryResult.fallbackUsed;
+    final inventoryBasisReliable =
+        recipeStockControlEnabled && !inventoryAsOfFallbackUsed;
+    if (!recipeStockControlEnabled) {
+      warnings.add(
+        'Recipe stock control is disabled: Inventory Asset reflects purchases only (not reduced by recipe sales) and may overstate Inventory and Equity until a physical stocktake is performed.',
+      );
+    }
+
+    final walletBalances = await _fetchWalletBalancesSafe(
+      branchIds,
+      warnings: warnings,
+    );
+
     final expensePayables = _expensePayablesAsOf(
       expenseDocs,
       asOf,
@@ -466,11 +609,13 @@ class FinancialStatementService {
       branchIds,
       asOf,
       expenseDocs,
+      warnings: warnings,
     );
     final payrollPayable = await _payrollPayableAsOf(
       branchIds,
       asOf,
       expenseDocs,
+      warnings: warnings,
     );
 
     final accountsPayable = _roundMoney(
@@ -480,12 +625,8 @@ class FinancialStatementService {
       expensePayables['accruedExpenses'] ?? 0,
     );
 
-    final cash = await _cashEquivalentBalanceAsOf(
-      asOf,
-      branchIds,
-      configs,
-      expenseDocs: expenseDocs,
-    );
+    // Reuse Cash Flow ending cash balance to avoid a duplicate full-history scan.
+    final cash = _roundMoney(endingCashBalance);
     final ar = _roundMoney(customerReceivable);
     final aggAr = _roundMoney(aggregatorReceivable);
     final inventory = _roundMoney(inventoryValue);
@@ -496,15 +637,20 @@ class FinancialStatementService {
       accountsPayable +
           supplierPayables.amount +
           payrollPayable +
-          accruedExpenses,
+          accruedExpenses +
+          taxPayable +
+          tipsPayable,
     );
 
-    // ── BS-2 FIX: Compute retained earnings independently from cumulative
-    // historical net income (all prior months), so the balance sheet
-    // identity (Assets = Liabilities + Equity) is genuinely verified
-    // rather than being tautologically true.
-    final retainedEarnings =
-        await _computeRetainedEarnings(branchIds, asOf, pnl);
+    // ── BS-2 FIX: Compute retained earnings strictly prior to [start] so
+    // cross-month periods never double-count and mid-month ranges have no gap.
+    final retainedEarnings = await _computeRetainedEarnings(
+      branchIds,
+      start,
+      asOf,
+      pnl,
+      warnings: warnings,
+    );
     final totalEquity =
         _roundMoney(retainedEarnings + pnl.netProfit);
     // balanceCheck should be zero if books are balanced.
@@ -524,6 +670,8 @@ class FinancialStatementService {
       supplierPayable: supplierPayables.amount,
       payrollPayable: _roundMoney(payrollPayable),
       accruedExpenses: accruedExpenses,
+      taxPayable: taxPayable,
+      tipsPayable: tipsPayable,
       totalLiabilities: totalLiabilities,
       currentPeriodNetIncome: _roundMoney(pnl.netProfit),
       retainedEarningsEstimate: retainedEarnings,
@@ -532,10 +680,17 @@ class FinancialStatementService {
       balanceCheck: balanceCheck,
       openCustomerInvoiceCount: openCustomerInvoices,
       openSupplierDocumentCount: supplierPayables.count,
+      walletPointsLiability: walletBalances.walletPointsLiability,
+      companyPrepaidWalletBalance: walletBalances.companyPrepaidWalletBalance,
+      inventoryBasisReliable: inventoryBasisReliable,
+      recipeStockControlEnabled: recipeStockControlEnabled,
+      inventoryAsOfFallbackUsed: inventoryAsOfFallbackUsed,
+      warnings: warnings,
     );
   }
 
-  Future<List<Map<String, dynamic>>> _fetchOrdersForRange(
+  Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      _fetchOrderDocsForRange(
     List<String> branchIds,
     DateTime start,
     DateTime end,
@@ -546,7 +701,35 @@ class FinancialStatementService {
         .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
         .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(end));
 
-    return _fetchOrderMaps(base, normalized);
+    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+    if (normalized.isEmpty) {
+      final snap = await base.get();
+      for (final doc in snap.docs) {
+        docsById[doc.id] = doc;
+      }
+    } else {
+      for (var i = 0; i < normalized.length; i += 10) {
+        final chunk = normalized.sublist(
+          i,
+          (i + 10).clamp(0, normalized.length),
+        );
+        final snap =
+            await base.where('branchIds', arrayContainsAny: chunk).get();
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+      }
+    }
+    return docsById.values.toList();
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchOrdersForRange(
+    List<String> branchIds,
+    DateTime start,
+    DateTime end,
+  ) async {
+    final docs = await _fetchOrderDocsForRange(branchIds, start, end);
+    return docs.map((doc) => <String, dynamic>{'docId': doc.id, ...doc.data()}).toList();
   }
 
   Future<List<Map<String, dynamic>>> _fetchOrdersUpTo(
@@ -605,11 +788,14 @@ class FinancialStatementService {
     required List<String> branchIds,
     required DateTime asOf,
     required List<AggregatorConfig> configs,
+    List<String>? warnings,
   }) async {
     try {
       final normalized = ExpenseService.normalizeBranchIds(branchIds);
       double customerReceivable = 0;
       double aggregatorReceivable = 0;
+      double collectedTax = 0;
+      double collectedTips = 0;
       int openInvoiceCount = 0;
 
       // Paginate each query chunk independently so >10 branches never lose
@@ -648,6 +834,32 @@ class FinancialStatementService {
             if (!seenDocIds.add(doc.id)) continue;
             final data = <String, dynamic>{'docId': doc.id, ...doc.data()};
             if (!_isRevenueOrder(data)) continue;
+            // Accumulate output tax/VAT & staff tips collected (cash-settled or billed)
+            // minus proportional refunds so Balance Sheet carries matching liabilities.
+            final rawOrderTotal = _orderTotal(data);
+            final orderRefund = _firstPositive([
+              data['refundAmount'],
+              data['refundedAmount'],
+            ]).clamp(0.0, rawOrderTotal > 0 ? rawOrderTotal : double.infinity).toDouble();
+            final retainedRatio = rawOrderTotal > 0
+                ? ((rawOrderTotal - orderRefund) / rawOrderTotal)
+                    .clamp(0.0, 1.0)
+                    .toDouble()
+                : 1.0;
+            final orderTax = _firstPositive([
+              data['taxAmount'],
+              data['vatAmount'],
+              data['totalTax'],
+            ]);
+            final orderTips = _firstPositive([
+              data['tipAmount'],
+              data['tips'],
+              data['driverTip'],
+              data['staffTip'],
+            ]);
+            if (orderTax > 0) collectedTax += orderTax * retainedRatio;
+            if (orderTips > 0) collectedTips += orderTips * retainedRatio;
+
             final charge = AggregatorService.calculateOrderCharge(
               data,
               configs: configs,
@@ -674,83 +886,132 @@ class FinancialStatementService {
         _roundMoney(customerReceivable),
         _roundMoney(aggregatorReceivable),
         openInvoiceCount,
+        collectedTax: _roundMoney(collectedTax),
+        collectedTips: _roundMoney(collectedTips),
       );
     } catch (e) {
       debugPrint('FinancialStatementService receivable computation error: $e');
+      warnings?.add('Receivables computation failed; AR values may be incomplete.');
       return const _ReceivableResult(0, 0, 0);
     }
   }
 
-  /// BS-2 FIX: Compute retained earnings independently by summing net income
-  /// from all completed prior months. This ensures the balance sheet identity
-  /// (Assets = Liabilities + Equity) is a genuine verification rather than
-  /// being tautologically true.
+  /// BS-2 FIX: Compute retained earnings strictly prior to [start] (using
+  /// restaurant-day boundaries) so cross-month ranges never double-count and
+  /// mid-month ranges have no gap.
   Future<double> _computeRetainedEarnings(
     List<String> branchIds,
+    DateTime start,
     DateTime asOf,
-    ProfitLossSnapshot currentPnl,
-  ) async {
+    ProfitLossSnapshot currentPnl, {
+    List<String>? warnings,
+  }) async {
     try {
-      // Determine the start of the current period (month). Retained earnings
-      // = cumulative net income of all *prior* completed months.
-      final currentMonthStart = DateTime(asOf.year, asOf.month, 1);
-
-      // Look back through business history (up to 10 years max)
-      var lookbackStart = DateTime(
-        currentMonthStart.year - 10,
-        currentMonthStart.month,
-        1,
+      final startInTz = TimeUtils.getRestaurantTime(start);
+      final periodStart = TimeUtils.startOfRestaurantDay(startInTz);
+      final priorEnd = TimeUtils.endOfRestaurantDay(
+        TimeUtils.restaurantDateTime(
+          startInTz.year,
+          startInTz.month,
+          startInTz.day - 1,
+        ),
+      );
+      final startMonthFirst = TimeUtils.startOfRestaurantDay(
+        TimeUtils.restaurantDateTime(startInTz.year, startInTz.month, 1),
       );
 
-      // Short-circuit: determine earliest order/activity date scoped to branches
+      // Look back through business history (up to 10 years max)
+      var lookbackStart = TimeUtils.startOfRestaurantDay(
+        TimeUtils.restaurantDateTime(startInTz.year - 10, startInTz.month, 1),
+      );
+
+      // Short-circuit: determine earliest order date scoped to branches (chunked if > 10)
       final normalizedForEarliest = ExpenseService.normalizeBranchIds(branchIds);
       try {
-        Query<Map<String, dynamic>> earliestQuery = _db
+        DateTime? earliestOrderDate;
+        final earliestBase = _db
             .collection(AppConstants.collectionOrders)
             .orderBy('timestamp', descending: false)
             .limit(1);
-        if (normalizedForEarliest.isNotEmpty &&
-            normalizedForEarliest.length <= 10) {
-          earliestQuery = earliestQuery.where(
-            'branchIds',
-            arrayContainsAny: normalizedForEarliest,
-          );
-        }
-        final earliestOrderSnap = await earliestQuery.get();
-        if (earliestOrderSnap.docs.isNotEmpty) {
-          final ts = earliestOrderSnap.docs.first.data()['timestamp'];
-          final orderDate = ts is Timestamp
-              ? ts.toDate()
-              : (ts is DateTime ? ts : null);
-          if (orderDate != null) {
-            final earliestMonth = DateTime(orderDate.year, orderDate.month, 1);
-            if (earliestMonth.isAfter(lookbackStart)) {
-              lookbackStart = earliestMonth;
+        if (normalizedForEarliest.isEmpty) {
+          final snap = await earliestBase.get();
+          if (snap.docs.isNotEmpty) {
+            earliestOrderDate = _date(snap.docs.first.data()['timestamp']);
+          }
+        } else {
+          for (var i = 0; i < normalizedForEarliest.length; i += 10) {
+            final chunk = normalizedForEarliest.sublist(
+              i,
+              (i + 10).clamp(0, normalizedForEarliest.length),
+            );
+            final snap = await earliestBase
+                .where('branchIds', arrayContainsAny: chunk)
+                .get();
+            if (snap.docs.isNotEmpty) {
+              final d = _date(snap.docs.first.data()['timestamp']);
+              if (d != null &&
+                  (earliestOrderDate == null || d.isBefore(earliestOrderDate))) {
+                earliestOrderDate = d;
+              }
             }
+          }
+        }
+        if (earliestOrderDate != null) {
+          final earliestInTz = TimeUtils.getRestaurantTime(earliestOrderDate);
+          final earliestMonth = TimeUtils.startOfRestaurantDay(
+            TimeUtils.restaurantDateTime(
+              earliestInTz.year,
+              earliestInTz.month,
+              1,
+            ),
+          );
+          if (earliestMonth.isAfter(lookbackStart)) {
+            lookbackStart = earliestMonth;
           }
         }
       } catch (e) {
         debugPrint('Earliest order lookup skipped: $e');
       }
 
-      // If current period is the first month (or very early), no prior
-      // retained earnings exist.
-      if (!currentMonthStart.isAfter(lookbackStart)) return 0;
+      if (!periodStart.isAfter(lookbackStart)) return 0;
 
-      // Collect all monthly ranges to evaluate
-      final monthRanges = <({DateTime start, DateTime end})>[];
-      var cursor = DateTime(lookbackStart.year, lookbackStart.month, 1);
-      while (cursor.isBefore(currentMonthStart)) {
-        final monthEnd =
-            DateTime(cursor.year, cursor.month + 1, 0, 23, 59, 59);
-        monthRanges.add((start: cursor, end: monthEnd));
-        cursor = DateTime(cursor.year, cursor.month + 1, 1);
+      // Full prior calendar months strictly before start's month
+      final monthRanges = <({DateTime start, DateTime end, bool fullMonth})>[];
+      final lookbackInTz = TimeUtils.getRestaurantTime(lookbackStart);
+      var cursor = TimeUtils.restaurantDateTime(
+        lookbackInTz.year,
+        lookbackInTz.month,
+        1,
+      );
+      final startMonthDate = TimeUtils.restaurantDateTime(
+        startInTz.year,
+        startInTz.month,
+        1,
+      );
+      while (cursor.isBefore(startMonthDate)) {
+        final rangeStart = TimeUtils.startOfRestaurantDay(cursor);
+        final lastDay = TimeUtils.restaurantDateTime(
+          cursor.year,
+          cursor.month + 1,
+          0,
+        );
+        final rangeEnd = TimeUtils.endOfRestaurantDay(lastDay);
+        monthRanges.add((start: rangeStart, end: rangeEnd, fullMonth: true));
+        cursor = TimeUtils.restaurantDateTime(cursor.year, cursor.month + 1, 1);
+      }
+
+      // If start is mid-month, include the partial prior slice [1st .. start - 1 day]
+      if (startInTz.day > 1 && !priorEnd.isBefore(startMonthFirst)) {
+        monthRanges.add((
+          start: startMonthFirst,
+          end: priorEnd,
+          fullMonth: false,
+        ));
       }
 
       double cumulativeNetIncome = 0;
       final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
 
-      // Process in batches of 6 months, checking cache first
       for (var i = 0; i < monthRanges.length; i += 6) {
         final batch = monthRanges.sublist(
           i,
@@ -758,24 +1019,28 @@ class FinancialStatementService {
         );
 
         final batchResults = await Future.wait(batch.map((range) async {
-          // Check financial_statement_cache first
-          final cacheId = _cacheKey(
-              normalizedBranchIds, range.start.year, range.start.month);
-          try {
-            final cacheSnap = await _db
-                .collection('financial_statement_cache')
-                .doc(cacheId)
-                .get();
-            if (cacheSnap.exists) {
-              final data = cacheSnap.data();
-              final inc = data?['incomeStatement'];
-              if (inc is Map && inc['netProfit'] is num) {
-                return (inc['netProfit'] as num).toDouble();
+          if (range.fullMonth) {
+            final rangeStartInTz = TimeUtils.getRestaurantTime(range.start);
+            final cacheId = _cacheKey(
+              normalizedBranchIds,
+              rangeStartInTz.year,
+              rangeStartInTz.month,
+            );
+            try {
+              final cacheSnap = await _db
+                  .collection('financial_statement_cache')
+                  .doc(cacheId)
+                  .get();
+              if (cacheSnap.exists) {
+                final data = cacheSnap.data();
+                final inc = data?['incomeStatement'];
+                if (inc is Map && inc['netProfit'] is num) {
+                  return _safeDouble(inc['netProfit']);
+                }
               }
-            }
-          } catch (_) {}
+            } catch (_) {}
+          }
 
-          // Fall back to computing P&L snapshot for the month
           final pnl = await ProfitLossService().getPnLSnapshot(
             branchIds,
             range.start,
@@ -792,38 +1057,9 @@ class FinancialStatementService {
       return _roundMoney(cumulativeNetIncome);
     } catch (e) {
       debugPrint('FinancialStatementService retained earnings error: $e');
+      warnings?.add('Retained earnings computation failed; equity may be understated.');
       return 0;
     }
-  }
-
-  Future<List<Map<String, dynamic>>> _fetchOrderMaps(
-    Query<Map<String, dynamic>> base,
-    List<String> branchIds,
-  ) async {
-    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
-    if (branchIds.isEmpty) {
-      final snap = await base.get();
-      for (final doc in snap.docs) {
-        docsById[doc.id] = doc;
-      }
-    } else {
-      for (var i = 0; i < branchIds.length; i += 10) {
-        final chunk = branchIds.sublist(
-          i,
-          (i + 10).clamp(0, branchIds.length),
-        );
-        final snap =
-            await base.where('branchIds', arrayContainsAny: chunk).get();
-        for (final doc in snap.docs) {
-          docsById[doc.id] = doc;
-        }
-      }
-    }
-
-    return docsById.values.map((doc) {
-      final data = doc.data();
-      return {'docId': doc.id, ...data};
-    }).toList();
   }
 
   Future<List<ExpenseModel>> _fetchExpensesForScope(
@@ -855,7 +1091,11 @@ class FinancialStatementService {
     return docsById.values.map(ExpenseModel.fromFirestore).toList();
   }
 
-  Future<double> _cashBalanceAsOf(DateTime asOf, List<String> branchIds) async {
+  Future<double> _cashBalanceAsOf(
+    DateTime asOf,
+    List<String> branchIds, {
+    List<String>? warnings,
+  }) async {
     try {
       final docs = await _fetchRegisterDocs(branchIds: branchIds, end: asOf);
       final latestByBranch = <String, ({String docId, Map<String, dynamic> data})>{};
@@ -880,28 +1120,52 @@ class FinancialStatementService {
         final data = entry.data;
         final closedAt = _date(data['closedAt']);
         if (closedAt != null && !closedAt.isAfter(asOf)) {
-          total += _safeDouble(data['closingBalance']);
+          total += _firstPresentDouble([data['closingBalance']]) ?? 0.0;
           continue;
         }
-        if (data.containsKey('expectedCashBalance') &&
-            data['expectedCashBalance'] != null) {
-          total += _safeDouble(data['expectedCashBalance']);
-          continue;
-        }
-        total += _safeDouble(data['openingBalance']);
+        // Prefer canonical expectedBalance (preserving 0.0), then expectedCashBalance,
+        // then compute from drawer totals.
+        final expected = _expectedRegisterCash(data);
+        total += expected;
       }
       return _roundMoney(total);
     } catch (e) {
       debugPrint('FinancialStatementService cash balance error: $e');
+      warnings?.add('Register cash balance lookup failed; register cash shown as 0.');
       return 0;
     }
   }
+
+  @visibleForTesting
+  static double expectedRegisterCashFor(Map<String, dynamic> data) {
+    final explicit = _firstPresentDoubleStatic([
+      data['expectedBalance'],
+      data['expectedCashBalance'],
+    ]);
+    if (explicit != null) return explicit;
+    final totalCashRefunds = safeDoubleValue(data['totalCashRefunds']);
+    final totalNonCashRefunds = safeDoubleValue(data['totalNonCashRefunds']);
+    final effectiveCashRefunds =
+        (totalCashRefunds > 0 || totalNonCashRefunds > 0)
+            ? totalCashRefunds
+            : safeDoubleValue(data['totalRefunds']);
+    return safeDoubleValue(data['openingBalance']) +
+        safeDoubleValue(data['totalCashSales']) +
+        safeDoubleValue(data['totalPaidIns']) -
+        safeDoubleValue(data['totalCashDrops']) -
+        safeDoubleValue(data['totalPaidOuts']) -
+        effectiveCashRefunds;
+  }
+
+  double _expectedRegisterCash(Map<String, dynamic> data) =>
+      expectedRegisterCashFor(data);
 
   Future<double> _cashEquivalentBalanceAsOf(
     DateTime asOf,
     List<String> branchIds,
     List<AggregatorConfig> configs, {
     List<ExpenseModel>? expenseDocs,
+    List<String>? warnings,
   }) async {
     try {
       final anchor = await _findLatestCashAnchor(branchIds, asOf);
@@ -948,14 +1212,16 @@ class FinancialStatementService {
         }
       }
 
+      // Exclude non-cash loyalty/points/wallet tenders from cash & cash equivalents.
       if (playForwardStart != null) {
-        return _roundMoney(baseCash + collections.total - paidOut);
+        return _roundMoney(baseCash + collections.cashEquivalentTotal - paidOut);
       } else {
         final initialFloat = await _initialRegisterFloatAsOf(asOf, branchIds);
-        return _roundMoney(initialFloat + collections.total - paidOut);
+        return _roundMoney(initialFloat + collections.cashEquivalentTotal - paidOut);
       }
     } catch (e) {
       debugPrint('FinancialStatementService cash equivalent error: $e');
+      warnings?.add('Cash equivalent balance computation failed as of ${asOf.toIso8601String()}.');
       return 0;
     }
   }
@@ -996,10 +1262,11 @@ class FinancialStatementService {
     }
   }
 
-  Future<double> _registerVarianceForRange({
+  Future<_RegisterActivitySummary> _registerActivityForRange({
     required DateTime start,
     required DateTime end,
     required List<String> branchIds,
+    List<String>? warnings,
   }) async {
     try {
       final docs = await _fetchRegisterDocs(
@@ -1007,25 +1274,188 @@ class FinancialStatementService {
         end: end,
       );
       double variance = 0;
+      double paidIns = 0;
+      double paidOuts = 0;
+      double cashDrops = 0;
       for (final doc in docs) {
         final data = doc.data();
         final closedAt = _date(data['closedAt']);
-        if (closedAt == null ||
-            closedAt.isBefore(start) ||
-            closedAt.isAfter(end)) {
+        final openedAt = _date(data['openedAt']);
+        if (closedAt != null &&
+            !closedAt.isBefore(start) &&
+            !closedAt.isAfter(end)) {
+          final closing = _firstPresentDouble([data['closingBalance']]) ?? 0.0;
+          final expectedCash = _expectedRegisterCash(data);
+          variance += closing - expectedCash;
+        }
+        final movements = data['cashMovements'];
+        if (movements is Iterable && movements.isNotEmpty) {
+          for (final raw in movements) {
+            if (raw is! Map) continue;
+            final mv = Map<String, dynamic>.from(raw);
+            final ts = _date(mv['timestamp'] ?? mv['createdAt']) ??
+                closedAt ??
+                openedAt;
+            if (ts != null && (ts.isBefore(start) || ts.isAfter(end))) {
+              continue;
+            }
+            final amt = _safeDouble(mv['amount']);
+            if (amt <= 0) continue;
+            final type = (mv['type'] ?? '').toString().toLowerCase().trim();
+            if (type == 'paid_in') {
+              paidIns += amt;
+            } else if (type == 'paid_out') {
+              paidOuts += amt;
+            } else if (type == 'cash_drop' || type == 'safe_drop') {
+              cashDrops += amt;
+            }
+          }
+        } else if (openedAt != null &&
+            !openedAt.isBefore(start) &&
+            !openedAt.isAfter(end)) {
+          paidIns += _safeDouble(data['totalPaidIns']);
+          paidOuts += _safeDouble(data['totalPaidOuts']);
+          cashDrops += _safeDouble(data['totalCashDrops']);
+        }
+      }
+      return _RegisterActivitySummary(
+        variance: _roundMoney(variance),
+        paidIns: _roundMoney(paidIns),
+        paidOuts: _roundMoney(paidOuts),
+        cashDrops: _roundMoney(cashDrops),
+      );
+    } catch (e) {
+      debugPrint('FinancialStatementService register activity error: $e');
+      warnings?.add('Register variance and drawer adjustment calculation failed.');
+      return const _RegisterActivitySummary();
+    }
+  }
+
+  _SettledTaxAndTips _settledTaxAndTipsAsOf(
+    List<ExpenseModel> expenseDocs,
+    DateTime asOf,
+    List<String> branchIds,
+  ) {
+    double taxSettled = 0;
+    double tipsSettled = 0;
+    for (final expense in expenseDocs) {
+      if (ExpenseService.isCancelledOrVoided(expense)) continue;
+      final proration = _expenseProrationForScope(expense, branchIds);
+      if (proration <= 0) continue;
+      final cat = expense.category.name.toLowerCase().trim();
+      final title = expense.title.toLowerCase().trim();
+      final tagSet = expense.tags.map((t) => t.toLowerCase().trim()).toSet();
+      final isTax = cat == 'tax' ||
+          cat == 'vat' ||
+          cat == 'tax_remittance' ||
+          cat == 'taxes' ||
+          tagSet.contains('tax_remittance') ||
+          tagSet.contains('vat_remittance') ||
+          title.contains('vat remittance') ||
+          title.contains('tax remittance');
+      final isTipPayout = cat == 'tips' ||
+          cat == 'tip_payout' ||
+          tagSet.contains('tip_payout') ||
+          tagSet.contains('tips_payout') ||
+          title.contains('tip payout') ||
+          title.contains('tips payout');
+      if (!isTax && !isTipPayout) continue;
+      final paid = expense.paymentHistory
+              .where((p) => !p.paidAt.isAfter(asOf))
+              .fold<double>(0, (acc, p) => acc + p.amount) *
+          proration;
+      if (isTax) taxSettled += paid;
+      if (isTipPayout) tipsSettled += paid;
+    }
+    return _SettledTaxAndTips(
+      taxSettled: _roundMoney(taxSettled),
+      tipsSettled: _roundMoney(tipsSettled),
+    );
+  }
+
+  Future<_WalletBalances> _fetchWalletBalancesSafe(
+    List<String> branchIds, {
+    List<String>? warnings,
+  }) async {
+    try {
+      final normalized = ExpenseService.normalizeBranchIds(branchIds);
+      final normalizedSet = normalized.toSet();
+      final dp = CurrencyFormatter.decimalPlaces < 0
+          ? 2
+          : CurrencyFormatter.decimalPlaces;
+      final minorDivisor = math.pow(10, dp).toDouble();
+
+      int pointValueMinor = 100;
+      try {
+        final settingsSnap =
+            await _db.collection('config').doc('wallet_settings').get();
+        final rawPv = settingsSnap.data()?['pointValueMinor'];
+        final parsedPv = rawPv is num
+            ? rawPv.toInt()
+            : int.tryParse(rawPv?.toString() ?? '');
+        if (parsedPv != null && parsedPv > 0) {
+          pointValueMinor = parsedPv;
+        }
+      } catch (settingsErr) {
+        warnings?.add(
+          'Could not read config/wallet_settings ($settingsErr); defaulting point value to 100 minor units.',
+        );
+      }
+
+      double pointsLiability = 0;
+      final accountsSnap =
+          await _db.collection('wallet_accounts').limit(2000).get();
+      for (final doc in accountsSnap.docs) {
+        final data = doc.data();
+        if (!_matchesBranchScope(data, normalized)) continue;
+        final kind = (data['type'] ?? data['walletType'] ?? '')
+            .toString()
+            .toLowerCase()
+            .trim();
+        if (kind.contains('company') || kind.contains('prepaid')) {
           continue;
         }
-        final closing = _safeDouble(data['closingBalance']);
-        final expectedCash = _firstPositive([
-          data['expectedCashBalance'],
-          data['expectedBalance'],
-        ]);
-        variance += closing - expectedCash;
+        final rawPoints = data['balancePoints'];
+        if (rawPoints != null) {
+          final balancePoints = rawPoints is num
+              ? rawPoints.toDouble()
+              : (double.tryParse(rawPoints.toString()) ?? 0.0);
+          if (balancePoints > 0) {
+            pointsLiability += (balancePoints * pointValueMinor) / minorDivisor;
+          }
+        } else {
+          final ptsBal = _firstPositive([
+            data['pointsMonetaryValue'],
+            data['pointsValue'],
+          ]);
+          pointsLiability +=
+              ptsBal > 0 ? ptsBal : _safeDouble(data['pointsLiability']);
+        }
       }
-      return _roundMoney(variance);
+
+      double companyPrepaid = 0;
+      final companySnap =
+          await _db.collection('company_wallets').limit(500).get();
+      for (final doc in companySnap.docs) {
+        final data = doc.data();
+        if (normalizedSet.isNotEmpty) {
+          final docMatchesId =
+              normalizedSet.any((b) => doc.id == 'branch_wallet_$b');
+          final docMatchesScope = _matchesBranchScope(data, normalized);
+          if (!docMatchesId && !docMatchesScope) continue;
+        }
+        companyPrepaid += _safeDouble(data['balance']);
+      }
+
+      return _WalletBalances(
+        walletPointsLiability: _roundMoney(pointsLiability),
+        companyPrepaidWalletBalance: _roundMoney(companyPrepaid),
+      );
     } catch (e) {
-      debugPrint('FinancialStatementService register variance error: $e');
-      return 0;
+      warnings?.add(
+        'Wallet balances could not be loaded for the Balance Sheet: $e',
+      );
+      return const _WalletBalances();
     }
   }
 
@@ -1041,6 +1471,7 @@ class FinancialStatementService {
     if (normalized.isEmpty) {
       final snap = await collection
           .where('openedAt', isLessThanOrEqualTo: Timestamp.fromDate(end))
+          .orderBy('openedAt', descending: true)
           .limit(5000)
           .get();
       for (final doc in snap.docs) {
@@ -1052,10 +1483,19 @@ class FinancialStatementService {
           i,
           (i + 10).clamp(0, normalized.length),
         );
-        final snap = await collection
-            .where('branchIds', arrayContainsAny: chunk)
-            .limit(5000)
-            .get();
+        QuerySnapshot<Map<String, dynamic>> snap;
+        try {
+          snap = await collection
+              .where('branchIds', arrayContainsAny: chunk)
+              .orderBy('openedAt', descending: true)
+              .limit(5000)
+              .get();
+        } catch (_) {
+          snap = await collection
+              .where('branchIds', arrayContainsAny: chunk)
+              .limit(5000)
+              .get();
+        }
         for (final doc in snap.docs) {
           docsById[doc.id] = doc;
         }
@@ -1069,8 +1509,11 @@ class FinancialStatementService {
     }).toList();
   }
 
-  Future<double> _inventoryValueAsOf(
-      List<String> branchIds, DateTime asOf) async {
+  Future<_InventoryValueResult> _inventoryValueAsOf(
+    List<String> branchIds,
+    DateTime asOf, {
+    List<String>? warnings,
+  }) async {
     try {
       final normalized = ExpenseService.normalizeBranchIds(branchIds);
       final ingredientDocs = await _fetchIngredientDocs(normalized);
@@ -1094,7 +1537,9 @@ class FinancialStatementService {
         ingredientBranches[ingredient.id] = relevantBranches;
       }
 
-      if (ingredientsById.isEmpty) return 0;
+      if (ingredientsById.isEmpty) {
+        return const _InventoryValueResult(0, fallbackUsed: false);
+      }
 
       final latestByIngredientBranch = <String, _InventoryLedgerPoint>{};
       final movementDocs = await _fetchStockMovementDocs(normalized, asOf);
@@ -1121,12 +1566,11 @@ class FinancialStatementService {
         if (balanceAfter == null) continue;
 
         final movementBranches = _movementBranchIds(data);
+        // Never copy a scalar balanceAfter onto multiple branches — skip ambiguous multi-branch docs.
+        if (movementBranches.length != 1) continue;
+        final singleBranchId = movementBranches.first;
         final relevantBranches = ingredientBranches[ingredientId] ?? const [];
-        final scopedMovementBranches = movementBranches
-            .where((id) => relevantBranches.contains(id))
-            .toSet()
-            .toList();
-        if (scopedMovementBranches.isEmpty) continue;
+        if (!relevantBranches.contains(singleBranchId)) continue;
 
         final unitCost = _firstPositive([
           data['unitCost'],
@@ -1136,16 +1580,14 @@ class FinancialStatementService {
           ingredient.costPerUnit,
         ]);
 
-        for (final branchId in scopedMovementBranches) {
-          final key = '$ingredientId::$branchId';
-          final existing = latestByIngredientBranch[key];
-          if (existing == null || movementDate.isAfter(existing.date)) {
-            latestByIngredientBranch[key] = _InventoryLedgerPoint(
-              date: movementDate,
-              balanceAfter: balanceAfter,
-              unitCost: unitCost,
-            );
-          }
+        final key = '$ingredientId::$singleBranchId';
+        final existing = latestByIngredientBranch[key];
+        if (existing == null || movementDate.isAfter(existing.date)) {
+          latestByIngredientBranch[key] = _InventoryLedgerPoint(
+            date: movementDate,
+            balanceAfter: balanceAfter,
+            unitCost: unitCost,
+          );
         }
       }
 
@@ -1175,10 +1617,13 @@ class FinancialStatementService {
         }
       }
 
-      return _roundMoney(total);
+      return _InventoryValueResult(_roundMoney(total), fallbackUsed: false);
     } catch (e) {
       debugPrint('FinancialStatementService inventory-as-of error: $e');
-      return _inventoryValue(branchIds);
+      warnings?.add(
+        'Historical inventory ledger lookup failed; Inventory Asset set to 0 for accuracy rather than substituting live stock.',
+      );
+      return const _InventoryValueResult(0, fallbackUsed: true);
     }
   }
 
@@ -1225,24 +1670,53 @@ class FinancialStatementService {
   ) async {
     final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
     final collection = _db.collection(AppConstants.collectionStockMovements);
+    const pageSize = 2000;
+
+    Future<void> fetchPaged(
+      Query<Map<String, dynamic>> baseQuery, {
+      int? maxPages,
+    }) async {
+      DocumentSnapshot? lastDoc;
+      var hasMore = true;
+      var pages = 0;
+      while (hasMore && (maxPages == null || pages < maxPages)) {
+        var pageQuery = baseQuery.limit(pageSize);
+        if (lastDoc != null) {
+          pageQuery = pageQuery.startAfterDocument(lastDoc);
+        }
+        final snap = await pageQuery.get();
+        if (snap.docs.isEmpty) break;
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+        lastDoc = snap.docs.last;
+        pages++;
+        hasMore = snap.docs.length == pageSize;
+      }
+    }
+
+    final boundedBase = collection
+        .where('createdAt', isLessThanOrEqualTo: Timestamp.fromDate(asOf))
+        .orderBy('createdAt', descending: true);
 
     if (branchIds.isEmpty) {
-      final snap = await collection
-          .where('createdAt', isLessThanOrEqualTo: Timestamp.fromDate(asOf))
-          .get();
-      for (final doc in snap.docs) {
-        docsById[doc.id] = doc;
-      }
+      await fetchPaged(boundedBase);
     } else {
       for (var i = 0; i < branchIds.length; i += 10) {
         final chunk = branchIds.sublist(
           i,
           (i + 10).clamp(0, branchIds.length),
         );
-        final snap =
-            await collection.where('branchIds', arrayContainsAny: chunk).get();
-        for (final doc in snap.docs) {
-          docsById[doc.id] = doc;
+        try {
+          await fetchPaged(
+            boundedBase.where('branchIds', arrayContainsAny: chunk),
+          );
+        } catch (_) {
+          // Bounded fallback if composite index (branchIds + createdAt) is missing.
+          await fetchPaged(
+            collection.where('branchIds', arrayContainsAny: chunk),
+            maxPages: _kStockMovementFallbackMaxPages,
+          );
         }
       }
     }
@@ -1256,21 +1730,20 @@ class FinancialStatementService {
   }
 
   List<String> _movementBranchIds(Map<String, dynamic> data) {
-    final ids = _branchIdsFromData(data);
-    if (ids.isNotEmpty) return ids;
+    final explicitBranchId = _stringFromDynamic(data['branchId']);
+    if (explicitBranchId.isNotEmpty) return [explicitBranchId];
 
     final movementType =
         (data['movementType'] ?? '').toString().toLowerCase().trim();
-    final fallback = <String>{};
-
     final source = _stringFromDynamic(data['sourceBranchId']);
     final destination = _stringFromDynamic(data['destinationBranchId']);
     if (movementType.contains('transfer_out') && source.isNotEmpty) {
-      fallback.add(source);
+      return [source];
     } else if (movementType.contains('transfer_in') && destination.isNotEmpty) {
-      fallback.add(destination);
+      return [destination];
     }
-    return fallback.toList();
+
+    return _branchIdsFromData(data);
   }
 
   Future<double> _inventoryValue(List<String> branchIds) async {
@@ -1297,15 +1770,26 @@ class FinancialStatementService {
             docsById[doc.id] = doc;
           }
         }
+        final globalSnap = await _db
+            .collection(AppConstants.collectionIngredients)
+            .where('isGlobal', isEqualTo: true)
+            .get();
+        for (final doc in globalSnap.docs) {
+          docsById[doc.id] = doc;
+        }
       }
 
       double total = 0;
       for (final doc in docsById.values) {
         final ingredient = IngredientModel.fromFirestore(doc);
         if (!ingredient.isActive) continue;
+        final stockedBranches = {
+          ...ingredient.branchIds,
+          ...ingredient.branchStocks.keys,
+        }.where((id) => id.trim().isNotEmpty).toSet().toList();
         final relevantBranches = normalized.isEmpty
-            ? ingredient.branchIds
-            : ingredient.branchIds.where(normalized.contains).toList();
+            ? stockedBranches
+            : stockedBranches.where(normalized.contains).toList();
         for (final branchId in relevantBranches) {
           final onHand = ingredient.getStock(branchId);
           if (onHand <= 0) continue;
@@ -1368,6 +1852,7 @@ class FinancialStatementService {
         : asOf;
     if (stop.isBefore(expense.startDate)) return 0;
 
+    final anchorDay = expense.startDate.day;
     var cursor = DateTime(
       expense.startDate.year,
       expense.startDate.month,
@@ -1377,44 +1862,47 @@ class FinancialStatementService {
     var occurrences = 0;
     while (!cursor.isAfter(stopDay) && occurrences < 2400) {
       occurrences++;
-      cursor = _nextExpenseOccurrence(cursor, expense.frequency);
+      cursor = nextExpenseOccurrence(
+        cursor,
+        expense.frequency,
+        anchorDay: anchorDay,
+      );
     }
     return _roundMoney(occurrences * expense.amount);
   }
 
-  DateTime _nextExpenseOccurrence(
-      DateTime current, ExpenseFrequency frequency) {
+  /// Advance [current] by [frequency], clamping day-of-month to the target
+  /// month's last day (e.g. Jan 31 + 1m → Feb 28 / Feb 29 on leap years).
+  @visibleForTesting
+  static DateTime nextExpenseOccurrence(
+    DateTime current,
+    ExpenseFrequency frequency, {
+    int? anchorDay,
+  }) {
+    DateTime build(int year, int month, int day) => current.isUtc
+        ? DateTime.utc(year, month, day, current.hour, current.minute, current.second)
+        : DateTime(year, month, day, current.hour, current.minute, current.second);
+
+    DateTime addMonthsClamped(int monthsToAdd) {
+      final totalMonths = current.year * 12 + (current.month - 1) + monthsToAdd;
+      final targetYear = totalMonths ~/ 12;
+      final targetMonth = (totalMonths % 12) + 1;
+      final lastDay = DateTime.utc(targetYear, targetMonth + 1, 0).day;
+      final clampedDay = (anchorDay ?? current.day).clamp(1, lastDay);
+      return build(targetYear, targetMonth, clampedDay);
+    }
+
     switch (frequency) {
       case ExpenseFrequency.daily:
-        return current.isUtc
-            ? DateTime.utc(current.year, current.month, current.day + 1,
-                current.hour, current.minute, current.second)
-            : DateTime(current.year, current.month, current.day + 1,
-                current.hour, current.minute, current.second);
+        return build(current.year, current.month, current.day + 1);
       case ExpenseFrequency.weekly:
-        return current.isUtc
-            ? DateTime.utc(current.year, current.month, current.day + 7,
-                current.hour, current.minute, current.second)
-            : DateTime(current.year, current.month, current.day + 7,
-                current.hour, current.minute, current.second);
+        return build(current.year, current.month, current.day + 7);
       case ExpenseFrequency.monthly:
-        return current.isUtc
-            ? DateTime.utc(current.year, current.month + 1, current.day,
-                current.hour, current.minute, current.second)
-            : DateTime(current.year, current.month + 1, current.day,
-                current.hour, current.minute, current.second);
+        return addMonthsClamped(1);
       case ExpenseFrequency.quarterly:
-        return current.isUtc
-            ? DateTime.utc(current.year, current.month + 3, current.day,
-                current.hour, current.minute, current.second)
-            : DateTime(current.year, current.month + 3, current.day,
-                current.hour, current.minute, current.second);
+        return addMonthsClamped(3);
       case ExpenseFrequency.yearly:
-        return current.isUtc
-            ? DateTime.utc(current.year + 1, current.month, current.day,
-                current.hour, current.minute, current.second)
-            : DateTime(current.year + 1, current.month, current.day,
-                current.hour, current.minute, current.second);
+        return addMonthsClamped(12);
       case ExpenseFrequency.oneTime:
         return DateTime(9999);
     }
@@ -1423,8 +1911,9 @@ class FinancialStatementService {
   Future<_PayableResult> _supplierPayableAsOf(
     List<String> branchIds,
     DateTime asOf,
-    List<ExpenseModel> expenses,
-  ) async {
+    List<ExpenseModel> expenses, {
+    List<String>? warnings,
+  }) async {
     try {
       final normalized = ExpenseService.normalizeBranchIds(branchIds);
       final paidByPoId = <String, double>{};
@@ -1457,9 +1946,10 @@ class FinancialStatementService {
       }
 
       final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
-      Query<Map<String, dynamic>> base = _db
+      final Query<Map<String, dynamic>> base = _db
           .collection(AppConstants.collectionPurchaseOrders)
           .where('orderDate', isLessThanOrEqualTo: Timestamp.fromDate(asOf))
+          .orderBy('orderDate', descending: true)
           .limit(5000);
       if (normalized.isEmpty) {
         final snap = await base.get();
@@ -1472,8 +1962,17 @@ class FinancialStatementService {
             i,
             (i + 10).clamp(0, normalized.length),
           );
-          final snap =
-              await base.where('branchIds', arrayContainsAny: chunk).get();
+          QuerySnapshot<Map<String, dynamic>> snap;
+          try {
+            snap = await base.where('branchIds', arrayContainsAny: chunk).get();
+          } catch (_) {
+            snap = await _db
+                .collection(AppConstants.collectionPurchaseOrders)
+                .where('branchIds', arrayContainsAny: chunk)
+                .where('orderDate', isLessThanOrEqualTo: Timestamp.fromDate(asOf))
+                .limit(5000)
+                .get();
+          }
           for (final doc in snap.docs) {
             docsById[doc.id] = doc;
           }
@@ -1499,11 +1998,14 @@ class FinancialStatementService {
         if (proration <= 0) continue;
         final obligation = _purchaseOrderObligation(data) * proration;
         if (obligation <= 0) continue;
-        final paid = _firstPositive([
-          _safeDouble(data['paidAmount']) * proration,
-          _safeDouble(data['amountPaid']) * proration,
-          paidByPoId[doc.id],
-        ]);
+        // Prioritize historical expense paymentHistory (paidByPoId <= asOf)
+        // over live PO paidAmount fields.
+        final paid = paidByPoId.containsKey(doc.id)
+            ? paidByPoId[doc.id]!
+            : _firstPositive([
+                _safeDouble(data['paidAmount']) * proration,
+                _safeDouble(data['amountPaid']) * proration,
+              ]);
         final outstanding = _roundMoney(obligation - paid);
         if (outstanding <= 0) continue;
         payable += outstanding;
@@ -1515,6 +2017,7 @@ class FinancialStatementService {
       );
     } catch (e) {
       debugPrint('FinancialStatementService supplier payable error: $e');
+      warnings?.add('Supplier payable lookup failed; supplier payable may be understated.');
       return const _PayableResult(0, 0);
     }
   }
@@ -1522,8 +2025,9 @@ class FinancialStatementService {
   Future<double> _payrollPayableAsOf(
     List<String> branchIds,
     DateTime asOf,
-    List<ExpenseModel> expenses,
-  ) async {
+    List<ExpenseModel> expenses, {
+    List<String>? warnings,
+  }) async {
     try {
       final normalized = ExpenseService.normalizeBranchIds(branchIds);
       final paidByRunId = <String, double>{};
@@ -1541,17 +2045,22 @@ class FinancialStatementService {
         paidByRunId[runId] = (paidByRunId[runId] ?? 0) + paid;
       }
 
-      final List<QueryDocumentSnapshot<Map<String, dynamic>>> allPayrollDocs = [];
+      // payroll_runs stores year, month, and endDate (ISO string or Timestamp) — NOT periodEnd.
+      // Use year-bounded query with clean fallback resetting lastDoc to null.
+      final allPayrollDocs = <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+      final seenIds = <String>{};
+      const pageSize = 500;
       QueryDocumentSnapshot<Map<String, dynamic>>? lastDoc;
       bool hasMore = true;
-      const int pageSize = 500;
+      bool useFallback = false;
 
       while (hasMore) {
-        Query<Map<String, dynamic>> query = _db
-            .collection('payroll_runs')
-            .orderBy('periodEnd')
-            .where('periodEnd', isLessThanOrEqualTo: Timestamp.fromDate(asOf))
-            .limit(pageSize);
+        Query<Map<String, dynamic>> query = useFallback
+            ? _db.collection('payroll_runs').limit(pageSize)
+            : _db
+                .collection('payroll_runs')
+                .where('year', isLessThanOrEqualTo: asOf.year)
+                .limit(pageSize);
 
         if (lastDoc != null) {
           query = query.startAfterDocument(lastDoc);
@@ -1562,29 +2071,23 @@ class FinancialStatementService {
           if (pageSnap.docs.isEmpty) {
             hasMore = false;
           } else {
-            allPayrollDocs.addAll(pageSnap.docs);
+            for (final doc in pageSnap.docs) {
+              if (seenIds.add(doc.id)) {
+                allPayrollDocs.add(doc);
+              }
+            }
             lastDoc = pageSnap.docs.last;
             if (pageSnap.docs.length < pageSize) {
               hasMore = false;
             }
           }
         } catch (e) {
-          // If compound query index is missing, fallback to standard paginated scan
-          Query<Map<String, dynamic>> fallbackQuery =
-              _db.collection('payroll_runs').limit(pageSize);
-          if (lastDoc != null) {
-            fallbackQuery = fallbackQuery.startAfterDocument(lastDoc);
-          }
-          final fallbackSnap = await fallbackQuery.get();
-          if (fallbackSnap.docs.isEmpty) {
-            hasMore = false;
-          } else {
-            allPayrollDocs.addAll(fallbackSnap.docs);
-            lastDoc = fallbackSnap.docs.last;
-            if (fallbackSnap.docs.length < pageSize) {
-              hasMore = false;
-            }
-          }
+          if (useFallback) rethrow;
+          // Reset cursor cleanly before switching to fallback scan.
+          useFallback = true;
+          lastDoc = null;
+          allPayrollDocs.clear();
+          seenIds.clear();
         }
       }
 
@@ -1595,10 +2098,11 @@ class FinancialStatementService {
         if (!_matchesBranchScope(data, normalized)) continue;
         final periodEnd = _payrollPeriodEnd(data);
         if (periodEnd == null || periodEnd.isAfter(asOf)) continue;
-        final amount = _firstPositive([
-              data['adjustedTotalNetPay'],
-              data['totalNetPay'],
-            ]) *
+        final amount = (_firstPresentDouble([
+                  data['adjustedTotalNetPay'],
+                  data['totalNetPay'],
+                ]) ??
+                0.0) *
             _mapProrationForScope(data, normalized);
         final paid = paidByRunId[doc.id] ?? 0;
         final outstanding = _roundMoney(amount - paid);
@@ -1614,6 +2118,7 @@ class FinancialStatementService {
       return _roundMoney(payable);
     } catch (e) {
       debugPrint('FinancialStatementService payroll payable error: $e');
+      warnings?.add('Payroll payable lookup failed: $e');
       return 0;
     }
   }
@@ -1624,15 +2129,17 @@ class FinancialStatementService {
     required List<ExpenseModel> expenses,
     required Iterable<QueryDocumentSnapshot<Map<String, dynamic>>> payrollRuns,
   }) async {
-    final monthStart = DateTime(asOf.year, asOf.month, 1);
+    final asOfInTz = TimeUtils.getRestaurantTime(asOf);
+    final monthStart =
+        TimeUtils.restaurantDateTime(asOfInTz.year, asOfInTz.month, 1);
     final yearMonth = _yearMonthKey(monthStart);
 
     final hasClosedRunForMonth = payrollRuns.any((doc) {
       final data = doc.data();
       if (_isVoidPayableStatus(data)) return false;
       if (!_matchesBranchScope(data, branchIds)) return false;
-      if (_safeInt(data['month']) != asOf.month ||
-          _safeInt(data['year']) != asOf.year) {
+      if (_safeInt(data['month']) != asOfInTz.month ||
+          _safeInt(data['year']) != asOfInTz.year) {
         return false;
       }
       final periodEnd = _payrollPeriodEnd(data);
@@ -1673,30 +2180,32 @@ class FinancialStatementService {
     );
   }
 
-  bool _payrollExpenseBelongsToMonth(
+  @visibleForTesting
+  static bool payrollExpenseBelongsToMonth(
     ExpenseModel expense,
     String yearMonth,
     DateTime monthStart,
   ) {
     final monthTags = expense.tags
         .map((tag) => tag.toLowerCase().trim())
-        .where(_isYearMonthTag)
+        .where((value) => RegExp(r'^\d{4}-\d{2}$').hasMatch(value))
         .toSet();
     if (monthTags.isNotEmpty) return monthTags.contains(yearMonth);
 
-    if (expense.startDate.year == monthStart.year &&
-        expense.startDate.month == monthStart.month) {
-      return true;
-    }
-    final lastPaid = expense.lastPaidDate;
-    return lastPaid != null &&
-        lastPaid.year == monthStart.year &&
-        lastPaid.month == monthStart.month;
+    // Prefer expense.startDate in restaurant timezone so a prior month's
+    // payroll paid early in the next month (e.g. Dec payroll paid Jan 5) does
+    // not reduce the next month's payroll accrual.
+    final startInTz = TimeUtils.getRestaurantTime(expense.startDate);
+    return startInTz.year == monthStart.year &&
+        startInTz.month == monthStart.month;
   }
 
-  bool _isYearMonthTag(String value) {
-    return RegExp(r'^\d{4}-\d{2}$').hasMatch(value);
-  }
+  bool _payrollExpenseBelongsToMonth(
+    ExpenseModel expense,
+    String yearMonth,
+    DateTime monthStart,
+  ) =>
+      payrollExpenseBelongsToMonth(expense, yearMonth, monthStart);
 
   String _yearMonthKey(DateTime value) {
     return '${value.year}-${value.month.toString().padLeft(2, '0')}';
@@ -1707,10 +2216,38 @@ class FinancialStatementService {
     AggregatorOrderCharge charge,
   ) {
     final breakdown = _PaymentBreakdown();
+    final rawTotal = _orderTotal(order);
+    final orderRefund = _firstPositive([
+      order['refundAmount'],
+      order['refundedAmount'],
+    ]).clamp(0.0, rawTotal > 0 ? rawTotal : double.infinity).toDouble();
+    final isFullyRefunded = rawTotal > 0 && orderRefund >= rawTotal - 0.001;
+    if (isFullyRefunded) return breakdown;
+
+    // Check aggregator settlement BEFORE reading payments array to prevent
+    // unsettled aggregator orders from counting as both Cash and Receivable.
+    if (charge.isAggregator) {
+      if (_isAggregatorSettled(order)) {
+        final netAgg = charge.netReceivableFromAggregator;
+        final refundRatio = rawTotal > 0
+            ? ((rawTotal - orderRefund) / rawTotal).clamp(0.0, 1.0).toDouble()
+            : 1.0;
+        breakdown.aggregator += netAgg * refundRatio;
+      }
+      return breakdown;
+    }
+
     final payments = order['payments'];
     if (payments is Iterable && payments.isNotEmpty) {
       for (final rawPayment in payments) {
         _addPaymentToBreakdown(rawPayment, breakdown);
+      }
+      if (orderRefund > 0 && breakdown.total > 0) {
+        final retainedFactor =
+            ((breakdown.total - orderRefund) / breakdown.total)
+                .clamp(0.0, 1.0)
+                .toDouble();
+        breakdown.scale(retainedFactor);
       }
       return breakdown;
     }
@@ -1720,18 +2257,12 @@ class FinancialStatementService {
       order['amountPaid'],
       order['collectedAmount'],
     ]);
-    final total = paidAmount > 0 ? paidAmount : _orderTotal(order);
-    if (total <= 0) return breakdown;
-
-    if (charge.isAggregator) {
-      if (_isAggregatorSettled(order)) {
-        breakdown.aggregator += charge.netReceivableFromAggregator;
-      }
-      return breakdown;
-    }
+    final gross = paidAmount > 0 ? paidAmount : rawTotal;
+    final net = (gross - orderRefund).clamp(0.0, double.infinity).toDouble();
+    if (net <= 0) return breakdown;
 
     if (!_isPaidOrder(order)) return breakdown;
-    _addAmountByMethod(_paymentMethod(order), total, breakdown);
+    _addAmountByMethod(_paymentMethod(order), net, breakdown);
     return breakdown;
   }
 
@@ -1775,9 +2306,10 @@ class FinancialStatementService {
         method.contains('rafeeq') ||
         method.contains('keeta')) {
       breakdown.aggregator += amount;
-    } else if (method.contains('wallet') ||
-        method.contains('loyalty') ||
-        method.contains('points')) {
+    } else if (ProfitLossService.isPointsOrLoyaltyMethod(method) ||
+        method.contains('wallet')) {
+      // Both loyalty points and prepaid/company wallet redemptions settle a
+      // liability rather than bringing fresh cash inflow (cash enters on top-up).
       breakdown.wallet += amount;
     } else if (method.contains('online') ||
         method.contains('bank') ||
@@ -1798,22 +2330,57 @@ class FinancialStatementService {
     return AppConstants.isRevenueOrder(data);
   }
 
-  bool _isPaidOrder(Map<String, dynamic> data) {
+  @visibleForTesting
+  static bool isPaidOrderForTest(Map<String, dynamic> data) =>
+      _isPaidOrderStatic(data);
+
+  static bool _isPaidOrderStatic(Map<String, dynamic> data) {
     final paymentStatus =
         data['paymentStatus']?.toString().toLowerCase().trim() ?? '';
-    final status = _status(data);
+    final status = (data['status'] ?? data['orderStatus'] ?? '')
+        .toString()
+        .toLowerCase()
+        .trim()
+        .replaceAll('-', '_')
+        .replaceAll(' ', '_');
     if (data['isPaid'] == true ||
         paymentStatus == 'paid' ||
         paymentStatus == 'settled') {
       return true;
     }
-    if (paymentStatus == 'unpaid' ||
+    if (data['isPaid'] == false ||
+        data['isCredit'] == true ||
+        data['isCreditSale'] == true ||
+        paymentStatus == 'unpaid' ||
         paymentStatus == 'pending' ||
-        paymentStatus == 'partial') {
+        paymentStatus == 'partial' ||
+        paymentStatus == 'credit' ||
+        paymentStatus == 'on_account' ||
+        paymentStatus == 'due' ||
+        paymentStatus == 'receivable') {
       return false;
+    }
+    if (paymentStatus.isEmpty) {
+      final method = [
+        data['paymentMethod'],
+        data['payment_mode'],
+        data['paymentType'],
+        data['payment_method'],
+      ]
+          .map((v) => v?.toString().toLowerCase().trim() ?? '')
+          .where((v) => v.isNotEmpty)
+          .join(' ');
+      final isCreditMethod = method == 'credit' ||
+          method.contains('credit_account') ||
+          method.contains('on_account') ||
+          method.contains('invoice');
+      if (isCreditMethod) return false;
+      if (AppConstants.isRevenueOrder(data)) return true;
     }
     return status == 'paid' || status == 'collected' || status == 'delivered';
   }
+
+  bool _isPaidOrder(Map<String, dynamic> data) => _isPaidOrderStatic(data);
 
   bool _isAggregatorSettled(Map<String, dynamic> data) {
     if (data['aggregatorSettled'] == true ||
@@ -1909,8 +2476,7 @@ class FinancialStatementService {
             false) ||
         (expense.extraFields['linkedDirectReceiveId']?.toString().isNotEmpty ??
             false) ||
-        expense.id.startsWith('po_') ||
-        expense.vendorName?.toLowerCase().contains('supplier') == true;
+        expense.id.startsWith('po_');
   }
 
   dynamic _expenseLinkedId(ExpenseModel expense) {
@@ -1935,7 +2501,7 @@ class FinancialStatementService {
     final month = _safeInt(data['month']);
     final year = _safeInt(data['year']);
     if (month <= 0 || year <= 0) return _date(data['runAt']);
-    return DateTime(year, month + 1, 0, 23, 59, 59);
+    return TimeUtils.restaurantDateTime(year, month + 1, 0, 23, 59, 59, 999);
   }
 
   bool _matchesBranchScope(Map<String, dynamic> data, List<String> branchIds) {
@@ -2026,29 +2592,49 @@ class FinancialStatementService {
     return 0;
   }
 
-  double? _firstPresentDouble(Iterable<dynamic> values) {
+  static double? _firstPresentDoubleStatic(Iterable<dynamic> values) {
     for (final value in values) {
-      if (value is num) return value.toDouble();
-      if (value is String) {
+      if (value is num) {
+        final d = value.toDouble();
+        if (d.isFinite) return d == 0 ? 0.0 : d;
+      } else if (value is String) {
         final trimmed = value.replaceAll(',', '').trim();
         if (trimmed.isEmpty) continue;
         final parsed = double.tryParse(trimmed);
-        if (parsed != null) return parsed;
+        if (parsed != null && parsed.isFinite) return parsed == 0 ? 0.0 : parsed;
       }
     }
     return null;
   }
 
-  double _safeDouble(dynamic value) {
-    if (value is num) return value.toDouble();
-    if (value is String) {
-      return double.tryParse(value.replaceAll(',', '').trim()) ?? 0;
+  double? _firstPresentDouble(Iterable<dynamic> values) =>
+      _firstPresentDoubleStatic(values);
+
+  /// Safe numeric parser guarded against NaN, Infinity, and -0.0.
+  @visibleForTesting
+  static double safeDoubleValue(dynamic value) {
+    double result = 0.0;
+    if (value is num) {
+      result = value.toDouble();
+    } else if (value is String) {
+      result = double.tryParse(value.replaceAll(',', '').trim()) ?? 0.0;
     }
-    return 0;
+    if (!result.isFinite || result == 0) return 0.0;
+    return result;
   }
 
+  /// Safe 2-decimal monetary rounding guarded against NaN, Infinity, and -0.0.
+  @visibleForTesting
+  static double roundMoneyValue(double value) {
+    if (!value.isFinite) return 0.0;
+    final rounded = (value * 100).roundToDouble() / 100;
+    return rounded == 0 ? 0.0 : rounded;
+  }
+
+  double _safeDouble(dynamic value) => safeDoubleValue(value);
+
   int _safeInt(dynamic value) {
-    if (value is num) return value.toInt();
+    if (value is num && value.isFinite) return value.toInt();
     if (value is String) return int.tryParse(value.trim()) ?? 0;
     return 0;
   }
@@ -2063,13 +2649,15 @@ class FinancialStatementService {
 
   String _stringFromDynamic(dynamic value) => value?.toString().trim() ?? '';
 
-  double _roundMoney(double value) => double.parse(value.toStringAsFixed(2));
+  double _roundMoney(double value) => roundMoneyValue(value);
 
   static bool _isFullCalendarMonth(DateTime start, DateTime end) {
-    if (start.year != end.year || start.month != end.month) return false;
-    if (start.day != 1) return false;
-    final lastDay = DateTime(end.year, end.month + 1, 0).day;
-    return end.day == lastDay;
+    final startTz = TimeUtils.getRestaurantTime(start);
+    final endTz = TimeUtils.getRestaurantTime(end);
+    if (startTz.year != endTz.year || startTz.month != endTz.month) return false;
+    if (startTz.day != 1) return false;
+    final lastDay = TimeUtils.restaurantDateTime(endTz.year, endTz.month + 1, 0).day;
+    return endTz.day == lastDay;
   }
 
   static String _cacheKey(List<String> branchIds, int year, int month) {
@@ -2083,20 +2671,26 @@ class FinancialStatementService {
     DateTime asOf,
   ) async {
     try {
-      var cursor = DateTime(asOf.year, asOf.month - 1, 1);
+      final asOfTz = TimeUtils.getRestaurantTime(asOf);
+      var cursor = TimeUtils.restaurantDateTime(asOfTz.year, asOfTz.month - 1, 1);
       for (var i = 0; i < 12; i++) {
         final cacheId = _cacheKey(branchIds, cursor.year, cursor.month);
         final cacheDoc = await _db.collection('financial_statement_cache').doc(cacheId).get();
         if (cacheDoc.exists) {
           final data = cacheDoc.data()!;
-          final endingCash = (data['cashFlow']?['endingCashBalance'] as num?)?.toDouble() ?? 0.0;
-          final startOfPlayForward = DateTime(cursor.year, cursor.month + 1, 1);
-          return _CacheCashAnchor(
-            endingCashBalance: endingCash,
-            playForwardStart: TimeUtils.startOfRestaurantDay(startOfPlayForward),
-          );
+          if (data['isCompleted'] == true &&
+              _safeInt(data['schemaVersion']) == _kCacheSchemaVersion) {
+            final endingCash =
+                (data['cashFlow']?['endingCashBalance'] as num?)?.toDouble() ?? 0.0;
+            final startOfPlayForward =
+                TimeUtils.restaurantDateTime(cursor.year, cursor.month + 1, 1);
+            return _CacheCashAnchor(
+              endingCashBalance: endingCash,
+              playForwardStart: TimeUtils.startOfRestaurantDay(startOfPlayForward),
+            );
+          }
         }
-        cursor = DateTime(cursor.year, cursor.month - 1, 1);
+        cursor = TimeUtils.restaurantDateTime(cursor.year, cursor.month - 1, 1);
       }
     } catch (e) {
       debugPrint('FinancialStatementService _findLatestCashAnchor error: $e');
@@ -2124,38 +2718,46 @@ class FinancialStatementService {
     'endingCashBalance': cf.endingCashBalance,
     'registerCashBalance': cf.registerCashBalance,
     'registerVariance': cf.registerVariance,
+    'registerPaidIns': cf.registerPaidIns,
+    'registerPaidOuts': cf.registerPaidOuts,
+    'registerCashDrops': cf.registerCashDrops,
     'aggregatorDeductionsWithheld': cf.aggregatorDeductionsWithheld,
     'aggregatorReceivableCreated': cf.aggregatorReceivableCreated,
     'cashCollectionOrderCount': cf.cashCollectionOrderCount,
     'expensePaymentCount': cf.expensePaymentCount,
     'reconciliationDiscrepancy': cf.reconciliationDiscrepancy,
+    'warnings': cf.warnings,
   };
 
   CashFlowStatement cashFlowFromMap(Map<String, dynamic> map) => CashFlowStatement(
-    beginningCashBalance: (map['beginningCashBalance'] as num?)?.toDouble() ?? 0,
-    cashCollections: (map['cashCollections'] as num?)?.toDouble() ?? 0,
-    cardCollections: (map['cardCollections'] as num?)?.toDouble() ?? 0,
-    onlineCollections: (map['onlineCollections'] as num?)?.toDouble() ?? 0,
-    walletCollections: (map['walletCollections'] as num?)?.toDouble() ?? 0,
-    aggregatorCollections: (map['aggregatorCollections'] as num?)?.toDouble() ?? 0,
-    otherCollections: (map['otherCollections'] as num?)?.toDouble() ?? 0,
-    totalOperatingCashInflow: (map['totalOperatingCashInflow'] as num?)?.toDouble() ?? 0,
-    paidOperatingExpenses: (map['paidOperatingExpenses'] as num?)?.toDouble() ?? 0,
-    paidSupplierPurchases: (map['paidSupplierPurchases'] as num?)?.toDouble() ?? 0,
-    paidPayroll: (map['paidPayroll'] as num?)?.toDouble() ?? 0,
-    totalOperatingCashOutflow: (map['totalOperatingCashOutflow'] as num?)?.toDouble() ?? 0,
-    netCashFromOperations: (map['netCashFromOperations'] as num?)?.toDouble() ?? 0,
-    netCashFromInvesting: (map['netCashFromInvesting'] as num?)?.toDouble() ?? 0,
-    netCashFromFinancing: (map['netCashFromFinancing'] as num?)?.toDouble() ?? 0,
-    netChangeInCash: (map['netChangeInCash'] as num?)?.toDouble() ?? 0,
-    endingCashBalance: (map['endingCashBalance'] as num?)?.toDouble() ?? 0,
-    registerCashBalance: (map['registerCashBalance'] as num?)?.toDouble() ?? 0,
-    registerVariance: (map['registerVariance'] as num?)?.toDouble() ?? 0,
-    aggregatorDeductionsWithheld: (map['aggregatorDeductionsWithheld'] as num?)?.toDouble() ?? 0,
-    aggregatorReceivableCreated: (map['aggregatorReceivableCreated'] as num?)?.toDouble() ?? 0,
-    cashCollectionOrderCount: (map['cashCollectionOrderCount'] as num?)?.toInt() ?? 0,
-    expensePaymentCount: (map['expensePaymentCount'] as num?)?.toInt() ?? 0,
-    reconciliationDiscrepancy: (map['reconciliationDiscrepancy'] as num?)?.toDouble() ?? 0,
+    beginningCashBalance: _safeDouble(map['beginningCashBalance']),
+    cashCollections: _safeDouble(map['cashCollections']),
+    cardCollections: _safeDouble(map['cardCollections']),
+    onlineCollections: _safeDouble(map['onlineCollections']),
+    walletCollections: _safeDouble(map['walletCollections']),
+    aggregatorCollections: _safeDouble(map['aggregatorCollections']),
+    otherCollections: _safeDouble(map['otherCollections']),
+    totalOperatingCashInflow: _safeDouble(map['totalOperatingCashInflow']),
+    paidOperatingExpenses: _safeDouble(map['paidOperatingExpenses']),
+    paidSupplierPurchases: _safeDouble(map['paidSupplierPurchases']),
+    paidPayroll: _safeDouble(map['paidPayroll']),
+    totalOperatingCashOutflow: _safeDouble(map['totalOperatingCashOutflow']),
+    netCashFromOperations: _safeDouble(map['netCashFromOperations']),
+    netCashFromInvesting: _safeDouble(map['netCashFromInvesting']),
+    netCashFromFinancing: _safeDouble(map['netCashFromFinancing']),
+    netChangeInCash: _safeDouble(map['netChangeInCash']),
+    endingCashBalance: _safeDouble(map['endingCashBalance']),
+    registerCashBalance: _safeDouble(map['registerCashBalance']),
+    registerVariance: _safeDouble(map['registerVariance']),
+    registerPaidIns: _safeDouble(map['registerPaidIns']),
+    registerPaidOuts: _safeDouble(map['registerPaidOuts']),
+    registerCashDrops: _safeDouble(map['registerCashDrops']),
+    aggregatorDeductionsWithheld: _safeDouble(map['aggregatorDeductionsWithheld']),
+    aggregatorReceivableCreated: _safeDouble(map['aggregatorReceivableCreated']),
+    cashCollectionOrderCount: _safeInt(map['cashCollectionOrderCount']),
+    expensePaymentCount: _safeInt(map['expensePaymentCount']),
+    reconciliationDiscrepancy: _safeDouble(map['reconciliationDiscrepancy']),
+    warnings: (map['warnings'] as List?)?.map((e) => e.toString()).toList() ?? const [],
   );
 
   Map<String, dynamic> balanceSheetToMap(BalanceSheetStatement bs) => {
@@ -2170,6 +2772,8 @@ class FinancialStatementService {
     'supplierPayable': bs.supplierPayable,
     'payrollPayable': bs.payrollPayable,
     'accruedExpenses': bs.accruedExpenses,
+    'taxPayable': bs.taxPayable,
+    'tipsPayable': bs.tipsPayable,
     'totalLiabilities': bs.totalLiabilities,
     'currentPeriodNetIncome': bs.currentPeriodNetIncome,
     'retainedEarningsEstimate': bs.retainedEarningsEstimate,
@@ -2178,28 +2782,46 @@ class FinancialStatementService {
     'balanceCheck': bs.balanceCheck,
     'openCustomerInvoiceCount': bs.openCustomerInvoiceCount,
     'openSupplierDocumentCount': bs.openSupplierDocumentCount,
+    'walletPointsLiability': bs.walletPointsLiability,
+    'companyPrepaidWalletBalance': bs.companyPrepaidWalletBalance,
+    'inventoryBasisReliable': bs.inventoryBasisReliable,
+    'recipeStockControlEnabled': bs.recipeStockControlEnabled,
+    'inventoryAsOfFallbackUsed': bs.inventoryAsOfFallbackUsed,
+    'warnings': bs.warnings,
   };
 
   BalanceSheetStatement balanceSheetFromMap(Map<String, dynamic> map) => BalanceSheetStatement(
-    asOf: (map['asOf'] as Timestamp?)?.toDate() ?? DateTime.now(),
-    cashAndCashEquivalents: (map['cashAndCashEquivalents'] as num?)?.toDouble() ?? 0,
-    accountsReceivable: (map['accountsReceivable'] as num?)?.toDouble() ?? 0,
-    aggregatorReceivable: (map['aggregatorReceivable'] as num?)?.toDouble() ?? 0,
-    inventoryValue: (map['inventoryValue'] as num?)?.toDouble() ?? 0,
-    otherCurrentAssets: (map['otherCurrentAssets'] as num?)?.toDouble() ?? 0,
-    totalAssets: (map['totalAssets'] as num?)?.toDouble() ?? 0,
-    accountsPayable: (map['accountsPayable'] as num?)?.toDouble() ?? 0,
-    supplierPayable: (map['supplierPayable'] as num?)?.toDouble() ?? 0,
-    payrollPayable: (map['payrollPayable'] as num?)?.toDouble() ?? 0,
-    accruedExpenses: (map['accruedExpenses'] as num?)?.toDouble() ?? 0,
-    totalLiabilities: (map['totalLiabilities'] as num?)?.toDouble() ?? 0,
-    currentPeriodNetIncome: (map['currentPeriodNetIncome'] as num?)?.toDouble() ?? 0,
-    retainedEarningsEstimate: (map['retainedEarningsEstimate'] as num?)?.toDouble() ?? 0,
-    ownerEquity: (map['ownerEquity'] as num?)?.toDouble() ?? 0,
-    totalEquity: (map['totalEquity'] as num?)?.toDouble() ?? 0,
-    balanceCheck: (map['balanceCheck'] as num?)?.toDouble() ?? 0,
-    openCustomerInvoiceCount: (map['openCustomerInvoiceCount'] as num?)?.toInt() ?? 0,
-    openSupplierDocumentCount: (map['openSupplierDocumentCount'] as num?)?.toInt() ?? 0,
+    asOf: _date(map['asOf']) ?? DateTime.now(),
+    cashAndCashEquivalents: _safeDouble(map['cashAndCashEquivalents']),
+    accountsReceivable: _safeDouble(map['accountsReceivable']),
+    aggregatorReceivable: _safeDouble(map['aggregatorReceivable']),
+    inventoryValue: _safeDouble(map['inventoryValue']),
+    otherCurrentAssets: _safeDouble(map['otherCurrentAssets']),
+    totalAssets: _safeDouble(map['totalAssets']),
+    accountsPayable: _safeDouble(map['accountsPayable']),
+    supplierPayable: _safeDouble(map['supplierPayable']),
+    payrollPayable: _safeDouble(map['payrollPayable']),
+    accruedExpenses: _safeDouble(map['accruedExpenses']),
+    taxPayable: _safeDouble(map['taxPayable']),
+    tipsPayable: _safeDouble(map['tipsPayable']),
+    totalLiabilities: _safeDouble(map['totalLiabilities']),
+    currentPeriodNetIncome: _safeDouble(map['currentPeriodNetIncome']),
+    retainedEarningsEstimate: _safeDouble(map['retainedEarningsEstimate']),
+    ownerEquity: _safeDouble(map['ownerEquity']),
+    totalEquity: _safeDouble(map['totalEquity']),
+    balanceCheck: _safeDouble(map['balanceCheck']),
+    openCustomerInvoiceCount: _safeInt(map['openCustomerInvoiceCount']),
+    openSupplierDocumentCount: _safeInt(map['openSupplierDocumentCount']),
+    walletPointsLiability: _safeDouble(map['walletPointsLiability']),
+    companyPrepaidWalletBalance: _safeDouble(map['companyPrepaidWalletBalance']),
+    inventoryBasisReliable: map['inventoryBasisReliable'] is bool
+        ? map['inventoryBasisReliable'] as bool
+        : true,
+    recipeStockControlEnabled: map['recipeStockControlEnabled'] is bool
+        ? map['recipeStockControlEnabled'] as bool
+        : true,
+    inventoryAsOfFallbackUsed: map['inventoryAsOfFallbackUsed'] == true,
+    warnings: (map['warnings'] as List?)?.map((e) => e.toString()).toList() ?? const [],
   );
 }
 
@@ -2215,12 +2837,57 @@ class _ReceivableResult {
   final double customerReceivable;
   final double aggregatorReceivable;
   final int openInvoiceCount;
+  final double collectedTax;
+  final double collectedTips;
 
   const _ReceivableResult(
     this.customerReceivable,
     this.aggregatorReceivable,
-    this.openInvoiceCount,
-  );
+    this.openInvoiceCount, {
+    this.collectedTax = 0.0,
+    this.collectedTips = 0.0,
+  });
+}
+
+class _RegisterActivitySummary {
+  final double variance;
+  final double paidIns;
+  final double paidOuts;
+  final double cashDrops;
+
+  const _RegisterActivitySummary({
+    this.variance = 0.0,
+    this.paidIns = 0.0,
+    this.paidOuts = 0.0,
+    this.cashDrops = 0.0,
+  });
+}
+
+class _SettledTaxAndTips {
+  final double taxSettled;
+  final double tipsSettled;
+
+  const _SettledTaxAndTips({
+    this.taxSettled = 0.0,
+    this.tipsSettled = 0.0,
+  });
+}
+
+class _WalletBalances {
+  final double walletPointsLiability;
+  final double companyPrepaidWalletBalance;
+
+  const _WalletBalances({
+    this.walletPointsLiability = 0.0,
+    this.companyPrepaidWalletBalance = 0.0,
+  });
+}
+
+class _InventoryValueResult {
+  final double value;
+  final bool fallbackUsed;
+
+  const _InventoryValueResult(this.value, {required this.fallbackUsed});
 }
 
 class _InventoryLedgerPoint {

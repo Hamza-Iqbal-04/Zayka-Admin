@@ -378,6 +378,7 @@ class TableDialogHelper {
                               throw Exception('Table ID is missing.');
                             }
 
+                            String? previousTableName;
                             await FirebaseFirestore.instance
                                 .runTransaction((transaction) async {
                               final branchSnap =
@@ -397,6 +398,11 @@ class TableDialogHelper {
                                 throw Exception(
                                     'This table no longer exists. Refresh and try again.');
                               }
+                              if (isEdit) {
+                                previousTableName =
+                                    TableDataUtils.name(cleanTargetId, existing)
+                                        .trim();
+                              }
 
                               final normalizedName = name.toLowerCase();
                               final duplicateName = tables.entries.any((entry) {
@@ -415,6 +421,15 @@ class TableDialogHelper {
 
                               final normalizedStatus =
                                   TableDataUtils.normalizeStatus(status);
+                              final previousStatus =
+                                  TableDataUtils.normalizeStatus(
+                                      existing['status']);
+                              if (isEdit &&
+                                  existing['qrSessionActive'] == true &&
+                                  normalizedStatus != previousStatus) {
+                                throw Exception(
+                                    'This table has an active QR session. Close the QR session before changing its status.');
+                              }
                               if (TableDataUtils.hasActiveOrderReference(
                                       existing) &&
                                   normalizedStatus != 'occupied') {
@@ -454,6 +469,16 @@ class TableDialogHelper {
                               }
                               transaction.update(branchRef, updates);
                             });
+
+                            if (isEdit &&
+                                previousTableName != null &&
+                                previousTableName != name) {
+                              await _syncRenamedTableToQrDocs(
+                                branchId: branchId,
+                                tableId: targetId.trim(),
+                                newTableName: name,
+                              );
+                            }
 
                             if (context.mounted) {
                               Navigator.pop(dialogContext);
@@ -499,6 +524,77 @@ class TableDialogHelper {
       seatsController.dispose();
       zoneController.dispose();
     });
+  }
+
+  static Future<void> _syncRenamedTableToQrDocs({
+    required String branchId,
+    required String tableId,
+    required String newTableName,
+  }) async {
+    try {
+      final db = FirebaseFirestore.instance;
+      final results = await Future.wait([
+        db
+            .collection('qr_tokens')
+            .where('branchIds', arrayContains: branchId)
+            .where('tableId', isEqualTo: tableId)
+            .where('isActive', isEqualTo: true)
+            .get(),
+        db
+            .collection('qr_sessions')
+            .where('branchIds', arrayContains: branchId)
+            .where('tableId', isEqualTo: tableId)
+            .where('status', whereIn: ['open', 'ordering', 'waiting_payment'])
+            .get(),
+        db
+            .collection('qr_service_requests')
+            .where('branchIds', arrayContains: branchId)
+            .where('tableId', isEqualTo: tableId)
+            .where('status',
+                whereIn: ['pending', 'acknowledged', 'open', 'in_progress'])
+            .get(),
+      ]);
+
+      final updates = <(DocumentReference<Map<String, dynamic>>, Map<String, dynamic>)>[
+        for (final doc in results[0].docs)
+          (
+            doc.reference,
+            {
+              'tableName': newTableName,
+              'updatedAt': FieldValue.serverTimestamp(),
+            }
+          ),
+        for (final doc in results[1].docs)
+          (
+            doc.reference,
+            {
+              'tableName': newTableName,
+              'lastUpdated': FieldValue.serverTimestamp(),
+            }
+          ),
+        for (final doc in results[2].docs)
+          (
+            doc.reference,
+            {
+              'tableName': newTableName,
+              'lastUpdatedAt': FieldValue.serverTimestamp(),
+            }
+          ),
+      ];
+
+      const maxBatchOps = 450;
+      for (var i = 0; i < updates.length; i += maxBatchOps) {
+        final batch = db.batch();
+        final end =
+            (i + maxBatchOps) > updates.length ? updates.length : i + maxBatchOps;
+        for (var j = i; j < end; j++) {
+          batch.update(updates[j].$1, updates[j].$2);
+        }
+        await batch.commit();
+      }
+    } catch (e) {
+      debugPrint('Non-fatal: failed to sync renamed tableName to QR docs: $e');
+    }
   }
 
   static Widget _buildSectionHeader(

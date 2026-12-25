@@ -23,6 +23,8 @@ class FcmService {
       FlutterLocalNotificationsPlugin();
 
   bool _isInitialized = false;
+  bool _disposed = false;
+  int _sessionGeneration = 0;
   bool _localNotificationsInitialized = false;
   bool _messageHandlersSetup = false;
   String? _currentEmail;
@@ -44,6 +46,7 @@ class FcmService {
   }
 
   Future<void> init(String userIdentifier, {String? staffDocumentId}) async {
+    _disposed = false;
     _setCurrentUser(userIdentifier, staffDocumentId: staffDocumentId);
     if (_isInitialized) return;
 
@@ -88,6 +91,7 @@ class FcmService {
     String userIdentifier, {
     String? staffDocumentId,
   }) async {
+    _disposed = false;
     _setCurrentUser(userIdentifier, staffDocumentId: staffDocumentId);
     await _initializeLocalNotifications();
     _setupMessageHandlers();
@@ -249,7 +253,12 @@ class FcmService {
     final ownerIds = _tokenOwnerIds();
     if (ownerIds.isEmpty) return;
 
+    final generation = ++_sessionGeneration;
+    final staffDocumentId = _currentStaffDocumentId;
+    final userEmail = _currentEmail;
+
     final token = await _getTokenSafely();
+    if (_disposed || generation != _sessionGeneration) return;
     if (token == null || token.isEmpty) {
       debugPrint('⚠️ FCM token unavailable for current device.');
       return;
@@ -259,11 +268,30 @@ class FcmService {
       ..clear()
       ..addAll(ownerIds);
 
-    await _saveTokenToDatabase(ownerIds, token);
+    await _saveTokenToDatabase(
+      ownerIds,
+      token,
+      staffDocumentId: staffDocumentId,
+      userEmail: userEmail,
+      expectedGeneration: generation,
+    );
+    if (_disposed || generation != _sessionGeneration) return;
 
     await _tokenRefreshSubscription?.cancel();
+    if (_disposed || generation != _sessionGeneration) return;
     _tokenRefreshSubscription = _fcm.onTokenRefresh.listen(
-      (newToken) => _saveTokenToDatabase(_tokenOwnerIds(), newToken),
+      (newToken) {
+        if (_disposed || generation != _sessionGeneration) return;
+        final activeOwners = Set<String>.from(_currentTokenOwnerIds);
+        if (activeOwners.isEmpty || newToken.isEmpty) return;
+        _saveTokenToDatabase(
+          activeOwners,
+          newToken,
+          staffDocumentId: _currentStaffDocumentId,
+          userEmail: _currentEmail,
+          expectedGeneration: generation,
+        );
+      },
       onError: (error) => debugPrint('⚠️ FCM token refresh error: $error'),
     );
   }
@@ -294,9 +322,26 @@ class FcmService {
     }
   }
 
-  Future<void> _saveTokenToDatabase(Set<String> ownerIds, String token) async {
+  Future<void> _saveTokenToDatabase(
+    Set<String> ownerIds,
+    String token, {
+    String? staffDocumentId,
+    String? userEmail,
+    int? expectedGeneration,
+  }) async {
+    if (ownerIds.isEmpty || token.isEmpty) return;
+    if (_disposed ||
+        (expectedGeneration != null &&
+            expectedGeneration != _sessionGeneration)) {
+      return;
+    }
     try {
       for (final ownerId in ownerIds) {
+        if (_disposed ||
+            (expectedGeneration != null &&
+                expectedGeneration != _sessionGeneration)) {
+          return;
+        }
         await _db
             .collection('staff')
             .doc(ownerId)
@@ -308,15 +353,21 @@ class FcmService {
           'platform': defaultTargetPlatform.toString(),
           'isWeb': kIsWeb,
           'app': 'admin',
-          'staffDocumentId': _currentStaffDocumentId,
-          'userIdentifier': _currentEmail,
+          'staffDocumentId': staffDocumentId ?? _currentStaffDocumentId,
+          'userIdentifier': userEmail ?? _currentEmail,
         }, SetOptions(merge: true));
+      }
+
+      if (_disposed ||
+          (expectedGeneration != null &&
+              expectedGeneration != _sessionGeneration)) {
+        return;
       }
 
       // Best-effort compatibility with older rider/staff flows that still read
       // a root fcmToken field. Branch managers may not have root write access,
       // so this is deliberately non-critical.
-      final primaryOwnerId = _currentStaffDocumentId;
+      final primaryOwnerId = staffDocumentId ?? _currentStaffDocumentId;
       if (primaryOwnerId != null && primaryOwnerId.trim().isNotEmpty) {
         try {
           await _db.collection('staff').doc(primaryOwnerId).update({
@@ -329,8 +380,10 @@ class FcmService {
         }
       }
 
+      final tokenSuffix =
+          token.length >= 6 ? token.substring(token.length - 6) : token;
       debugPrint(
-          '✅ FCM Token saved for ${ownerIds.length} staff key(s): ...${token.substring(token.length - 6)}');
+          '✅ FCM Token saved for ${ownerIds.length} staff key(s): ...$tokenSuffix');
     } catch (e) {
       debugPrint('❌ Error saving FCM token: $e');
     }
@@ -338,40 +391,59 @@ class FcmService {
 
   // ✅ NEW: Delete Token on Sign Out
   Future<void> deleteToken() async {
+    _disposed = true;
+    _sessionGeneration++;
+    final ownerIds = {
+      ..._currentTokenOwnerIds,
+      ..._tokenOwnerIds(),
+    };
+    final primaryOwnerId = _currentStaffDocumentId;
+
     try {
-      final ownerIds = {
-        ..._currentTokenOwnerIds,
-        ..._tokenOwnerIds(),
-      };
+      await _tokenRefreshSubscription?.cancel();
+      _tokenRefreshSubscription = null;
+
       final String? token = ownerIds.isEmpty ? null : await _getTokenSafely();
-      if (token != null && ownerIds.isNotEmpty) {
+      if (token != null && token.isNotEmpty && ownerIds.isNotEmpty) {
         for (final ownerId in ownerIds) {
-          await _db
-              .collection('staff')
-              .doc(ownerId)
-              .collection('tokens')
-              .doc(token)
-              .delete()
-              .catchError((_) {});
+          try {
+            await _db
+                .collection('staff')
+                .doc(ownerId)
+                .collection('tokens')
+                .doc(token)
+                .delete();
+          } catch (e) {
+            debugPrint(
+                '⚠️ Failed to delete FCM token subdoc for $ownerId: $e');
+          }
         }
 
-        final primaryOwnerId = _currentStaffDocumentId;
         if (primaryOwnerId != null && primaryOwnerId.trim().isNotEmpty) {
-          await _db.collection('staff').doc(primaryOwnerId).update({
-            'fcmTokens': FieldValue.arrayRemove([token]),
-            'fcmToken': FieldValue.delete(),
-          }).catchError((_) {});
+          try {
+            final staffRef = _db.collection('staff').doc(primaryOwnerId);
+            final staffSnap = await staffRef.get();
+            final updates = <String, dynamic>{
+              'fcmTokens': FieldValue.arrayRemove([token]),
+            };
+            if (staffSnap.exists && staffSnap.data()?['fcmToken'] == token) {
+              updates['fcmToken'] = FieldValue.delete();
+            }
+            await staffRef.update(updates);
+          } catch (e) {
+            debugPrint(
+                '⚠️ Failed to update root FCM token fields for $primaryOwnerId: $e');
+          }
         }
         debugPrint("🗑️ FCM Token deleted from staff token stores.");
       }
-      await _tokenRefreshSubscription?.cancel();
-      _tokenRefreshSubscription = null;
+    } catch (e) {
+      debugPrint("❌ Error deleting FCM token: $e");
+    } finally {
       _currentTokenOwnerIds.clear();
       _isInitialized = false;
       _currentEmail = null;
       _currentStaffDocumentId = null;
-    } catch (e) {
-      debugPrint("❌ Error deleting FCM token: $e");
     }
   }
 }

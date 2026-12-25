@@ -86,9 +86,15 @@ class PayrollWpsService {
     required String payerIban,
     String? payerName,
   }) {
-    final cleanEstId = employerEstId.trim().replaceAll(',', '');
-    final cleanBic = payerBankBic.trim().toUpperCase().replaceAll(',', '');
-    final cleanIban = payerIban.trim().replaceAll(' ', '').toUpperCase().replaceAll(',', '');
+    final cleanEstId = _stripLeadingFormulaChars(
+      employerEstId.trim().replaceAll(',', ''),
+    );
+    final cleanBic = _stripLeadingFormulaChars(
+      payerBankBic.trim().toUpperCase().replaceAll(',', ''),
+    );
+    final cleanIban = _stripLeadingFormulaChars(
+      payerIban.trim().replaceAll(' ', '').toUpperCase().replaceAll(',', ''),
+    );
 
     final periodDate = run.startDate ?? DateTime(run.year, run.month, 1);
     final yearMonth = DateFormat('yyyy-MM').format(periodDate);
@@ -131,14 +137,14 @@ class PayrollWpsService {
 
     // 2. Salary Detail Records (SDR)
     for (final s in summaries) {
-      final qid = s.qid.trim().replaceAll(',', '');
+      final qid = _stripLeadingFormulaChars(s.qid.trim().replaceAll(',', ''));
       final name = _sanitizeWpsName(s.staffName);
-      final staffBic = s.bankName.trim().isNotEmpty
-          ? s.bankName.trim().toUpperCase().replaceAll(',', '')
-          : cleanBic;
-      final staffIban = s.iban.trim().replaceAll(' ', '').toUpperCase().replaceAll(',', '');
-      final workingDays = s.presentDays > 0 ? s.presentDays : 26;
-      final status = (run.status.toLowerCase().trim() == 'paid' || run.status.toLowerCase().trim() == 'approved') ? 'PAID' : 'PENDING';
+      final staffBic = _resolveStaffBic(s.bankName, cleanBic);
+      final staffIban = _stripLeadingFormulaChars(
+        s.iban.trim().replaceAll(' ', '').toUpperCase().replaceAll(',', ''),
+      );
+      final workingDays = s.presentDays < 0 ? 0 : s.presentDays;
+      final status = run.status.toLowerCase().trim() == 'paid' ? 'PAID' : 'PENDING';
       final allowances = s.totalAllowancePay;
 
       double adjBonus = 0.0;
@@ -190,9 +196,15 @@ class PayrollWpsService {
     required String payerBankBic,
     required String payerIban,
   }) {
-    final cleanEstId = employerEstId.trim().replaceAll(',', '');
-    final cleanBic = payerBankBic.trim().toUpperCase().replaceAll(',', '');
-    final cleanIban = payerIban.trim().replaceAll(' ', '').toUpperCase().replaceAll(',', '');
+    final cleanEstId = _stripLeadingFormulaChars(
+      employerEstId.trim().replaceAll(',', ''),
+    );
+    final cleanBic = _stripLeadingFormulaChars(
+      payerBankBic.trim().toUpperCase().replaceAll(',', ''),
+    );
+    final cleanIban = _stripLeadingFormulaChars(
+      payerIban.trim().replaceAll(' ', '').toUpperCase().replaceAll(',', ''),
+    );
 
     final periodDate = run.startDate ?? DateTime(run.year, run.month, 1);
     final yearMonth = DateFormat('yyyy-MM').format(periodDate);
@@ -210,15 +222,15 @@ class PayrollWpsService {
     );
 
     for (final s in run.summaries) {
-      final qid = s.qid.trim().replaceAll(',', '');
+      final qid = _stripLeadingFormulaChars(s.qid.trim().replaceAll(',', ''));
       final name = _sanitizeWpsName(s.staffName);
-      final staffBic = s.bankName.trim().isNotEmpty
-          ? s.bankName.trim().toUpperCase().replaceAll(',', '')
-          : cleanBic;
-      final staffIban = s.iban.trim().replaceAll(' ', '').toUpperCase().replaceAll(',', '');
-      final workingDays = s.presentDays > 0 ? s.presentDays : 26;
+      final staffBic = _resolveStaffBic(s.bankName, cleanBic);
+      final staffIban = _stripLeadingFormulaChars(
+        s.iban.trim().replaceAll(' ', '').toUpperCase().replaceAll(',', ''),
+      );
+      final workingDays = s.presentDays < 0 ? 0 : s.presentDays;
       final allowances = s.totalAllowancePay;
-      final status = (run.status.toLowerCase().trim() == 'paid' || run.status.toLowerCase().trim() == 'approved') ? 'PAID' : 'PENDING';
+      final status = run.status.toLowerCase().trim() == 'paid' ? 'PAID' : 'PENDING';
 
       double adjBonus = 0.0;
       double adjDeduction = 0.0;
@@ -242,6 +254,29 @@ class PayrollWpsService {
     }
 
     return buffer.toString();
+  }
+
+  static String _resolveStaffBic(String rawBankName, String fallbackBic) {
+    final cleaned = _stripLeadingFormulaChars(
+      rawBankName.trim().toUpperCase().replaceAll(',', ''),
+    );
+    if (cleaned.isEmpty) return fallbackBic;
+    if (RegExp(r'^[A-Z0-9]{8,11}$').hasMatch(cleaned)) return cleaned;
+    for (final entry in qatarBanks.entries) {
+      final keyUpper = entry.key.toUpperCase();
+      if (keyUpper.contains(cleaned) || cleaned.contains(entry.value)) {
+        return entry.value;
+      }
+    }
+    return fallbackBic;
+  }
+
+  /// Strips all embedded CRLF/tab control characters and leading formula-trigger
+  /// characters (CWE-1236) without adding apostrophes that bank WPS validators reject.
+  static String _stripLeadingFormulaChars(String value) {
+    return value
+        .replaceAll(RegExp(r'[\r\n\t]+'), '')
+        .replaceFirst(RegExp(r'^[\s=+\-@]+'), '');
   }
 
   /// Sanitizes employee names for bank WPS files (removes commas, special symbols).
@@ -320,7 +355,7 @@ class PayrollWpsService {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Qatar WPS SIF file exported successfully: $fileName',
+              'Qatar WPS ${asSif ? 'SIF' : 'CSV'} file exported successfully: $fileName',
             ),
             backgroundColor: const Color(0xFF22C55E),
           ),
@@ -360,17 +395,24 @@ class PayrollWpsService {
 
       final iban = s.iban.replaceAll(' ', '').toUpperCase();
       if (iban.isEmpty) {
-        warnings.add('$name: Missing IBAN. Cannot generate statutory WPS file without valid bank accounts.');
+        errors.add('$name: Missing IBAN. Cannot generate statutory WPS file without valid bank accounts.');
       } else if (!iban.startsWith('QA') || iban.length != 29) {
-        warnings.add('$name: Non-standard Qatar IBAN format "$iban" (must start with QA followed by 27 alphanumeric characters).');
+        errors.add('$name: Invalid Qatar IBAN format "$iban" (must start with QA followed by 27 alphanumeric characters).');
       } else if (!isValidIbanChecksum(iban)) {
-        warnings.add('$name: Non-standard Qatar IBAN format: "$iban" failed ISO 7064 MOD-97-10 checksum validation.');
+        errors.add('$name: Invalid Qatar IBAN "$iban" — failed ISO 7064 MOD-97-10 checksum validation.');
       }
 
-      if (s.netPay < 0.0) {
-        errors.add('$name: Negative net salary (${s.netPay.toStringAsFixed(2)}) is not allowed. Qatar Central Bank rejects negative salary records.');
-      } else if (s.netPay == 0.0) {
-        warnings.add('$name: Net salary is 0.00. Qatar Central Bank rejects zero salary records.');
+      double adjustedNet = s.netPay;
+      for (final a in run.adjustmentsForStaff(s.staffId)) {
+        final amt = (a['amount'] as num?)?.toDouble() ?? 0.0;
+        if (!amt.isFinite) continue;
+        adjustedNet += (a['type'] == 'bonus') ? amt : -amt;
+      }
+
+      if (adjustedNet < 0.0) {
+        errors.add('$name: Negative net salary (${adjustedNet.toStringAsFixed(2)}) after adjustments is not allowed. Qatar Central Bank rejects negative salary records.');
+      } else if (adjustedNet == 0.0) {
+        errors.add('$name: Net salary is 0.00 after adjustments. Qatar Central Bank rejects zero salary records.');
       }
     }
 

@@ -15,11 +15,13 @@ import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/CancellationDialog.dart';
 import '../../Widgets/LargeScreenErrorState.dart';
+import '../../services/pos/pos_firestore_mutation_service.dart';
 import '../../services/pos/pos_order_query_service.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/critical_modal_service.dart';
+import '../../services/core/feature_access_matrix.dart';
 import '../../Widgets/PrintingService.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../services/print/printer_config_service.dart';
@@ -316,19 +318,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                   // EC-CART-4 FIX: Immediate feedback when switching to dineIn without a table
                   if (type == PosOrderType.dineIn && pos.selectedTableId == null) {
                     ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Row(
-                          children: [
-                            Icon(Icons.table_restaurant_outlined, color: Colors.white, size: 16),
-                            SizedBox(width: 8),
-                            Text('Please select a table from the Table selector'),
-                          ],
-                        ),
-                        duration: Duration(seconds: 2),
-                        behavior: SnackBarBehavior.floating,
-                      ),
-                    );
+                    /* snackbar suppressed in POS */
                   }
                 },
               ),
@@ -522,7 +512,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
           ),
           ElevatedButton(
             onPressed: () {
-              if (pos.isAppendMode || pos.selectedTableId != null) {
+              if (pos.selectedTableId != null) {
                 pos.clearCartItemsOnly();
               } else {
                 pos.clearCart();
@@ -597,6 +587,17 @@ class _PosCartPanelState extends State<PosCartPanel> {
                 ),
               ),
             ),
+            if (pos.customerName != 'Walk-in Customer' ||
+                (pos.customerPhone ?? '').trim().isNotEmpty ||
+                (pos.customerEmail ?? '').trim().isNotEmpty)
+              IconButton(
+                icon: Icon(Icons.close_rounded,
+                    size: 18, color: Colors.red[400]),
+                onPressed: () => pos.clearCustomer(),
+                tooltip: 'Clear Customer',
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+              ),
             IconButton(
               icon: Icon(Icons.edit_note_rounded,
                   size: 18, color: Colors.blue[400]),
@@ -781,6 +782,21 @@ class _PosCartPanelState extends State<PosCartPanel> {
                             ),
                           ),
                           const SizedBox(width: 4),
+                          if (pos.customerName != 'Walk-in Customer' ||
+                              hasDeliveryPhone ||
+                              hasDeliveryAddress)
+                            IconButton(
+                              icon: Icon(Icons.close_rounded,
+                                  size: 18, color: Colors.red[400]),
+                              onPressed: () => pos.clearCustomer(
+                                includeDeliveryDetails: true,
+                              ),
+                              tooltip: 'Clear Customer & Delivery',
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                  minWidth: 28, minHeight: 28),
+                            ),
                           Icon(Icons.edit_note_rounded,
                               size: 18, color: Colors.blue[400]),
                         ],
@@ -1194,10 +1210,10 @@ class _PosCartPanelState extends State<PosCartPanel> {
               -pos.discountAmount,
               color: Colors.red,
             ),
-          if (!pos.isEmpty && pos.totalTaxAmount > 0)
+          if (!pos.isEmpty && pos.effectiveTaxAmount > 0)
             _buildSummaryRow(
               'Tax / VAT',
-              pos.totalTaxAmount,
+              pos.effectiveTaxAmount,
               color: Colors.teal[700],
             ),
           if (pos.orderType == PosOrderType.delivery &&
@@ -1610,7 +1626,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                         LengthLimitingTextInputFormatter(6),
                       ],
                       decoration: InputDecoration(
-                        labelText: 'Order Discount (%) / Promo',
+                        labelText: 'Order Discount (%)',
                         hintText: 'e.g. 10 for 10%',
                         suffixText: '%',
                         border: OutlineInputBorder(
@@ -1652,6 +1668,17 @@ class _PosCartPanelState extends State<PosCartPanel> {
           ),
         ),
         actions: [
+          if (pos.customerName != 'Walk-in Customer' ||
+              (pos.customerPhone ?? '').trim().isNotEmpty ||
+              (pos.customerEmail ?? '').trim().isNotEmpty)
+            TextButton(
+              onPressed: () {
+                pos.clearCustomer();
+                Navigator.pop(ctx);
+              },
+              child: const Text('Clear Customer',
+                  style: TextStyle(color: Colors.red)),
+            ),
           TextButton(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
@@ -1665,13 +1692,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
               } else {
                 final parsed = double.tryParse(rawDiscount);
                 if (parsed == null || parsed < 0 || parsed > 100) {
-                  ScaffoldMessenger.of(ctx).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                          'Enter a valid discount percentage between 0 and 100.'),
-                      backgroundColor: Colors.red,
-                    ),
-                  );
+                  /* snackbar suppressed in POS */
                   return;
                 }
                 discountVal = parsed;
@@ -1896,6 +1917,41 @@ class _PosCartPanelState extends State<PosCartPanel> {
     final branchId = pos.activeBranchId;
     if (currentTableId == null || branchId == null) return;
 
+    if (pos.cartItems.isNotEmpty) {
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Row(
+            children: [
+              Icon(Icons.warning_amber_rounded, color: Colors.orange),
+              SizedBox(width: 8),
+              Expanded(child: Text('Items in Cart')),
+            ],
+          ),
+          content: Text(
+            'You have ${pos.cartItems.length} unsaved item(s) in the cart. Transferring the table will move active orders only — please submit or clear your cart first if needed.\n\nContinue to transfer table?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.orange,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Continue'),
+            ),
+          ],
+        ),
+      );
+      if (proceed != true || !context.mounted) return;
+    }
+
     // Show loading
     showDialog(
       context: context,
@@ -1922,7 +1978,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
           ? rawTables.map((key, value) => MapEntry(key.toString(), value))
           : <String, dynamic>{};
 
-      // Get available tables (exclude current)
+      // Get available tables (exclude current and tables with active QR sessions)
       final availableTables = tablesMap.entries.where((e) {
         final rawVal = e.value;
         final data = rawVal is Map<String, dynamic>
@@ -1931,17 +1987,13 @@ class _PosCartPanelState extends State<PosCartPanel> {
                 ? rawVal.map((k, v) => MapEntry(k.toString(), v))
                 : <String, dynamic>{});
         final status = (data['status'] ?? 'available').toString().toLowerCase();
-        return status == 'available' && e.key != currentTableId;
+        final hasActiveQr = data['qrSessionActive'] == true;
+        return status == 'available' && !hasActiveQr && e.key != currentTableId;
       }).toList();
 
       if (availableTables.isEmpty) {
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('No available tables to transfer to.'),
-              backgroundColor: Colors.orange,
-            ),
-          );
+          /* snackbar suppressed in POS */
         }
         return;
       }
@@ -2034,12 +2086,24 @@ class _PosCartPanelState extends State<PosCartPanel> {
                       // migration, QR session/service request transfer,
                       // and table status updates happen atomically on the
                       // Firestore transfer keeps all active table state together.
+                      final userScope = context.read<UserScopeService>();
+                      final actor = PosMutationActor.current(
+                        fallbackId: userScope.userIdentifier,
+                        role: userScope.role,
+                        branchIds: userScope.branchIds.isNotEmpty
+                            ? userScope.branchIds
+                            : [branchId],
+                        isManager: PosService.canApproveCancellation(userScope),
+                        isSuperAdmin:
+                            userScope.isSuperAdmin || userScope.isDevAdmin,
+                      );
                       await PosService.transferTable(
                         branchId: branchId,
                         sourceTableId: currentTableId,
                         sourceTableName: currentTableName,
                         targetTableId: t.key,
                         targetTableName: tName,
+                        actor: actor,
                       );
 
                       // Update POS context to new table
@@ -2236,11 +2300,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
             }
           } else {
             if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                content: Text(
-                    'No active order found to cancel. It may have already been cancelled.'),
-                backgroundColor: Colors.orange,
-              ));
+              /* snackbar suppressed in POS */
             }
             return;
           }
@@ -2273,12 +2333,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
           pos.clearCart();
         }
         if (context.mounted && requestedCount > 0) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Cancellation request sent for manager approval.'),
-              backgroundColor: Colors.orange,
-            ),
-          );
+          /* snackbar suppressed in POS */
         }
       } catch (e) {
         debugPrint('PosCartPanel: cancel/send cancellation failed: $e');
@@ -3784,6 +3839,7 @@ class _FloorPlanTable extends StatelessWidget {
     final bool isStaleOccupied = orderStreamHealthy &&
         tableStatus == 'occupied' &&
         !isOccupiedByOrder &&
+        !isQrActive &&
         !isReservationOccupied &&
         !isReservationSeated &&
         !isRecentlyOccupied &&
@@ -3899,6 +3955,40 @@ class _FloorPlanTable extends StatelessWidget {
                 }
               }
             } else if (isAvailable) {
+              if (isQrActive) {
+                final proceed = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18)),
+                    title: Row(
+                      children: [
+                        Icon(Icons.qr_code_2_rounded, color: Colors.cyan[700]),
+                        const SizedBox(width: 8),
+                        const Expanded(child: Text('Active QR Session')),
+                      ],
+                    ),
+                    content: Text(
+                      'Table $tableName currently has an active customer QR session.\n\nSeat walk-in guests on this table anyway?',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('Cancel'),
+                      ),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.cyan[700],
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('Seat Walk-In'),
+                      ),
+                    ],
+                  ),
+                );
+                if (proceed != true || !context.mounted) return;
+              }
               // Pass seats so parent can pre-fill the guest count dialog.
               onSelect(tableId, tableName, seats);
             } else if (isReserved) {
@@ -4060,6 +4150,29 @@ class _FloorPlanTable extends StatelessWidget {
                             const BoxConstraints(minWidth: 24, minHeight: 24),
                         tooltip: 'Pay Now',
                         onPressed: () async {
+                          final appFeatureGuard =
+                              context.read<AppFeatureService>();
+                          final posGuard = context.read<PosService>();
+                          final cashRegisterEnabled =
+                              FeatureAccessMatrix.isPosSubFeatureAllowed(
+                            appFeatureGuard,
+                            'cash_register',
+                            isDevAdmin: false,
+                          );
+                          if (cashRegisterEnabled &&
+                              (posGuard.registerSessionId == null ||
+                                  posGuard.registerSessionId!.trim().isEmpty)) {
+                            if (context.mounted) {
+                              showAppErrorDialog(
+                                context,
+                                Exception(
+                                  'You must open the register before processing table payments. Please open the register first.',
+                                ),
+                                title: 'Register Not Open',
+                              );
+                            }
+                            return;
+                          }
                           if (_busyQuickActionTableIds.contains(tableId)) return;
                           _busyQuickActionTableIds.add(tableId);
                           double existingTableTotal = 0.0;
@@ -4082,15 +4195,44 @@ class _FloorPlanTable extends StatelessWidget {
                               throw Exception(
                                   'Select a branch before collecting payment.');
                             }
-                            final snapshot = await FirebaseFirestore.instance
-                                .collection(AppConstants.collectionOrders)
-                                .where('branchIds',
-                                    arrayContains: activeBranchId)
-                                .where('tableId', isEqualTo: tableId)
-                                .limit(100)
-                                .get();
+                            final statusChunks = PosOrderQueryService.chunks(
+                              PosOrderQueryService.activeOperationalStatuses,
+                              10,
+                            );
+                            final docsById = <String,
+                                QueryDocumentSnapshot<Map<String, dynamic>>>{};
+                            try {
+                              final snapshots = await Future.wait(
+                                statusChunks.map(
+                                  (chunk) => FirebaseFirestore.instance
+                                      .collection(AppConstants.collectionOrders)
+                                      .where('branchIds',
+                                          arrayContains: activeBranchId)
+                                      .where('tableId', isEqualTo: tableId)
+                                      .where('status', whereIn: chunk)
+                                      .get(),
+                                ),
+                              );
+                              for (final snap in snapshots) {
+                                for (final doc in snap.docs) {
+                                  docsById[doc.id] = doc;
+                                }
+                              }
+                            } catch (_) {
+                              final fallbackSnapshot = await FirebaseFirestore
+                                  .instance
+                                  .collection(AppConstants.collectionOrders)
+                                  .where('branchIds',
+                                      arrayContains: activeBranchId)
+                                  .where('tableId', isEqualTo: tableId)
+                                  .limit(100)
+                                  .get();
+                              for (final doc in fallbackSnapshot.docs) {
+                                docsById[doc.id] = doc;
+                              }
+                            }
 
-                            existingOrders = snapshot.docs
+                            existingOrders = docsById.values
                                 .where((doc) =>
                                     PosService.isActiveTableOccupyingOrderData(
                                       doc.data(),
@@ -4138,13 +4280,7 @@ class _FloorPlanTable extends StatelessWidget {
                           }
                           if (existingTableTotal <= 0.001) {
                             _busyQuickActionTableIds.remove(tableId);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                    'All active orders on this table are already prepaid.'),
-                                backgroundColor: Colors.orange,
-                              ),
-                            );
+                            /* snackbar suppressed in POS */
                             return;
                           }
 
@@ -4224,10 +4360,7 @@ class _FloorPlanTable extends StatelessWidget {
                                   PrintingService.autoPrintReceiptAfterPayment(
                                     navContext,
                                     orderId: completedOrderId,
-                                    orderDoc: existingOrders.isNotEmpty
-                                        ? existingOrders.first
-                                        : null,
-                                    showFeedback: true,
+                                    showFeedback: false,
                                   ),
                                 );
                               } else {
@@ -4347,11 +4480,7 @@ class _FloorPlanTable extends StatelessWidget {
                               PrintingService.printReceipt(
                                   context, activeDocs.first);
                             } else if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                    content: Text(
-                                        'No active orders found to print.')),
-                              );
+                              /* snackbar suppressed in POS */
                             }
                           } catch (e) {
                             if (context.mounted) {

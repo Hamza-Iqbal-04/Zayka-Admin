@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -35,9 +36,29 @@ class _StaffManagementScreenLargeState
     extends State<StaffManagementScreenLarge> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  Timer? _dayRolloverTimer;
+  String _lastOperatingDayKey = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _lastOperatingDayKey =
+        DateFormat('yyyy-MM-dd').format(TimeUtils.nowQatar());
+    _dayRolloverTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (!mounted) return;
+      final currentDay = DateFormat('yyyy-MM-dd').format(TimeUtils.nowQatar());
+      if (currentDay != _lastOperatingDayKey) {
+        setState(() {
+          _lastOperatingDayKey = currentDay;
+          _lastFilterBranchIds = null;
+        });
+      }
+    });
+  }
 
   @override
   void dispose() {
+    _dayRolloverTimer?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -58,31 +79,35 @@ class _StaffManagementScreenLargeState
   List<String>? _lastFilterBranchIds;
   String? _lastSelectedBranchId;
   bool? _lastAttendanceEnabled;
+  String? _lastUserIdentifier;
 
   void _updateStreams(List<String> filterBranchIds, String? selectedBranchId,
-      StaffService staffService, bool attendanceEnabled) {
+      StaffService staffService, bool attendanceEnabled, String userIdentifier) {
+    final normalizedFilter = _normalizeBranchIds(filterBranchIds);
     final bool branchIdsChanged = _lastFilterBranchIds == null ||
-        _lastFilterBranchIds!.length != filterBranchIds.length ||
-        !_lastFilterBranchIds!.every((id) => filterBranchIds.contains(id));
+        _lastFilterBranchIds!.length != normalizedFilter.length ||
+        !_lastFilterBranchIds!.every((id) => normalizedFilter.contains(id));
 
     final bool selectionChanged = _lastSelectedBranchId != selectedBranchId;
     final bool attendanceChanged = _lastAttendanceEnabled != attendanceEnabled;
+    final bool accountChanged = _lastUserIdentifier != userIdentifier &&
+        userIdentifier.isNotEmpty;
 
-    if (branchIdsChanged || selectionChanged || attendanceChanged) {
+    if (branchIdsChanged || selectionChanged || attendanceChanged || accountChanged) {
       _activeStaffStream =
-          staffService.getTotalActiveStaffCount(filterBranchIds);
-      _totalStaffStream = staffService.getTotalStaffCount(filterBranchIds);
+          staffService.getTotalActiveStaffCount(normalizedFilter);
+      _totalStaffStream = staffService.getTotalStaffCount(normalizedFilter);
       _staffStream = staffService.getStaffStream(
-          branchIds: filterBranchIds, selectedBranchId: selectedBranchId);
+          branchIds: normalizedFilter, selectedBranchId: selectedBranchId);
       if (attendanceEnabled) {
         _clockedInTodayStream = staffService.getClockedInTodayCount(
-            selectedBranchId: selectedBranchId, branchIds: filterBranchIds);
+            selectedBranchId: selectedBranchId, branchIds: normalizedFilter);
         _shiftsTodayStream = staffService.getTodayShiftCount(
-            selectedBranchId: selectedBranchId, branchIds: filterBranchIds);
+            selectedBranchId: selectedBranchId, branchIds: normalizedFilter);
         _shiftsStream = staffService.getShiftsStream(
-            selectedBranchId: selectedBranchId, branchIds: filterBranchIds);
+            selectedBranchId: selectedBranchId, branchIds: normalizedFilter);
         _attendanceStream = staffService.getTodayAttendanceStream(
-            selectedBranchId: selectedBranchId, branchIds: filterBranchIds);
+            selectedBranchId: selectedBranchId, branchIds: normalizedFilter);
       } else {
         _clockedInTodayStream = null;
         _shiftsTodayStream = null;
@@ -91,13 +116,14 @@ class _StaffManagementScreenLargeState
       }
       // Driver streams
       _driversStream = staffService.getDriversStream(
-          branchIds: filterBranchIds, selectedBranchId: selectedBranchId);
-      _activeDriverStream = staffService.getActiveDriverCount(filterBranchIds);
-      _totalDriverStream = staffService.getTotalDriverCount(filterBranchIds);
+          branchIds: normalizedFilter, selectedBranchId: selectedBranchId);
+      _activeDriverStream = staffService.getActiveDriverCount(normalizedFilter);
+      _totalDriverStream = staffService.getTotalDriverCount(normalizedFilter);
 
-      _lastFilterBranchIds = List.from(filterBranchIds);
+      _lastFilterBranchIds = List.from(normalizedFilter);
       _lastSelectedBranchId = selectedBranchId;
       _lastAttendanceEnabled = attendanceEnabled;
+      _lastUserIdentifier = userIdentifier;
     }
   }
 
@@ -147,7 +173,7 @@ class _StaffManagementScreenLargeState
 
     // Initialize/Update stable streams
     _updateStreams(filterBranchIds, branchFilter.selectedBranchId, staffService,
-        attendanceEnabled);
+        attendanceEnabled, userScope.userIdentifier);
 
     final searchService = context.watch<GlobalSearchService>();
     final actionService = context.watch<ScreenActionService>();
@@ -377,6 +403,10 @@ class _MetricBentoGrid extends StatelessWidget {
                 return StreamBuilder<int>(
                   stream: shiftsTodayStream,
                   builder: (context, shiftsSnap) {
+                    final activeLoading =
+                        !activeSnap.hasData && !activeSnap.hasError;
+                    final totalLoading =
+                        !totalSnap.hasData && !totalSnap.hasError;
                     final active = activeSnap.data ?? 0;
                     final total = totalSnap.data ?? 0;
                     final clockedIn = clockedSnap.data ?? 0;
@@ -386,12 +416,18 @@ class _MetricBentoGrid extends StatelessWidget {
                     final effectiveBase = total > 0
                         ? total
                         : (active > 0 ? active : (shifts > 0 ? shifts : 1));
+                    final hasSystemError = (clockedSnap.hasError) ||
+                        (shiftsSnap.hasError);
 
                     final metrics = <LargeKpiMetric>[
                       LargeKpiMetric(
                         label: 'Active Staff',
-                        value: '$active / $total',
-                        trend: activeSnap.hasError ? 'Unavailable' : 'Live',
+                        value: (activeLoading || totalLoading)
+                            ? '...'
+                            : '$active / $total',
+                        trend: activeSnap.hasError || totalSnap.hasError
+                            ? 'Unavailable'
+                            : 'Live',
                         icon: Icons.groups,
                         color: primaryColor,
                         progress: activeProgress.clamp(0.0, 1.0).toDouble(),
@@ -399,11 +435,15 @@ class _MetricBentoGrid extends StatelessWidget {
                       if (attendanceEnabled && clockedInTodayStream != null)
                         LargeKpiMetric(
                           label: 'Clocked In Today',
-                          value: '$clockedIn',
+                          value: clockedSnap.hasError
+                              ? '--'
+                              : (!clockedSnap.hasData ? '...' : '$clockedIn'),
                           trend:
                               clockedSnap.hasError ? 'Unavailable' : 'On shift',
                           icon: Icons.login,
-                          color: Colors.green,
+                          color: clockedSnap.hasError
+                              ? Colors.grey
+                              : Colors.green,
                           progress: (clockedIn / effectiveBase)
                               .clamp(0.0, 1.0)
                               .toDouble(),
@@ -411,23 +451,28 @@ class _MetricBentoGrid extends StatelessWidget {
                       if (attendanceEnabled && shiftsTodayStream != null)
                         LargeKpiMetric(
                           label: 'Shifts Today',
-                          value: '$shifts',
+                          value: shiftsSnap.hasError
+                              ? '--'
+                              : (!shiftsSnap.hasData ? '...' : '$shifts'),
                           trend:
                               shiftsSnap.hasError ? 'Unavailable' : 'Scheduled',
                           icon: Icons.schedule,
-                          color: Colors.blue,
+                          color:
+                              shiftsSnap.hasError ? Colors.grey : Colors.blue,
                           progress: (shifts / effectiveBase)
                               .clamp(0.0, 1.0)
                               .toDouble(),
                         ),
                       if (attendanceEnabled)
-                        const LargeKpiMetric(
+                        LargeKpiMetric(
                           label: 'Shift System',
-                          value: 'Active',
-                          trend: 'Operational',
-                          icon: Icons.verified,
-                          color: Colors.green,
-                          progress: 1,
+                          value: hasSystemError ? 'Degraded' : 'Active',
+                          trend: hasSystemError ? 'Check sync' : 'Operational',
+                          icon: hasSystemError
+                              ? Icons.warning_amber_rounded
+                              : Icons.verified,
+                          color: hasSystemError ? Colors.orange : Colors.green,
+                          progress: hasSystemError ? 0.5 : 1,
                         ),
                     ];
 
@@ -509,7 +554,9 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
   @override
   void didUpdateWidget(covariant _StaffDirectoryTable oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.searchQuery != widget.searchQuery) {
+    final branchesChanged =
+        oldWidget.filterBranchIds.join(',') != widget.filterBranchIds.join(',');
+    if (oldWidget.searchQuery != widget.searchQuery || branchesChanged) {
       _currentPage = 0;
     }
   }
@@ -734,7 +781,7 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
                         (b.data['name'] ?? b.id).toString().toLowerCase(),
                       ));
 
-                // Apply search
+                // Apply search (name, email, role, phone, QID, branch names/IDs)
                 var filtered = entries;
                 if (searchQuery.isNotEmpty) {
                   final q = searchQuery.toLowerCase();
@@ -745,9 +792,23 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
                         (entry.data['email'] ?? '').toString().toLowerCase();
                     final role =
                         (entry.data['role'] ?? '').toString().toLowerCase();
+                    final phone =
+                        (entry.data['phone'] ?? '').toString().toLowerCase();
+                    final qid =
+                        (entry.data['qid'] ?? '').toString().toLowerCase();
+                    final branchMatch = _branchIdsFrom(entry.data['branchIds'])
+                        .any((id) =>
+                            id.toLowerCase().contains(q) ||
+                            branchFilter
+                                .getBranchName(id)
+                                .toLowerCase()
+                                .contains(q));
                     return name.contains(q) ||
                         email.contains(q) ||
-                        role.contains(q);
+                        role.contains(q) ||
+                        phone.contains(q) ||
+                        qid.contains(q) ||
+                        branchMatch;
                   }).toList();
                 }
 
@@ -774,21 +835,12 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
                 return StreamBuilder<QuerySnapshot>(
                     stream: attendanceStream,
                     builder: (context, attendanceSnapshot) {
-                      if (attendanceSnapshot.hasError) {
-                        return const Padding(
-                          padding: EdgeInsets.all(24),
-                          child: _LargeStateView(
-                            icon: Icons.error_outline,
-                            title: 'Unable to load attendance status',
-                            message:
-                                'Live attendance data is currently unavailable. Staff directory actions are still available.',
-                          ),
-                        );
-                      }
+                      final attendanceUnavailable = attendanceSnapshot.hasError;
 
                       if (attendanceSnapshot.connectionState ==
                               ConnectionState.waiting &&
-                          !attendanceSnapshot.hasData) {
+                          !attendanceSnapshot.hasData &&
+                          !attendanceUnavailable) {
                         return Padding(
                           padding: EdgeInsets.all(
                             ResponsiveHelper.isCompactWithinLarge(context)
@@ -807,6 +859,19 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
 
                       final Map<String, Map<String, dynamic>>
                           attendanceDataMap = {};
+                      void mergeAttendanceForKey(
+                        String rawKey,
+                        Map<String, dynamic> data,
+                      ) {
+                        final key = rawKey.trim().toLowerCase();
+                        if (key.isEmpty) return;
+                        final existing = attendanceDataMap[key];
+                        if (existing == null ||
+                            _shouldReplaceAttendanceRecord(existing, data)) {
+                          attendanceDataMap[key] = data;
+                        }
+                      }
+
                       if (attendanceSnapshot.hasData) {
                         for (var doc in attendanceSnapshot.data!.docs) {
                           final data = _safeMap(doc.data());
@@ -814,44 +879,58 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
                               data['branchIds'], filterBranchIds)) {
                             continue;
                           }
-                          final sId = data['staffId'] as String? ??
-                              data['staffEmail'] as String? ??
-                              '';
-                          if (sId.isNotEmpty) {
-                            final existing = attendanceDataMap[sId];
-                            if (existing == null) {
-                              attendanceDataMap[sId] = data;
-                            } else {
-                              // Prioritize active clock-in (clockOut == null) over finished session
-                              final existingIsActive =
-                                  existing['clockOut'] == null;
-                              final newIsActive = data['clockOut'] == null;
-                              if (!existingIsActive && newIsActive) {
-                                attendanceDataMap[sId] = data;
-                              } else if (existingIsActive == newIsActive) {
-                                // Prefer the session with the latest clockIn timestamp
-                                final existingCi =
-                                    (existing['clockIn'] as Timestamp?)
-                                        ?.toDate();
-                                final newCi =
-                                    (data['clockIn'] as Timestamp?)?.toDate();
-                                if (newCi != null &&
-                                    (existingCi == null ||
-                                        newCi.isAfter(existingCi))) {
-                                  attendanceDataMap[sId] = data;
-                                }
-                              }
-                            }
+                          final staffId =
+                              (data['staffId']?.toString() ?? '').trim();
+                          final staffEmail =
+                              (data['staffEmail']?.toString() ?? '').trim();
+                          if (staffId.isNotEmpty) {
+                            mergeAttendanceForKey(staffId, data);
+                          }
+                          if (staffEmail.isNotEmpty) {
+                            mergeAttendanceForKey(staffEmail, data);
                           }
                         }
                       }
 
-                      return _buildDirectoryTable(
-                        context: context,
-                        filtered: filtered,
-                        attendanceDataMap: attendanceDataMap,
-                        isDark: isDark,
-                        glassBorder: glassBorder,
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (attendanceUnavailable)
+                            Container(
+                              margin: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 14, vertical: 10),
+                              decoration: BoxDecoration(
+                                color: Colors.amber.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                    color: Colors.amber.withValues(alpha: 0.4)),
+                              ),
+                              child: const Row(
+                                children: [
+                                  Icon(Icons.warning_amber_rounded,
+                                      size: 16, color: Colors.amber),
+                                  SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Live attendance status is temporarily unavailable. Staff directory actions are still available.',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          _buildDirectoryTable(
+                            context: context,
+                            filtered: filtered,
+                            attendanceDataMap: attendanceDataMap,
+                            isDark: isDark,
+                            glassBorder: glassBorder,
+                          ),
+                        ],
                       );
                     });
               },
@@ -871,27 +950,66 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
   }) {
     final totalItems = filtered.length;
     final totalPages = totalItems > 0 ? (totalItems / _pageSize).ceil() : 1;
-    if (_currentPage >= totalPages) {
-      _currentPage = (totalPages - 1).clamp(0, 9999);
-    }
-    final startIndex = _currentPage * _pageSize;
+    final safePage = _currentPage.clamp(0, totalPages - 1);
+    final startIndex = safePage * _pageSize;
     final endIndex = (startIndex + _pageSize).clamp(0, totalItems);
     final displayList = totalItems > 0
         ? filtered.sublist(startIndex, endIndex)
         : <_TeamEntry>[];
-    
+
+    Map<String, dynamic>? lookupAttendance(_TeamEntry entry) {
+      final candidateKeys = <String>[
+        entry.id,
+        _safeString(entry.data['email']),
+        _safeString(entry.data['uid']),
+      ];
+      Map<String, dynamic>? best;
+      for (final raw in candidateKeys) {
+        final key = raw.trim().toLowerCase();
+        if (key.isEmpty) continue;
+        final candidate = attendanceDataMap[key];
+        if (candidate == null) continue;
+        if (best == null || _shouldReplaceAttendanceRecord(best, candidate)) {
+          best = candidate;
+        }
+      }
+      return best;
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildTableHeader(context, isDark, glassBorder),
-        ...displayList.map((entry) => _buildTableRow(
-              context,
-              entry.data,
-              entry.id,
-              attendanceDataMap[entry.id],
-              entry.isDriver,
-              glassBorder,
-            )),
+        LayoutBuilder(
+          builder: (context, tableConstraints) {
+            final minTableWidth = 860.0;
+            final tableContent = SizedBox(
+              width: tableConstraints.maxWidth < minTableWidth
+                  ? minTableWidth
+                  : tableConstraints.maxWidth,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildTableHeader(context, isDark, glassBorder),
+                  ...displayList.map((entry) => _buildTableRow(
+                        context,
+                        entry.data,
+                        entry.id,
+                        lookupAttendance(entry),
+                        entry.isDriver,
+                        glassBorder,
+                      )),
+                ],
+              ),
+            );
+            if (tableConstraints.maxWidth < minTableWidth) {
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: tableContent,
+              );
+            }
+            return tableContent;
+          },
+        ),
         if (totalItems > _pageSize)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
@@ -909,8 +1027,8 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
                 Row(
                   children: [
                     OutlinedButton.icon(
-                      onPressed: _currentPage > 0
-                          ? () => setState(() => _currentPage--)
+                      onPressed: safePage > 0
+                          ? () => setState(() => _currentPage = safePage - 1)
                           : null,
                       icon: const Icon(Icons.chevron_left, size: 16),
                       label: const Text('Previous'),
@@ -921,14 +1039,14 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
                     ),
                     const SizedBox(width: 12),
                     Text(
-                      'Page ${_currentPage + 1} of $totalPages',
+                      'Page ${safePage + 1} of $totalPages',
                       style: const TextStyle(
                           fontSize: 11, fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(width: 12),
                     OutlinedButton.icon(
-                      onPressed: _currentPage < totalPages - 1
-                          ? () => setState(() => _currentPage++)
+                      onPressed: safePage < totalPages - 1
+                          ? () => setState(() => _currentPage = safePage + 1)
                           : null,
                       icon: const Icon(Icons.chevron_right, size: 16),
                       label: const Text('Next'),
@@ -969,7 +1087,7 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
 
   Widget _buildHeaderCell(String label, {required BuildContext context}) {
     return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 16),
         child: Text(label.toUpperCase(),
             style: TextStyle(
                 fontSize: 10,
@@ -987,11 +1105,31 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
         ? _safeString(data['vehicleType'], fallback: 'Driver')
         : _safeString(data['role'], fallback: 'Staff');
     final branchIds = _branchIdsFrom(data['branchIds']);
-    final branches = branchIds.isEmpty ? '-' : branchIds.join(', ');
+    final branches = branchIds.isEmpty
+        ? '-'
+        : branchIds.map(branchFilter.getBranchName).join(', ');
 
-    final isClockedIn = attData != null && attData['clockOut'] == null;
-    final clockIn = _safeTimestamp(attData?['clockIn']);
-    final clockOut = _safeTimestamp(attData?['clockOut']);
+    final clockIn = _parseDateTime(attData?['clockIn']);
+    final clockOut = _parseDateTime(attData?['clockOut']);
+    final isClockedIn = attData != null && _isActiveAttendanceSession(attData);
+    final rawAttStatus =
+        _safeString(attData?['status']).toLowerCase().replaceAll('_', ' ');
+    final statusBadgeLabel = isClockedIn
+        ? 'CLOCKED IN'
+        : (clockOut != null
+            ? 'CLOCKED OUT'
+            : (rawAttStatus.isNotEmpty
+                ? rawAttStatus.toUpperCase()
+                : 'NOT IN'));
+    final statusColor = isClockedIn
+        ? Colors.green
+        : (clockOut != null
+            ? Theme.of(context).hintColor
+            : (rawAttStatus == 'absent'
+                ? Colors.redAccent
+                : (rawAttStatus == 'on leave'
+                    ? Colors.amber.shade700
+                    : Theme.of(context).hintColor)));
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final Color avatarColor = isDriver
@@ -1133,28 +1271,23 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
                               width: 8,
                               height: 8,
                               decoration: BoxDecoration(
-                                  color: isClockedIn
-                                      ? Colors.green
-                                      : Theme.of(context)
-                                          .hintColor
-                                          .withOpacity(0.5),
+                                  color: statusColor.withValues(
+                                      alpha: isClockedIn ? 1.0 : 0.7),
                                   shape: BoxShape.circle)),
                           const SizedBox(width: 6),
                           Flexible(
-                            child: Text(isClockedIn ? 'CLOCKED IN' : 'CLOCKED OUT',
+                            child: Text(statusBadgeLabel,
                                 style: TextStyle(
                                     fontSize: 10,
                                     fontWeight: FontWeight.w900,
-                                    color: isClockedIn
-                                        ? Colors.green
-                                        : Theme.of(context).hintColor),
+                                    color: statusColor),
                                 overflow: TextOverflow.ellipsis),
                           ),
                         ]),
                         if (clockIn != null) ...[
                           const SizedBox(height: 4),
                           Text(
-                            'IN: ${_formatTime(clockIn.toDate())}',
+                            'IN: ${_formatTime(clockIn)}',
                             style: TextStyle(
                                 fontSize: 9,
                                 color: Colors.green[700],
@@ -1163,7 +1296,7 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
                         ],
                         if (clockOut != null) ...[
                           Text(
-                            'OUT: ${_formatTime(clockOut.toDate())}',
+                            'OUT: ${_formatTime(clockOut)}',
                             style: TextStyle(
                                 fontSize: 9,
                                 color: Colors.red[700],
@@ -1289,6 +1422,7 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
         context: context,
         builder: (ctx) => _StaffAttendanceRegularizeDialog(
           staffId: staffId,
+          staffEmail: _safeString(staffData['email']),
           staffName: staffData['name'] ?? 'Staff',
           staffService: staffService,
           managerEmail: userScope.userEmail,
@@ -1304,6 +1438,20 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
     final lockKey = 'delete:$staffId';
     if (!_tryLockStaffDirectoryAction(lockKey)) return;
     try {
+      final isSelf = staffId.trim().toLowerCase() ==
+              userScope.userEmail.trim().toLowerCase() ||
+          (userScope.staffDocumentId.isNotEmpty &&
+              staffId.trim() == userScope.staffDocumentId.trim());
+      if (isSelf) {
+        if (context.mounted) {
+          showAppErrorDialog(
+            context,
+            Exception('You cannot deactivate your own active account.'),
+            title: 'Action Blocked',
+          );
+        }
+        return;
+      }
       final staffSnap = await FirebaseFirestore.instance
           .collection('staff')
           .doc(staffId)
@@ -1384,16 +1532,20 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
     final lockKey = 'clock:$staffId';
     if (!_tryLockStaffDirectoryAction(lockKey)) return;
     final name = _safeString(staffData['name'], fallback: 'Staff Member');
+    final staffEmail = _safeString(staffData['email']);
     final branchIds = _branchIdsFrom(staffData['branchIds']);
     try {
       final attendanceDialogStream = staffService.getTodayAttendanceStream(
         branchIds: branchIds,
         staffId: staffId,
+        staffEmail: staffEmail,
       );
+      bool isSubmittingAction = false;
       await showDialog(
         context: context,
         builder: (ctx) {
-          return StreamBuilder<QuerySnapshot>(
+          return StatefulBuilder(
+            builder: (ctx, setDialogState) => StreamBuilder<QuerySnapshot>(
             stream: attendanceDialogStream,
             builder: (context, snapshot) {
               if (snapshot.hasError) {
@@ -1423,11 +1575,13 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
               DocumentSnapshot? activeRecord;
               Map<String, dynamic>? activeData;
               for (var doc in snapshot.data!.docs) {
-                final data = doc.data() as Map<String, dynamic>;
-                if (data['clockOut'] == null) {
-                  activeRecord = doc;
-                  activeData = data;
-                  break;
+                final data = _safeMap(doc.data());
+                if (_isActiveAttendanceSession(data)) {
+                  if (activeData == null ||
+                      _shouldReplaceAttendanceRecord(activeData, data)) {
+                    activeRecord = doc;
+                    activeData = data;
+                  }
                 }
               }
 
@@ -1436,20 +1590,22 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
               final primaryColor = theme.colorScheme.primary;
               final isDark = theme.brightness == Brightness.dark;
 
-              // Compute session duration
+              // Compute session duration using Qatar time
               String elapsedStr = '';
               String clockInTimeStr = '';
               String statusLabel = '';
               Color statusColor = Colors.grey;
 
               if (isClockedIn && activeData != null) {
-                final clockInTs = activeData['clockIn'] as Timestamp?;
-                if (clockInTs != null) {
-                  final clockInDt = clockInTs.toDate();
+                final clockInDt = _parseDateTime(activeData['clockIn']);
+                if (clockInDt != null) {
                   clockInTimeStr = _formatTime(clockInDt);
-                  final elapsed = TimeUtils.nowQatar().difference(clockInDt);
-                  final h = elapsed.inHours;
-                  final m = elapsed.inMinutes % 60;
+                  final elapsed = TimeUtils.nowQatar()
+                      .difference(TimeUtils.getRestaurantTime(clockInDt));
+                  final safeElapsed =
+                      elapsed.isNegative ? Duration.zero : elapsed;
+                  final h = safeElapsed.inHours;
+                  final m = safeElapsed.inMinutes % 60;
                   elapsedStr = h > 0 ? '${h}h ${m}m' : '${m}m';
                 }
                 final st = activeData['status'] as String? ?? '';
@@ -1670,10 +1826,14 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
                   ),
                 ),
                 actions: [
-                  // Delete stale record (only for super admin when clocked in — safety valve per firestore.rules)
-                  if (isClockedIn && userScope.isSuperAdmin)
+                  // Delete stale record (only for super admin when unlocked — safety valve per firestore.rules)
+                  if (isClockedIn &&
+                      userScope.isSuperAdmin &&
+                      activeData?['payrollLocked'] != true)
                     TextButton(
-                      onPressed: () async {
+                      onPressed: isSubmittingAction
+                          ? null
+                          : () async {
                         final confirm = await showDialog<bool>(
                           context: context,
                           builder: (c) => AlertDialog(
@@ -1695,11 +1855,13 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
                           ),
                         );
                         if (confirm == true && ctx.mounted) {
+                          setDialogState(() => isSubmittingAction = true);
                           try {
                             await activeRecord!.reference.delete();
                             if (ctx.mounted) Navigator.pop(ctx);
                           } catch (e) {
                             if (ctx.mounted) {
+                              setDialogState(() => isSubmittingAction = false);
                               await showAttendanceErrorDialog(ctx, e);
                             }
                           }
@@ -1710,13 +1872,15 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
                               TextStyle(color: theme.hintColor, fontSize: 11)),
                     ),
                   TextButton(
-                    onPressed: () => Navigator.pop(ctx),
+                    onPressed: isSubmittingAction ? null : () => Navigator.pop(ctx),
                     child: Text('Cancel',
                         style: TextStyle(color: theme.hintColor)),
                   ),
                   ElevatedButton.icon(
-                    onPressed: () async {
-                      Navigator.pop(ctx);
+                    onPressed: isSubmittingAction
+                        ? null
+                        : () async {
+                      setDialogState(() => isSubmittingAction = true);
                       try {
                         if (isClockedIn) {
                           await staffService.clockOut(activeRecord!.id,
@@ -1724,11 +1888,12 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
                         } else {
                           await staffService.clockIn(
                             staffId: staffId,
-                            staffEmail: _safeString(staffData['email']),
+                            staffEmail: staffEmail,
                             staffName: name,
                             branchIds: branchIds,
                           );
                         }
+                        if (ctx.mounted) Navigator.pop(ctx);
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
@@ -1740,16 +1905,25 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
                           );
                         }
                       } catch (e) {
+                        if (ctx.mounted) {
+                          setDialogState(() => isSubmittingAction = false);
+                        }
                         if (context.mounted) {
                           await showAttendanceErrorDialog(context, e);
                         }
                       }
                     },
-                    icon: Icon(
-                        isClockedIn
-                            ? Icons.logout_rounded
-                            : Icons.login_rounded,
-                        size: 16),
+                    icon: isSubmittingAction
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white))
+                        : Icon(
+                            isClockedIn
+                                ? Icons.logout_rounded
+                                : Icons.login_rounded,
+                            size: 16),
                     label: Text(isClockedIn ? 'Clock Out' : 'Clock In'),
                     style: ElevatedButton.styleFrom(
                       backgroundColor:
@@ -1764,6 +1938,7 @@ class _StaffDirectoryTableState extends State<_StaffDirectoryTable> {
                 ],
               );
             },
+          ),
           );
         },
       );
@@ -1911,52 +2086,74 @@ class _ShiftSchedulingSection extends StatelessWidget {
                               TextStyle(color: Theme.of(context).hintColor))));
             }
 
-            // Group shifts by staffEmail fallback to staffId to avoid duplicate rows
-            final Map<String, Map<int, Map<String, dynamic>>> grouped = {};
+            // Resolve email <-> staffId aliases first so one employee never splits into 2 rows,
+            // and keep a list of shifts per day so multiple shifts on the same day are visible.
+            final Map<String, String> idToEmail = {};
+            for (final doc in shifts) {
+              final data = _safeMap(doc.data());
+              final email =
+                  (data['staffEmail']?.toString() ?? '').trim().toLowerCase();
+              final rawStaffId =
+                  (data['staffId']?.toString() ?? '').trim().toLowerCase();
+              if (email.isNotEmpty && rawStaffId.isNotEmpty) {
+                idToEmail[rawStaffId] = email;
+              }
+            }
+
+            final Map<String, Map<int, List<Map<String, dynamic>>>> grouped = {};
             final Map<String, String> staffNames = {};
             final Map<String, String> staffEmails = {};
             final Map<String, String> staffIds = {};
             final Map<String, Set<String>> staffBranches = {};
             for (final doc in shifts) {
-              final data = doc.data() as Map<String, dynamic>;
+              final data = _safeMap(doc.data());
               final email =
-                  (data['staffEmail'] as String? ?? '').trim().toLowerCase();
-              final rawStaffId = (data['staffId'] as String? ?? '').trim();
-              final groupKey = email.isNotEmpty
-                  ? email
-                  : (rawStaffId.isNotEmpty ? rawStaffId : 'unknown');
+                  (data['staffEmail']?.toString() ?? '').trim().toLowerCase();
+              final rawStaffId = (data['staffId']?.toString() ?? '').trim();
+              final resolvedEmail =
+                  email.isNotEmpty ? email : (idToEmail[rawStaffId.toLowerCase()] ?? '');
+              final groupKey = resolvedEmail.isNotEmpty
+                  ? resolvedEmail
+                  : (rawStaffId.isNotEmpty ? rawStaffId.toLowerCase() : 'unknown');
 
-              final day = data['dayOfWeek'] as int? ?? 1;
-              final name = (data['staffName'] as String? ?? '').trim();
+              final day = ((data['dayOfWeek'] as num?)?.toInt() ?? 1).clamp(1, 7);
+              final name = (data['staffName']?.toString() ?? '').trim();
 
               if (name.isNotEmpty &&
                   (staffNames[groupKey] == null ||
-                      staffNames[groupKey] == email ||
+                      staffNames[groupKey] == resolvedEmail ||
                       staffNames[groupKey] == rawStaffId)) {
                 staffNames[groupKey] = name;
               } else if (staffNames[groupKey] == null) {
-                staffNames[groupKey] = email.isNotEmpty
-                    ? email
+                staffNames[groupKey] = resolvedEmail.isNotEmpty
+                    ? resolvedEmail
                     : (rawStaffId.isNotEmpty ? rawStaffId : 'Staff');
               }
 
-              if (email.isNotEmpty) {
-                staffEmails[groupKey] = email;
+              if (resolvedEmail.isNotEmpty) {
+                staffEmails[groupKey] = resolvedEmail;
               }
               if (rawStaffId.isNotEmpty && staffIds[groupKey] == null) {
                 staffIds[groupKey] = rawStaffId;
               }
 
               staffBranches.putIfAbsent(groupKey, () => <String>{});
-              final branches =
-                  (data['branchIds'] as List?)?.map((e) => e.toString()) ?? [];
-              staffBranches[groupKey]!.addAll(branches);
+              staffBranches[groupKey]!.addAll(_branchIdsFrom(data['branchIds']));
 
               grouped.putIfAbsent(groupKey, () => {});
-              grouped[groupKey]![day] = {...data, '_docId': doc.id};
+              grouped[groupKey]!
+                  .putIfAbsent(day, () => [])
+                  .add({...data, '_docId': doc.id});
             }
 
-            return Table(children: [
+            return LayoutBuilder(
+              builder: (context, constraints) {
+                const minWidth = 780.0;
+                final table = SizedBox(
+                  width: constraints.maxWidth < minWidth
+                      ? minWidth
+                      : constraints.maxWidth,
+                  child: Table(children: [
               TableRow(
                 decoration: BoxDecoration(
                     border: Border(bottom: BorderSide(color: glassBorder))),
@@ -2001,7 +2198,9 @@ class _ShiftSchedulingSection extends StatelessWidget {
                                       .bodyLarge
                                       ?.color))),
                       ...List.generate(7, (i) {
-                        final dayData = entry.value[i + 1];
+                        final dayShifts = entry.value[i + 1] ?? const [];
+                        final dayData =
+                            dayShifts.isNotEmpty ? dayShifts.first : null;
                         return _shiftCell(
                             context,
                             dayData,
@@ -2010,11 +2209,23 @@ class _ShiftSchedulingSection extends StatelessWidget {
                             staffEmails[entry.key] ?? '',
                             staffBranches[entry.key]?.toList() ?? [],
                             i + 1,
-                            glassBorder);
+                            glassBorder,
+                            extraCount:
+                                dayShifts.length > 1 ? dayShifts.length - 1 : 0);
                       }),
                     ],
                   )),
-            ]);
+            ]),
+                );
+                if (constraints.maxWidth < minWidth) {
+                  return SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: table,
+                  );
+                }
+                return table;
+              },
+            );
           },
         ),
       ]),
@@ -2044,17 +2255,19 @@ class _ShiftSchedulingSection extends StatelessWidget {
       String staffEmail,
       List<String> staffBranches,
       int dayOfWeek,
-      Color glassBorder) {
+      Color glassBorder,
+      {int extraCount = 0}) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final vibrantPrimary =
         isDark ? Theme.of(context).colorScheme.primary : primaryColor;
     final isOff = data?['isOff'] == true;
     final hasShift = data != null;
-    final label = !hasShift
+    final baseLabel = !hasShift
         ? '—'
         : isOff
             ? 'OFF'
             : '${data['startTime'] ?? ''} - ${data['endTime'] ?? ''}';
+    final label = extraCount > 0 ? '$baseLabel (+$extraCount)' : baseLabel;
 
     // ✅ Clean Inner Colors
     final cellColor = !hasShift
@@ -2171,10 +2384,68 @@ class _TeamEntry {
 
 
 String _formatTime(DateTime dt) {
-  final h = dt.hour > 12 ? dt.hour - 12 : (dt.hour == 0 ? 12 : dt.hour);
-  final m = dt.minute.toString().padLeft(2, '0');
-  final ampm = dt.hour >= 12 ? 'PM' : 'AM';
+  final qat = TimeUtils.getRestaurantTime(dt);
+  final h = qat.hour > 12 ? qat.hour - 12 : (qat.hour == 0 ? 12 : qat.hour);
+  final m = qat.minute.toString().padLeft(2, '0');
+  final ampm = qat.hour >= 12 ? 'PM' : 'AM';
   return '$h:$m $ampm';
+}
+
+DateTime? _parseDateTime(dynamic value) {
+  if (value == null) return null;
+  if (value is Timestamp) return value.toDate();
+  if (value is DateTime) return value;
+  if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+  if (value is String) return DateTime.tryParse(value.trim());
+  return null;
+}
+
+bool _isActiveAttendanceSession(Map<String, dynamic> data) {
+  final ci = _parseDateTime(data['clockIn']);
+  final co = _parseDateTime(data['clockOut']);
+  return ci != null && co == null;
+}
+
+bool _shouldReplaceAttendanceRecord(
+  Map<String, dynamic> existing,
+  Map<String, dynamic> candidate,
+) {
+  int rank(Map<String, dynamic> m) {
+    final ci = _parseDateTime(m['clockIn']);
+    final co = _parseDateTime(m['clockOut']);
+    if (ci != null && co == null) return 3; // Active clocked-in session
+    if (ci != null && co != null) return 2; // Real completed session
+    return 1; // Non-punch status doc (absent/leave/holiday)
+  }
+
+  final existingRank = rank(existing);
+  final candidateRank = rank(candidate);
+  if (candidateRank != existingRank) return candidateRank > existingRank;
+
+  final existingCi = _parseDateTime(existing['clockIn']);
+  final candidateCi = _parseDateTime(candidate['clockIn']);
+  if (candidateCi != null &&
+      (existingCi == null || candidateCi.isAfter(existingCi))) {
+    return true;
+  }
+  if (candidateCi != null && existingCi != null && candidateCi.isBefore(existingCi)) {
+    return false;
+  }
+
+  final existingCo = _parseDateTime(existing['clockOut']);
+  final candidateCo = _parseDateTime(candidate['clockOut']);
+  if (candidateCo != null &&
+      (existingCo == null || candidateCo.isAfter(existingCo))) {
+    return true;
+  }
+
+  final existingUpd = _parseDateTime(existing['lastUpdated'] ?? existing['updatedAt']);
+  final candidateUpd = _parseDateTime(candidate['lastUpdated'] ?? candidate['updatedAt']);
+  if (candidateUpd != null &&
+      (existingUpd == null || candidateUpd.isAfter(existingUpd))) {
+    return true;
+  }
+  return false;
 }
 
 Map<String, dynamic> _safeMap(dynamic value) {
@@ -2203,10 +2474,6 @@ num _safeNum(dynamic value) {
   return num.tryParse(value?.toString() ?? '') ?? 0;
 }
 
-Timestamp? _safeTimestamp(dynamic value) {
-  return value is Timestamp ? value : null;
-}
-
 TimeOfDay _safeTimeOfDay(dynamic value, TimeOfDay fallback) {
   final text = value?.toString().trim() ?? '';
   if (!_isValidClockTime(text)) return fallback;
@@ -2220,7 +2487,13 @@ TimeOfDay _safeTimeOfDay(dynamic value, TimeOfDay fallback) {
 List<String> _normalizeBranchIds(Iterable<dynamic> branchIds) {
   return branchIds
       .map((id) => id.toString().trim())
-      .where((id) => id.isNotEmpty)
+      .where((id) {
+        if (id.isEmpty) return false;
+        final lower = id.toLowerCase();
+        return lower != 'all' &&
+            lower != '*' &&
+            lower != '__all_branches__';
+      })
       .toSet()
       .toList()
     ..sort();
@@ -2428,12 +2701,12 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
       // Init with global defaults first, then overwrite from Firestore shift docs
       _initDaySchedule();
       if (widget.attendanceEnabled) {
-        _loadShiftTimes(_emailC.text.trim());
+        _loadShiftTimes(widget.staffId ?? _emailC.text.trim().toLowerCase());
       } else {
         _shiftsLoaded = true;
       }
     } else {
-      _joiningDate = DateTime.now();
+      _joiningDate = TimeUtils.nowQatar();
       _initDaySchedule();
       _applyRolePreset(_role, triggerSetState: false);
       _shiftsLoaded = true;
@@ -2541,11 +2814,15 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
             'isOff': isOff,
             'start': start ?? _shiftStart,
             'end': end ?? _shiftEnd,
+            'shiftType': (data['shiftType']?.toString().trim().isNotEmpty == true)
+                ? data['shiftType'].toString().trim()
+                : 'morning',
           };
         }
         _shiftsLoaded = true;
       });
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[StaffFormDialog] Failed to load shift times for $staffId: $e');
       if (mounted) setState(() => _shiftsLoaded = true);
     }
   }
@@ -2758,7 +3035,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                         const SizedBox(height: 16),
                         Row(children: [
                           if (effectivePayrollSalaryEnabled) ...[
-                            if (context.read<UserScopeService>().isSuperAdmin) ...[
+                            if (context.watch<UserScopeService>().isSuperAdmin) ...[
                               Expanded(
                                 child: TextFormField(
                                   controller: _salaryC,
@@ -2791,7 +3068,8 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                                   context: context,
                                   initialDate: _joiningDate,
                                   firstDate: DateTime(2020),
-                                  lastDate: DateTime.now().add(const Duration(days: 365 * 10)),
+                                  lastDate: TimeUtils.nowQatar()
+                                      .add(const Duration(days: 365 * 10)),
                                 );
                                 if (picked != null) {
                                   setState(() {
@@ -2817,7 +3095,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                         const SizedBox(height: 16),
                         // --- Role ---
                         Builder(builder: (ctx) {
-                          final isSuperAdminUser = ctx.read<UserScopeService>().isSuperAdmin;
+                          final isSuperAdminUser = ctx.watch<UserScopeService>().isSuperAdmin;
                           final roleOptions = <DropdownMenuItem<String>>[
                             if (isSuperAdminUser)
                               const DropdownMenuItem(
@@ -3001,7 +3279,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                                 return Center(
                                     child: CircularProgressIndicator());
                               }
-                              final userScope = context.read<UserScopeService>();
+                              final userScope = context.watch<UserScopeService>();
                               final allDocs = snapshot.data!.docs;
                               final allowedDocs = userScope.isSuperAdmin
                                   ? allDocs
@@ -3324,6 +3602,10 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
           '${end.hour.toString().padLeft(2, '0')}:${end.minute.toString().padLeft(2, '0')}';
 
       final existingRef = existingByDow[dow];
+      final preservedShiftType =
+          (entry['shiftType']?.toString().trim().isNotEmpty == true)
+              ? entry['shiftType'].toString().trim()
+              : 'morning';
       if (existingRef != null) {
         batch.update(existingRef, {
           'staffId': staffId,
@@ -3333,7 +3615,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
           'startTime': startStr,
           'endTime': endStr,
           'branchIds': branchIds,
-          'shiftType': 'morning',
+          'shiftType': preservedShiftType,
           'employmentType': _employmentType,
           'lastUpdated': FieldValue.serverTimestamp(),
         });
@@ -3347,7 +3629,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
           'dayOfWeek': dow,
           'startTime': startStr,
           'endTime': endStr,
-          'shiftType': 'morning',
+          'shiftType': preservedShiftType,
           'employmentType': _employmentType,
           'isOff': isOff,
           'createdAt': FieldValue.serverTimestamp(),
@@ -4069,7 +4351,9 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
       actions: [
         if (isEditing)
           TextButton(
-              onPressed: () async {
+              onPressed: _saving
+                  ? null
+                  : () async {
                 final messenger = ScaffoldMessenger.of(context);
                 final nav = Navigator.of(context);
                 final confirm = await showDialog<bool>(
@@ -4146,30 +4430,40 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
           backgroundColor: Colors.orange));
       return;
     }
+    String padClock(String raw) {
+      final parts = raw.trim().split(':');
+      if (parts.length != 2) return raw.trim();
+      final h = (int.tryParse(parts[0]) ?? 0).clamp(0, 23);
+      final m = (int.tryParse(parts[1]) ?? 0).clamp(0, 59);
+      return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}';
+    }
+
     setState(() => _saving = true);
     try {
+      final paddedStart = padClock(_startTime);
+      final paddedEnd = padClock(_endTime);
       if (isEditing) {
         await widget.staffService.updateShift(widget.shiftDocId!, {
-          'startTime': _startTime.trim(),
-          'endTime': _endTime.trim(),
+          'startTime': paddedStart,
+          'endTime': paddedEnd,
           'shiftType': _shiftType,
           'isOff': _isOff,
           'branchIds': normalizedBranches,
-          // If we allow changing staff during edit, we'd add staffId/staffEmail here
         });
       } else {
+        final cleanEmail = _emailC.text.trim().toLowerCase();
         final effectiveStaffId =
             (_selectedStaffId != null && _selectedStaffId!.isNotEmpty)
                 ? _selectedStaffId!
-                : _emailC.text.trim();
+                : cleanEmail;
         await widget.staffService.addShift(
           staffId: effectiveStaffId,
-          staffEmail: _emailC.text.trim(),
+          staffEmail: cleanEmail,
           staffName: _nameC.text.trim(),
           branchIds: normalizedBranches,
           dayOfWeek: _dayOfWeek,
-          startTime: _startTime.trim(),
-          endTime: _endTime.trim(),
+          startTime: paddedStart,
+          endTime: paddedEnd,
           shiftType: _shiftType,
           isOff: _isOff,
           createdBy: widget.userEmail,
@@ -4205,7 +4499,7 @@ class _SalaryCellState extends State<_SalaryCell> {
 
   @override
   Widget build(BuildContext context) {
-    final isSuperAdmin = context.read<UserScopeService>().isSuperAdmin;
+    final isSuperAdmin = context.watch<UserScopeService>().isSuperAdmin;
     if (!isSuperAdmin || widget.salary <= 0) {
       return const Padding(
         padding: EdgeInsets.symmetric(horizontal: 24, vertical: 20),
@@ -4250,12 +4544,14 @@ class _SalaryCellState extends State<_SalaryCell> {
 
 class _StaffAttendanceRegularizeDialog extends StatefulWidget {
   final String staffId;
+  final String staffEmail;
   final String staffName;
   final StaffService staffService;
   final String managerEmail;
 
   const _StaffAttendanceRegularizeDialog({
     required this.staffId,
+    this.staffEmail = '',
     required this.staffName,
     required this.staffService,
     required this.managerEmail,
@@ -4269,6 +4565,7 @@ class _StaffAttendanceRegularizeDialog extends StatefulWidget {
 class _StaffAttendanceRegularizeDialogState
     extends State<_StaffAttendanceRegularizeDialog> {
   bool _loading = true;
+  String? _loadError;
   List<Map<String, dynamic>> _records = [];
   Map<String, dynamic>? _selectedRecord;
   String? _selectedDocId;
@@ -4305,31 +4602,62 @@ class _StaffAttendanceRegularizeDialogState
 
   Future<void> _loadRecentRecords() async {
     try {
-      final snap = await FirebaseFirestore.instance
+      var snap = await FirebaseFirestore.instance
           .collection('attendance')
           .where('staffId', isEqualTo: widget.staffId)
           .orderBy('date', descending: true)
           .limit(14)
           .get();
+      final cleanEmail = widget.staffEmail.trim().toLowerCase();
+      if (snap.docs.isEmpty &&
+          cleanEmail.isNotEmpty &&
+          cleanEmail != widget.staffId.trim().toLowerCase()) {
+        snap = await FirebaseFirestore.instance
+            .collection('attendance')
+            .where('staffEmail', isEqualTo: cleanEmail)
+            .orderBy('date', descending: true)
+            .limit(14)
+            .get();
+      }
+      if (!mounted) return;
       setState(() {
+        _loadError = null;
         _records =
             snap.docs.map((d) => {...(d.data()), '_docId': d.id}).toList();
         _loading = false;
       });
-    } catch (_) {
-      setState(() => _loading = false);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadError =
+            'Could not load attendance history right now. Please check permissions or try again.';
+        _loading = false;
+      });
     }
+  }
+
+  String _recordDateLabel(Map<String, dynamic> rec) {
+    final raw = rec['date'];
+    if (raw is String && raw.trim().isNotEmpty) return raw.trim();
+    final dt = _parseDateTime(raw);
+    if (dt != null) {
+      final qat = TimeUtils.getRestaurantTime(dt);
+      return DateFormat('yyyy-MM-dd').format(qat);
+    }
+    return '';
   }
 
   void _selectRecord(Map<String, dynamic> rec) {
     setState(() {
       _selectedRecord = rec;
       _selectedDocId = rec['_docId'] as String?;
-      _newStatus = rec['status'] as String? ?? 'regularized';
-      final ci = rec['clockIn'] as Timestamp?;
-      final co = rec['clockOut'] as Timestamp?;
-      _newClockIn = ci != null ? TimeOfDay.fromDateTime(ci.toDate()) : null;
-      _newClockOut = co != null ? TimeOfDay.fromDateTime(co.toDate()) : null;
+      _newStatus = rec['status']?.toString() ?? 'regularized';
+      final ci = _parseDateTime(rec['clockIn']);
+      final co = _parseDateTime(rec['clockOut']);
+      _newClockIn =
+          ci != null ? TimeOfDay.fromDateTime(TimeUtils.getRestaurantTime(ci)) : null;
+      _newClockOut =
+          co != null ? TimeOfDay.fromDateTime(TimeUtils.getRestaurantTime(co)) : null;
     });
   }
 
@@ -4350,24 +4678,21 @@ class _StaffAttendanceRegularizeDialogState
     setState(() => _saving = true);
     try {
       DateTime baseDate;
-      final ciTs = _selectedRecord!['clockIn'] as Timestamp?;
-      if (ciTs != null) {
-        baseDate = ciTs.toDate();
+      final ciDt = _parseDateTime(_selectedRecord!['clockIn']);
+      if (ciDt != null) {
+        baseDate = TimeUtils.getRestaurantTime(ciDt);
       } else {
-        final dateStr = _selectedRecord!['date'] as String?;
-        final dateTs = _selectedRecord!['date'] is Timestamp
-            ? _selectedRecord!['date'] as Timestamp
-            : null;
-        final createdAtTs = _selectedRecord!['createdAt'] as Timestamp?;
-        if (dateStr != null &&
-            RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(dateStr)) {
+        final dateStr = _recordDateLabel(_selectedRecord!);
+        final createdAtDt = _parseDateTime(_selectedRecord!['createdAt']);
+        if (RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(dateStr)) {
           final parts = dateStr.split('-');
-          baseDate = DateTime(int.parse(parts[0]), int.parse(parts[1]),
-              int.parse(parts[2]));
-        } else if (dateTs != null) {
-          baseDate = dateTs.toDate();
-        } else if (createdAtTs != null) {
-          baseDate = createdAtTs.toDate();
+          baseDate = TimeUtils.restaurantDateTime(
+            int.parse(parts[0]),
+            int.parse(parts[1]),
+            int.parse(parts[2]),
+          );
+        } else if (createdAtDt != null) {
+          baseDate = TimeUtils.getRestaurantTime(createdAtDt);
         } else {
           baseDate = TimeUtils.nowQatar();
         }
@@ -4376,12 +4701,12 @@ class _StaffAttendanceRegularizeDialogState
       DateTime? newCi;
       DateTime? newCo;
       if (_newClockIn != null) {
-        newCi = DateTime(baseDate.year, baseDate.month, baseDate.day,
-            _newClockIn!.hour, _newClockIn!.minute);
+        newCi = TimeUtils.restaurantDateTime(baseDate.year, baseDate.month,
+            baseDate.day, _newClockIn!.hour, _newClockIn!.minute);
       }
       if (_newClockOut != null) {
-        newCo = DateTime(baseDate.year, baseDate.month, baseDate.day,
-            _newClockOut!.hour, _newClockOut!.minute);
+        newCo = TimeUtils.restaurantDateTime(baseDate.year, baseDate.month,
+            baseDate.day, _newClockOut!.hour, _newClockOut!.minute);
         // Fix overnight shift: if clock-out is before clock-in, add 1 day
         if (newCi != null && newCo.isBefore(newCi)) {
           newCo = newCo.add(const Duration(days: 1));
@@ -4410,9 +4735,10 @@ class _StaffAttendanceRegularizeDialogState
     }
   }
 
-  String _fmtTs(Timestamp? ts) {
-    if (ts == null) return '—';
-    final dt = ts.toDate();
+  String _fmtTs(dynamic rawTs) {
+    final parsed = _parseDateTime(rawTs);
+    if (parsed == null) return '—';
+    final dt = TimeUtils.getRestaurantTime(parsed);
     final h = dt.hour > 12 ? dt.hour - 12 : (dt.hour == 0 ? 12 : dt.hour);
     final m = dt.minute.toString().padLeft(2, '0');
     return '${dt.day}/${dt.month} $h:$m ${dt.hour >= 12 ? 'PM' : 'AM'}';
@@ -4467,7 +4793,16 @@ class _StaffAttendanceRegularizeDialogState
                             letterSpacing: 1.2,
                             color: theme.hintColor)),
                     const SizedBox(height: 8),
-                    if (_records.isEmpty)
+                    if (_loadError != null)
+                      Text(
+                        _loadError!,
+                        style: TextStyle(
+                          color: theme.colorScheme.error,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      )
+                    else if (_records.isEmpty)
                       const Text(
                           'No attendance records found in the last 14 days.')
                     else
@@ -4498,7 +4833,7 @@ class _StaffAttendanceRegularizeDialogState
                               ),
                               title: Row(
                                 children: [
-                                  Text(rec['date'] as String? ?? '',
+                                  Text(_recordDateLabel(rec),
                                       style: const TextStyle(
                                           fontWeight: FontWeight.w700,
                                           fontSize: 13)),
@@ -4532,7 +4867,7 @@ class _StaffAttendanceRegularizeDialogState
                                 ],
                               ),
                               subtitle: Text(
-                                  '${_fmtTs(rec['clockIn'] as Timestamp?)} → ${_fmtTs(rec['clockOut'] as Timestamp?)}',
+                                  '${_fmtTs(rec['clockIn'])} → ${_fmtTs(rec['clockOut'])}',
                                   style: TextStyle(
                                       fontSize: 11, color: theme.hintColor)),
                               trailing: Text(
@@ -4578,7 +4913,7 @@ class _StaffAttendanceRegularizeDialogState
                         ),
                         const SizedBox(height: 12),
                       ],
-                      Text('EDITING: ${_selectedRecord!['date']}',
+                      Text('EDITING: ${_recordDateLabel(_selectedRecord!)}',
                           style: TextStyle(
                               fontSize: 10,
                               fontWeight: FontWeight.w900,
@@ -4684,7 +5019,9 @@ class _AttTimePicker extends StatelessWidget {
     return InkWell(
       onTap: () async {
         final t = await showTimePicker(
-            context: context, initialTime: time ?? TimeOfDay.now());
+            context: context,
+            initialTime:
+                time ?? TimeOfDay.fromDateTime(TimeUtils.nowQatar()));
         if (t != null) onPick(t);
       },
       borderRadius: BorderRadius.circular(8),

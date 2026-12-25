@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en" style="width:100%;height:100%;margin:0;background:#FAF7F2;">
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="Chowking Self-Service Kiosk">
+  <meta name="theme-color" content="#C82313">
+
+  <!-- iOS / iPadOS PWA -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Chowking Kiosk">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="manifest" href="manifest.json">
+  <link rel="preload" href="flutter_bootstrap.js" as="script">
+
+  <title>Chowking Kiosk</title>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      overscroll-behavior: none;
+      touch-action: manipulation;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
+      background: #FAF7F2;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    flt-glass-pane {
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    input, textarea {
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    flt-glass-pane, flt-glass-pane * { background: transparent !important; }
+    flt-glass-pane canvas { background: #FAF7F2 !important; }
+    /* Ensure WebHtmlElementStrategy.fallback <img> tags never steal taps from Flutter InkWell */
+    flt-platform-view, flt-platform-view *,
+    flt-platform-view-slot, flt-platform-view-slot * {
+      pointer-events: none !important;
+      user-select: none !important;
+      -webkit-user-select: none !important;
+      -webkit-user-drag: none !important;
+    }
+
+    #kiosk-splash {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483647;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(160deg, #C82313 0%, #9F1A0D 100%);
+      color: #FFFFFF;
+      padding: 24px;
+    }
+    #kiosk-splash.hide {
+      transition: opacity 150ms ease-out;
+      opacity: 0;
+      pointer-events: none;
+    }
+    .kiosk-card {
+      text-align: center;
+      max-width: 340px;
+    }
+    .kiosk-logo {
+      width: 88px;
+      height: 88px;
+      border-radius: 22px;
+      object-fit: contain;
+      background: rgba(255, 255, 255, 0.14);
+      padding: 10px;
+      margin-bottom: 18px;
+    }
+    .kiosk-title {
+      font-size: 28px;
+      font-weight: 900;
+      letter-spacing: -0.4px;
+      margin: 0 0 8px;
+    }
+    .kiosk-status {
+      font-size: 14px;
+      opacity: 0.9;
+      margin: 0 0 20px;
+    }
+    .kiosk-retry {
+      display: none;
+      background: #FFFFFF;
+      color: #C82313;
+      border: none;
+      border-radius: 12px;
+      padding: 12px 24px;
+      font-weight: 800;
+      font-size: 14px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <!-- Safari / iOS Diagnostics Overlay (enabled only via ?debug=1) -->
+  <div id="safari-diagnostics" style="display:none;position:fixed;top:0;left:0;width:100vw;height:100vh;background:rgba(0,0,0,0.94);color:#ff6b6b;z-index:2147483647;padding:20px;box-sizing:border-box;overflow-y:auto;font-family:monospace;font-size:13px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #444;padding-bottom:10px;margin-bottom:12px;">
+      <strong style="color:#fff;font-size:15px;">Kiosk Diagnostics</strong>
+      <div>
+        <button onclick="document.getElementById('safari-diagnostics').style.display='none'" style="background:#444;color:#fff;border:none;padding:6px 12px;border-radius:6px;margin-right:8px;">Dismiss</button>
+        <button onclick="location.reload()" style="background:#C82313;color:#fff;border:none;padding:6px 12px;border-radius:6px;">Reload</button>
+      </div>
+    </div>
+    <div id="safari-diagnostics-logs"></div>
+  </div>
+
+  <div id="kiosk-splash">
+    <div class="kiosk-card">
+      <img class="kiosk-logo" src="chowking.webp" alt="Chowking Kiosk" onerror="if(!this._s){this._s=1;this.src='assets/assets/chowking.webp';}else{this.style.display='none';}">
+      <h1 class="kiosk-title">Chowking Kiosk</h1>
+      <p id="kiosk-status" class="kiosk-status">Starting self-service terminal…</p>
+      <button id="kiosk-retry" class="kiosk-retry" type="button" onclick="window.location.reload()">Reload Kiosk</button>
+    </div>
+  </div>
+
+  <script>
+    // FlutterFire Safari / iOS getApps() crash compatibility mock
+    // Matches Admin's web/index.html: returns a mock for the very first access
+    // (Firebase.apps check) then deletes itself so the real Firebase SDK loads.
+    (function() {
+      var mockCore = {
+        getApps: function() { return []; }
+      };
+      var accessed = false;
+      try {
+        Object.defineProperty(window, 'firebase_core', {
+          get: function() {
+            if (!accessed) {
+              accessed = true;
+              setTimeout(function() {
+                try { delete window.firebase_core; } catch (_) {}
+              }, 0);
+              return mockCore;
+            }
+            return undefined;
+          },
+          configurable: true
+        });
+      } catch (_) {}
+    })();
+
+    // Safari / iOS diagnostics & non-fatal error filter
+    (function() {
+      var diagBox = document.getElementById('safari-diagnostics');
+      var diagLogs = document.getElementById('safari-diagnostics-logs');
+      var isDebugMode = false;
+      try {
+        isDebugMode = window.location.search.indexOf('debug=') !== -1 ||
+                      window.location.search.indexOf('diagnostics=') !== -1;
+      } catch (_) {}
+
+      function isIgnoredMessage(msgStr) {
+        return msgStr.indexOf('orientation') !== -1 ||
+               msgStr.indexOf('fullscreen') !== -1 ||
+               msgStr.indexOf('requestFullscreen') !== -1 ||
+               msgStr.indexOf('wakeLock') !== -1 ||
+               msgStr.indexOf('ResizeObserver') !== -1 ||
+               msgStr.indexOf('NotSupportedError') !== -1 ||
+               msgStr.indexOf('AbortError') !== -1 ||
+               msgStr.indexOf('play()') !== -1 ||
+               msgStr.indexOf('messaging/unsupported-browser') !== -1;
+      }
+
+      function recordError(type, msg, url, line, col, err) {
+        console.error('[KioskBoot]', type, msg, err);
+        if (isDebugMode && diagBox && diagLogs) {
+          diagBox.style.display = 'block';
+          var splash = document.getElementById('kiosk-splash');
+          if (splash) splash.style.display = 'none';
+          var stack = err && err.stack ? String(err.stack) : '';
+          var div = document.createElement('div');
+          div.style.borderBottom = '1px solid #444';
+          div.style.padding = '8px 0';
+          div.innerHTML = '<strong>[' + type + ']</strong> ' + String(msg) +
+            '<br/><span style="color:#aaa;font-size:11px;">' + String(url || '') + ':' + String(line || '') + ':' + String(col || '') + '</span>' +
+            '<pre style="color:#ffaaaa;white-space:pre-wrap;font-size:11px;">' + stack + '</pre>';
+          diagLogs.appendChild(div);
+        }
+        if (!window._qoreAppBooted) {
+          if (window.qoreSetSplashStatus) window.qoreSetSplashStatus('Unable to start kiosk. Please tap Reload.');
+          if (window.qoreShowSplashRetry) window.qoreShowSplashRetry();
+        }
+      }
+
+      window.onerror = function(msg, url, line, col, err) {
+        if (isIgnoredMessage(String(msg || ''))) return true;
+        recordError('Uncaught Error', msg, url, line, col, err);
+        return false;
+      };
+
+      window.addEventListener('unhandledrejection', function(event) {
+        var r = event.reason;
+        var msg = r ? (r.message || String(r)) : '';
+        if (isIgnoredMessage(msg)) return;
+        recordError('Unhandled Rejection', msg, '', '', '', r);
+      });
+    })();
+
+    window.qoreSetSplashStatus = function(msg) {
+      var el = document.getElementById('kiosk-status');
+      if (el) el.textContent = msg;
+    };
+    window.qoreShowSplashRetry = function() {
+      var btn = document.getElementById('kiosk-retry');
+      if (btn) btn.style.display = 'inline-block';
+    };
+    window.qoreHideBootSplash = function() {
+      window._qoreAppBooted = true;
+      var splash = document.getElementById('kiosk-splash');
+      if (!splash || splash.dataset.hidden === '1') return;
+      splash.dataset.hidden = '1';
+      splash.classList.add('hide');
+      setTimeout(function() { if (splash.parentNode) splash.parentNode.removeChild(splash); }, 200);
+    };
+    window.addEventListener('qore-flutter-loading-ready', window.qoreHideBootSplash, { once: true });
+    setTimeout(function() { window._qoreAppBooted = true; }, 4000);
+
+    try { sessionStorage.removeItem('firestoreSettingsConfigured'); } catch (_) {}
+
+    // Clear stale app-bundle service workers so iOS/Safari tablets never serve
+    // an old Dart bundle, while keeping the image-only cache SW active.
+    (function() {
+      var warmedImages = new Map();
+      var pendingSwUrls = [];
+
+      function postPrecacheToSw(urls) {
+        if (!('serviceWorker' in navigator) || !urls || !urls.length) return;
+        var ctrl = navigator.serviceWorker.controller;
+        if (ctrl) {
+          ctrl.postMessage({ type: 'PRECACHE_IMAGES', urls: urls });
+        } else {
+          pendingSwUrls = pendingSwUrls.concat(urls).slice(-350);
+          navigator.serviceWorker.ready.then(function(reg) {
+            var target = reg.active || navigator.serviceWorker.controller;
+            if (target && pendingSwUrls.length) {
+              var batch = pendingSwUrls.splice(0, pendingSwUrls.length);
+              target.postMessage({ type: 'PRECACHE_IMAGES', urls: batch });
+            }
+          }).catch(function() {});
+        }
+      }
+
+      window.__kioskPrecacheImages = function(urls) {
+        if (!urls || !urls.length) return;
+        var list = [];
+        for (var i = 0; i < urls.length; i++) {
+          var u = String(urls[i] || '').trim();
+          if (!u || (u.indexOf('http://') !== 0 && u.indexOf('https://') !== 0)) continue;
+          if (!warmedImages.has(u) && warmedImages.size < 350) {
+            var img = new Image();
+            img.decoding = 'async';
+            img.src = u;
+            warmedImages.set(u, img);
+            list.push(u);
+          }
+        }
+        if (list.length) postPrecacheToSw(list);
+      };
+
+      window.__kioskClearImageCache = function() {
+        warmedImages.clear();
+        pendingSwUrls = [];
+        if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+          navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_IMAGE_CACHE' });
+        }
+        if ('caches' in window) {
+          caches.delete('chowking-kiosk-images-v1').catch(function() {});
+        }
+      };
+
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.getRegistrations().then(function(regs) {
+          regs.forEach(function(r) {
+            var script = (r.active && r.active.scriptURL) ||
+                         (r.installing && r.installing.scriptURL) ||
+                         (r.waiting && r.waiting.scriptURL) || '';
+            if (script.indexOf('kiosk_image_sw.js') === -1) {
+              r.unregister().catch(function() {});
+            }
+          });
+        }).catch(function() {});
+
+        navigator.serviceWorker.register('kiosk_image_sw.js').then(function(reg) {
+          if (pendingSwUrls.length && reg.active) {
+            var batch = pendingSwUrls.splice(0, pendingSwUrls.length);
+            reg.active.postMessage({ type: 'PRECACHE_IMAGES', urls: batch });
+          }
+        }).catch(function(err) {
+          console.warn('[KioskCache] Image SW registration skipped:', err);
+        });
+      }
+    })();
+
+    // Password-gated Fullscreen Kiosk Lock Controller (standard Web APIs only)
+    (function() {
+      var isLocked = false;
+      var wakeLock = null;
+      var fsEnteredOnce = false;
+
+      function isStandalonePwa() {
+        try {
+          if (window.navigator.standalone === true) return true;
+          if (window.matchMedia &&
+              (window.matchMedia('(display-mode: fullscreen)').matches ||
+               window.matchMedia('(display-mode: standalone)').matches)) {
+            return true;
+          }
+        } catch (_) {}
+        return false;
+      }
+
+      window.__kioskIsFullscreenSupported = function() {
+        var el = document.documentElement;
+        return !!(el.requestFullscreen || el.webkitRequestFullscreen || isStandalonePwa());
+      };
+
+      window.__kioskIsIosBrowserTab = function() {
+        try {
+          if (isStandalonePwa()) return false;
+          var ua = navigator.userAgent || '';
+          var isIos = /iPad|iPhone|iPod/.test(ua) ||
+                      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+          return isIos;
+        } catch (_) {
+          return false;
+        }
+      };
+
+      window.__kioskIsFullscreen = function() {
+        if (isStandalonePwa()) return true;
+        return !!(document.fullscreenElement || document.webkitFullscreenElement);
+      };
+
+      async function acquireWakeLock() {
+        try {
+          if ('wakeLock' in navigator && !wakeLock) {
+            wakeLock = await navigator.wakeLock.request('screen');
+            wakeLock.addEventListener('release', function() { wakeLock = null; });
+          }
+        } catch (_) {}
+      }
+
+      function releaseWakeLock() {
+        try {
+          if (wakeLock) {
+            wakeLock.release().catch(function() {});
+            wakeLock = null;
+          }
+        } catch (_) {}
+      }
+
+      async function lockEscapeKey() {
+        try {
+          if (navigator.keyboard && typeof navigator.keyboard.lock === 'function') {
+            await navigator.keyboard.lock(['Escape', 'F11']);
+          }
+        } catch (_) {}
+      }
+
+      function unlockEscapeKey() {
+        try {
+          if (navigator.keyboard && typeof navigator.keyboard.unlock === 'function') {
+            navigator.keyboard.unlock();
+          }
+        } catch (_) {}
+      }
+
+      window.__kioskSetLocked = function(locked) {
+        isLocked = !!locked;
+        if (isLocked) {
+          try { history.pushState({ kioskLocked: true }, '', window.location.href); } catch (_) {}
+          acquireWakeLock();
+        } else {
+          unlockEscapeKey();
+          releaseWakeLock();
+        }
+      };
+
+      window.__kioskEnterFullscreen = async function() {
+        isLocked = true;
+        try { history.pushState({ kioskLocked: true }, '', window.location.href); } catch (_) {}
+        acquireWakeLock();
+        if (isStandalonePwa()) {
+          fsEnteredOnce = true;
+          return true;
+        }
+        var el = document.documentElement;
+        try {
+          if (el.requestFullscreen) {
+            await el.requestFullscreen({ navigationUI: 'hide' });
+          } else if (el.webkitRequestFullscreen) {
+            await el.webkitRequestFullscreen();
+          } else {
+            return false;
+          }
+          fsEnteredOnce = true;
+          await lockEscapeKey();
+          return true;
+        } catch (_) {
+          return window.__kioskIsFullscreen();
+        }
+      };
+
+      window.__kioskExitFullscreen = async function() {
+        isLocked = false;
+        fsEnteredOnce = false;
+        unlockEscapeKey();
+        releaseWakeLock();
+        try {
+          if (document.fullscreenElement && document.exitFullscreen) {
+            await document.exitFullscreen();
+          } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+            await document.webkitExitFullscreen();
+          }
+          return true;
+        } catch (_) {
+          return false;
+        }
+      };
+
+      function handleFsChange() {
+        var inFs = window.__kioskIsFullscreen();
+        if (inFs) {
+          fsEnteredOnce = true;
+          if (isLocked) lockEscapeKey();
+        } else if (isLocked && fsEnteredOnce) {
+          // User/browser exited fullscreen without admin unlock — notify Dart
+          // immediately so the non-dismissible Resume / Manager Exit shield shows.
+          if (typeof window.__kioskOnFullscreenExited === 'function') {
+            window.__kioskOnFullscreenExited();
+          }
+        }
+      }
+
+      document.addEventListener('fullscreenchange', handleFsChange);
+      document.addEventListener('webkitfullscreenchange', handleFsChange);
+
+      // Trap browser Back button while kiosk lock is active
+      window.addEventListener('popstate', function() {
+        if (isLocked) {
+          try { history.pushState({ kioskLocked: true }, '', window.location.href); } catch (_) {}
+        }
+      });
+
+      // Prevent accidental tab close/refresh while locked
+      window.addEventListener('beforeunload', function(e) {
+        if (isLocked) {
+          e.preventDefault();
+          e.returnValue = '';
+          return '';
+        }
+      });
+
+      // Disable right-click context menu & Ctrl/Cmd+W/R/L hints while locked
+      document.addEventListener('contextmenu', function(e) {
+        if (isLocked) e.preventDefault();
+      });
+
+      // Automatically engage browser fullscreen on the very first real DOM
+      // click/touchend while locked (Flutter Canvas pointerdown alone is not
+      // accepted as valid user activation on all browsers).
+      function tryAutoFullscreenFromGesture() {
+        if (!isLocked) return;
+        if (window.__kioskIsFullscreen()) return;
+        if (window.__kioskIsFullscreenSupported() && !window.__kioskIsIosBrowserTab()) {
+          window.__kioskEnterFullscreen();
+        }
+      }
+      document.addEventListener('click', tryAutoFullscreenFromGesture, true);
+      document.addEventListener('touchend', tryAutoFullscreenFromGesture, true);
+
+      // Re-acquire screen wake lock when tablet returns to foreground
+      document.addEventListener('visibilitychange', function() {
+        if (isLocked && document.visibilityState === 'visible') {
+          acquireWakeLock();
+        }
+      });
+    })();
+  </script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>

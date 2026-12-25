@@ -100,12 +100,16 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
     _denomCountController.text = qty > 0 ? '$qty' : '';
   }
 
+  int get _dp => CurrencyFormatter.decimalPlaces.clamp(0, 3);
+
+  String _fmtFixed(double value) => value.toStringAsFixed(_dp);
+
   void _applyDenomCount(String raw) {
     final parsed = int.tryParse(raw.trim()) ?? 0;
     final next = _breakdown.copyWithCount(_selectedDenom, parsed);
     setState(() {
       _breakdown = next;
-      _balanceController.text = next.grandTotal.toStringAsFixed(2);
+      _balanceController.text = _fmtFixed(next.grandTotal);
     });
     if (_hasAttemptedSubmit) _formKey.currentState?.validate();
   }
@@ -115,28 +119,11 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
     if (mounted) setState(() => _isKickingDrawer = true);
     try {
       final config = PrinterConfigService.instance;
-      var result = await config.kickCashDrawerDetailed();
-      if (!result.success) {
-        result = await config.kickCashDrawerDetailed(pulseBothPins: true);
-      }
+      final result = await config.kickCashDrawerWithRetry();
       if (result.success) {
         _drawerOpenedForSession = true;
       } else if (mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(
-            content: Text('Could not open cash drawer: ${result.message}'),
-            backgroundColor: Colors.orange.shade800,
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 5),
-            action: SnackBarAction(
-              label: 'Retry',
-              textColor: Colors.white,
-              onPressed: () {
-                unawaited(_kickDrawerForOpening(silentOnSuccess: false));
-              },
-            ),
-          ),
-        );
+        /* snackbar suppressed in POS */
       }
     } finally {
       if (mounted) setState(() => _isKickingDrawer = false);
@@ -414,7 +401,7 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                               setState(() {
                                 _breakdown = next;
                                 _balanceController.text =
-                                    next.grandTotal.toStringAsFixed(2);
+                                    _fmtFixed(next.grandTotal);
                                 _syncSelectedDenomController();
                               });
                             },
@@ -528,7 +515,9 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                                         decimal: true),
                                 inputFormatters: [
                                   FilteringTextInputFormatter.allow(
-                                      RegExp(r'^\d+\.?\d{0,2}')),
+                                      RegExp(_dp == 0
+                                          ? r'^\d+$'
+                                          : r'^\d+\.?\d{0,' '$_dp' r'}')),
                                 ],
                                 style: TextStyle(
                                     fontSize: 22,
@@ -673,13 +662,7 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
       if (mounted) {
         final errorMessage = PosRegisterService.displayError(e);
         setState(() => _forceCloseError = 'Force close failed: $errorMessage');
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(
-            content: Text('Force close failed: $errorMessage'),
-            backgroundColor: Colors.red.shade700,
-            duration: const Duration(seconds: 6),
-          ),
-        );
+        /* snackbar suppressed in POS */
       }
     } finally {
       if (mounted) setState(() => _isForceClosingStale = false);
@@ -798,6 +781,8 @@ class PosRegisterClosingDialog extends StatefulWidget {
   final int activeOrderCount;
   final bool isSuperAdmin;
   final bool autoPrintOnClose;
+  final String? branchName;
+  final String? companyName;
 
   const PosRegisterClosingDialog({
     super.key,
@@ -810,6 +795,8 @@ class PosRegisterClosingDialog extends StatefulWidget {
     this.activeOrderCount = 0,
     this.isSuperAdmin = false,
     this.autoPrintOnClose = true,
+    this.branchName,
+    this.companyName,
   });
 
   @override
@@ -825,8 +812,17 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
   final _notesController = TextEditingController();
   final _denomCountController = TextEditingController();
 
+  bool _useDenominationMode = true;
   CashDenominationBreakdown _breakdown = CashDenominationBreakdown.empty();
   double _selectedDenom = CashDenominationBreakdown.defaultQarDenominations[2]; // 100 QAR
+
+  /// Live metrics snapshot (refreshed right before closing to avoid stale totals).
+  RegisterSessionMetrics? _liveMetrics;
+
+  /// Blind-count audit trail (locks 1st count & logs any recount after seeing variance).
+  double? _initialBlindCount;
+  int _recountCount = 0;
+  final List<Map<String, dynamic>> _recountHistory = [];
 
   /// Step 0 = Blind Count (Expected Cash & sales HIDDEN)
   /// Step 1 = Reconciliation Review & MOD Manager PIN Close
@@ -842,26 +838,35 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
   String? _modLabel;
   late final AnimationController _successAnim;
 
+  int get _dp => CurrencyFormatter.decimalPlaces.clamp(0, 3);
+
+  String _fmtFixed(double value) => value.toStringAsFixed(_dp);
+
+  RegisterSessionMetrics? get _effectiveMetrics => _liveMetrics ?? widget.metrics;
+
   /// Cash-only Expected Cash in Drawer (non-cash refunds & aggregators NEVER included).
   double get _expectedCashBalance {
-    final m = widget.metrics;
-    final cashSales = m?.totalCashSales ?? 0.0;
+    final m = _effectiveMetrics;
+    final cashSales = m?.totalCashSales ?? widget.session.totalCashSales;
     final paidIns = m?.totalPaidIns ?? widget.session.totalPaidIns;
     final cashDrops = m?.totalCashDrops ?? widget.session.totalCashDrops;
     final paidOuts = m?.totalPaidOuts ?? widget.session.totalPaidOuts;
     final cashRefunds = m?.effectiveCashRefunds ?? widget.session.effectiveCashRefunds;
     return double.parse(
-      (widget.session.openingBalance +
-              cashSales +
-              paidIns -
-              cashDrops -
-              paidOuts -
-              cashRefunds)
-          .toStringAsFixed(2),
+      _fmtFixed(
+        widget.session.openingBalance +
+            cashSales +
+            paidIns -
+            cashDrops -
+            paidOuts -
+            cashRefunds,
+      ),
     );
   }
 
-  double get _countedCash => _breakdown.grandTotal;
+  double get _countedCash => _useDenominationMode
+      ? _breakdown.grandTotal
+      : (double.tryParse(_closingBalanceController.text.trim()) ?? 0.0).clamp(0.0, 999999.99);
 
   double get _variance => _countedCash - _expectedCashBalance;
 
@@ -876,7 +881,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
   @override
   void initState() {
     super.initState();
-    _closingBalanceController.text = '0.00';
+    _closingBalanceController.text = _fmtFixed(0);
     _syncSelectedDenomController();
     _successAnim = AnimationController(
       vsync: this,
@@ -886,21 +891,25 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final config = PrinterConfigService.instance;
       if (config.autoKickDrawerOnRegister) {
-        unawaited(config.kickCashDrawer());
         final branchId = widget.session.branchIds.isNotEmpty
             ? widget.session.branchIds.first
             : '';
-        if (branchId.isNotEmpty) {
-          unawaited(
-            widget.registerService.logCashDrawerEvent(
-              branchId: branchId,
-              registerSessionId: widget.session.id,
-              openedBy: widget.userEmail,
-              trigger: 'register_close',
-              reason: 'Closing register blind cash count',
-            ),
-          );
-        }
+        unawaited(
+          config.kickCashDrawerWithRetry().then((kickResult) {
+            if (branchId.isEmpty) return;
+            unawaited(
+              widget.registerService.logCashDrawerEvent(
+                branchId: branchId,
+                registerSessionId: widget.session.id,
+                openedBy: widget.userEmail,
+                trigger: 'register_close',
+                reason: kickResult.success
+                    ? 'Closing register blind cash count'
+                    : 'Closing register blind cash count (kick failed: ${kickResult.message})',
+              ),
+            );
+          }),
+        );
       }
     });
   }
@@ -915,7 +924,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
     final next = _breakdown.copyWithCount(_selectedDenom, parsed);
     setState(() {
       _breakdown = next;
-      _closingBalanceController.text = next.grandTotal.toStringAsFixed(2);
+      _closingBalanceController.text = _fmtFixed(next.grandTotal);
     });
   }
 
@@ -1108,7 +1117,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
     final duration = TimeUtils.nowQatar().difference(openedAt);
     final hoursOpen =
         '${duration.inHours}h ${duration.inMinutes.remainder(60)}m';
-    final m = widget.metrics ?? RegisterSessionMetrics.empty();
+    final m = _effectiveMetrics ?? RegisterSessionMetrics.empty();
 
     return PopScope(
       canPop: !_isClosing && !_isPrintingZReport,
@@ -1281,6 +1290,13 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                             onPressed: (_isClosing || _isPrintingZReport)
                                 ? null
                                 : () => setState(() {
+                                      _recountCount++;
+                                      _recountHistory.add({
+                                        'counted': _countedCash,
+                                        'expected': _expectedCashBalance,
+                                        'at': TimeUtils.nowQatar()
+                                            .toIso8601String(),
+                                      });
                                       _step = 0;
                                       _closeErrorMessage = null;
                                     }),
@@ -1289,7 +1305,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                           ),
                         ),
                       const SizedBox(width: 10),
-                      if (_step == 1) ...[
+                      if (_step == 1 && widget.isSuperAdmin) ...[
                         Expanded(
                           flex: 2,
                           child: OutlinedButton.icon(
@@ -1307,12 +1323,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                         flex: 2,
                         child: _step == 0
                             ? ElevatedButton.icon(
-                                onPressed: () {
-                                  setState(() {
-                                    _closeErrorMessage = null;
-                                    _step = 1;
-                                  });
-                                },
+                                onPressed: _proceedFromBlindCount,
                                 style: AppFormStyles.primaryButton(context),
                                 icon: const Icon(Icons.fact_check_outlined,
                                     size: 18),
@@ -1406,9 +1417,98 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                   ),
                 ),
               ),
+              const SizedBox(width: 10),
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(
+                    value: true,
+                    label: Text('Notes', style: TextStyle(fontSize: 11.5)),
+                    icon: Icon(Icons.payments_outlined, size: 15),
+                  ),
+                  ButtonSegment(
+                    value: false,
+                    label: Text('Total', style: TextStyle(fontSize: 11.5)),
+                    icon: Icon(Icons.dialpad, size: 15),
+                  ),
+                ],
+                selected: {_useDenominationMode},
+                onSelectionChanged: (s) {
+                  setState(() => _useDenominationMode = s.first);
+                },
+              ),
             ],
           ),
           const SizedBox(height: 12),
+          if (!_useDenominationMode)
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final totalCol = Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextFormField(
+                      controller: _closingBalanceController,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      inputFormatters: [
+                        FilteringTextInputFormatter.allow(
+                            RegExp(_dp == 0
+                                ? r'^\d*$'
+                                : r'^\d*\.?\d{0,' '$_dp' r'}')),
+                      ],
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                        color: colors.textPrimary,
+                      ),
+                      decoration: AppFormStyles.inputDecoration(
+                        context,
+                        label: 'Counted Physical Cash Total',
+                        prefixText: AppConstants.currencySymbol,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _notesController,
+                      maxLines: 2,
+                      maxLength: 500,
+                      style: TextStyle(color: colors.textPrimary),
+                      onTap: () => TouchKeyboardScope.openFor(
+                        stepCtx,
+                        _notesController,
+                        label: 'Closing Notes',
+                      ),
+                      decoration: AppFormStyles.inputDecoration(
+                        context,
+                        label: 'Notes (optional)',
+                      ).copyWith(
+                        counterText: '',
+                        suffixIcon: TouchKeyboardSuffixButton(
+                          textController: _notesController,
+                          label: 'Closing Notes',
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+                final pad = PosTouchNumpad(
+                  controller: _closingBalanceController,
+                  allowDecimal: true,
+                  compact: true,
+                );
+                if (constraints.maxWidth >= 560) {
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(flex: 11, child: totalCol),
+                      const SizedBox(width: 14),
+                      Expanded(flex: 9, child: pad),
+                    ],
+                  );
+                }
+                return Column(children: [totalCol, const SizedBox(height: 12), pad]);
+              },
+            )
+          else
           LayoutBuilder(
             builder: (context, constraints) {
               final counter = CashDenominationCounter(
@@ -1424,7 +1524,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                   setState(() {
                     _breakdown = next;
                     _closingBalanceController.text =
-                        next.grandTotal.toStringAsFixed(2);
+                        _fmtFixed(next.grandTotal);
                     _syncSelectedDenomController();
                   });
                 },
@@ -1711,14 +1811,19 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: bold ? FontWeight.w800 : FontWeight.w500,
-              color: color ?? colors.textSecondary,
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: bold ? FontWeight.w800 : FontWeight.w500,
+                color: color ?? colors.textSecondary,
+              ),
             ),
           ),
+          const SizedBox(width: 8),
           Text(
             value,
             style: TextStyle(
@@ -1773,6 +1878,61 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
     );
   }
 
+  Future<void> _proceedFromBlindCount() async {
+    final counted = _countedCash;
+    if (counted <= 0.0001) {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Confirm Empty Drawer (0.00)?'),
+          content: const Text(
+            'You have not counted any cash yet. Expected cash will be revealed after confirming.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Keep Counting'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Yes, Drawer Is 0.00'),
+            ),
+          ],
+        ),
+      );
+      if (confirm != true || !mounted) return;
+    }
+
+    // Lock the very first blind count for loss-prevention audit trail.
+    _initialBlindCount ??= counted;
+
+    // Refresh live metrics before revealing reconciliation so sales or drops
+    // made while counting are included accurately.
+    String? metricsWarning;
+    final branchId = widget.session.branchIds.isNotEmpty
+        ? widget.session.branchIds.first
+        : '';
+    if (branchId.isNotEmpty) {
+      try {
+        final fresh = await widget.registerService.computeSessionMetrics(
+          branchId,
+          widget.session.openedAt,
+          sessionId: widget.session.id,
+        );
+        if (mounted) _liveMetrics = fresh;
+      } catch (e) {
+        metricsWarning =
+            'Unable to refresh live sales totals (${PosRegisterService.displayError(e)}). Verify expected cash before closing.';
+      }
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _closeErrorMessage = metricsWarning;
+      _step = 1;
+    });
+  }
+
   Future<void> _printCombinedZReport({
     bool isXReport = false,
     String? zNo,
@@ -1788,23 +1948,28 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
       }
     });
     try {
+      final m = _effectiveMetrics;
       final ok = await ZReportService.printZReport(
         context: context,
         session: widget.session,
-        metrics: widget.metrics,
+        metrics: m,
         closingBalance: _countedCash,
         expectedCashBalance: _expectedCashBalance,
         variance: _variance,
         closedBy: widget.userEmail,
         isXReport: isXReport,
         zReportNumber: zNo ?? widget.session.zReportNumber,
+        companyName: widget.companyName,
+        branchName: widget.branchName,
         openingPackNo: widget.session.openingPackNo,
         closingPackNo: _packNoController.text.trim(),
         openingDenominations: widget.session.openingDenominations,
-        closingDenominations: _breakdown,
+        closingDenominations: _useDenominationMode ? _breakdown : null,
         managerPinApprovedBy: modLabel,
+        initialBlindCount: _initialBlindCount,
+        recountCount: _recountCount,
         notes: _notesController.text.trim(),
-        cashMovements: widget.metrics?.cashMovements,
+        cashMovements: m?.cashMovements,
       );
       if (mounted && !isXReport) {
         setState(() {
@@ -1894,16 +2059,44 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
         TimeUtils.nowQatar().difference(widget.session.openedAt).inMinutes;
 
     try {
-      final zReportNumber =
-          await widget.registerService.generateNextZReportNumber(branchId);
+      // Refresh metrics right before closing so mid-count sales, drops, or
+      // paid-outs are NEVER silently dropped from the saved Z-Report.
+      final prevExpected = _expectedCashBalance;
+      try {
+        final freshMetrics = await widget.registerService.computeSessionMetrics(
+          branchId,
+          widget.session.openedAt,
+          sessionId: widget.session.id,
+        );
+        _liveMetrics = freshMetrics;
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _isClosing = false;
+          _closeErrorMessage =
+              'Could not verify live session metrics before closing (${PosRegisterService.displayError(e)}). Check connection and retry.';
+        });
+        return;
+      }
       if (!mounted) return;
+      final epsilon = _dp == 3 ? 0.001 : 0.01;
+      if ((_expectedCashBalance - prevExpected).abs() > epsilon) {
+        setState(() {
+          _isClosing = false;
+          _closeErrorMessage =
+              'Expected cash updated to ${CurrencyFormatter.format(_expectedCashBalance)} due to new sales/cash movements while counting. Review the updated variance and close again.';
+        });
+        return;
+      }
 
-      await runWithPosLoadingOverlay(
+      // Atomic sequential Z-Report number is allocated inside closeRegister's
+      // Firestore transaction (pass null to avoid client-side collisions).
+      final assignedZNo = await runWithPosLoadingOverlay<String?>(
         context,
         message: widget.isForceClosed
             ? 'Force closing register...'
             : 'Closing register...',
-        subtitle: 'Locking $zReportNumber & saving breakdown',
+        subtitle: 'Assigning Z-Report number & locking shift',
         task: () => widget.registerService.closeRegisterWithAudit(
           sessionId: widget.session.id,
           closingBalance: _countedCash,
@@ -1912,10 +2105,12 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
           modApprovedBy: modLabel,
           modApprovedUid: approval.uid,
           closingPackNo: _packNoController.text.trim(),
-          closingDenominations: _breakdown,
-          zReportNumber: zReportNumber,
+          closingDenominations: _useDenominationMode ? _breakdown : null,
           notes: _notesController.text.trim(),
-          metrics: widget.metrics,
+          metrics: _effectiveMetrics,
+          initialBlindCount: _initialBlindCount,
+          recountCount: _recountCount,
+          recountHistory: _recountHistory,
           isForceClosed: widget.isForceClosed,
           activeOrdersAtClose: widget.activeOrderCount,
           sessionDurationMinutes: durationMinutes,
@@ -1923,7 +2118,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
       );
 
       if (!mounted) return;
-      _assignedZNo = zReportNumber;
+      _assignedZNo = assignedZNo ?? widget.session.id;
       _modLabel = modLabel;
       setState(() {
         _isClosing = false;
@@ -1934,7 +2129,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
       if (widget.autoPrintOnClose) {
         unawaited(
           _printCombinedZReport(
-            zNo: zReportNumber,
+            zNo: _assignedZNo,
             modLabel: modLabel,
             isManual: false,
           ),

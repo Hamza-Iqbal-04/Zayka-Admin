@@ -185,21 +185,56 @@ console.log('\n7. Verifying Firestore Security Rules for QR System...');
 const rules = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');
 
 // qr_tokens
-assert(rules.includes('match /qr_tokens/{tokenId}'), 'qr_tokens match block missing');
-assert(rules.includes('allow read: if isStaff();'), 'qr_tokens must allow staff read for POS GenerateQrDialog');
-assert(rules.includes('allow write: if false;'), 'qr_tokens must deny direct client writes');
+const qrTokensBlock = rules.match(/match \/qr_tokens\/\{tokenId\}\s*\{([\s\S]*?)\n\s*\}/);
+assert(qrTokensBlock, 'qr_tokens match block missing');
+assert(qrTokensBlock[1].includes('hasDocBranchAccess(resource.data)'), 'qr_tokens get must be branch-scoped');
+assert(qrTokensBlock[1].includes('canListQrDoc(resource.data)'), 'qr_tokens list must be branch-scoped');
+assert(!qrTokensBlock[1].includes('allow list: if isStaff();'), 'qr_tokens must not allow cross-branch list');
+assert(qrTokensBlock[1].includes('allow write: if false;'), 'qr_tokens must deny direct client writes');
 
 // qr_sessions
-assert(rules.includes('match /qr_sessions/{sessionId}'), 'qr_sessions match block missing');
-assert(rules.includes('isStaff()') && rules.includes('resource.data.deviceIds'), 'qr_sessions must require staff or device authentication');
+const qrSessionsBlock = rules.match(/match \/qr_sessions\/\{sessionId\}\s*\{([\s\S]*?)\n\s*\}/);
+assert(qrSessionsBlock, 'qr_sessions match block missing');
+assert(qrSessionsBlock[1].includes('canListQrDoc(resource.data)'), 'qr_sessions list must be branch-scoped for staff');
+assert(qrSessionsBlock[1].includes('resource.data.authUids') && qrSessionsBlock[1].includes('resource.data.deviceIds'), 'qr_sessions list must allow enrolled authUids/deviceIds');
+assert(qrSessionsBlock[1].includes('isQrSessionGuest(resource.data)'), 'qr_sessions get must verify guest ownership');
+assert(qrSessionsBlock[1].includes("resource.data.get('status', '') != 'closed'"), 'qr_sessions update must block reopening closed sessions');
+assert(rules.includes("request.auth.uid in data.get('authUids', [])"), 'isQrSessionGuest must verify authUids');
 
 // qr_service_requests
-assert(rules.includes('match /qr_service_requests/{reqId}'), 'qr_service_requests match block missing');
-assert(rules.includes('allow create: if false;'), 'qr_service_requests must route creates exclusively via Cloud Function');
-assert(rules.includes('allow update, delete: if isStaff();'), 'qr_service_requests must restrict resolutions to staff');
+const qrServiceReqBlock = rules.match(/match \/qr_service_requests\/\{reqId\}\s*\{([\s\S]*?)\n\s*\}/);
+assert(qrServiceReqBlock, 'qr_service_requests match block missing');
+assert(qrServiceReqBlock[1].includes('canListQrDoc(resource.data)'), 'qr_service_requests list must be branch-scoped');
+assert(qrServiceReqBlock[1].includes('allow create: if false;'), 'qr_service_requests must route creates exclusively via Cloud Function');
+assert(qrServiceReqBlock[1].includes("['pending', 'acknowledged', 'open', 'in_progress', 'resolved', 'cancelled']"), 'qr_service_requests must align allowed lifecycle statuses');
+assert(qrServiceReqBlock[1].includes("['resolved', 'cancelled']") && qrServiceReqBlock[1].includes("['pending', 'acknowledged', 'open', 'in_progress']"), 'qr_service_requests must block reverting terminal requests');
+assert(qrServiceReqBlock[1].includes('hasDocBranchUpdateAccess(resource.data, request.resource.data)'), 'qr_service_requests update must be branch-scoped');
+assert(qrServiceReqBlock[1].includes('isBranchAdminWithDocAccess(resource.data)'), 'qr_service_requests delete must require branch admin with branch access');
 
-// Orders
-assert(rules.includes('resource.data.qrSessionId != null'), 'Orders must allow read by QR session reference');
+// Orders & inventoryOperations
+const ordersBlock = rules.match(/match \/Orders\/\{orderId\}\s*\{([\s\S]*?)\n\s*match \/inventoryOperations/);
+assert(ordersBlock, 'Orders match block missing');
+assert(!ordersBlock[1].includes('resource.data.qrSessionId != null'), 'Orders list must not leak QR orders cross-branch');
+assert(!ordersBlock[1].includes("get('qrSessionId', null) != null"), 'Orders get/create/update must not allow bare qrSessionId != null access');
+assert(!ordersBlock[1].includes('placedByCustomer'), 'Orders create must not allow direct client QR order creation');
+assert(!ordersBlock[1].includes('lastUpdatedByCustomer'), 'Orders update must not allow direct client QR order updates');
+assert(ordersBlock[1].includes('isQrOrderGuest(resource.data)'), 'Orders get must verify QR order guest ownership');
+assert(ordersBlock[1].includes('isAssignedDriver(resource.data)'), 'Orders get must restrict driver reads to assigned driver');
+
+const invOpsBlock = rules.match(/match \/inventoryOperations\/\{operationId\}\s*\{([\s\S]*?)\n\s*\}/);
+assert(invOpsBlock, 'Orders inventoryOperations match block missing');
+assert(invOpsBlock[1].includes('canAccessInventoryOperation('), 'inventoryOperations must enforce branch-scoped parent order access');
+assert(rules.includes('hasParentOrderBranchAccess('), 'hasParentOrderBranchAccess helper missing');
+
+// settings/qr_config & status/payment helpers
+assert(rules.includes("'qr_config'"), 'settings/qr_config must be restricted to super_admin in canWriteSettingsDoc');
+const capturedPayHelper = rules.match(/function isCapturedPaymentStatus\(value\)\s*\{([\s\S]*?)\n\s*\}/);
+assert(capturedPayHelper, 'isCapturedPaymentStatus helper missing');
+for (const status of ['paid', 'captured', 'settled', 'collected', 'completed', 'closed']) {
+  assert(capturedPayHelper[1].includes(`'${status}'`), `isCapturedPaymentStatus must include '${status}'`);
+}
+const statusChangedHelper = rules.match(/function isStatusBeingChanged\(\)\s*\{([\s\S]*?)\n\s*\}/);
+assert(statusChangedHelper && statusChangedHelper[1].includes('orderStatus'), 'isStatusBeingChanged must check both status and orderStatus');
 console.log('  ✅ Firestore security rules fully authorized and locked down for all QR collections');
 
 console.log('\n======================================================');

@@ -12,6 +12,7 @@ import '../../providers/customer_kiosk_provider.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
 import '../../services/kiosk/kiosk_image_cache_manager.dart';
 import '../../Widgets/BranchFilterService.dart';
+import 'kiosk_brand_theme.dart';
 import 'kiosk_product_detail_sheet.dart';
 import 'kiosk_upsell_sheet.dart';
 
@@ -29,6 +30,19 @@ class _KioskMenuScreenState extends State<KioskMenuScreen> {
   String _searchQuery = '';
   Timer? _searchDebounce;
   final ScrollController _gridController = ScrollController();
+
+  Stream<List<KioskMenuItem>>? _menuStream;
+  String _menuBranchKey = '';
+
+  Stream<List<KioskMenuItem>> _ensureMenuStream(List<String> branchIds) {
+    final key = branchIds.join(',');
+    if (_menuStream == null || key != _menuBranchKey) {
+      _menuBranchKey = key;
+      _menuStream = CustomerKioskService.instance
+          .watchMenuItems(branchIds: branchIds);
+    }
+    return _menuStream!;
+  }
 
   @override
   void dispose() {
@@ -125,7 +139,7 @@ class _KioskMenuScreenState extends State<KioskMenuScreen> {
     return Directionality(
       textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
       child: Scaffold(
-        backgroundColor: const Color(0xFFF4F4F6),
+        backgroundColor: KioskBrandTheme.creamCanvas,
         body: SafeArea(
           child: Column(
             children: [
@@ -135,10 +149,18 @@ class _KioskMenuScreenState extends State<KioskMenuScreen> {
               // ── Body with Category Rail & Product Grid ──
               Expanded(
                 child: StreamBuilder<List<KioskMenuItem>>(
-                  stream: CustomerKioskService.instance
-                      .watchMenuItems(branchIds: branchIds),
+                  stream: _ensureMenuStream(branchIds),
                   builder: (context, menuSnap) {
                     final allItems = menuSnap.data ?? [];
+                    if (allItems.isNotEmpty) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (!mounted) return;
+                        KioskImageCacheManager.precacheUrls(
+                          context,
+                          allItems.map((i) => i.imageUrl),
+                        );
+                      });
+                    }
 
                     return Stack(
                       children: [
@@ -182,7 +204,6 @@ class _KioskMenuScreenState extends State<KioskMenuScreen> {
                                   top: kiosk.isAccessibilityMode
                                       ? (MediaQuery.sizeOf(context).height * 0.14).clamp(60.0, 120.0)
                                       : 0.0,
-                                  bottom: kiosk.isEmpty ? 0.0 : 96.0,
                                 ),
                                 child: Column(
                                   children: [
@@ -203,6 +224,7 @@ class _KioskMenuScreenState extends State<KioskMenuScreen> {
                                         settings: widget.settings,
                                         scrollController: _gridController,
                                         filterFn: _filterItems,
+                                        hasFloatingCartBar: !kiosk.isEmpty,
                                       ),
                                     ),
                                   ],
@@ -212,17 +234,32 @@ class _KioskMenuScreenState extends State<KioskMenuScreen> {
                           ],
                         ),
 
-                        // ── Floating Sticky Order Bar ──
+                        // ── Centered Floating Sticky Order Bar (transparent backdrop) ──
                         if (!kiosk.isEmpty)
                           Positioned(
-                            bottom: 24,
-                            left: 32,
-                            right: 32,
-                            child: _buildFloatingCartBar(
-                              context,
-                              kiosk,
-                              isAr,
-                              allItems,
+                            bottom: 18,
+                            left: 0,
+                            right: 0,
+                            child: Align(
+                              alignment: Alignment.bottomCenter,
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth:
+                                      MediaQuery.sizeOf(context).width < 900
+                                          ? 460
+                                          : 520,
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 16),
+                                  child: _buildFloatingCartBar(
+                                    context,
+                                    kiosk,
+                                    isAr,
+                                    allItems,
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                       ],
@@ -240,82 +277,27 @@ class _KioskMenuScreenState extends State<KioskMenuScreen> {
   // ── Top Bar ──
 
   Widget _buildTopBar(CustomerKioskProvider kiosk, bool isAr) {
-    final isDineIn = kiosk.orderType == KioskOrderType.dineIn;
-    final isNarrow = MediaQuery.sizeOf(context).width < 760;
+    final isNarrow = MediaQuery.sizeOf(context).width < 900;
 
     final brandAndDining = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          width: 42,
-          height: 42,
-          decoration: BoxDecoration(
-            color: const Color(0xFFDC2626),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: const Center(
-            child: Icon(Icons.fastfood_rounded, color: Colors.white, size: 24),
+        InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => kiosk.goToPage(KioskPage.attract),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: ChowkingBrandLogo(settings: widget.settings, height: 42),
           ),
         ),
         const SizedBox(width: 10),
         Text(
-          isAr ? 'القائمة' : 'MENU',
+          isAr ? 'القائمة' : 'CHOWKING',
           style: const TextStyle(
-            color: Color(0xFF111827),
-            fontSize: 22,
+            color: KioskBrandTheme.primaryRed,
+            fontSize: 20,
             fontWeight: FontWeight.w900,
-            letterSpacing: 1.0,
-          ),
-        ),
-        const SizedBox(width: 12),
-        InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: () => kiosk.goToPage(KioskPage.diningOption),
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 44),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: isDineIn
-                  ? const Color(0xFFDC2626).withValues(alpha: 0.1)
-                  : const Color(0xFFF59E0B).withValues(alpha: 0.2),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: isDineIn
-                    ? const Color(0xFFDC2626)
-                    : const Color(0xFFD97706),
-                width: 1.5,
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  isDineIn
-                      ? Icons.restaurant_rounded
-                      : Icons.shopping_bag_rounded,
-                  size: 18,
-                  color: isDineIn
-                      ? const Color(0xFFDC2626)
-                      : const Color(0xFFD97706),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  isDineIn
-                      ? (isAr ? 'تناول بالمطعم' : 'Eat In')
-                      : (isAr ? 'سفري' : 'Take Out'),
-                  style: TextStyle(
-                    color: isDineIn
-                        ? const Color(0xFFDC2626)
-                        : const Color(0xFFD97706),
-                    fontSize: 13,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-                const SizedBox(width: 4),
-                const Icon(Icons.swap_horiz_rounded,
-                    size: 16, color: Color(0xFF6B7280)),
-              ],
-            ),
+            letterSpacing: 0.6,
           ),
         ),
       ],
@@ -381,7 +363,7 @@ class _KioskMenuScreenState extends State<KioskMenuScreen> {
                     ),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFDC2626),
+                        backgroundColor: const Color(0xFFC82313),
                         foregroundColor: Colors.white,
                       ),
                       onPressed: () => Navigator.of(ctx).pop(true),
@@ -470,97 +452,107 @@ class _KioskMenuScreenState extends State<KioskMenuScreen> {
     final count = kiosk.itemCount;
 
     return Container(
-      height: 72,
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+      height: 66,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1E1E), // Deep Charcoal
-        borderRadius: BorderRadius.circular(24),
+        color: const Color(0xF01E1E1E), // Deep Charcoal pill floating over transparent menu
+        borderRadius: BorderRadius.circular(33),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
-            blurRadius: 28,
-            offset: const Offset(0, 10),
+            color: Colors.black.withValues(alpha: 0.28),
+            blurRadius: 22,
+            offset: const Offset(0, 8),
           ),
         ],
       ),
       child: Row(
+        mainAxisSize: MainAxisSize.max,
         children: [
           // Item count badge
           Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: const Color(0xFFDA291C),
-              borderRadius: BorderRadius.circular(14),
+            width: 40,
+            height: 40,
+            decoration: const BoxDecoration(
+              color: KioskBrandTheme.primaryRed,
+              shape: BoxShape.circle,
             ),
             child: Center(
               child: Text(
                 '$count',
                 style: const TextStyle(
                   color: Colors.white,
-                  fontSize: 18,
+                  fontSize: 16,
                   fontWeight: FontWeight.w900,
                 ),
               ),
             ),
           ),
-          const SizedBox(width: 16),
+          const SizedBox(width: 12),
 
           // Price label
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text(
-                isAr ? 'إجمالي الطلب' : 'MY ORDER TOTAL',
-                style: const TextStyle(
-                  color: Color(0xFF9CA3AF),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.8,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  isAr ? 'إجمالي الطلب' : 'ORDER TOTAL',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xFFD1D5DB),
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.7,
+                  ),
                 ),
-              ),
-              Text(
-                '$currency ${total.toStringAsFixed(2)}',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 20,
-                  fontWeight: FontWeight.w900,
+                Text(
+                  '$currency ${total.toStringAsFixed(2)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w900,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
 
-          const Spacer(),
+          const SizedBox(width: 10),
 
           // Checkout CTA
           ElevatedButton(
             onPressed: () => _handleViewOrder(context, allItems),
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFFFBC0D), // Gold
-              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
+              backgroundColor: KioskBrandTheme.primaryRed,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(24),
               ),
+              elevation: 0,
             ),
             child: Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
                   isAr ? 'عرض الطلب' : 'VIEW ORDER',
                   style: const TextStyle(
-                    color: Color(0xFF121212),
-                    fontSize: 16,
+                    color: Colors.white,
+                    fontSize: 14,
                     fontWeight: FontWeight.w900,
-                    letterSpacing: 1,
+                    letterSpacing: 0.8,
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 Icon(
                   isAr
                       ? Icons.arrow_back_rounded
                       : Icons.arrow_forward_rounded,
-                  color: const Color(0xFF121212),
-                  size: 20,
+                  color: Colors.white,
+                  size: 18,
                 ),
               ],
             ),
@@ -581,7 +573,7 @@ class _KioskMenuScreenState extends State<KioskMenuScreen> {
 
 // ── Left Category Rail ────────────────────────────────────────────────────────
 
-class _CategorySidebar extends StatelessWidget {
+class _CategorySidebar extends StatefulWidget {
   final List<String> branchIds;
   final String? selectedCategoryId;
   final bool isAr;
@@ -599,16 +591,46 @@ class _CategorySidebar extends StatelessWidget {
   });
 
   @override
+  State<_CategorySidebar> createState() => _CategorySidebarState();
+}
+
+class _CategorySidebarState extends State<_CategorySidebar> {
+  Stream<List<KioskCategory>>? _categoriesStream;
+  String _branchKey = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _ensureStream();
+  }
+
+  @override
+  void didUpdateWidget(covariant _CategorySidebar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _ensureStream();
+  }
+
+  void _ensureStream() {
+    final key = widget.branchIds.join(',');
+    if (_categoriesStream == null || key != _branchKey) {
+      _branchKey = key;
+      _categoriesStream =
+          CustomerKioskService.instance.watchCategories(widget.branchIds);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final compact = MediaQuery.sizeOf(context).width < 1100;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final railWidth = screenWidth < 900 ? 104.0 : (screenWidth < 1100 ? 116.0 : 136.0);
     return Container(
-      width: compact ? 116 : 140,
+      width: railWidth,
       color: Colors.white,
       child: Column(
         children: [
           Expanded(
             child: StreamBuilder<List<KioskCategory>>(
-              stream: CustomerKioskService.instance.watchCategories(branchIds),
+              stream: _categoriesStream,
               builder: (context, snap) {
                 final categories = snap.data ?? [];
 
@@ -617,20 +639,20 @@ class _CategorySidebar extends StatelessWidget {
                   children: [
                     // "All" category tile
                     _CategoryTile(
-                      label: isAr ? 'الكل' : 'All',
+                      label: widget.isAr ? 'الكل' : 'All',
                       icon: Icons.grid_view_rounded,
-                      isSelected: selectedCategoryId == null,
-                      onTap: () => onCategorySelected(null),
+                      isSelected: widget.selectedCategoryId == null,
+                      onTap: () => widget.onCategorySelected(null),
                     ),
                     ...categories.map((cat) {
-                      final label = isAr && cat.nameAr.isNotEmpty
+                      final label = widget.isAr && cat.nameAr.isNotEmpty
                           ? cat.nameAr
                           : cat.name;
                       return _CategoryTile(
                         label: label,
                         icon: _iconForCategory(cat.iconKey),
-                        isSelected: selectedCategoryId == cat.id,
-                        onTap: () => onCategorySelected(cat.id),
+                        isSelected: widget.selectedCategoryId == cat.id,
+                        onTap: () => widget.onCategorySelected(cat.id),
                       );
                     }),
                   ],
@@ -643,23 +665,23 @@ class _CategorySidebar extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(12),
             child: Tooltip(
-              message: isAr ? 'وضع إمكانية الوصول' : 'Reachability Mode',
+              message: widget.isAr ? 'وضع إمكانية الوصول' : 'Reachability Mode',
               child: IconButton(
                 iconSize: 32,
                 icon: Icon(
                   Icons.accessible_forward_rounded,
-                  color: isAccessibilityMode
-                      ? const Color(0xFFDA291C)
+                  color: widget.isAccessibilityMode
+                      ? const Color(0xFFC82313)
                       : const Color(0xFF6B7280),
                 ),
                 style: IconButton.styleFrom(
-                  backgroundColor: isAccessibilityMode
+                  backgroundColor: widget.isAccessibilityMode
                       ? const Color(0xFFFEE2E2)
                       : const Color(0xFFF3F4F6),
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16)),
                 ),
-                onPressed: onToggleAccessibility,
+                onPressed: widget.onToggleAccessibility,
               ),
             ),
           ),
@@ -708,7 +730,7 @@ class _CategoryTile extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       child: Material(
         color: isSelected
-            ? const Color(0xFFFFBC0D).withValues(alpha: 0.2)
+            ? KioskBrandTheme.primaryRedTint
             : Colors.transparent,
         borderRadius: BorderRadius.circular(18),
         child: InkWell(
@@ -719,7 +741,7 @@ class _CategoryTile extends StatelessWidget {
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(18),
               border: isSelected
-                  ? Border.all(color: const Color(0xFFFFBC0D), width: 2)
+                  ? Border.all(color: KioskBrandTheme.primaryRed, width: 2)
                   : null,
             ),
             child: Column(
@@ -729,7 +751,7 @@ class _CategoryTile extends StatelessWidget {
                   icon,
                   size: 32,
                   color: isSelected
-                      ? const Color(0xFFDA291C)
+                      ? const Color(0xFFC82313)
                       : const Color(0xFF6B7280),
                 ),
                 const SizedBox(height: 8),
@@ -766,6 +788,7 @@ class _ProductGrid extends StatelessWidget {
   final KioskSettings settings;
   final ScrollController scrollController;
   final List<KioskMenuItem> Function(List<KioskMenuItem>) filterFn;
+  final bool hasFloatingCartBar;
 
   const _ProductGrid({
     required this.branchIds,
@@ -776,6 +799,7 @@ class _ProductGrid extends StatelessWidget {
     required this.settings,
     required this.scrollController,
     required this.filterFn,
+    this.hasFloatingCartBar = false,
   });
 
   @override
@@ -808,22 +832,25 @@ class _ProductGrid extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, gridConstraints) {
-        final compactGrid = gridConstraints.maxWidth < 960;
+        final isPortrait = gridConstraints.maxWidth < 760;
+        final bottomPad = hasFloatingCartBar ? 112.0 : 28.0;
         return GridView.builder(
           controller: scrollController,
-          padding: compactGrid
-              ? const EdgeInsets.fromLTRB(16, 16, 16, 96)
-              : const EdgeInsets.fromLTRB(24, 24, 24, 110),
+          cacheExtent: 1200,
+          padding: isPortrait
+              ? EdgeInsets.fromLTRB(14, 14, 14, bottomPad)
+              : EdgeInsets.fromLTRB(22, 22, 22, bottomPad),
           gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-            maxCrossAxisExtent: compactGrid ? 245 : 270,
-            mainAxisExtent: compactGrid ? 295 : 340,
-            crossAxisSpacing: compactGrid ? 14 : 20,
-            mainAxisSpacing: compactGrid ? 14 : 20,
+            maxCrossAxisExtent: isPortrait ? 230 : 265,
+            mainAxisExtent: isPortrait ? 290 : 330,
+            crossAxisSpacing: isPortrait ? 12 : 18,
+            mainAxisSpacing: isPortrait ? 12 : 18,
           ),
           itemCount: items.length,
           itemBuilder: (context, index) {
             final item = items[index];
             return _ProductCard(
+              key: ValueKey(item.id),
               item: item,
               settings: settings,
               isAr: isAr,
@@ -836,7 +863,7 @@ class _ProductGrid extends StatelessWidget {
 }
 
 /// Real Firebase `combos` strip — only rendered when active combos exist for this branch.
-class _ActiveCombosStrip extends StatelessWidget {
+class _ActiveCombosStrip extends StatefulWidget {
   final List<String> branchIds;
   final bool isAr;
   final String currency;
@@ -848,12 +875,53 @@ class _ActiveCombosStrip extends StatelessWidget {
   });
 
   @override
+  State<_ActiveCombosStrip> createState() => _ActiveCombosStripState();
+}
+
+class _ActiveCombosStripState extends State<_ActiveCombosStrip> {
+  Stream<List<ComboModel>>? _combosStream;
+  String _branchKey = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _ensureStream();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ActiveCombosStrip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _ensureStream();
+  }
+
+  void _ensureStream() {
+    final key = widget.branchIds.join(',');
+    if (_combosStream == null || key != _branchKey) {
+      _branchKey = key;
+      _combosStream =
+          CustomerKioskService.instance.watchBranchCombos(widget.branchIds);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final isAr = widget.isAr;
+    final currency = widget.currency;
     return StreamBuilder<List<ComboModel>>(
-      stream: CustomerKioskService.instance.watchBranchCombos(branchIds),
+      stream: _combosStream,
       builder: (context, snapshot) {
         final combos = snapshot.data ?? const <ComboModel>[];
         if (combos.isEmpty) return const SizedBox.shrink();
+
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          KioskImageCacheManager.precacheUrls(
+            context,
+            combos.map((c) => c.imageUrl),
+          );
+        });
+
+        final isPortrait = MediaQuery.sizeOf(context).width < 900;
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -865,7 +933,7 @@ class _ActiveCombosStrip extends StatelessWidget {
                 style: const TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w900,
-                  color: Color(0xFFDC2626),
+                  color: Color(0xFFC82313),
                   letterSpacing: 0.8,
                 ),
               ),
@@ -899,15 +967,22 @@ class _ActiveCombosStrip extends StatelessWidget {
                                 categoryName: 'Combo Deals',
                                 quantity: 1,
                                 notes: '[Combo Deal]',
+                                isComboDeal: true,
+                                comboDealId: combo.comboId,
+                                maxQuantityPerOrder: combo.maxQuantityPerOrder,
                               ),
                             );
                       },
                       child: Container(
-                        width: 250,
+                        width: isPortrait ? 228 : 250,
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(18),
-                          border: Border.all(color: const Color(0xFFFDE68A)),
+                          border: Border.all(
+                            color: KioskBrandTheme.primaryRed
+                                .withValues(alpha: 0.25),
+                            width: 1.5,
+                          ),
                         ),
                         child: Row(
                           children: [
@@ -941,7 +1016,7 @@ class _ActiveCombosStrip extends StatelessWidget {
                                         style: const TextStyle(
                                           fontSize: 13,
                                           fontWeight: FontWeight.w900,
-                                          color: Color(0xFFDC2626),
+                                          color: Color(0xFFC82313),
                                         ),
                                       ),
                                       if (combo.originalTotalPrice >
@@ -991,186 +1066,370 @@ class _ProductCard extends StatelessWidget {
   final bool isAr;
 
   const _ProductCard({
+    super.key,
     required this.item,
     required this.settings,
     required this.isAr,
   });
+
+  void _openDetails(BuildContext context) {
+    KioskProductDetailSheet.show(
+      context,
+      item: item,
+      settings: settings,
+      isAr: isAr,
+    );
+  }
+
+  void _quickAdd(BuildContext context, CustomerKioskProvider kiosk) {
+    kiosk.addItem(
+      KioskCartItem(
+        productId: item.id,
+        name: item.name,
+        nameAr: item.nameAr,
+        price: item.price,
+        imageUrl: item.imageUrl,
+        categoryId: item.categoryId,
+        categoryName: item.categoryName,
+        quantity: 1,
+        dishCost: item.dishCost,
+        taxPercent: item.taxPercent,
+        isTaxInclusive: item.isTaxInclusive,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final currency = settings.currency;
     final displayName =
         isAr && item.nameAr.isNotEmpty ? item.nameAr : item.name;
-    final isAvailable = item.isAvailable;
+    final isAvailable = item.isAvailable && !item.isOutOfStock;
+    final hasCustomization = item.hasAddons || item.removableIngredients.isNotEmpty;
 
-    return GestureDetector(
-      onTap: isAvailable
-          ? () {
-              showModalBottomSheet(
-                context: context,
-                isScrollControlled: true,
-                backgroundColor: Colors.transparent,
-                builder: (_) => KioskProductDetailSheet(
-                  item: item,
-                  settings: settings,
-                  isAr: isAr,
-                ),
-              );
-            }
-          : null,
-      child: Container(
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(24),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.05),
-              blurRadius: 14,
-              offset: const Offset(0, 6),
+    final kiosk = context.watch<CustomerKioskProvider>();
+    final cartItems = kiosk.cartItems;
+    final matchingIndices = <int>[];
+    int qtyInCart = 0;
+    for (int i = 0; i < cartItems.length; i++) {
+      final c = cartItems[i];
+      if (c.productId == item.id && !c.isComboDeal) {
+        matchingIndices.add(i);
+        qtyInCart += c.quantity;
+      }
+    }
+    final int? simpleLineIndex = matchingIndices.length == 1 &&
+            cartItems[matchingIndices.first].addons.isEmpty &&
+            cartItems[matchingIndices.first].notes.isEmpty &&
+            cartItems[matchingIndices.first].removedIngredients.isEmpty
+        ? matchingIndices.first
+        : null;
+    final KioskCartItem? simpleLine =
+        simpleLineIndex != null ? cartItems[simpleLineIndex] : null;
+
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(22),
+      elevation: 0,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(22),
+        onTap: isAvailable ? () => _openDetails(context) : null,
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(
+              color: qtyInCart > 0
+                  ? KioskBrandTheme.primaryRed.withValues(alpha: 0.55)
+                  : KioskBrandTheme.borderSubtle,
+              width: qtyInCart > 0 ? 1.8 : 1,
             ),
-          ],
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(24),
-          child: Stack(
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // ── Image ──
-                  Expanded(
-                    flex: 5,
-                    child: Container(
-                      color: const Color(0xFFF9FAFB),
-                      child: item.imageUrl != null && item.imageUrl!.isNotEmpty
-                          ? KioskImageCacheManager.cachedImage(
-                              url: item.imageUrl,
-                              fit: BoxFit.cover,
-                            )
-                          : const Center(
-                              child: Icon(Icons.fastfood_rounded,
-                                  size: 48, color: Color(0xFFD1D5DB)),
-                            ),
-                    ),
-                  ),
-
-                  // ── Content ──
-                  Expanded(
-                    flex: 5,
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.045),
+                blurRadius: 12,
+                offset: const Offset(0, 5),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(21),
+            child: Stack(
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // ── Image ──
+                    Expanded(
+                      flex: 5,
+                      child: Stack(
+                        fit: StackFit.expand,
                         children: [
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              // Calorie / Dietary Badges
-                              Row(
-                                children: [
-                                  if (item.calories.isNotEmpty)
-                                    Text(
-                                      item.calories,
-                                      style: const TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        color: Color(0xFF9CA3AF),
-                                      ),
+                          Container(
+                            color: KioskBrandTheme.surfaceMuted,
+                            child: item.imageUrl != null &&
+                                    item.imageUrl!.isNotEmpty
+                                ? KioskImageCacheManager.cachedImage(
+                                    url: item.imageUrl,
+                                    fit: BoxFit.cover,
+                                  )
+                                : const Center(
+                                    child: Icon(
+                                      Icons.fastfood_rounded,
+                                      size: 46,
+                                      color: KioskBrandTheme.textMuted,
                                     ),
-                                  if (item.isVegetarian) ...[
-                                    const SizedBox(width: 6),
-                                    const Icon(Icons.eco_rounded,
-                                        size: 14, color: Color(0xFF16A34A)),
-                                  ],
-                                  if (item.isSpicy) ...[
-                                    const SizedBox(width: 4),
-                                    const Icon(Icons.whatshot_rounded,
-                                        size: 14, color: Color(0xFFDC2626)),
-                                  ],
-                                ],
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                displayName,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w900,
-                                  color: Color(0xFF111827),
-                                ),
-                              ),
-                            ],
+                                  ),
                           ),
-
-                          // Price & Add Button (wraps cleanly on narrow cards & Arabic)
-                          Wrap(
-                            alignment: WrapAlignment.spaceBetween,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: [
-                              Text(
-                                '$currency ${item.price.toStringAsFixed(2)}',
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w900,
-                                  color: Color(0xFFDC2626),
-                                ),
-                              ),
-                              Container(
+                          if (qtyInCart > 0)
+                            Positioned(
+                              top: 10,
+                              right: isAr ? null : 10,
+                              left: isAr ? 10 : null,
+                              child: Container(
                                 padding: const EdgeInsets.symmetric(
-                                    horizontal: 10, vertical: 6),
+                                  horizontal: 9,
+                                  vertical: 4,
+                                ),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFFF59E0B),
-                                  borderRadius: BorderRadius.circular(10),
+                                  color: KioskBrandTheme.primaryRed,
+                                  borderRadius: BorderRadius.circular(12),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(alpha: 0.2),
+                                      blurRadius: 6,
+                                      offset: const Offset(0, 2),
+                                    ),
+                                  ],
                                 ),
                                 child: Text(
-                                  (item.hasAddons || item.comboAvailable)
-                                      ? (isAr ? 'تخصيص' : 'Customize')
-                                      : (isAr ? '+ أضف' : '+ Add'),
+                                  '$qtyInCart',
                                   style: const TextStyle(
-                                    color: Color(0xFF121212),
+                                    color: Colors.white,
                                     fontSize: 12,
                                     fontWeight: FontWeight.w900,
                                   ),
                                 ),
                               ),
-                            ],
-                          ),
+                            ),
                         ],
                       ),
                     ),
-                  ),
-                ],
-              ),
 
-              // ── Out of Stock / Sold Out Overlay ──
-              if (!isAvailable || item.isOutOfStock)
-                Container(
-                  color: Colors.white.withValues(alpha: 0.85),
-                  child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFDC2626),
-                        borderRadius: BorderRadius.circular(12),
+                    // ── Content ──
+                    Expanded(
+                      flex: 5,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(13, 11, 13, 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (item.calories.isNotEmpty ||
+                                    item.isVegetarian ||
+                                    item.isSpicy)
+                                  Row(
+                                    children: [
+                                      if (item.calories.isNotEmpty)
+                                        Text(
+                                          item.calories,
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: KioskBrandTheme.textMuted,
+                                          ),
+                                        ),
+                                      if (item.isVegetarian) ...[
+                                        const SizedBox(width: 6),
+                                        const Icon(
+                                          Icons.eco_rounded,
+                                          size: 14,
+                                          color: KioskBrandTheme.successGreen,
+                                        ),
+                                      ],
+                                      if (item.isSpicy) ...[
+                                        const SizedBox(width: 4),
+                                        const Icon(
+                                          Icons.whatshot_rounded,
+                                          size: 14,
+                                          color: KioskBrandTheme.primaryRed,
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  displayName,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w900,
+                                    color: KioskBrandTheme.textPrimary,
+                                    height: 1.2,
+                                  ),
+                                ),
+                              ],
+                            ),
+
+                            // Price & Optimized Red Add / Stepper Button
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    '$currency ${item.price.toStringAsFixed(2)}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 15.5,
+                                      fontWeight: FontWeight.w900,
+                                      color: KioskBrandTheme.primaryRed,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                if (!hasCustomization && simpleLine != null)
+                                  Container(
+                                    height: 34,
+                                    decoration: BoxDecoration(
+                                      color: KioskBrandTheme.primaryRed,
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        InkWell(
+                                          onTap: isAvailable
+                                              ? () => kiosk.updateQuantity(
+                                                    simpleLineIndex!,
+                                                    simpleLine.quantity - 1,
+                                                  )
+                                              : null,
+                                          borderRadius:
+                                              const BorderRadius.horizontal(
+                                            left: Radius.circular(10),
+                                          ),
+                                          child: const Padding(
+                                            padding: EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 6,
+                                            ),
+                                            child: Icon(
+                                              Icons.remove_rounded,
+                                              color: Colors.white,
+                                              size: 16,
+                                            ),
+                                          ),
+                                        ),
+                                        Text(
+                                          '${simpleLine.quantity}',
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w900,
+                                          ),
+                                        ),
+                                        InkWell(
+                                          onTap: isAvailable
+                                              ? () => kiosk.updateQuantity(
+                                                    simpleLineIndex!,
+                                                    simpleLine.quantity + 1,
+                                                  )
+                                              : null,
+                                          borderRadius:
+                                              const BorderRadius.horizontal(
+                                            right: Radius.circular(10),
+                                          ),
+                                          child: const Padding(
+                                            padding: EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 6,
+                                            ),
+                                            child: Icon(
+                                              Icons.add_rounded,
+                                              color: Colors.white,
+                                              size: 16,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  )
+                                else
+                                  Material(
+                                    color: KioskBrandTheme.primaryRed,
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: InkWell(
+                                      onTap: isAvailable
+                                          ? () {
+                                              if (hasCustomization) {
+                                                _openDetails(context);
+                                              } else {
+                                                _quickAdd(context, kiosk);
+                                              }
+                                            }
+                                          : null,
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                          vertical: 8,
+                                        ),
+                                        child: Text(
+                                          hasCustomization
+                                              ? (isAr ? 'تخصيص' : 'Customize')
+                                              : (isAr ? '+ أضف' : '+ ADD'),
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w900,
+                                            letterSpacing: 0.3,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
-                      child: Text(
-                        isAr ? 'نفدت الكمية' : 'SOLD OUT',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 1,
+                    ),
+                  ],
+                ),
+
+                // ── Out of Stock / Sold Out Overlay ──
+                if (!isAvailable)
+                  Container(
+                    color: Colors.white.withValues(alpha: 0.85),
+                    child: Center(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: KioskBrandTheme.primaryRed,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          isAr ? 'نفدت الكمية' : 'SOLD OUT',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

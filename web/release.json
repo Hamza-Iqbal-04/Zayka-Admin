@@ -1,8 +1,8 @@
 {
-  "buildId": "20261218161828",
+  "buildId": "20261225152925",
   "version": "1.2.1+1",
-  "publishedAt": "2026-12-18T16:18:28.829Z",
-  "minSupportedBuildId": "20261218161828",
+  "publishedAt": "2026-12-25T15:29:25.077Z",
+  "minSupportedBuildId": "20261225152925",
   "updateMode": "defer_until_safe_checkpoint",
-  "message": "Latest POS cashier rules, dine-in fixes, and staff claim updates"
+  "message": "Auto-print KOT for direct-to-preparing POS orders and register error logging"
 }

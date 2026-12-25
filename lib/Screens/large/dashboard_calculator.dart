@@ -135,8 +135,15 @@ DashboardStatsResult calculateDashboardStatsIsolate(DashboardStatsPayload payloa
     }
 
     if (AggregatorService.isBillableOrder(data)) {
-      totalRevenue += ((data['totalAmount'] as num?) ?? 0.0).toDouble();
-      
+      final rawAmt = ((data['totalAmount'] as num?) ?? 0.0).toDouble();
+      final refunded = ((data['refundAmount'] as num?) ??
+              (data['refundedAmount'] as num?) ??
+              0.0)
+          .toDouble()
+          .clamp(0.0, rawAmt > 0 ? rawAmt : 0.0);
+      final netAmt = (rawAmt - refunded).clamp(0.0, double.infinity);
+      totalRevenue += netAmt;
+
       // Hourly logic (aligned to Qatar Standard Time UTC+3)
       final created = dateValue(data['timestamp'] ?? data['createdAt']);
       if (created != null) {
@@ -146,7 +153,7 @@ DashboardStatsResult calculateDashboardStatsIsolate(DashboardStatsPayload payloa
         final current = hourlyMap[hour]!;
         hourlyMap[hour] = HourlyOrderDataModel(
           hour,
-          current.revenue + ((data['totalAmount'] as num?) ?? 0.0).toDouble(),
+          current.revenue + netAmt,
           current.orderCount + 1,
         );
       }
@@ -206,7 +213,12 @@ DashboardStatsResult calculateDashboardStatsIsolate(DashboardStatsPayload payloa
   double expenseTotal = 0.0;
   for (final data in payload.expenses) {
     final status = (data['status'] ?? '').toString().toLowerCase();
-    if (status == 'cancelled' || status == 'voided') continue;
+    if (status == 'cancelled' ||
+        status == 'canceled' ||
+        status == 'void' ||
+        status == 'voided') {
+      continue;
+    }
 
     final payments = data['paymentHistory'] as List?;
     final hasPaymentHistory = payments != null && payments.isNotEmpty;

@@ -1,203 +1,429 @@
 import 'dart:convert';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mdd/services/outreach/customer_outreach_helpers.dart';
 
 void main() {
-  group('Customer Outreach Remediation Unit Tests', () {
-    String cleanPhone(String value) {
-      var cleaned = value.replaceAll(RegExp(r'[^0-9+]'), '');
-      if (cleaned.startsWith('00')) cleaned = '+${cleaned.substring(2)}';
-      final digits = cleaned.replaceAll(RegExp(r'[^0-9]'), '');
-      if (!cleaned.startsWith('+') && digits.length == 8) return '+974$digits';
-      if (!cleaned.startsWith('+') && digits.length == 11 && digits.startsWith('974')) return '+$digits';
-      if (cleaned.startsWith('+') && digits.length >= 7) return cleaned;
-      if (digits.length >= 8) return '+$digits';
-      return '';
-    }
-
-    String customerKey({
-      required String name,
-      required String phone,
-      required String email,
-      required String fallbackId,
-    }) {
-      final p = cleanPhone(phone);
-      if (p.isNotEmpty) return 'phone:$p';
-      final e = email.trim().toLowerCase();
-      if (e.isNotEmpty) return 'email:$e';
-      final fallback = fallbackId.trim().isEmpty
-          ? 'guest:${name.toLowerCase()}'
-          : fallbackId.trim();
-      return 'guest:${name.toLowerCase()}:$fallback';
-    }
-
-    DateTime? safeDate(dynamic value) {
-      if (value is Timestamp) return value.toDate();
-      if (value is DateTime) return value;
-      if (value is num) {
-        final ms = value > 1000000000000 ? value.toInt() : (value * 1000).toInt();
-        return DateTime.fromMillisecondsSinceEpoch(ms);
-      }
-      if (value is String) {
-        return DateTime.tryParse(value);
-      }
-      return null;
-    }
-
-    DateTime? extractOrderDate(Map<String, dynamic> data) {
-      final candidates = [
-        data['timestamp'],
-        data['createdAt'],
-        data['createdAtMs'],
-        data['orderDate'],
-        data['date'],
-        data['time'],
-      ];
-      for (final c in candidates) {
-        if (c == null) continue;
-        final d = safeDate(c);
-        if (d != null) return d;
-      }
-      return null;
-    }
-
-    double extractOrderTotal(Map<String, dynamic> data) {
-      final val = data['totalAmount'] ??
-          data['grandTotal'] ??
-          data['total'] ??
-          data['finalAmount'] ??
-          data['amount'] ??
-          0;
-      if (val is num) return val.toDouble();
-      if (val is String) {
-        return double.tryParse(val.replaceAll(',', '').trim()) ?? 0.0;
-      }
-      return 0.0;
-    }
-
-    bool matchesBranchScope(
-      Map<String, dynamic> data,
-      List<String> branchIds, {
-      bool includeGlobal = false,
-    }) {
-      if (branchIds.isEmpty) return true;
-      final branchKeys = branchIds
-          .map((v) => v.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '_'))
-          .toSet();
-      final docBranches = <String>{
-        if (data['branchIds'] is Iterable)
-          ...(data['branchIds'] as Iterable).map((e) => e.toString()),
-        if (data['branchId'] != null && data['branchId'].toString().trim().isNotEmpty)
-          data['branchId'].toString().trim(),
-        if (data['branch'] != null && data['branch'].toString().trim().isNotEmpty)
-          data['branch'].toString().trim(),
+  group('CustomerOutreachHelpers Production Unit Tests', () {
+    test('C1: isOptedOut ORs all flags without ?? short-circuiting and checks per-channel flags', () {
+      // Classic ?? bug: marketingOptOut=false must NOT hide promoOptOut=true or doNotContact=true.
+      expect(
+        CustomerOutreachHelpers.isOptedOut({
+          'marketingOptOut': false,
+          'promoOptOut': true,
+        }),
+        isTrue,
+      );
+      expect(
+        CustomerOutreachHelpers.isOptedOut({
+          'marketingOptOut': false,
+          'optOutMarketing': true,
+        }),
+        isTrue,
+      );
+      expect(
+        CustomerOutreachHelpers.isOptedOut({
+          'marketingOptOut': false,
+          'doNotContact': true,
+        }),
+        isTrue,
+      );
+      expect(
+        CustomerOutreachHelpers.isOptedOut({
+          'marketingOptOut': false,
+          'unsubscribed': true,
+        }),
+        isTrue,
+      );
+      // Explicit marketingConsent == false opts out even when opt-out booleans are false.
+      expect(
+        CustomerOutreachHelpers.isOptedOut({
+          'marketingOptOut': false,
+          'marketingConsent': false,
+        }),
+        isTrue,
+      );
+      expect(
+        CustomerOutreachHelpers.isOptedOut({
+          'marketingOptOut': false,
+          'marketingConsent': 'false',
+        }),
+        isTrue,
+      );
+      // Missing marketingConsent does not opt out on its own.
+      expect(
+        CustomerOutreachHelpers.isOptedOut({'marketingOptOut': false}),
+        isFalse,
+      );
+      // Per-channel opt-out flags only block their respective channel.
+      final smsOnlyOptOut = {
+        'marketingOptOut': false,
+        'smsOptOut': true,
       };
-      if (docBranches.isEmpty) return includeGlobal;
-      return docBranches.any((b) => branchKeys.contains(
-            b.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '_'),
-          ));
-    }
-
-    String sanitizeCsvCell(dynamic value) {
-      if (value == null) return '';
-      final s = value.toString();
-      if (s.startsWith('=') ||
-          s.startsWith('+') ||
-          s.startsWith('-') ||
-          s.startsWith('@') ||
-          s.startsWith('\t') ||
-          s.startsWith('\r')) {
-        return "'$s";
-      }
-      return s;
-    }
-
-    String personalizeMessage(
-      String template, {
-      required String name,
-      required String firstName,
-      required String offerText,
-      required String code,
-      String branch = 'Zayka',
-    }) {
-      return template
-          .replaceAll('{name}', name)
-          .replaceAll('{customerName}', name)
-          .replaceAll('{firstName}', firstName)
-          .replaceAll('{offer}', offerText)
-          .replaceAll('{code}', code.isEmpty ? 'today' : code)
-          .replaceAll('{branch}', branch)
-          .replaceAll('{points}', 'loyalty points');
-    }
-
-    test('OUT-04: Qatar phone normalization formats local, international, and prefixed numbers to +974', () {
-      expect(cleanPhone('55123456'), equals('+97455123456'));
-      expect(cleanPhone('0097455123456'), equals('+97455123456'));
-      expect(cleanPhone('+974 5512 3456'), equals('+97455123456'));
-      expect(cleanPhone('97455123456'), equals('+97455123456'));
-      expect(cleanPhone('+447123456789'), equals('+447123456789'));
-      expect(cleanPhone('1234'), equals(''));
+      expect(CustomerOutreachHelpers.isOptedOut(smsOnlyOptOut), isFalse);
+      expect(
+        CustomerOutreachHelpers.isOptedOut(smsOnlyOptOut, channel: 'sms'),
+        isTrue,
+      );
+      expect(
+        CustomerOutreachHelpers.isOptedOut(smsOnlyOptOut, channel: 'whatsapp'),
+        isFalse,
+      );
+      expect(
+        CustomerOutreachHelpers.isOptedOut(smsOnlyOptOut, channel: 'email'),
+        isFalse,
+      );
+      expect(
+        CustomerOutreachHelpers.isOptedOut(
+          {'whatsappOptOut': true},
+          channel: 'whatsapp',
+        ),
+        isTrue,
+      );
+      expect(
+        CustomerOutreachHelpers.isOptedOut(
+          {'emailConsent': false},
+          channel: 'email',
+        ),
+        isTrue,
+      );
+      expect(
+        CustomerOutreachHelpers.optedOutChannels({
+          'smsOptOut': true,
+          'emailOptOut': true,
+        }),
+        equals({'sms', 'email'}),
+      );
     });
 
-    test('OUT-04: Customer key deduplicates varying phone representations into a single profile', () {
-      final key1 = customerKey(name: 'Ahmed', phone: '55123456', email: '', fallbackId: '1');
-      final key2 = customerKey(name: 'Ahmed', phone: '+97455123456', email: '', fallbackId: '2');
-      final key3 = customerKey(name: 'Ahmed', phone: '0097455123456', email: '', fallbackId: '3');
+    test('M2/OUT-04: Phone normalization enforces strict E.164 (8-15 digits) and Qatar +974\\d{8}', () {
+      expect(CustomerOutreachHelpers.cleanPhone('55123456'), equals('+97455123456'));
+      expect(CustomerOutreachHelpers.cleanPhone('0097455123456'), equals('+97455123456'));
+      expect(CustomerOutreachHelpers.cleanPhone('+974 5512 3456'), equals('+97455123456'));
+      expect(CustomerOutreachHelpers.cleanPhone('97455123456'), equals('+97455123456'));
+      expect(CustomerOutreachHelpers.cleanPhone('+447123456789'), equals('+447123456789'));
 
-      expect(key1, equals('+97455123456'.isEmpty ? '' : 'phone:+97455123456'));
-      expect(key1, equals(key2));
-      expect(key2, equals(key3));
+      // Invalid Qatar lengths must be rejected.
+      expect(CustomerOutreachHelpers.cleanPhone('+974551234'), equals(''));
+      expect(CustomerOutreachHelpers.cleanPhone('+974551234567'), equals(''));
+      expect(CustomerOutreachHelpers.cleanPhone('974551234'), equals(''));
+      expect(CustomerOutreachHelpers.isValidPhone('+974551234567'), isFalse);
+
+      // Invalid E.164 lengths, leading 0 country code, and stray '+' rejected.
+      expect(CustomerOutreachHelpers.cleanPhone('1234'), equals(''));
+      expect(CustomerOutreachHelpers.cleanPhone('+1234567'), equals(''));
+      expect(CustomerOutreachHelpers.cleanPhone('+1234567890123456'), equals(''));
+      expect(CustomerOutreachHelpers.cleanPhone('+0123456789'), equals(''));
+      expect(CustomerOutreachHelpers.cleanPhone('00000000'), equals(''));
+      expect(CustomerOutreachHelpers.cleanPhone('+974+55123456'), equals(''));
+      expect(CustomerOutreachHelpers.isValidPhone('+97455123456'), isTrue);
+      expect(CustomerOutreachHelpers.isValidPhone('+447123456789'), isTrue);
     });
 
-    test('OUT-05: Multi-candidate order dates and totals resolve properly', () {
+    test('H10/OUT-04: Phone-only and email-only records unify cleanly when bridged', () {
+      final phoneToKey = <String, String>{};
+      final emailToKey = <String, String>{};
+
+      final r1 = CustomerOutreachHelpers.resolveAndUnifyKey(
+        name: 'Ahmed',
+        phone: '55123456',
+        email: '',
+        fallbackId: '1',
+        phoneToKey: phoneToKey,
+        emailToKey: emailToKey,
+      );
+      expect(r1.canonicalKey, equals('phone:+97455123456'));
+      expect(r1.mergedFromKeys, isEmpty);
+
+      final r2 = CustomerOutreachHelpers.resolveAndUnifyKey(
+        name: 'Ahmed',
+        phone: '',
+        email: 'AHMED@Example.com',
+        fallbackId: '2',
+        phoneToKey: phoneToKey,
+        emailToKey: emailToKey,
+      );
+      expect(r2.canonicalKey, equals('email:ahmed@example.com'));
+      expect(r2.mergedFromKeys, isEmpty);
+
+      // Bridging record merges email-only profile into phone canonical key.
+      final r3 = CustomerOutreachHelpers.resolveAndUnifyKey(
+        name: 'Ahmed Ali',
+        phone: '0097455123456',
+        email: 'ahmed@example.com',
+        fallbackId: '3',
+        phoneToKey: phoneToKey,
+        emailToKey: emailToKey,
+      );
+      expect(r3.canonicalKey, equals('phone:+97455123456'));
+      expect(r3.mergedFromKeys, equals(['email:ahmed@example.com']));
+
+      // Subsequent email-only record now resolves straight to unified phone key.
+      final r4 = CustomerOutreachHelpers.resolveAndUnifyKey(
+        name: 'Ahmed',
+        phone: '',
+        email: 'ahmed@example.com',
+        fallbackId: '4',
+        phoneToKey: phoneToKey,
+        emailToKey: emailToKey,
+      );
+      expect(r4.canonicalKey, equals('phone:+97455123456'));
+      expect(r4.mergedFromKeys, isEmpty);
+    });
+
+    test('H3: resolveLastOrderAt ignores updatedAt, createdAt, and lastActivityAt', () {
+      final orderTime = DateTime(2026, 8, 1, 12, 0);
+      final editTime = DateTime(2026, 12, 20, 12, 0);
+
+      expect(
+        CustomerOutreachHelpers.resolveLastOrderAt({
+          'updatedAt': editTime,
+          'createdAt': editTime,
+          'lastActivityAt': editTime,
+        }),
+        isNull,
+      );
+      expect(
+        CustomerOutreachHelpers.resolveLastOrderAt({
+          'lastOrderAt': orderTime,
+          'updatedAt': editTime,
+          'createdAt': editTime,
+        }),
+        equals(orderTime),
+      );
+    });
+
+    test('OUT-05: extractOrderDate and safeDouble resolve order fields properly', () {
       final fixedDate = DateTime(2026, 10, 15, 12, 0);
-      expect(extractOrderDate({'createdAt': fixedDate}), equals(fixedDate));
-      expect(extractOrderDate({'orderDate': fixedDate.toIso8601String()}), equals(fixedDate));
-      expect(extractOrderDate({'createdAtMs': fixedDate.millisecondsSinceEpoch}), equals(fixedDate));
-
-      expect(extractOrderTotal({'totalAmount': 100.5}), equals(100.5));
-      expect(extractOrderTotal({'grandTotal': 75.0}), equals(75.0));
-      expect(extractOrderTotal({'total': 50.25}), equals(50.25));
-      expect(extractOrderTotal({'finalAmount': '125.75'}), equals(125.75));
+      expect(
+        CustomerOutreachHelpers.extractOrderDate({'createdAt': fixedDate}),
+        equals(fixedDate),
+      );
+      expect(
+        CustomerOutreachHelpers.extractOrderDate(
+          {'orderDate': fixedDate.toIso8601String()},
+        ),
+        equals(fixedDate),
+      );
+      expect(
+        CustomerOutreachHelpers.extractOrderDate(
+          {'createdAtMs': fixedDate.millisecondsSinceEpoch},
+        ),
+        equals(fixedDate),
+      );
+      expect(CustomerOutreachHelpers.safeDouble('1,250.75'), equals(1250.75));
     });
 
-    test('OUT-06: Branch scope matches both scalar branchId and array branchIds', () {
+    test('C2/OUT-06: matchesBranchScope only allows empty branchIds for super-admin', () {
+      expect(
+        CustomerOutreachHelpers.matchesBranchScope(
+          {'branchId': 'branch_doha'},
+          const [],
+          isSuperAdmin: false,
+        ),
+        isFalse,
+      );
+      expect(
+        CustomerOutreachHelpers.matchesBranchScope(
+          {'branchId': 'branch_doha'},
+          const [],
+          isSuperAdmin: true,
+        ),
+        isTrue,
+      );
+
       final filter = ['branch_doha'];
-
-      expect(matchesBranchScope({'branchIds': ['branch_doha']}, filter), isTrue);
-      expect(matchesBranchScope({'branchId': 'branch_doha'}, filter), isTrue);
-      expect(matchesBranchScope({'branch': 'branch_doha'}, filter), isTrue);
-      expect(matchesBranchScope({'branchId': 'branch_al_rayyan'}, filter), isFalse);
+      expect(
+        CustomerOutreachHelpers.matchesBranchScope(
+          {'branchIds': ['branch_doha']},
+          filter,
+          isSuperAdmin: false,
+        ),
+        isTrue,
+      );
+      expect(
+        CustomerOutreachHelpers.matchesBranchScope(
+          {'branchId': 'branch_doha'},
+          filter,
+          isSuperAdmin: false,
+        ),
+        isTrue,
+      );
+      expect(
+        CustomerOutreachHelpers.matchesBranchScope(
+          {'branch': 'branch_doha'},
+          filter,
+          isSuperAdmin: false,
+        ),
+        isTrue,
+      );
+      expect(
+        CustomerOutreachHelpers.matchesBranchScope(
+          {'branchId': 'branch_al_rayyan'},
+          filter,
+          isSuperAdmin: false,
+        ),
+        isFalse,
+      );
+      expect(
+        CustomerOutreachHelpers.matchesBranchScope(
+          const {},
+          filter,
+          isSuperAdmin: false,
+          includeGlobal: true,
+        ),
+        isTrue,
+      );
     });
 
-    test('OUT-07: CSV formula injection characters are escaped with leading single quote and UTF-8 encoded', () {
-      expect(sanitizeCsvCell('=1+1'), equals("'=1+1"));
-      expect(sanitizeCsvCell('+cmd|calc'), equals("'+cmd|calc"));
-      expect(sanitizeCsvCell('-50'), equals("'-50"));
-      expect(sanitizeCsvCell('@SUM(A1:A5)'), equals("'@SUM(A1:A5)"));
-      expect(sanitizeCsvCell('Normal Name'), equals('Normal Name'));
+    test('OUT-07: CSV formula injection characters are escaped and UTF-8 BOM preserved', () {
+      expect(CustomerOutreachHelpers.sanitizeCsvCell('=1+1'), equals("'=1+1"));
+      expect(CustomerOutreachHelpers.sanitizeCsvCell('+cmd|calc'), equals("'+cmd|calc"));
+      expect(CustomerOutreachHelpers.sanitizeCsvCell('-50'), equals("'-50"));
+      expect(CustomerOutreachHelpers.sanitizeCsvCell('@SUM(A1:A5)'), equals("'@SUM(A1:A5)"));
+      expect(CustomerOutreachHelpers.sanitizeCsvCell('  =2+2'), equals("'  =2+2"));
+      expect(CustomerOutreachHelpers.sanitizeCsvCell('Normal Name'), equals('Normal Name'));
 
-      // Verify UTF-8 BOM encoding for Arabic text
       const arabicName = 'مطعم الشام';
       final bomBytes = [0xEF, 0xBB, 0xBF, ...utf8.encode(arabicName)];
       expect(bomBytes.sublist(0, 3), equals([0xEF, 0xBB, 0xBF]));
       expect(utf8.decode(bomBytes.sublist(3)), equals(arabicName));
     });
 
-    test('OUT-09: Personalization tokens replace name, firstName, offer, code, branch, and points', () {
-      const template = 'Hi {firstName}, enjoy {offer} at {branch}! Use {code} and redeem your {points}.';
-      final result = personalizeMessage(
-        template,
-        name: 'Mohammed Al-Kuwari',
-        firstName: 'Mohammed',
-        offerText: '20% off biryani',
-        code: 'BIRYANI20',
-        branch: 'Zayka West Bay',
+    test('M10/OUT-09: personalizeMessage avoids fake fallbacks and findUnknownTokens flags typos', () {
+      const template = 'Hi {firstName}, enjoy {offer} at {branch}! Code:{code} Pts:{points}';
+      expect(
+        CustomerOutreachHelpers.personalizeMessage(
+          template,
+          name: 'Mohammed Al-Kuwari',
+          firstName: 'Mohammed',
+          offerText: '20% off biryani',
+          code: '',
+          branch: 'West Bay',
+          points: '',
+        ),
+        equals('Hi Mohammed, enjoy 20% off biryani at West Bay! Code: Pts:'),
+      );
+      expect(
+        CustomerOutreachHelpers.findUnknownTokens(
+          'Hi {firstName}, save {discount} before {expiry} ({discount})',
+        ),
+        equals(['discount', 'expiry']),
+      );
+    });
+
+    test('M10: estimateSmsSegments calculates GSM-7 (160/153) and Unicode (70/67)', () {
+      final gsmSingle = CustomerOutreachHelpers.estimateSmsSegments('a' * 160);
+      expect(gsmSingle.encoding, equals('GSM-7'));
+      expect(gsmSingle.segments, equals(1));
+      expect(gsmSingle.charsPerSegment, equals(160));
+
+      final gsmMulti = CustomerOutreachHelpers.estimateSmsSegments('a' * 161);
+      expect(gsmMulti.encoding, equals('GSM-7'));
+      expect(gsmMulti.segments, equals(2));
+      expect(gsmMulti.charsPerSegment, equals(153));
+
+      // GSM-7 extended character (€) consumes 2 septets.
+      final gsmExt = CustomerOutreachHelpers.estimateSmsSegments('€' * 81);
+      expect(gsmExt.encoding, equals('GSM-7'));
+      expect(gsmExt.charCount, equals(162));
+      expect(gsmExt.segments, equals(2));
+
+      final unicodeSingle = CustomerOutreachHelpers.estimateSmsSegments('مرحبا');
+      expect(unicodeSingle.encoding, equals('Unicode'));
+      expect(unicodeSingle.segments, equals(1));
+      expect(unicodeSingle.charsPerSegment, equals(70));
+
+      final unicodeMulti = CustomerOutreachHelpers.estimateSmsSegments('م' * 71);
+      expect(unicodeMulti.encoding, equals('Unicode'));
+      expect(unicodeMulti.segments, equals(2));
+      expect(unicodeMulti.charsPerSegment, equals(67));
+    });
+
+    test('M10: isHttpsMediaUrl strictly enforces https://', () {
+      expect(
+        CustomerOutreachHelpers.isHttpsMediaUrl('https://cdn.example.com/a.jpg'),
+        isTrue,
+      );
+      expect(
+        CustomerOutreachHelpers.isHttpsMediaUrl('http://cdn.example.com/a.jpg'),
+        isFalse,
+      );
+      expect(
+        CustomerOutreachHelpers.isHttpsMediaUrl('javascript:alert(1)'),
+        isFalse,
+      );
+      expect(
+        CustomerOutreachHelpers.isHttpsMediaUrl('data:image/png;base64,abc'),
+        isFalse,
+      );
+      expect(CustomerOutreachHelpers.isHttpsMediaUrl('https://'), isFalse);
+    });
+
+    test('isOfferCurrentlyValid handles case-insensitive discountType, expiry, start/end, and usage caps', () {
+      final now = DateTime(2026, 6, 15, 12, 0);
+
+      expect(
+        CustomerOutreachHelpers.formatOfferDescription(
+          {'discountType': 'PERCENTAGE', 'value': 25},
+          fallbackName: 'Summer',
+        ),
+        equals('25% off'),
+      );
+      expect(
+        CustomerOutreachHelpers.formatOfferDescription(
+          {'type': 'Percent', 'discountValue': 10},
+          fallbackName: 'Flash',
+        ),
+        equals('10% off'),
+      );
+      expect(
+        CustomerOutreachHelpers.formatOfferDescription(
+          {'discountType': 'FIXED', 'value': 15},
+          fallbackName: 'Voucher',
+          currencyCode: 'SAR',
+        ),
+        equals('15 SAR offer'),
       );
 
       expect(
-        result,
-        equals('Hi Mohammed, enjoy 20% off biryani at Zayka West Bay! Use BIRYANI20 and redeem your loyalty points.'),
+        CustomerOutreachHelpers.isOfferCurrentlyValid(
+          {
+            'startAt': DateTime(2026, 6, 1),
+            'endAt': DateTime(2026, 6, 30),
+            'maxUses': 100,
+            'usageCount': 50,
+          },
+          now: now,
+        ),
+        isTrue,
+      );
+      expect(
+        CustomerOutreachHelpers.isOfferCurrentlyValid(
+          {'expiresAt': DateTime(2026, 6, 14)},
+          now: now,
+        ),
+        isFalse,
+      );
+      expect(
+        CustomerOutreachHelpers.isOfferCurrentlyValid(
+          {'expiryDate': DateTime(2026, 6, 10)},
+          now: now,
+        ),
+        isFalse,
+      );
+      expect(
+        CustomerOutreachHelpers.isOfferCurrentlyValid(
+          {'startAt': DateTime(2026, 6, 20)},
+          now: now,
+        ),
+        isFalse,
+      );
+      expect(
+        CustomerOutreachHelpers.isOfferCurrentlyValid(
+          {'maxUses': 10, 'usageCount': 10},
+          now: now,
+        ),
+        isFalse,
       );
     });
   });

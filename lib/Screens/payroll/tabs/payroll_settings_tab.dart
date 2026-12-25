@@ -156,6 +156,13 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
     _formKey.currentState!.save();
     final branchId = context.read<BranchFilterService>().selectedBranchId;
     final configService = context.read<PayrollConfigService>();
+    if (_weekendDays.isEmpty || _weekendDays.length >= 7) {
+      showAppErrorDialog(
+        context,
+        Exception('Select between 1 and 6 weekend days.'),
+      );
+      return;
+    }
     setState(() => _isSaving = true);
     try {
       await HrSafety.requirePayrollEnabled(
@@ -171,8 +178,12 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
       if (branchId != null && branchId.isNotEmpty) {
         activeRunsRef = activeRunsRef.where('branchIds', arrayContains: branchId);
       }
-      final activeRunsQuery = await activeRunsRef.limit(1).get();
-      if (activeRunsQuery.docs.isNotEmpty && mounted) {
+      final activeRunsQuery = await activeRunsRef.limit(10).get();
+      final hasActiveRun = activeRunsQuery.docs.any((doc) {
+        final st = (doc.data()['status'] ?? '').toString().trim().toLowerCase();
+        return !const {'cancelled', 'voided', 'deleted'}.contains(st);
+      });
+      if (hasActiveRun && mounted) {
         final proceed = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -433,6 +444,21 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
                     hasOverride: hasOverride,
                     primaryColor: primaryColor,
                   ),
+                  if (configService.loadError != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: colors.danger.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: colors.danger.withValues(alpha: 0.3)),
+                      ),
+                      child: Text(
+                        'Unable to sync live payroll rules (showing defaults/last cached values). Check permissions or connection.',
+                        style: TextStyle(fontSize: 12, color: colors.danger, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 18),
                   _buildSettingsGrid(
                     theme: theme,
@@ -745,16 +771,17 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
                   const TextInputType.numberWithOptions(decimal: true),
               validator: (v) {
                 final val = double.tryParse(v ?? '');
-                if (val == null || val < 1) {
-                  return 'Must be >= 1.0';
+                if (val == null || !val.isFinite || val < 1 || val > 10) {
+                  return 'Must be between 1.0 and 10.0';
                 }
                 return null;
               },
               onChanged: (v) {
-                _otMultiplier = double.tryParse(v) ?? 1.5;
+                final parsed = double.tryParse(v);
+                if (parsed != null && parsed.isFinite) _otMultiplier = parsed;
                 if (!_isDirty) setState(() => _isDirty = true);
               },
-              onSaved: (v) => _otMultiplier = double.tryParse(v ?? '') ?? 1.5,
+              onSaved: (v) => _otMultiplier = double.tryParse(v ?? '') ?? _otMultiplier,
             ),
           ),
         const SizedBox(height: 24),
@@ -790,11 +817,19 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
             border: const OutlineInputBorder(),
           ),
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          validator: (v) {
+            final val = double.tryParse(v ?? '');
+            if (val == null || !val.isFinite || val < 0 || val > 1000000) {
+              return 'Enter a valid amount (0 - 1,000,000)';
+            }
+            return null;
+          },
           onChanged: (v) {
-            _housingAllowance = double.tryParse(v) ?? 0;
+            final parsed = double.tryParse(v);
+            if (parsed != null && parsed.isFinite) _housingAllowance = parsed;
             if (!_isDirty) setState(() => _isDirty = true);
           },
-          onSaved: (v) => _housingAllowance = double.tryParse(v ?? '') ?? 0,
+          onSaved: (v) => _housingAllowance = double.tryParse(v ?? '') ?? _housingAllowance,
         ),
         const SizedBox(height: 16),
         TextFormField(
@@ -804,11 +839,19 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
             border: const OutlineInputBorder(),
           ),
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          validator: (v) {
+            final val = double.tryParse(v ?? '');
+            if (val == null || !val.isFinite || val < 0 || val > 1000000) {
+              return 'Enter a valid amount (0 - 1,000,000)';
+            }
+            return null;
+          },
           onChanged: (v) {
-            _transportAllowance = double.tryParse(v) ?? 0;
+            final parsed = double.tryParse(v);
+            if (parsed != null && parsed.isFinite) _transportAllowance = parsed;
             if (!_isDirty) setState(() => _isDirty = true);
           },
-          onSaved: (v) => _transportAllowance = double.tryParse(v ?? '') ?? 0,
+          onSaved: (v) => _transportAllowance = double.tryParse(v ?? '') ?? _transportAllowance,
         ),
       ],
     );
@@ -883,11 +926,19 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
                 ),
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
+                validator: (v) {
+                  final val = double.tryParse(v ?? '');
+                  if (val == null || !val.isFinite || val < 0 || val > 10000) {
+                    return 'Enter a valid amount (0 - 10,000)';
+                  }
+                  return null;
+                },
                 onChanged: (v) {
-                  _latePerMinute = double.tryParse(v) ?? 0;
+                  final parsed = double.tryParse(v);
+                  if (parsed != null && parsed.isFinite) _latePerMinute = parsed;
                   if (!_isDirty) setState(() => _isDirty = true);
                 },
-                onSaved: (v) => _latePerMinute = double.tryParse(v ?? '') ?? 0,
+                onSaved: (v) => _latePerMinute = double.tryParse(v ?? '') ?? _latePerMinute,
               ),
             )
           else
@@ -999,13 +1050,19 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
               ),
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
-              validator: (v) =>
-                  double.tryParse(v ?? '') == null ? 'Invalid amount' : null,
+              validator: (v) {
+                final val = double.tryParse(v ?? '');
+                if (val == null || !val.isFinite || val < 0 || val > 1000000) {
+                  return 'Enter a valid amount (0 - 1,000,000)';
+                }
+                return null;
+              },
               onChanged: (v) {
-                _minWage = double.tryParse(v) ?? 0;
+                final parsed = double.tryParse(v);
+                if (parsed != null && parsed.isFinite) _minWage = parsed;
                 if (!_isDirty) setState(() => _isDirty = true);
               },
-              onSaved: (v) => _minWage = double.tryParse(v ?? '') ?? 0,
+              onSaved: (v) => _minWage = double.tryParse(v ?? '') ?? _minWage,
             ),
           ),
       ],

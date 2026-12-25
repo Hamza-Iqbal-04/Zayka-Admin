@@ -13,6 +13,7 @@ import '../../utils/responsive_helper.dart';
 import 'dart:convert';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
+import '../../services/promotions/discount_engine.dart';
 import '../../Widgets/large_kpi_card.dart';
 
 Map<String, dynamic> _safeOrderHistoryData(dynamic value) {
@@ -1252,10 +1253,7 @@ class OrderHistoryScreenState extends State<OrderHistoryScreen> {
 
       // Financials
       final totalAmount = (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
-      final discount = (data['discountAmount'] as num?)?.toDouble() ??
-          (data['discount'] as num?)?.toDouble() ??
-          (data['couponDiscount'] as num?)?.toDouble() ??
-          0.0;
+      final discount = DiscountEngine.resolveOrderDiscount(data);
       final subtotal =
           (data['subtotal'] as num?)?.toDouble() ?? totalAmount + discount;
 
@@ -1442,7 +1440,7 @@ class _OrderHistoryItem extends StatelessWidget {
     final orderType = data['Order_type']?.toString() ?? 'Delivery';
     final customerName = data['customerName']?.toString() ?? 'Guest';
     final double subtotal = (data['subtotal'] as num?)?.toDouble() ?? 0.0;
-    final double discount = (data['discount'] as num? ?? data['discountAmount'] as num?)?.toDouble() ?? 0.0;
+    final double discount = DiscountEngine.resolveOrderDiscount(data);
     final double deliveryFee = (data['deliveryFee'] as num? ??
                 data['deliveryCharge'] as num? ??
                 data['riderPaymentAmount'] as num?)
@@ -1659,7 +1657,7 @@ class OrderDetailsDialog extends StatelessWidget {
         0.0;
     final double storedTotal =
         (orderData['totalAmount'] as num?)?.toDouble() ?? 0.0;
-    final double discount = (orderData['discount'] as num? ?? orderData['discountAmount'] as num?)?.toDouble() ?? 0.0;
+    final double discount = DiscountEngine.resolveOrderDiscount(orderData);
     final String orderTypeStr = orderData['Order_type']?.toString() ?? orderData['orderType']?.toString() ?? 'Delivery';
     final bool isDeliveryOrder = AppConstants.isDeliveryOrder(orderTypeStr);
     final double totalAmount = (isDeliveryOrder &&

@@ -11,6 +11,9 @@
         ],
         "admin": [
           "mddprod-admin"
+        ],
+        "kiosk": [
+          "kiosk-mddprod-2954f"
         ]
       }
     },
@@ -21,6 +24,9 @@
         ],
         "admin": [
           "mddprod-staging-admin"
+        ],
+        "kiosk": [
+          "kiosk-mddprod-staging"
         ]
       }
     },
@@ -31,6 +37,9 @@
         ],
         "qr": [
           "qr-chowming-6f158"
+        ],
+        "kiosk": [
+          "kiosk-chowming-6f158"
         ]
       }
     },
@@ -41,6 +50,9 @@
         ],
         "admin": [
           "pizzakings-a8935"
+        ],
+        "kiosk": [
+          "kiosk-pizzakings-a8935"
         ]
       }
     },
@@ -51,6 +63,9 @@
         ],
         "qr": [
           "qr-chowking-qa"
+        ],
+        "kiosk": [
+          "kiosk-chowking-qa"
         ]
       }
     },
@@ -60,7 +75,10 @@
           "qa-chowking"
         ],
         "qr": [
-          "qr-qa-chowking"
+          "chowking-qr"
+        ],
+        "kiosk": [
+          "chowking-kiosk"
         ]
       }
     }

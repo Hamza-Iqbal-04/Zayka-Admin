@@ -125,8 +125,8 @@ class KioskNumericPinPad extends StatelessWidget {
               child: ElevatedButton(
                 onPressed: isSubmitting ? null : onSubmitPressed,
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFFFFBC0D),
-                  foregroundColor: const Color(0xFF1E1E1E),
+                  backgroundColor: const Color(0xFFC82313),
+                  foregroundColor: Colors.white,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(16),
                   ),
@@ -138,7 +138,7 @@ class KioskNumericPinPad extends StatelessWidget {
                         height: 22,
                         child: CircularProgressIndicator(
                           strokeWidth: 2.5,
-                          valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF1E1E1E)),
+                          valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
                         ),
                       )
                     : const Row(

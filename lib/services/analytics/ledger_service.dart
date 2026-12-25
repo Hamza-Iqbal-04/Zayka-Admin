@@ -283,13 +283,33 @@ class LedgerService {
           data['refundAmount'] ?? data['refundedAmount'],
         ).clamp(0.0, rawAmount);
         final amount = (rawAmount - refunded).clamp(0.0, double.infinity);
-        if (amount <= 0) continue;
-
         final timestamp = _timestampToDate(data['timestamp']) ?? start;
         final orderNum = data['orderNumber'] ?? data['orderId'] ?? doc.id;
         final customerName = data['customerName'] ?? 'Walk-in Customer';
         final itemsCount = (data['items'] as List? ?? []).length;
         final payMethod = data['paymentMethod'] ?? 'Cash/Card';
+
+        if (amount <= 0) {
+          // Keep full refunds visible as zero-net audit debit records instead of dropping them.
+          if (refunded > 0) {
+            entries.add(LedgerEntry(
+              id: 'refund_${doc.id}',
+              timestamp: timestamp,
+              type: LedgerEntryType.sales,
+              title: 'Refund — Order #$orderNum',
+              description: '$customerName · Full refund · $payMethod',
+              amount: refunded,
+              isDebit: true,
+              branchId: docBranches.isNotEmpty ? docBranches.first : null,
+              sourceCollection: AppConstants.collectionOrders,
+              sourceDocId: doc.id,
+              status: 'refunded',
+              category: 'Refund',
+              rawDetails: data,
+            ));
+          }
+          continue;
+        }
 
         entries.add(LedgerEntry(
           id: 'sales_${doc.id}',
@@ -607,10 +627,31 @@ class LedgerService {
     DateTime end,
   ) async {
     try {
-      final snap = await _db.collection('payroll_runs').get();
+      final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      final payrollBase = _db.collection('payroll_runs');
+      if (branchIds.isEmpty) {
+        final snap = await payrollBase.limit(500).get();
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+      } else {
+        for (var i = 0; i < branchIds.length; i += 10) {
+          final chunk = branchIds.sublist(
+            i,
+            (i + 10).clamp(0, branchIds.length),
+          );
+          final snap = await payrollBase
+              .where('branchIds', arrayContainsAny: chunk)
+              .limit(500)
+              .get();
+          for (final doc in snap.docs) {
+            docsById[doc.id] = doc;
+          }
+        }
+      }
       final entries = <LedgerEntry>[];
 
-      for (final doc in snap.docs) {
+      for (final doc in docsById.values) {
         final data = doc.data();
 
         // Status filter: Only approved or paid payroll runs belong on the activity ledger
@@ -643,7 +684,17 @@ class LedgerService {
         if (runDate == null) continue;
         if (runDate.isBefore(start) || runDate.isAfter(end)) continue;
 
-        final amount = _doubleFromValue(data['totalNetPay'] ?? data['totalCost']);
+        final rawAmount = _doubleFromValue(data['totalNetPay'] ?? data['totalCost']);
+        if (rawAmount <= 0) continue;
+
+        // Prorate multi-branch payroll runs evenly across assigned branches
+        // (matching ProfitLossService & FinancialStatementService) when scoped.
+        double proration = 1.0;
+        if (branchIds.isNotEmpty && docBranches.isNotEmpty) {
+          final overlap = docBranches.where(branchIds.contains).length;
+          proration = overlap / docBranches.length;
+        }
+        final amount = rawAmount * proration;
         if (amount <= 0) continue;
 
         final title = data['title'] ?? 'Monthly Staff Payroll';

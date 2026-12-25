@@ -306,9 +306,10 @@ async function runTests() {
 
   // ── 1. PUBLIC / UNAUTHENTICATED STOREFRONT & WEBSITE MENU ─────────────────
   console.log('1️⃣ Testing public / unauthenticated storefront reads...');
-  for (const coll of ['menu_items', 'menu_categories', 'combos', 'promoSales', 'coupons', 'Branch']) {
+  for (const coll of ['menu_items', 'menu_categories', 'combos', 'promoSales', 'Branch']) {
     assertAllowed(await listQuery(coll, null), `public list ${coll}`);
   }
+  assertDenied(await listQuery('coupons', null), 'public denied list coupons');
   assertAllowed(await docGet('Branch/branch_1/tables/t1', null), 'public get Branch table');
   assertAllowed(await docGet('config/app_features', null), 'public get config/app_features');
   assertAllowed(await docGet('config/app_config', null), 'public get config/app_config');
@@ -466,8 +467,12 @@ async function runTests() {
     'branch_admin creates menu_category',
   );
   assertAllowed(
-    await docCreate('coupons', 'SAVE20', { code: 'SAVE20', discount: 20 }, branchAdminToken),
-    'branch_admin creates coupon',
+    await docCreate('coupons', 'SAVE20', { code: 'SAVE20', type: 'percentage', value: 20, branchIds: ['branch_1'] }, branchAdminToken),
+    'branch_admin creates branch-scoped coupon',
+  );
+  assertDenied(
+    await docCreate('coupons', 'GLOBAL20', { code: 'GLOBAL20', type: 'percentage', value: 20, branchIds: [] }, branchAdminToken),
+    'branch_admin denied creating global coupon without branchIds',
   );
   assertAllowed(
     await docCreate('ingredients', 'ing_2', { name: 'Chicken', branchIds: ['branch_1'] }, branchAdminToken),

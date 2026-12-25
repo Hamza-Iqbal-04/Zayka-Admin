@@ -85,7 +85,7 @@
 * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 
 body {
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: 'Inter', 'Noto Sans Arabic', -apple-system, BlinkMacSystemFont, sans-serif;
     background: var(--bg-desktop);
     color: var(--text-main);
     line-height: 1.5;
@@ -93,11 +93,25 @@ body {
     letter-spacing: -0.01em;
 }
 
-h1, h2, h3, h4 { font-family: 'Inter', sans-serif; letter-spacing: -0.03em; font-weight: 700; }
+html[lang="ar"] body,
+html[lang="ar"] h1,
+html[lang="ar"] h2,
+html[lang="ar"] h3,
+html[lang="ar"] h4 {
+    font-family: 'Noto Sans Arabic', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    letter-spacing: 0;
+}
+
+[dir="rtl"] .dir-arrow {
+    transform: scaleX(-1);
+}
+
+h1, h2, h3, h4 { font-family: 'Inter', 'Noto Sans Arabic', sans-serif; letter-spacing: -0.03em; font-weight: 700; }
 
 /* ── Screens (Responsiveness Fix) ────────────────────────────────────────── */
 .screen { 
-    min-height: 100vh; 
+    min-height: 100vh;
+    min-height: 100svh; 
     display: flex; 
     flex-direction: column; 
     padding-bottom: 80px; 
@@ -228,7 +242,7 @@ h1, h2, h3, h4 { font-family: 'Inter', sans-serif; letter-spacing: -0.03em; font
 .outline-btn:active { background: var(--bg-main); transform: scale(0.98); }
 
 /* ── Landing ─────────────────────────────────────────────────────────────── */
-.landing-header { padding: 80px 24px 40px; text-align: center; display: flex; flex-direction: column; align-items: center; }
+.landing-header { padding: calc(env(safe-area-inset-top, 0px) + 80px) 24px 40px; text-align: center; display: flex; flex-direction: column; align-items: center; }
 .restaurant-logo { width: 88px; height: 88px; background: var(--bg-card); box-shadow: var(--shadow-md); border-radius: 24px; display: flex; align-items: center; justify-content: center; margin-bottom: 24px; border: 1px solid var(--border); color: var(--text-main); }
 .restaurant-name { font-size: 32px; margin-bottom: 16px; }
 .table-badge { display: inline-block; background: var(--bg-card); color: var(--text-main); border: 1px solid var(--border); padding: 6px 16px; border-radius: var(--radius-pill); font-size: 13px; font-weight: 600; box-shadow: var(--shadow-sm); }
@@ -243,7 +257,7 @@ h1, h2, h3, h4 { font-family: 'Inter', sans-serif; letter-spacing: -0.03em; font
 .counter-value { font-size: 20px; font-weight: 700; min-width: 40px; text-align: center; }
 
 /* ── Menu Header ─────────────────────────────────────────────────────────── */
-.menu-header { background: var(--bg-float); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); padding: 16px 20px 0; position: sticky; top: 0; z-index: 100; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+.menu-header { background: var(--bg-float); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); padding: calc(env(safe-area-inset-top, 0px) + 16px) 20px 0; position: sticky; top: 0; z-index: 100; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
 .menu-header-top { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 16px; }
 .menu-title { font-size: 24px; line-height: 1.2; }
 .icon-btn { background: var(--bg-card); border: 1px solid var(--border); color: var(--text-main); width: 40px; height: 40px; border-radius: var(--radius-pill); display: flex; align-items: center; justify-content: center; position: relative; cursor: pointer; box-shadow: var(--shadow-sm); transition: var(--transition); }
@@ -302,7 +316,7 @@ h1, h2, h3, h4 { font-family: 'Inter', sans-serif; letter-spacing: -0.03em; font
 .card-qty-value { width: 16px; text-align: center; font-weight: 700; font-size: 14px; color: var(--primary); }
 
 /* ── Floating Cart Bar ──────────────────────────────────────────────────── */
-.floating-cart-bar { position: fixed; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); inset-inline: 0; margin: 0 auto; width: calc(100% - 24px); max-width: 520px; background: var(--bg-float); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border: 1px solid var(--border); color: var(--text-main); padding: 10px 14px 10px 18px; border-radius: var(--radius-pill); display: flex; justify-content: space-between; align-items: center; box-shadow: var(--shadow-float); z-index: 90; animation: slideUp .4s cubic-bezier(0.16, 1, 0.3, 1); }
+.floating-cart-bar { position: fixed; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); inset-inline: 0; margin: 0 auto; width: calc(100% - 24px); max-width: 520px; background: var(--bg-float); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border: 1px solid var(--border); color: var(--text-main); padding-block: 10px; padding-inline-start: 18px; padding-inline-end: 14px; border-radius: var(--radius-pill); display: flex; justify-content: space-between; align-items: center; box-shadow: var(--shadow-float); z-index: 90; animation: slideUp .4s cubic-bezier(0.16, 1, 0.3, 1); }
 .fcb-info { display: flex; flex-direction: column; }
 .fcb-count { font-size: 13px; color: var(--text-secondary); font-weight: 500; }
 .fcb-total { font-size: 16px; font-weight: 700; color: var(--text-main); }
@@ -350,7 +364,7 @@ h1, h2, h3, h4 { font-family: 'Inter', sans-serif; letter-spacing: -0.03em; font
 .add-to-cart-btn:active { transform: scale(0.98); background: var(--primary-light); }
 
 /* ── Cart ───────────────────────────────────────────────────────────────── */
-.cart-header, .tracker-header { background: var(--bg-float); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); padding: 20px 24px; position: sticky; top: 0; z-index: 100; border-bottom: 1px solid var(--border); }
+.cart-header, .tracker-header { background: var(--bg-float); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); padding: calc(env(safe-area-inset-top, 0px) + 20px) 24px 20px; position: sticky; top: 0; z-index: 100; border-bottom: 1px solid var(--border); }
 .cart-header h2, .tracker-header h2 { font-size: 24px; }
 .back-btn { background: transparent; border: none; color: var(--text-secondary); font-weight: 500; font-size: 15px; margin-bottom: 12px; cursor: pointer; padding: 0; display: flex; align-items: center; gap: 6px; transition: var(--transition); }
 .back-btn:active { color: var(--text-main); }
@@ -588,6 +602,10 @@ h1, h2, h3, h4 { font-family: 'Inter', sans-serif; letter-spacing: -0.03em; font
 }
 
 .summary-row { display: flex; justify-content: space-between; font-weight: 700; font-size: 18px; color: var(--text-main); }
+.summary-row-sub { display: flex; justify-content: space-between; font-weight: 500; font-size: 14px; color: var(--text-secondary); margin-top: 6px; }
+.summary-row-total { display: flex; justify-content: space-between; font-weight: 700; font-size: 18px; color: var(--text-main); margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); }
+.checkout-extra-charges { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.label-optional { color: var(--text-muted); font-weight: 500; }
 
 @media (max-width: 480px) {
     .modal-content {
@@ -640,7 +658,9 @@ h1, h2, h3, h4 { font-family: 'Inter', sans-serif; letter-spacing: -0.03em; font
     }
     .floating-cart-bar {
         width: calc(100% - 16px);
-        padding: 8px 10px 8px 14px;
+        padding-block: 8px;
+        padding-inline-start: 14px;
+        padding-inline-end: 10px;
     }
     .fcb-count {
         font-size: 12px;
@@ -739,7 +759,7 @@ h1, h2, h3, h4 { font-family: 'Inter', sans-serif; letter-spacing: -0.03em; font
 .service-icon { color: var(--text-main); }
 
 /* ── Toast (Responsiveness Fix) ────────────────────────────────────────────── */
-#toast-container { position: fixed; top: 24px; inset-inline: 0; margin: 0 auto; z-index: 9999; display: flex; flex-direction: column; gap: 12px; align-items: center; pointer-events: none; width: calc(100% - 32px); max-width: 568px; }
+#toast-container { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 24px); inset-inline: 0; margin: 0 auto; z-index: 9999; display: flex; flex-direction: column; gap: 12px; align-items: center; pointer-events: none; width: calc(100% - 32px); max-width: 568px; }
 .toast { background: var(--primary); color: var(--bg-main); padding: 14px 20px; border-radius: var(--radius-sm); font-size: 14px; font-weight: 500; box-shadow: var(--shadow-float); opacity: 0; transform: translateY(-16px) scale(.95); transition: opacity .3s, transform .3s cubic-bezier(0.16, 1, 0.3, 1); pointer-events: none; text-align: center; border: 1px solid rgba(255,255,255,0.1); width: 100%; display: flex; justify-content: center; align-items: center; gap: 8px; }
 .toast-visible { opacity: 1; transform: translateY(0) scale(1); }
 .toast-success { border-inline-start: 4px solid var(--success); }
@@ -906,7 +926,7 @@ h1, h2, h3, h4 { font-family: 'Inter', sans-serif; letter-spacing: -0.03em; font
     background: var(--error);
     color: #FFFFFF;
     text-align: center;
-    padding: 8px 16px;
+    padding: calc(env(safe-area-inset-top, 0px) + 8px) 16px 8px;
     font-size: 13px;
     font-weight: 600;
     z-index: 100000;
@@ -931,6 +951,82 @@ h1, h2, h3, h4 { font-family: 'Inter', sans-serif; letter-spacing: -0.03em; font
     font-size: 12px;
     font-weight: 600;
     margin-inline-start: 4px;
+}
+.tracker-item-served {
+    opacity: 0.5;
+    text-decoration: line-through;
+    color: var(--text-muted);
+}
+.tracker-item-voided {
+    opacity: 0.85;
+    text-decoration: line-through;
+    color: var(--error);
+}
+.tracker-item-voided .tracker-item-qty,
+.tracker-item-voided .tracker-item-price {
+    color: var(--error);
+}
+.tracker-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 6px;
+}
+.tracker-meta-row .tracker-subtitle {
+    margin-top: 0;
+}
+.tracker-table-badge {
+    margin-top: 0;
+    font-size: 12px;
+    padding: 3px 10px;
+}
+.tracker-table-badge:empty {
+    display: none;
+}
+/* ── Payment Preference Selector (Bill Request Dialog) ── */
+.payment-method-selector {
+    margin-bottom: 24px;
+    text-align: center;
+}
+.payment-method-label {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    margin-bottom: 10px;
+}
+.payment-method-options {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    max-width: 320px;
+    margin: 0 auto;
+}
+.payment-method-option {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 12px 14px;
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-main);
+    color: var(--text-main);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: var(--transition);
+}
+.payment-method-option.selected {
+    border-color: var(--primary);
+    background: var(--primary);
+    color: var(--bg-main);
+    box-shadow: var(--shadow-sm);
+}
+.payment-method-option .pm-icon {
+    font-size: 16px;
 }
 /* Reorder previous items button styling */
 #reorder-btn {

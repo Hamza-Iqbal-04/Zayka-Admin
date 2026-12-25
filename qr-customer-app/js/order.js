@@ -1,8 +1,58 @@
 // js/order.js
 // Handles order submission via Cloud Functions and tracker UI
-// Robust: duplicate prevention, offline check, force sync, context-aware UI
+// Robust: duplicate prevention, content-keyed idempotency, offline check, optimistic tracker hookup
 
 let _isSubmitting = false; // Global guard against double-submission
+
+// Deterministic lightweight hash for keying pending submit operationId to
+// (sessionId, cartItems, orderNotes) so modifying the cart generates a new ID.
+function _hashSubmitPayload(sessionId, cartItems, orderNotes) {
+    const canonicalItems = (Array.isArray(cartItems) ? cartItems : []).map(item => ({
+        id: String(item?.itemId || item?.id || ''),
+        qty: Number(item?.quantity || 0),
+        notes: String(item?.specialInstructions || item?.notes || '').trim(),
+        mods: typeof window.canonicalizeModifiers === 'function'
+            ? window.canonicalizeModifiers(item?.modifiers || item?.addons)
+            : '',
+    })).sort((a, b) => `${a.id}:${a.mods}:${a.notes}`.localeCompare(`${b.id}:${b.mods}:${b.notes}`));
+
+    const raw = JSON.stringify({
+        sessionId: String(sessionId || ''),
+        items: canonicalItems,
+        notes: String(orderNotes || '').trim(),
+    });
+
+    // FNV-1a 32-bit hash
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < raw.length; i++) {
+        hash ^= raw.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193);
+    }
+    return (hash >>> 0).toString(36);
+}
+
+function getOrCreatePendingOperationId(sessionId, cartItems, orderNotes) {
+    const payloadHash = _hashSubmitPayload(sessionId, cartItems, orderNotes);
+    const storageKey = 'qr_pending_operation_id';
+    const rawStored = window.safeGetStorage('session', storageKey);
+    if (rawStored) {
+        try {
+            const parsed = JSON.parse(rawStored);
+            if (parsed && parsed.hash === payloadHash && parsed.operationId) {
+                return parsed.operationId;
+            }
+        } catch (_) {
+            // Legacy plain-string value: discard and create hash-keyed record
+        }
+    }
+    const operationId = `qr_submit_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    window.safeSetStorage('session', storageKey, JSON.stringify({ hash: payloadHash, operationId }));
+    return operationId;
+}
+
+function clearPendingOperationId() {
+    window.safeRemoveStorage('session', 'qr_pending_operation_id');
+}
 
 function normalizeCustomerPhoneInput(value) {
     const raw = String(value || '').replace(/[^\d+]/g, '');
@@ -48,17 +98,17 @@ function collectCustomerContact() {
     const marketingConsent = consentEl ? consentEl.checked === true : true;
 
     if (name.length < 2) {
-        return invalidContactField('customer-name', window.t('enterNameWarning') || 'Please enter your name before placing the order.');
+        return invalidContactField('customer-name', window.t('enterNameWarning'));
     }
 
     const phoneDigits = phone.replace(/[^\d+]/g, '');
     const validPhoneRegex = /^\+?[0-9]{7,15}$/;
     if (!validPhoneRegex.test(phoneDigits)) {
-        return invalidContactField('customer-phone', window.t('enterPhoneWarning') || 'Please enter a valid phone number (e.g. +974...).');
+        return invalidContactField('customer-phone', window.t('enterPhoneWarning'));
     }
 
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-        return invalidContactField('customer-email', window.t('enterEmailWarning') || 'Please enter a valid email address or leave it blank.');
+        return invalidContactField('customer-email', window.t('enterEmailWarning'));
     }
 
     const customer = { name, phone, email, marketingConsent };
@@ -80,11 +130,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const notesEl = document.getElementById('order-notes');
     if (notesEl) {
-        const savedNotes = sessionStorage.getItem('qr_order_notes');
+        const savedNotes = window.safeGetStorage('session', 'qr_order_notes');
         if (savedNotes) notesEl.value = savedNotes;
-        
+
         notesEl.addEventListener('input', (e) => {
-            try { sessionStorage.setItem('qr_order_notes', e.target.value); } catch(err) {}
+            window.safeSetStorage('session', 'qr_order_notes', e.target.value);
         });
     }
 });
@@ -93,7 +143,7 @@ document.addEventListener('DOMContentLoaded', () => {
 document.getElementById('place-order-btn')?.addEventListener('click', async (e) => {
     // Guard: prevent double-tap
     if (_isSubmitting) {
-        showToast(window.t('orderSubmitting') || 'Order is already being submitted…', 'warning');
+        showToast(window.t('orderSubmitting'), 'warning');
         return;
     }
 
@@ -105,16 +155,17 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
 
     // Guard: check connectivity
     if (!navigator.onLine) {
-        showToast(window.t('offlineError') || 'You are offline. Please check your connection and try again.', 'error');
+        showToast(window.t('offlineError'), 'error');
         return;
     }
 
+    const btn = e.currentTarget || e.target;
+
     // Guard: check session is still valid (or wait if validating in background)
     if (!window.AppState.session?.id) {
-        const btn = e.currentTarget || e.target;
         const originalText = btn.textContent;
         btn.disabled = true;
-        btn.textContent = '⏳ Connecting to table…';
+        btn.textContent = window.t('connectingToTable');
         try {
             const res = await Promise.race([
                 window._sessionReadyPromise,
@@ -125,7 +176,7 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
             }
         } catch (err) {
             console.warn('[QR] Session connect failed or timed out:', err);
-            showToast('Could not connect to table. Please try again.', 'error');
+            showToast(window.t('couldNotConnectTable'), 'error');
             btn.disabled = false;
             btn.textContent = originalText;
             return;
@@ -141,7 +192,7 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
 
     const session = window.AppState.session;
     if (session.status === 'closed') {
-        showToast(window.t('sessionClosed') || 'This session has been closed. Please scan the QR code again.', 'error');
+        showToast(window.t('sessionClosed'), 'error');
         showScreen('closed');
         return;
     }
@@ -150,36 +201,33 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
     if (!customer) return;
 
     // Determine if this is an addon order (existing orders on this session)
-    const hasExistingOrders = (session.orderIds || []).length > 0;
-    const submitText = hasExistingOrders 
-        ? (window.t('updatingOrder') || '⏳ Updating order…') 
-        : (window.t('placingOrder') || '⏳ Placing order…');
+    const hasExistingOrders = Array.isArray(session.orderIds) && session.orderIds.length > 0;
+    const submitText = hasExistingOrders
+        ? window.t('updatingOrder')
+        : window.t('placingOrder');
     const successText = hasExistingOrders
-        ? (window.t('itemsAddedToast') || '🎉 Items added to your order!')
-        : (window.t('orderPlacedToast') || '🎉 Order placed! The kitchen is on it.');
+        ? window.t('itemsAddedToast')
+        : window.t('orderPlacedToast');
 
     _isSubmitting = true;
-    const btn = e.currentTarget || e.target;
     btn.disabled = true;
     btn.textContent = submitText;
 
     try {
         const submittedItemCount = cart.reduce((sum, item) => sum + (item.quantity || 0), 0);
-
-        // Production Flow: Force-sync cart to Firestore before submission
-        // This ensures the server has the absolute latest cart
-	        const submitCartSnapshot = JSON.parse(JSON.stringify(cart));
-	        const cartSyncResult = await _doSyncCart();
-	        
-	        let cartOperationId = sessionStorage.getItem('qr_pending_operation_id');
-	        if (!cartOperationId) {
-	            cartOperationId = `qr_submit_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-	            try { sessionStorage.setItem('qr_pending_operation_id', cartOperationId); } catch(_) {}
-	        }
-	        
-	        if (typeof rememberOwnCartOperation === 'function') rememberOwnCartOperation(cartOperationId);
-
         const orderNotes = (document.getElementById('order-notes')?.value || '').trim();
+        const submitCartSnapshot = JSON.parse(JSON.stringify(cart));
+
+        // Force-sync cart to Firestore before submission
+        const cartSyncResult = await _doSyncCart();
+
+        const cartOperationId = getOrCreatePendingOperationId(
+            window.AppState.session.id,
+            submitCartSnapshot,
+            orderNotes
+        );
+        if (typeof rememberOwnCartOperation === 'function') rememberOwnCartOperation(cartOperationId);
+
         const submitFn = functions.httpsCallable('submitQrOrder');
 
         const result = await submitFn({
@@ -192,19 +240,22 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
             deviceId: getDeviceId(),
         });
 
+        const returnedOrderId = result.data?.orderId;
+
         // Clear local cart & notes & local backup
         window.AppState.cart = [];
-        try { localStorage.removeItem('qr_cart_backup'); } catch (e) {}
-        try { sessionStorage.removeItem('qr_pending_operation_id'); } catch (e) {}
+        window.safeRemoveStorage('local', 'qr_cart_backup');
+        clearPendingOperationId();
         window.AppState.hasUnsavedCartChanges = false;
         window.AppState.pendingCartOperationId = null;
-	        window.AppState.lastAcknowledgedCartOperationId =
-	            result.data?.cartClientOperationId || cartOperationId;
-	        window.AppState.lastSubmittedCartOperationId =
-	            result.data?.cartClientOperationId || cartOperationId;
-	        if (typeof rememberOwnCartOperation === 'function') {
-	            rememberOwnCartOperation(result.data?.cartClientOperationId || cartOperationId);
-	        }
+        window.AppState.lastAcknowledgedCartOperationId =
+            result.data?.cartClientOperationId || cartOperationId;
+        window.AppState.lastSubmittedCartOperationId =
+            result.data?.cartClientOperationId || cartOperationId;
+        if (typeof rememberOwnCartOperation === 'function') {
+            rememberOwnCartOperation(result.data?.cartClientOperationId || cartOperationId);
+        }
+
         if (window.AppState.session) {
             window.AppState.session.cart = {
                 items: [],
@@ -213,39 +264,58 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
                 clientOperationId: result.data?.cartClientOperationId || cartOperationId,
                 clearedAt: new Date(),
             };
+            // Optimistically add returned orderId to session.orderIds and start order listener immediately
+            if (returnedOrderId) {
+                const currentIds = Array.isArray(window.AppState.session.orderIds)
+                    ? window.AppState.session.orderIds
+                    : [];
+                if (!currentIds.includes(returnedOrderId)) {
+                    window.AppState.session.orderIds = [...currentIds, returnedOrderId];
+                }
+                if (typeof trackedOrderIds !== 'undefined' && typeof startOrderListener === 'function') {
+                    if (!trackedOrderIds.has(returnedOrderId)) {
+                        trackedOrderIds.add(returnedOrderId);
+                        startOrderListener(returnedOrderId);
+                    }
+                }
+            }
         }
+
         const notesEl = document.getElementById('order-notes');
         if (notesEl) notesEl.value = '';
-        try { sessionStorage.removeItem('qr_order_notes'); } catch(e) {}
-        dismissCartConflictBanner();
-	        updateCartUI();
-	        if (typeof resetMenuCache === 'function') resetMenuCache();
-	        if (typeof renderMenu === 'function') {
-	            renderMenu(document.getElementById('menu-search')?.value || '', true);
-	        }
-
-        // If session was in 'waiting_payment' and user ordered more, the session
-        // status will be updated back to 'ordering' by the Cloud Function
-        if (session.status === 'waiting_payment') {
-            showToast('📋 Bill request cancelled — new items added to your order.', 'info', 4000);
+        window.safeRemoveStorage('session', 'qr_order_notes');
+        if (typeof dismissCartConflictBanner === 'function') dismissCartConflictBanner();
+        updateCartUI();
+        if (typeof resetMenuCache === 'function') resetMenuCache();
+        if (typeof renderMenu === 'function') {
+            renderMenu(document.getElementById('menu-search')?.value || '', true);
         }
 
-        // Show appropriate success message
+        if (session.status === 'waiting_payment') {
+            if (window.AppState.session) window.AppState.session.status = 'ordering';
+            if (typeof updateBillRequestedUI === 'function') updateBillRequestedUI(false);
+            showToast(window.t('billRequestCancelled'), 'info', 4000);
+        }
+
+        const itemLabel = submittedItemCount === 1 ? window.t('item') : window.t('items');
         const appendedMsg = result.data?.appended
-            ? `✅ ${submittedItemCount || 'New'} item${submittedItemCount === 1 ? '' : 's'} added to Order #${result.data.orderNumber || ''}`
+            ? window.t('itemsAddedOrderNum')
+                .replace('{count}', window.tNum(submittedItemCount || 1))
+                .replace('{label}', itemLabel)
+                .replace('{orderNum}', window.tNum(result.data.orderNumber || ''))
             : successText;
         showToast(appendedMsg, 'success', 4000);
 
         // Haptic feedback
         if (navigator.vibrate) {
-            navigator.vibrate(100);
+            try { navigator.vibrate(100); } catch (_) {}
         }
 
         const overlay = document.getElementById('order-placed-overlay');
         if (overlay) {
             const titleEl = document.getElementById('order-placed-title');
             if (titleEl && result.data?.appended) {
-                titleEl.textContent = window.currentLang === 'ar' ? 'تم تحديث الطلب!' : 'Order Updated!';
+                titleEl.textContent = window.t('orderUpdatedTitle');
             } else if (titleEl) {
                 titleEl.textContent = window.t('orderPlaced');
             }
@@ -259,29 +329,27 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
                     overlay.style.display = 'none';
                     overlay.classList.remove('anim-out');
                     showScreen('tracker');
-                    renderTrackerOrders();
+                    if (typeof renderTrackerOrders === 'function') renderTrackerOrders();
                 }, 400);
             }, 2500);
         } else {
             showScreen('tracker');
-            renderTrackerOrders();
+            if (typeof renderTrackerOrders === 'function') renderTrackerOrders();
         }
 
     } catch (err) {
         console.error('Order submission failed:', err);
 
-        // Specific error handling
         const code = err?.code || '';
-        let userMsg = 'Failed to place order. Please try again.';
+        let userMsg = window.t('orderError');
 
         if (code === 'functions/failed-precondition') {
-            // Cart empty, item out of stock, or session closed
-            userMsg = err.message || 'Some items are no longer available.';
+            userMsg = err.message || window.t('someItemsOutOfStock');
         } else if (code === 'functions/not-found') {
-            userMsg = 'Session not found. Please refresh the page.';
+            userMsg = window.t('sessionNotFound');
         } else if (code === 'functions/unavailable' || !navigator.onLine) {
-            userMsg = 'Connection lost. Your order was not placed. Please try again.';
-        } else if (err.message && !err.message.includes('internal')) {
+            userMsg = window.t('connectionLostOrder');
+        } else if (err.message && !/internal/i.test(err.message)) {
             userMsg = err.message;
         }
 
@@ -289,6 +357,6 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
     } finally {
         _isSubmitting = false;
         btn.disabled = false;
-        btn.textContent = window.t('submitOrder');
+        btn.textContent = window.t('placeOrder');
     }
 });

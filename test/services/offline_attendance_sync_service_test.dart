@@ -82,7 +82,8 @@ void main() {
       expect(AttendanceStatus.fromCode('approved_leave').isLeave, isTrue);
       expect(AttendanceStatus.fromCode('unpaid_leave').isLeave, isTrue);
       expect(AttendanceStatus.fromCode('unscheduled_present').isPendingApproval, isTrue);
-      expect(AttendanceStatus.fromCode('non_existent_code'), equals(AttendanceStatus.present));
+      expect(AttendanceStatus.fromCode('non_existent_code'), equals(AttendanceStatus.unknown));
+      expect(AttendanceStatus.fromCode('cancelled_leave_review'), equals(AttendanceStatus.cancelledLeaveReview));
     });
   });
 }

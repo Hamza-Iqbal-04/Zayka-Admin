@@ -39,6 +39,8 @@ class AttendanceAutoAbsentService extends ChangeNotifier
   bool _running = false;
   bool _isCycleRunning = false; // EC-7: mutex to prevent concurrent cycles
   bool _disposed = false; // EC-8: guard notifyListeners after dispose
+  bool _configLoadRequested = false;
+  DateTime? _lastProcessedCycleAt;
   List<String> _currentBranchIds = [];
   AttendanceConfigService? _lastConfig;
   final SafeChangeNotifierDispatch _notifyDispatch =
@@ -59,7 +61,7 @@ class AttendanceAutoAbsentService extends ChangeNotifier
         !_disposed &&
         _lastConfig != null) {
       debugPrint('🔄 [AutoAbsent] App resumed from background; running check.');
-      _runCycle(branchIds: _currentBranchIds, config: _lastConfig!);
+      unawaited(_runCycle(branchIds: _currentBranchIds, config: _lastConfig!));
     }
   }
 
@@ -70,7 +72,7 @@ class AttendanceAutoAbsentService extends ChangeNotifier
 
   // ── Public API ───────────────────────────────────────────────────────────
 
-  DateTime? get lastProcessedCycleAt => null;
+  DateTime? get lastProcessedCycleAt => _lastProcessedCycleAt;
 
   /// Start monitoring. Safe to call repeatedly; cancels any previous timer.
   void startMonitoring({
@@ -78,7 +80,12 @@ class AttendanceAutoAbsentService extends ChangeNotifier
     AttendanceConfigService? config,
   }) {
     if (_disposed) return; // EC-8: ignore if already disposed
-    if (config != null) _lastConfig = config;
+    if (config != null && !identical(config, _lastConfig)) {
+      _lastConfig = config;
+      _configLoadRequested = false;
+    } else if (config != null) {
+      _lastConfig = config;
+    }
     final effectiveConfig = _lastConfig ?? AttendanceConfigService();
     final normalizedBranchIds = _normalizeBranchIds(branchIds);
 
@@ -100,7 +107,7 @@ class AttendanceAutoAbsentService extends ChangeNotifier
       final activeBranches = List<String>.from(_currentBranchIds);
       final activeConfig = _lastConfig ?? effectiveConfig;
       if (activeBranches.isNotEmpty) {
-        _runCycle(branchIds: activeBranches, config: activeConfig);
+        unawaited(_runCycle(branchIds: activeBranches, config: activeConfig));
       }
     });
     _safeNotify();
@@ -150,7 +157,18 @@ class AttendanceAutoAbsentService extends ChangeNotifier
     required List<String> branchIds,
     required AttendanceConfigService config,
   }) async {
-    if (!config.isLoaded) return;
+    if (_disposed) return;
+    if (!config.isLoaded) {
+      if (config.loadError == null && !_configLoadRequested) {
+        _configLoadRequested = true;
+        try {
+          await config.load();
+        } catch (e) {
+          debugPrint('⚠️ [AutoAbsent] Failed to load attendance config: $e');
+        }
+      }
+      if (!config.isLoaded) return;
+    }
     // EC-7: prevent concurrent cycle execution (e.g., slow Firestore + fast timer)
     if (_isCycleRunning) {
       debugPrint('⏭️ [AutoAbsent] Cycle already running, skipping this tick.');
@@ -176,6 +194,10 @@ class AttendanceAutoAbsentService extends ChangeNotifier
         _checkAndMarkAbsent(branchIds: branchIds, config: config),
         _forceCloseStaleSessionsIfNeeded(branchIds: branchIds),
       ]);
+      _lastProcessedCycleAt = TimeUtils.nowQatar();
+      _safeNotify();
+    } catch (e, stack) {
+      debugPrint('⚠️ [AutoAbsent] Cycle failed: $e\n$stack');
     } finally {
       _isCycleRunning = false;
     }
@@ -201,7 +223,7 @@ class AttendanceAutoAbsentService extends ChangeNotifier
       final shiftDocs = await BranchQuerySnapshotHelper.getByBranches(
         baseQuery: query,
         branchIds: normalizedBranchIds,
-        isSuperAdmin: normalizedBranchIds.isEmpty,
+        isSuperAdmin: false,
         operation: 'AttendanceAutoAbsentService._checkAndMarkAbsent',
       );
 

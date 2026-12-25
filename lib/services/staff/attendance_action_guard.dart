@@ -31,10 +31,10 @@ class AttendanceActionGuard {
     range('Very late threshold', veryLateThresholdMinutes, 1, 1440);
     range('Maximum hours per day', maxHoursPerDay, 1, 72);
 
-    if (veryLateThresholdMinutes < gracePeriodMinutes) {
+    if (veryLateThresholdMinutes <= gracePeriodMinutes) {
       issues.add('Very late threshold must be greater than the grace period.');
     }
-    if (autoAbsentAfterMinutes < gracePeriodMinutes) {
+    if (autoAbsentAfterMinutes <= gracePeriodMinutes) {
       issues.add('Auto-absent window must be greater than the grace period.');
     }
 
@@ -231,9 +231,10 @@ class AttendanceActionGuard {
     }
 
     if (branchIds.isNotEmpty) {
+      final allowed = AttendanceRowModel.normalizeBranchIds(branchIds).toSet();
       final requestBranches = HrSafety.stringList(data['branchIds']);
-      if (requestBranches.isNotEmpty &&
-          !requestBranches.any(branchIds.toSet().contains)) {
+      if (requestBranches.isEmpty ||
+          !requestBranches.any(allowed.contains)) {
         return AttendanceGuardResult.blocked(
           'This leave request belongs to another branch.',
           reason: 'leave_branch_denied',
@@ -385,48 +386,41 @@ class AttendanceActionGuard {
   }) async {
     final clean = cleanBranchId(branchId);
     if (clean.isEmpty) return false;
-    try {
-      // BE-02: Push branch filter to server with arrayContains
-      Query<Map<String, dynamic>> query = db
-          .collection('payroll_runs')
-          .where('month', isEqualTo: month)
-          .where('year', isEqualTo: year);
+    // BE-02: Push branch filter to server with arrayContains.
+    // Fail closed: allow query errors to propagate so callers block mutation.
+    final Query<Map<String, dynamic>> query = db
+        .collection('payroll_runs')
+        .where('month', isEqualTo: month)
+        .where('year', isEqualTo: year);
 
-      QuerySnapshot<Map<String, dynamic>> snap;
-      try {
-        snap = await query.where('branchIds', arrayContains: clean).get();
-        if (snap.docs.isEmpty) {
-          // Check for single branchId field in legacy runs
-          final fallbackSnap = await query.where('branchId', isEqualTo: clean).get();
-          if (fallbackSnap.docs.isNotEmpty) {
-            snap = fallbackSnap;
-          }
-        }
-      } catch (_) {
-        snap = await query.get();
+    QuerySnapshot<Map<String, dynamic>> snap =
+        await query.where('branchIds', arrayContains: clean).get();
+    if (snap.docs.isEmpty) {
+      // Check for single branchId field in legacy runs (still branch-scoped).
+      final legacySnap = await query.where('branchId', isEqualTo: clean).get();
+      if (legacySnap.docs.isNotEmpty) {
+        snap = legacySnap;
       }
+    }
 
-      for (final doc in snap.docs) {
-        final data = doc.data();
-        final status = data['status']?.toString().toLowerCase().trim() ?? '';
-        if (status == 'cancelled' ||
-            status == 'voided' ||
-            status == 'deleted' ||
-            status == 'reopened' ||
-            status == 'unlocked') {
-          continue;
-        }
-        final runBranches = data['branchIds'];
-        if (runBranches is List) {
-          if (runBranches.map((b) => b.toString().trim()).contains(clean)) {
-            return true;
-          }
-        } else if (data['branchId']?.toString().trim() == clean) {
+    for (final doc in snap.docs) {
+      final data = doc.data();
+      final status = data['status']?.toString().toLowerCase().trim() ?? '';
+      if (status == 'cancelled' ||
+          status == 'voided' ||
+          status == 'deleted' ||
+          status == 'reopened' ||
+          status == 'unlocked') {
+        continue;
+      }
+      final runBranches = data['branchIds'];
+      if (runBranches is List) {
+        if (runBranches.map((b) => b.toString().trim()).contains(clean)) {
           return true;
         }
+      } else if (data['branchId']?.toString().trim() == clean) {
+        return true;
       }
-    } catch (e) {
-      debugPrint('⚠️ [AttendanceActionGuard] error checking payroll lock: $e');
     }
     return false;
   }

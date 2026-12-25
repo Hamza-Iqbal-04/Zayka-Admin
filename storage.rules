@@ -23,9 +23,15 @@ service firebase.storage {
         : {};
     }
 
+    function isTruthyFlag(val) {
+      return val == true ||
+        (val is number && val != 0) ||
+        (val is string && val.lower().matches('\\s*(true|yes|1)\\s*'));
+    }
+
     function isActiveStaff() {
       let data = getStaffData();
-      return isSignedIn() && data.size() > 0 && data.get('isActive', false) == true;
+      return isSignedIn() && data.size() > 0 && isTruthyFlag(data.get('isActive', false));
     }
 
     function staffRole(data) {
@@ -38,6 +44,15 @@ service firebase.storage {
       return value == true ||
         (value is number && value != 0) ||
         (value is string && value.lower().matches('\\s*(true|yes|1)\\s*'));
+    }
+
+    function isSuperAdmin() {
+      let data = getStaffData();
+      let role = staffRole(data);
+      return isActiveStaff() && role in [
+        'super_admin', 'superadmin', 'dev_admin', 'devadmin',
+        'developer_admin', 'developer', 'master', 'admin', 'owner'
+      ];
     }
 
     function isManagerOrAdmin() {
@@ -191,7 +206,8 @@ service firebase.storage {
     // --- MARKETING & CAMPAIGNS ---
     match /marketing_campaigns/{fileName=**} {
       allow read: if isActiveStaff();
-      allow write: if canManagePromotionsDoc() && isAllowedImage();
+      allow create: if canManagePromotionsDoc() && isAllowedImage();
+      allow update, delete: if isSuperAdmin();
     }
 
     // --- EXPENSES (STAFF + MANAGERS / ACCOUNTANTS CAN READ) ---

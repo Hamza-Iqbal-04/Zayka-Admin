@@ -9,6 +9,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'AppErrorDialog.dart';
 import '../constants.dart';
 import '../services/aggregators/aggregator_service.dart';
+import '../services/pos/pos_order_lifecycle.dart';
 
 /// Centralized source display logic for POS, Orders, KDS-adjacent cards, and
 /// exports. Orders arrive with several legacy fields, so every UI should read
@@ -37,7 +38,7 @@ class OrderSourceUtils {
         configs: configs,
         orderData: data,
       );
-    } else if (source == AppConstants.orderSourceQr || source == 'qr') {
+    } else if (PosOrderLifecycle.isQrOrder(data)) {
       label = 'QR';
     } else if (source == AppConstants.orderSourceKiosk || source == 'kiosk') {
       label = 'Kiosk';
@@ -63,7 +64,7 @@ class OrderSourceUtils {
     if (AggregatorService.isAggregatorOrderData(data, configs: configs)) {
       return Icons.delivery_dining_rounded;
     }
-    if (source == AppConstants.orderSourceQr || source == 'qr') {
+    if (PosOrderLifecycle.isQrOrder(data)) {
       return Icons.qr_code_2_rounded;
     }
     if (source == AppConstants.orderSourceKiosk || source == 'kiosk') {
@@ -89,13 +90,13 @@ class OrderSourceUtils {
     }
     if (_webSources.contains(source)) return const Color(0xFF2563EB);
     if (source == 'whatsapp') return const Color(0xFF25D366);
-    if (source == AppConstants.orderSourceQr || source == 'qr') {
+    if (PosOrderLifecycle.isQrOrder(data)) {
       return Colors.purple;
     }
     if (source == AppConstants.orderSourceKiosk || source == 'kiosk') {
       return const Color(0xFFDC2626);
     }
-    return const Color(0xFF8AB4F8);
+    return const Color(0xFFC82313);
   }
 }
 
@@ -124,7 +125,7 @@ class StatusUtils {
         }
         return Colors.orange.shade700;
       case 'pickedup':
-        return const Color(0xFF8AB4F8);
+        return const Color(0xFFC82313);
       case 'delivered':
         return Colors.green;
       case 'cancelled':
@@ -436,14 +437,14 @@ class OrderSectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Icon(icon, color: const Color(0xFF8AB4F8), size: 20),
+        Icon(icon, color: const Color(0xFFC82313), size: 20),
         const SizedBox(width: 8),
         Text(
           title,
           style: const TextStyle(
             fontWeight: FontWeight.bold,
             fontSize: 16,
-            color: Color(0xFF8AB4F8),
+            color: Color(0xFFC82313),
           ),
         ),
       ],

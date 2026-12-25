@@ -183,7 +183,6 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
 
   Map<String, dynamic>? _lastHealthCheck;
   List<_BranchOption> _branchOptions = [];
-  final CompanyWalletService _walletService = CompanyWalletService();
 
   int _currentStep = 0;
   bool _connectionTested = false;
@@ -232,6 +231,7 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
     _lowBalanceThresholdController.dispose();
     _clientIdController.dispose();
     _clientSecretController.dispose();
+    _webhookSecretController.dispose();
     for (final c in _branchLocationControllers.values) c.dispose();
     for (final c in _branchVehicleControllers.values) c.dispose();
     super.dispose();

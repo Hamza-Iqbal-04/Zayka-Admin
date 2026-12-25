@@ -20,6 +20,8 @@ import '../../services/aggregators/aggregator_service.dart';
 import '../../services/expenses/expense_service.dart';
 import '../../services/inventory/central_kitchen_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
+import '../../services/promotions/discount_engine.dart';
+import '../../utils/spreadsheet_security.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/expense_model.dart';
 
@@ -190,13 +192,16 @@ class ExportReportService {
     if (normalizedSections.contains('expense_summary')) {
       expenseData = await _fetchExpenseData(safeRange, effectiveBranchIds);
     }
+    final exportWarnings = <String>[];
     if (normalizedSections.contains('supplier_summary')) {
-      supplierData =
-          await _fetchSupplierPurchaseData(safeRange, effectiveBranchIds);
+      supplierData = await _fetchSupplierPurchaseData(
+        safeRange,
+        effectiveBranchIds,
+        warnings: exportWarnings,
+      );
     }
     // Fetch formal financial statements for income statement, cash flow, and
     // balance sheet. Also compute P&L snapshot when only profit_margin is selected.
-    final exportWarnings = <String>[];
     if (normalizedSections.contains('cash_flow') ||
         normalizedSections.contains('balance_sheet')) {
       financialSnapshot =
@@ -224,12 +229,6 @@ class ExportReportService {
         );
       }
       exportWarnings.addAll(pnlSnapshot.warnings);
-    }
-    if (normalizedSections.contains('supplier_summary') &&
-        supplierData.length >= 5000) {
-      exportWarnings.add(
-        'Supplier purchases reached the 5,000-row query limit; narrow the date range for complete data.',
-      );
     }
     if (normalizedSections.contains('order_details') &&
         safeFormat == 'pdf' &&
@@ -296,7 +295,8 @@ class ExportReportService {
           pnlSnapshot,
           financialSnapshot,
           aggregatorConfigs,
-          exportWarnings);
+          exportWarnings,
+          userScope);
       return ExportReportArtifact(
         fileName:
             'Business_Report_${DateFormat('yyyyMMdd').format(TimeUtils.nowQatar())}.xlsx',
@@ -506,13 +506,15 @@ class ExportReportService {
   }
 
   static Future<List<Map<String, dynamic>>> _fetchSupplierPurchaseData(
-      DateTimeRange dateRange, List<String> branchIds) async {
+      DateTimeRange dateRange, List<String> branchIds,
+      {List<String>? warnings}) async {
     try {
       final safeRange = _normalizeReportRange(dateRange);
       final endExclusive = _endExclusive(safeRange);
       final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
-      final supplierLookup = await _fetchSupplierLookup();
+      final supplierLookup = await _fetchSupplierLookup(warnings: warnings);
       final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      var poQueryHitLimit = false;
 
       Future<void> addDocsForDateField(String field) async {
         final snapshot = await FirebaseFirestore.instance
@@ -522,6 +524,9 @@ class ExportReportService {
             .where(field, isLessThan: Timestamp.fromDate(endExclusive))
             .limit(5000)
             .get();
+        if (snapshot.docs.length >= 5000) {
+          poQueryHitLimit = true;
+        }
         for (final doc in snapshot.docs) {
           docsById[doc.id] = doc;
         }
@@ -529,6 +534,11 @@ class ExportReportService {
 
       await addDocsForDateField('orderDate');
       await addDocsForDateField('receivedDate');
+      if (warnings != null && (poQueryHitLimit || docsById.length >= 5000)) {
+        warnings.add(
+          'Purchase orders reached the 5,000-document query limit; narrow the date range for complete data.',
+        );
+      }
 
       final rows = <Map<String, dynamic>>[];
       for (final doc in docsById.values) {
@@ -625,12 +635,17 @@ class ExportReportService {
     }
   }
 
-  static Future<Map<String, Map<String, dynamic>>>
-      _fetchSupplierLookup() async {
+  static Future<Map<String, Map<String, dynamic>>> _fetchSupplierLookup(
+      {List<String>? warnings}) async {
     final snapshot = await FirebaseFirestore.instance
         .collection(AppConstants.collectionSuppliers)
         .limit(5000)
         .get();
+    if (warnings != null && snapshot.docs.length >= 5000) {
+      warnings.add(
+        'Suppliers lookup reached the 5,000-document query limit; some supplier details may be incomplete.',
+      );
+    }
     final result = <String, Map<String, dynamic>>{};
     for (final doc in snapshot.docs) {
       final data = doc.data();
@@ -852,14 +867,6 @@ class ExportReportService {
     return 0.0;
   }
 
-  static double _firstNonZeroDouble(List<dynamic> values) {
-    for (final value in values) {
-      final parsed = _safeDouble(value);
-      if (parsed != 0) return parsed;
-    }
-    return 0.0;
-  }
-
   static double _firstPositiveDouble(List<dynamic> values) {
     for (final value in values) {
       final parsed = _safeDouble(value);
@@ -872,7 +879,7 @@ class ExportReportService {
 
   /// Canonical single source of truth for resolving total billable order revenue across all schemas.
   static double resolveOrderAmount(Map<String, dynamic> order) {
-    return _firstPositiveDouble([
+    final rawAmt = _firstPositiveDouble([
       order['totalAmount'],
       order['grandTotal'],
       order['finalTotal'],
@@ -880,6 +887,11 @@ class ExportReportService {
       order['amount'],
       order['total'],
     ]);
+    final refunded = _firstPositiveDouble([
+      order['refundAmount'],
+      order['refundedAmount'],
+    ]).clamp(0.0, rawAmt);
+    return (rawAmt - refunded).clamp(0.0, double.infinity);
   }
 
   /// Canonical single source of truth for resolving customer name/contact across all order schemas.
@@ -1334,23 +1346,56 @@ class ExportReportService {
   }
 
   static Future<Map<String, dynamic>> _fetchPromotionsData(
-      List<String> branchIds) async {
+    List<String> branchIds, {
+    String? currency,
+  }) async {
+    final effectiveCurrency = (currency != null && currency.trim().isNotEmpty)
+        ? currency.trim()
+        : (AppConstants.currencySymbol.trim().isNotEmpty
+            ? AppConstants.currencySymbol.trim()
+            : 'QAR');
     try {
       final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
-      final comboSnap = await FirebaseFirestore.instance
-          .collection('combos')
-          .where('isActive', isEqualTo: true)
-          .get();
-      final saleSnap = await FirebaseFirestore.instance
-          .collection('promoSales')
-          .where('isActive', isEqualTo: true)
-          .get();
-      final couponSnap = await FirebaseFirestore.instance
-          .collection(AppConstants.collectionCoupons)
-          .where('active', isEqualTo: true)
-          .get();
 
-      final combos = comboSnap.docs.where((d) {
+      Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>> fetchScoped(
+        String collection, {
+        String activeField = 'isActive',
+      }) async {
+        final col = FirebaseFirestore.instance.collection(collection);
+        if (normalizedBranchIds.isEmpty) {
+          final snap = await col.where(activeField, isEqualTo: true).get();
+          return snap.docs;
+        }
+        final docsById =
+            <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+        for (int i = 0; i < normalizedBranchIds.length; i += 10) {
+          final chunk = normalizedBranchIds.sublist(
+            i,
+            i + 10 > normalizedBranchIds.length
+                ? normalizedBranchIds.length
+                : i + 10,
+          );
+          final snap = await col
+              .where('branchIds', arrayContainsAny: chunk)
+              .where(activeField, isEqualTo: true)
+              .get();
+          for (final doc in snap.docs) {
+            docsById[doc.id] = doc;
+          }
+        }
+        return docsById.values.toList();
+      }
+
+      final results = await Future.wait([
+        fetchScoped('combos', activeField: 'isActive'),
+        fetchScoped('promoSales', activeField: 'isActive'),
+        fetchScoped(AppConstants.collectionCoupons, activeField: 'active'),
+      ]);
+      final comboDocs = results[0];
+      final saleDocs = results[1];
+      final couponDocs = results[2];
+
+      final combos = comboDocs.where((d) {
         return _mapMatchesBranchScope(d.data(), normalizedBranchIds);
       }).map((d) {
         final data = d.data();
@@ -1363,28 +1408,30 @@ class ExportReportService {
         };
       }).toList();
 
-      final sales = saleSnap.docs.where((d) {
+      final sales = saleDocs.where((d) {
         return _mapMatchesBranchScope(d.data(), normalizedBranchIds);
       }).map((d) {
         final data = d.data();
+        final isPct =
+            data['discountType']?.toString().toLowerCase() == 'percentage';
         return {
           'type': 'Sale',
           'name': data['name'] ?? '-',
           'discount':
-              '${data['discountValue'] ?? 0}${data['discountType'] == 'percentage' ? '%' : ' QAR'}',
+              '${data['discountValue'] ?? 0}${isPct ? '%' : ' $effectiveCurrency'}',
           'active': data['isActive'] ?? false,
         };
       }).toList();
 
-      final coupons = couponSnap.docs.where((d) {
+      final coupons = couponDocs.where((d) {
         return _mapMatchesBranchScope(d.data(), normalizedBranchIds);
       }).map((d) {
         final data = d.data();
+        final isPct = data['type']?.toString().toLowerCase() == 'percentage';
         return {
           'type': 'Coupon',
           'code': data['code'] ?? '-',
-          'value':
-              '${data['value'] ?? 0}${data['type'] == 'percentage' ? '%' : ' QAR'}',
+          'value': '${data['value'] ?? 0}${isPct ? '%' : ' $effectiveCurrency'}',
           'uses': _safeInt(data['usageCount']),
           'active': data['active'] ?? false,
         };
@@ -1398,10 +1445,20 @@ class ExportReportService {
         'combos': combos,
         'sales': sales,
         'coupons': coupons,
+        'currency': effectiveCurrency,
       };
     } catch (e) {
       debugPrint('Error fetching promotions data: $e');
-      return {'totalActive': 0, 'combos': [], 'sales': [], 'coupons': []};
+      return {
+        'activeCombos': 0,
+        'activeSales': 0,
+        'activeCoupons': 0,
+        'totalActive': 0,
+        'combos': [],
+        'sales': [],
+        'coupons': [],
+        'error': e.toString(),
+      };
     }
   }
 
@@ -1468,12 +1525,7 @@ class ExportReportService {
       if (_isBillableOrder(order)) {
         row['revenue'] = _safeDouble(row['revenue']) + resolveOrderAmount(order);
         row['discount'] = _safeDouble(row['discount']) +
-            _firstNonZeroDouble([
-              order['couponDiscount'],
-              order['discountAmount'],
-              order['promoDiscount'],
-              order['discount'],
-            ]);
+            DiscountEngine.resolveOrderDiscount(order);
       }
       final ts = _safeDate(order['timestamp']);
       if (ts != null &&
@@ -1616,13 +1668,8 @@ class ExportReportService {
       final sourceLabel =
           aggregatorCharge.isAggregator ? aggregatorCharge.displayName : source;
 
-      // Discount (cover all discount field variants)
-      totalDiscount += _firstNonZeroDouble([
-        order['discountAmount'],
-        order['promoDiscount'],
-        order['discount'],
-        order['couponDiscount'],
-      ]);
+      // Discount (canonical stacked resolver, no double-counting)
+      totalDiscount += DiscountEngine.resolveOrderDiscount(order);
 
       revenueBySource[sourceLabel] =
           (revenueBySource[sourceLabel] ?? 0) + amount;
@@ -2747,6 +2794,17 @@ class ExportReportService {
   static List<pw.Widget> _buildPromotionsSection(
       Map<String, dynamic> promoData) {
     final totalActive = promoData['totalActive'] ?? 0;
+    final fetchError = promoData['error']?.toString().trim() ?? '';
+    if (fetchError.isNotEmpty) {
+      return [
+        _pdfSection('Promotions Performance'),
+        pw.SizedBox(height: 8),
+        pw.Text(
+          'Unable to load promotions data: $fetchError',
+          style: const pw.TextStyle(fontSize: 10, color: PdfColors.red700),
+        ),
+      ];
+    }
     if (totalActive == 0) {
       return [
         _pdfSection('Promotions Performance'),
@@ -2951,6 +3009,7 @@ class ExportReportService {
           ['Cash collections', _qar(cashFlow.cashCollections)],
           ['Card collections', _qar(cashFlow.cardCollections)],
           ['Online / bank collections', _qar(cashFlow.onlineCollections)],
+          ['Loyalty / points redemptions (non-cash)', _qar(cashFlow.walletCollections)],
           [
             'Aggregator remittances received',
             _qar(cashFlow.aggregatorCollections)
@@ -2978,7 +3037,7 @@ class ExportReportService {
             _qar(cashFlow.netCashFromInvesting)
           ],
           [
-            'Financing / opening float / reconciliation',
+            'Financing activities',
             _qar(cashFlow.netCashFromFinancing)
           ],
           ['Net change in cash', _qar(cashFlow.netChangeInCash)],
@@ -3249,7 +3308,9 @@ class ExportReportService {
         ));
       }
       for (final entry in pnl.expensesByCategory.entries) {
-        if (entry.value > 0) {
+        if (entry.value > 0 &&
+            entry.key != 'aggregator_commission' &&
+            entry.key != 'aggregator_own_rider') {
           widgets.add(_row(
             '(−) ${ProfitLossService.categoryLabel(entry.key)}',
             entry.value,
@@ -3852,17 +3913,44 @@ class ExportReportService {
     FinancialStatementSnapshot? financialSnapshot,
     List<AggregatorConfig> aggregatorConfigs, [
     List<String> exportWarnings = const [],
+    UserScopeService? userScope,
   ]) async {
     final excel = xl.Excel.createExcel();
     final dateFmt = DateFormat('MMM dd, yyyy');
     final dateStr =
         '${dateFmt.format(dateRange.start)} – ${dateFmt.format(dateRange.end)}';
+    final branchLabel = branchFilter.selectedBranchId == null
+        ? ((userScope?.isSuperAdmin ?? false)
+            ? 'All Branches'
+            : 'Your Branches (${branchIds.length})')
+        : branchFilter.getBranchName(branchFilter.selectedBranchId!);
+    final generatedAtStr =
+        DateFormat('MMM dd, yyyy HH:mm').format(TimeUtils.nowQatar());
 
     // ─── Summary Sheet (always) ─────────────────────────────
     final summarySheet = excel['Summary'];
     _applyColumnWidths(summarySheet, [38.0, 26.0]);
     summarySheet.appendRow([xl.TextCellValue('Business Report')]);
-    summarySheet.appendRow([xl.TextCellValue('Date Range: $dateStr')]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Disclaimer'),
+      xl.TextCellValue('Unaudited Management Report'),
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Branch'),
+      xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(branchLabel)),
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Period'),
+      xl.TextCellValue(dateStr),
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Timezone'),
+      xl.TextCellValue(TimeUtils.timeZoneLocation),
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Generated At'),
+      xl.TextCellValue(generatedAtStr),
+    ]);
     summarySheet.appendRow([xl.TextCellValue('')]);
     summarySheet
         .appendRow([xl.TextCellValue('Metric'), xl.TextCellValue('Value')]);
@@ -3925,7 +4013,7 @@ class ExportReportService {
       for (final warning in exportWarnings) {
         summarySheet.appendRow([
           xl.TextCellValue('Warning'),
-          xl.TextCellValue(warning),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(warning)),
         ]);
       }
     }
@@ -3941,7 +4029,7 @@ class ExportReportService {
 
       void _addPnlRow(String desc, double amount, [String type = '']) {
         pnlSheet.appendRow([
-          xl.TextCellValue(desc),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(desc)),
           xl.TextCellValue(type),
           xl.DoubleCellValue(amount),
           xl.TextCellValue(
@@ -4007,7 +4095,9 @@ class ExportReportService {
               pnl.aggregatorOwnRiderCost, 'Deduction');
         }
         for (final entry in pnl.expensesByCategory.entries) {
-          if (entry.value > 0) {
+          if (entry.value > 0 &&
+              entry.key != 'aggregator_commission' &&
+              entry.key != 'aggregator_own_rider') {
             _addPnlRow('  ${ProfitLossService.categoryLabel(entry.key)}',
                 entry.value, 'Deduction');
           }
@@ -4048,7 +4138,7 @@ class ExportReportService {
       addCf('Cash collections', cf.cashCollections);
       addCf('Card collections', cf.cardCollections);
       addCf('Online / bank collections', cf.onlineCollections);
-      addCf('Wallet / loyalty collections', cf.walletCollections);
+      addCf('Loyalty / points redemptions (non-cash)', cf.walletCollections);
       addCf('Aggregator remittances received', cf.aggregatorCollections);
       addCf('Other collections', cf.otherCollections);
       addCf('Total operating cash inflow', cf.totalOperatingCashInflow);
@@ -4057,8 +4147,7 @@ class ExportReportService {
       addCf('Payroll paid', -cf.paidPayroll);
       addCf('Net cash from operating activities', cf.netCashFromOperations);
       addCf('Net cash from investing activities', cf.netCashFromInvesting);
-      addCf('Financing / opening float / reconciliation',
-          cf.netCashFromFinancing);
+      addCf('Financing activities', cf.netCashFromFinancing);
       addCf('Net change in cash', cf.netChangeInCash);
       addCf('Ending cash and equivalents', cf.endingCashBalance);
       addCf('Reconciliation discrepancy', cf.reconciliationDiscrepancy);
@@ -4189,7 +4278,7 @@ class ExportReportService {
           final fees = deductionsBySource[source] ?? 0.0;
           final rider = ownRiderBySource[source] ?? 0.0;
           sheet.appendRow([
-            xl.TextCellValue(source),
+            xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(source)),
             xl.IntCellValue(entry.value),
             xl.DoubleCellValue(gross),
             xl.DoubleCellValue(fees),
@@ -4232,10 +4321,11 @@ class ExportReportService {
           final ts = _safeDate(order['timestamp']);
           sheet.appendRow([
             xl.TextCellValue(ts != null ? orderDateFmt.format(ts) : ''),
-            xl.TextCellValue(
+            xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
                 (order['docId'] ?? order['orderId'] ?? order['id'] ?? '')
-                    .toString()),
-            xl.TextCellValue(charge.displayName),
+                    .toString())),
+            xl.TextCellValue(
+                SpreadsheetSecurity.sanitizeCell(charge.displayName)),
             xl.DoubleCellValue(charge.grossOrderAmount),
             xl.DoubleCellValue(charge.commissionPercent),
             xl.DoubleCellValue(charge.commissionPercentAmount),
@@ -4248,8 +4338,10 @@ class ExportReportService {
             xl.TextCellValue(charge.riderMode == AggregatorService.riderModeOwn
                 ? 'Own Rider'
                 : 'Aggregator Rider'),
-            xl.TextCellValue(order['status']?.toString() ?? ''),
-            xl.TextCellValue(_branchIdsFromData(order).join(', ')),
+            xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+                order['status']?.toString() ?? '')),
+            xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+                _branchIdsFromData(order).join(', '))),
           ]);
         }
         _applyColumnWidths(sheet, const [
@@ -4312,19 +4404,23 @@ class ExportReportService {
 
         ordersSheet.appendRow([
           xl.TextCellValue(date),
-          xl.TextCellValue(customer),
-          xl.TextCellValue(aggregatorCharge.isAggregator
-              ? aggregatorCharge.displayName
-              : (order['source'] ?? order['Order_source'] ?? 'App').toString()),
-          xl.TextCellValue(order['Order_type']?.toString() ?? 'delivery'),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(customer)),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              aggregatorCharge.isAggregator
+                  ? aggregatorCharge.displayName
+                  : (order['source'] ?? order['Order_source'] ?? 'App')
+                      .toString())),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              order['Order_type']?.toString() ?? 'delivery')),
           xl.IntCellValue(rawItems is List ? rawItems.length : 0),
           xl.DoubleCellValue(total),
           xl.DoubleCellValue(aggregatorCharge.totalAggregatorDeduction),
           xl.DoubleCellValue(aggregatorCharge.ownRiderCost),
           xl.DoubleCellValue(netReceivable),
           xl.DoubleCellValue(netAfterRider),
-          xl.TextCellValue(order['status']?.toString() ?? ''),
-          xl.TextCellValue(branch),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              order['status']?.toString() ?? '')),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(branch)),
         ]);
       }
       _applyColumnWidths(ordersSheet, const [
@@ -4361,7 +4457,7 @@ class ExportReportService {
       for (final entry in revBySource.entries) {
         final deductions = deductionsBySource[entry.key] ?? 0.0;
         sourceSheet.appendRow([
-          xl.TextCellValue(entry.key),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(entry.key)),
           xl.IntCellValue(countBySource[entry.key] ?? 0),
           xl.DoubleCellValue(entry.value),
           xl.DoubleCellValue(deductions),
@@ -4384,7 +4480,8 @@ class ExportReportService {
       final countByBranch = stats['countByBranch'] as Map<String, int>;
       for (final entry in revByBranch.entries) {
         branchSheet.appendRow([
-          xl.TextCellValue(branchFilter.getBranchName(entry.key)),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              branchFilter.getBranchName(entry.key))),
           xl.IntCellValue(countByBranch[entry.key] ?? 0),
           xl.DoubleCellValue(entry.value)
         ]);
@@ -4404,7 +4501,8 @@ class ExportReportService {
       final items = stats['itemSales'] as List<Map<String, dynamic>>;
       for (final item in items) {
         itemSheet.appendRow([
-          xl.TextCellValue(item['name']?.toString() ?? ''),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(item['name']?.toString() ?? '')),
           xl.DoubleCellValue(_safeDouble(item['quantity'])),
           xl.DoubleCellValue(_safeDouble(item['revenue']))
         ]);
@@ -4427,8 +4525,10 @@ class ExportReportService {
       for (final m in marginData) {
         final hasCost = (m['hasCost'] as bool?) == true;
         marginSheet.appendRow([
-          xl.TextCellValue(m['name']?.toString() ?? ''),
-          xl.TextCellValue(m['category']?.toString() ?? ''),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(m['name']?.toString() ?? '')),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              m['category']?.toString() ?? '')),
           xl.DoubleCellValue(_safeDouble(m['price'])),
           hasCost
               ? xl.DoubleCellValue(_safeDouble(m['cost']))
@@ -4460,12 +4560,15 @@ class ExportReportService {
       ]);
       for (final i in inventoryData) {
         invSheet.appendRow([
-          xl.TextCellValue(i['name']?.toString() ?? ''),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(i['name']?.toString() ?? '')),
           xl.DoubleCellValue(_safeDouble(i['stock'])),
-          xl.TextCellValue(i['unit']?.toString() ?? ''),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(i['unit']?.toString() ?? '')),
           xl.DoubleCellValue(_safeDouble(i['costPerUnit'])),
           xl.DoubleCellValue(_safeDouble(i['value'])),
-          xl.TextCellValue(i['status']?.toString() ?? ''),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(i['status']?.toString() ?? '')),
         ]);
       }
       _applyColumnWidths(
@@ -4484,9 +4587,12 @@ class ExportReportService {
       ]);
       for (final s in staffData) {
         staffSheet.appendRow([
-          xl.TextCellValue(s['name']?.toString() ?? ''),
-          xl.TextCellValue(s['role']?.toString() ?? ''),
-          xl.TextCellValue(s['email']?.toString() ?? ''),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(s['name']?.toString() ?? '')),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(s['role']?.toString() ?? '')),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(s['email']?.toString() ?? '')),
           xl.DoubleCellValue(_safeDouble(s['salary'])),
           xl.TextCellValue(s['isActive'] == true ? 'Active' : 'Inactive'),
         ]);
@@ -4505,22 +4611,28 @@ class ExportReportService {
       for (final c in (promoData['combos'] as List? ?? [])) {
         promoSheet.appendRow([
           xl.TextCellValue('Combo'),
-          xl.TextCellValue(c['name']?.toString() ?? ''),
-          xl.TextCellValue('$_currency ${c['price']}, ${c['orders']} orders')
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(c['name']?.toString() ?? '')),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              '$_currency ${c['price']}, ${c['orders']} orders'))
         ]);
       }
       for (final s in (promoData['sales'] as List? ?? [])) {
         promoSheet.appendRow([
           xl.TextCellValue('Sale'),
-          xl.TextCellValue(s['name']?.toString() ?? ''),
-          xl.TextCellValue('${s['discount']} OFF')
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(s['name']?.toString() ?? '')),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell('${s['discount']} OFF'))
         ]);
       }
       for (final c in (promoData['coupons'] as List? ?? [])) {
         promoSheet.appendRow([
           xl.TextCellValue('Coupon'),
-          xl.TextCellValue(c['code']?.toString() ?? ''),
-          xl.TextCellValue('${c['value']} OFF, ${c['uses']} uses')
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(c['code']?.toString() ?? '')),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              '${c['value']} OFF, ${c['uses']} uses'))
         ]);
       }
       _applyColumnWidths(promoSheet, const [14.0, 26.0, 32.0]);
@@ -4551,15 +4663,18 @@ class ExportReportService {
         final hasContact = (c['phone'] ?? '').toString().isNotEmpty ||
             (c['email'] ?? '').toString().isNotEmpty;
         customerSheet.appendRow([
-          xl.TextCellValue(c['name']?.toString() ?? 'Guest'),
-          xl.TextCellValue(c['phone']?.toString() ?? ''),
-          xl.TextCellValue(c['email']?.toString() ?? ''),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(c['name']?.toString() ?? 'Guest')),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(c['phone']?.toString() ?? '')),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(c['email']?.toString() ?? '')),
           xl.IntCellValue(_safeInt(c['orders'])),
           xl.DoubleCellValue(_safeDouble(c['revenue'])),
           xl.DoubleCellValue(_safeDouble(c['discount'])),
           xl.TextCellValue(last == null ? '' : fmt.format(last)),
-          xl.TextCellValue(coupons),
-          xl.TextCellValue(branches),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(coupons)),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(branches)),
           xl.TextCellValue(hasContact ? 'Yes' : 'No'),
         ]);
       }
@@ -4583,9 +4698,12 @@ class ExportReportService {
         expSheet.appendRow([
           xl.TextCellValue(
               date != null ? DateFormat('yyyy-MM-dd').format(date) : ''),
-          xl.TextCellValue(e['title']?.toString() ?? ''),
-          xl.TextCellValue(e['category']?.toString() ?? ''),
-          xl.TextCellValue(e['vendor']?.toString() ?? ''),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(e['title']?.toString() ?? '')),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              e['category']?.toString() ?? '')),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(e['vendor']?.toString() ?? '')),
           xl.DoubleCellValue(_safeDouble(e['amount'])),
         ]);
       }
@@ -4623,28 +4741,40 @@ class ExportReportService {
         final expectedDate = _safeDate(row['expectedDeliveryDate']);
         final receivedDate = _safeDate(row['receivedDate']);
         supplierSheet.appendRow([
-          xl.TextCellValue(row['poNumber']?.toString() ?? ''),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              row['poNumber']?.toString() ?? '')),
           xl.TextCellValue(orderDate != null ? dateFmt.format(orderDate) : ''),
           xl.TextCellValue(
               expectedDate != null ? dateFmt.format(expectedDate) : ''),
           xl.TextCellValue(
               receivedDate != null ? dateFmt.format(receivedDate) : ''),
-          xl.TextCellValue(row['supplierName']?.toString() ?? ''),
-          xl.TextCellValue(row['contactPerson']?.toString() ?? ''),
-          xl.TextCellValue(row['phone']?.toString() ?? ''),
-          xl.TextCellValue(row['email']?.toString() ?? ''),
-          xl.TextCellValue(row['paymentTerms']?.toString() ?? ''),
-          xl.TextCellValue(row['ingredientName']?.toString() ?? ''),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              row['supplierName']?.toString() ?? '')),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              row['contactPerson']?.toString() ?? '')),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(row['phone']?.toString() ?? '')),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(row['email']?.toString() ?? '')),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              row['paymentTerms']?.toString() ?? '')),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              row['ingredientName']?.toString() ?? '')),
           xl.DoubleCellValue(_safeDouble(row['orderedQty'])),
           xl.DoubleCellValue(_safeDouble(row['receivedQty'])),
-          xl.TextCellValue(row['unit']?.toString() ?? ''),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(row['unit']?.toString() ?? '')),
           xl.DoubleCellValue(_safeDouble(row['unitCost'])),
           xl.DoubleCellValue(_safeDouble(row['orderedTotal'])),
           xl.DoubleCellValue(_safeDouble(row['receivedTotal'])),
-          xl.TextCellValue(row['status']?.toString() ?? ''),
-          xl.TextCellValue(_stringList(row['branchIds']).join(', ')),
-          xl.TextCellValue(row['discrepancyFlags']?.toString() ?? ''),
-          xl.TextCellValue(row['discrepancyNote']?.toString() ?? ''),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              row['status']?.toString() ?? '')),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              _stringList(row['branchIds']).join(', '))),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              row['discrepancyFlags']?.toString() ?? '')),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              row['discrepancyNote']?.toString() ?? '')),
         ]);
       }
       _applyColumnWidths(supplierSheet, const [
@@ -4689,13 +4819,17 @@ class ExportReportService {
         final createdAt = (t['createdAt'] as Timestamp?)?.toDate();
         final itemSummary = _transferItemSummary(t['items']);
         tSheet.appendRow([
-          xl.TextCellValue(t['transferNumber']?.toString() ?? ''),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              t['transferNumber']?.toString() ?? '')),
           xl.TextCellValue(createdAt != null ? dateFmt.format(createdAt) : ''),
-          xl.TextCellValue(t['sourceBranchName']?.toString() ?? ''),
-          xl.TextCellValue(t['destinationBranchName']?.toString() ?? ''),
-          xl.TextCellValue(itemSummary),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              t['sourceBranchName']?.toString() ?? '')),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              t['destinationBranchName']?.toString() ?? '')),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(itemSummary)),
           xl.DoubleCellValue((t['totalCost'] as num?)?.toDouble() ?? 0),
-          xl.TextCellValue(t['status']?.toString() ?? ''),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(t['status']?.toString() ?? '')),
         ]);
       }
       _applyColumnWidths(
@@ -4744,7 +4878,8 @@ class ExportReportService {
           xl.DoubleCellValue(overtime),
           xl.DoubleCellValue(ded),
           xl.DoubleCellValue(net),
-          xl.TextCellValue(run['runBy']?.toString() ?? ''),
+          xl.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(run['runBy']?.toString() ?? '')),
         ]);
       }
       // Totals row
@@ -4776,15 +4911,20 @@ class ExportReportService {
       ]);
       for (final req in leaveData) {
         lSheet.appendRow([
-          xl.TextCellValue(req['staffName']?.toString() ?? ''),
-          xl.TextCellValue((req['leaveType'] as String? ?? '')
-              .replaceAll('_', ' ')
-              .toUpperCase()),
-          xl.TextCellValue(req['startDate']?.toString() ?? ''),
-          xl.TextCellValue(req['endDate']?.toString() ?? ''),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              req['staffName']?.toString() ?? '')),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              (req['leaveType'] as String? ?? '')
+                  .replaceAll('_', ' ')
+                  .toUpperCase())),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              req['startDate']?.toString() ?? '')),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              req['endDate']?.toString() ?? '')),
           xl.IntCellValue(_safeInt(req['totalDays'], fallback: 1)),
           xl.TextCellValue((req['isPaid'] == false) ? 'Unpaid' : 'Paid'),
-          xl.TextCellValue((req['status'] as String? ?? '').toUpperCase()),
+          xl.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              (req['status'] as String? ?? '').toUpperCase())),
         ]);
       }
       _applyColumnWidths(

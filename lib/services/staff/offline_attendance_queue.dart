@@ -218,7 +218,11 @@ class OfflineAttendanceQueue {
   static List<String> normalizeBranchIds(Iterable<dynamic> ids) {
     return ids
         .map((id) => id.toString().trim())
-        .where((id) => id.isNotEmpty)
+        .where((id) {
+          if (id.isEmpty) return false;
+          final lower = id.toLowerCase();
+          return lower != 'all' && lower != '*';
+        })
         .toSet()
         .toList()
       ..sort();

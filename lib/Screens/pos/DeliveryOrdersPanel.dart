@@ -9,6 +9,7 @@ import '../../../../main.dart';
 import '../../../../constants.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/LargeScreenErrorState.dart';
 import '../../../../Widgets/BranchFilterService.dart';
@@ -21,18 +22,60 @@ import '../../../../services/pos/pos_firestore_mutation_service.dart';
 import '../../../../services/pos/pos_order_lifecycle.dart';
 import '../../../../services/pos/pos_order_query_service.dart';
 import '../../../../services/aggregators/aggregator_service.dart';
-import '../../../../services/integrations/rafeeq_delivery_service.dart';
-import '../../../../services/integrations/aggregator_order_integration_service.dart';
+import '../../services/integrations/rafeeq_delivery_service.dart';
 import '../../../../services/pos/pos_models.dart';
 import '../../../../services/pos/payment_service.dart';
+import '../../../../services/pos/pos_register_service.dart';
+import '../../../../utils/currency_formatter.dart';
 import '../../../../services/wallet/wallet_pos_payment_settlement.dart';
 import '../../../../services/inventory/inventory_service.dart';
+import '../core/ConnectionUtils.dart';
 import 'pos_payment_dialog.dart';
 import 'force_clear_pin_dialog.dart';
 import '../../Widgets/pos_touch_keyboard.dart';
 
 bool _isDeliveryOrderPaymentCaptured(Map<String, dynamic> data) =>
     DeliveryOrdersBoardLogic.isOrderPaymentCaptured(data);
+
+/// Returns a clean `Table X` label strictly for real dine-in table orders.
+/// Suppresses placeholder values like `Takeaway`, `Kiosk`, `Delivery`, etc.
+/// that previously rendered as confusing `T-Takeaway` / `TABLE Takeaway` tags.
+String? displayablePosTableLabel(Map<String, dynamic> data) {
+  final rawType = (data['Order_type'] ?? data['orderType'] ?? data['type'] ?? '')
+      .toString()
+      .trim();
+  if (rawType.isNotEmpty && !AppConstants.isDineInOrder(rawType)) {
+    return null;
+  }
+  final rawTable = firstNonEmptyLocal(
+    data['tableNumber'],
+    data['tableName'],
+    data['tableId'],
+  );
+  if (rawTable.isEmpty) return null;
+  final normalized = rawTable.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+  const nonTablePlaceholders = <String>{
+    'takeaway',
+    'takeout',
+    'pickup',
+    'delivery',
+    'kiosk',
+    'walkin',
+    'counter',
+    'online',
+    'none',
+    'na',
+    'null',
+    'dinein',
+  };
+  if (normalized.isEmpty || nonTablePlaceholders.contains(normalized)) {
+    return null;
+  }
+  if (rawTable.toLowerCase().startsWith('table ')) {
+    return rawTable;
+  }
+  return 'Table $rawTable';
+}
 
 const int _staleWarningMinutes = 120;
 const int _staleCriticalMinutes = 24 * 60;
@@ -201,12 +244,73 @@ String _orderSourceLabel(
   return OrderSourceUtils.labelForOrder(data, configs: configs);
 }
 
-// ── Platform Filter ─────────────────────────────────────────────
+// ── Platform & In-House Scope Filters ───────────────────────────
+enum OrdersBoardScope {
+  all,
+  inHouseOnly,
+  aggregatorsOnly,
+}
+
+enum PosInHouseOrderFilter {
+  all,
+  kiosk,
+  dineIn,
+  takeaway,
+  delivery,
+}
+
+extension PosInHouseOrderFilterExt on PosInHouseOrderFilter {
+  String get label {
+    switch (this) {
+      case PosInHouseOrderFilter.all:
+        return 'All';
+      case PosInHouseOrderFilter.kiosk:
+        return 'Kiosk';
+      case PosInHouseOrderFilter.dineIn:
+        return 'Dine-In';
+      case PosInHouseOrderFilter.takeaway:
+        return 'Takeaway';
+      case PosInHouseOrderFilter.delivery:
+        return 'Delivery';
+    }
+  }
+
+  IconData get icon {
+    switch (this) {
+      case PosInHouseOrderFilter.all:
+        return Icons.receipt_long_rounded;
+      case PosInHouseOrderFilter.kiosk:
+        return Icons.touch_app_rounded;
+      case PosInHouseOrderFilter.dineIn:
+        return Icons.table_restaurant_rounded;
+      case PosInHouseOrderFilter.takeaway:
+        return Icons.takeout_dining_rounded;
+      case PosInHouseOrderFilter.delivery:
+        return Icons.delivery_dining_rounded;
+    }
+  }
+
+  Color get color {
+    switch (this) {
+      case PosInHouseOrderFilter.all:
+        return AppThemeColors.defaultPrimary;
+      case PosInHouseOrderFilter.kiosk:
+        return const Color(0xFFC82313);
+      case PosInHouseOrderFilter.dineIn:
+        return Colors.teal;
+      case PosInHouseOrderFilter.takeaway:
+        return const Color(0xFFFF6F00);
+      case PosInHouseOrderFilter.delivery:
+        return const Color(0xFF2563EB);
+    }
+  }
+}
+
 enum DeliveryPlatform {
   all,
+  kiosk,
   needsAttention,
   pos,
-  kiosk,
   snoonu,
   talabat,
   rafeeq,
@@ -250,13 +354,13 @@ extension DeliveryPlatformExt on DeliveryPlatform {
   Color get color {
     switch (this) {
       case DeliveryPlatform.all:
-        return const Color(0xFF8AB4F8);
+        return AppThemeColors.defaultPrimary;
       case DeliveryPlatform.needsAttention:
         return const Color(0xFFE53935);
       case DeliveryPlatform.pos:
         return const Color(0xFF673AB7);
       case DeliveryPlatform.kiosk:
-        return const Color(0xFFFFBC0D);
+        return const Color(0xFFC82313);
       case DeliveryPlatform.snoonu:
         return const Color(0xFF00C853);
       case DeliveryPlatform.talabat:
@@ -455,6 +559,13 @@ class DeliveryOrdersBoardLogic {
         icon: Icons.payments_outlined,
       );
     }
+    if (PosOrderLifecycle.isUnpaidKioskOrder(data)) {
+      return (
+        label: 'PAY AT CASHIER',
+        color: const Color(0xFFD97706),
+        icon: Icons.point_of_sale_rounded,
+      );
+    }
     if (orderType == AppConstants.orderTypeDineIn || isExplicitPostpaid) {
       return (
         label: 'POSTPAID',
@@ -534,12 +645,88 @@ class DeliveryOrdersBoardLogic {
     );
   }
 
+  static bool _isOnlineChannel(
+    Map<String, dynamic> data,
+    List<AggregatorConfig> configs,
+  ) {
+    if (AggregatorService.isAggregatorOrderData(data, configs: configs)) {
+      return true;
+    }
+    final src = AggregatorService.sourceFromOrder(data).trim().toLowerCase();
+    return src == AppConstants.orderSourceWebsite ||
+        src == 'website' ||
+        src == 'web' ||
+        src == 'web_app' ||
+        src == 'whatsapp';
+  }
+
+  static bool matchesInHouseFilter(
+    Map<String, dynamic> data, {
+    required PosInHouseOrderFilter filter,
+    required bool onlyUnpaid,
+    required List<AggregatorConfig> configs,
+  }) {
+    if (_isOnlineChannel(data, configs)) {
+      return false;
+    }
+    final status =
+        AppConstants.normalizeStatus(data['status']?.toString()).toLowerCase();
+    if (status == AppConstants.statusCancelled ||
+        status == AppConstants.statusRefunded ||
+        PosOrderLifecycle.isCancelled(data)) {
+      return false;
+    }
+
+    final orderType = AppConstants.normalizeOrderType(_orderType(data));
+    final source = AggregatorService.sourceFromOrder(data);
+    final isKiosk = source == 'kiosk' ||
+        source == AppConstants.orderSourceKiosk ||
+        orderType == 'kiosk';
+
+    switch (filter) {
+      case PosInHouseOrderFilter.all:
+        final isInHouse = isKiosk ||
+            orderType == AppConstants.orderTypeDineIn ||
+            orderType == AppConstants.orderTypeTakeaway ||
+            orderType == AppConstants.orderTypePickup ||
+            orderType == AppConstants.orderTypeDelivery ||
+            source == AppConstants.orderSourcePos ||
+            source == 'pos' ||
+            source == AppConstants.orderSourceQr ||
+            source == 'qr' ||
+            source == 'qr_table';
+        if (!isInHouse) return false;
+        break;
+      case PosInHouseOrderFilter.kiosk:
+        if (!isKiosk) return false;
+        break;
+      case PosInHouseOrderFilter.dineIn:
+        if (isKiosk || orderType != AppConstants.orderTypeDineIn) return false;
+        break;
+      case PosInHouseOrderFilter.takeaway:
+        if (isKiosk ||
+            (orderType != AppConstants.orderTypeTakeaway &&
+                orderType != AppConstants.orderTypePickup)) {
+          return false;
+        }
+        break;
+      case PosInHouseOrderFilter.delivery:
+        if (isKiosk || orderType != AppConstants.orderTypeDelivery) return false;
+        break;
+    }
+
+    final isPaid = isOrderPaymentCaptured(data);
+    if (onlyUnpaid && isPaid) return false;
+    return true;
+  }
+
   static bool matchesFilters(
     Map<String, dynamic> data, {
     required DeliveryPlatform platform,
     String? aggregatorSourceKey,
     required bool onlyUnpaid,
     required List<AggregatorConfig> configs,
+    OrdersBoardScope scope = OrdersBoardScope.all,
   }) {
     final status =
         AppConstants.normalizeStatus(data['status']?.toString()).toLowerCase();
@@ -549,6 +736,15 @@ class DeliveryOrdersBoardLogic {
       data,
       configs: configs,
     );
+
+    if (scope == OrdersBoardScope.inHouseOnly &&
+        _isOnlineChannel(data, configs)) {
+      return false;
+    }
+    if (scope == OrdersBoardScope.aggregatorsOnly &&
+        !_isOnlineChannel(data, configs)) {
+      return false;
+    }
 
     if (aggregatorSourceKey != null && source != aggregatorSourceKey) {
       return false;
@@ -649,20 +845,17 @@ class DeliveryOrdersPanel extends StatefulWidget {
 
 class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
   final AggregatorService _aggregatorService = AggregatorService();
-  DeliveryPlatform _selectedPlatform = DeliveryPlatform.all;
-  String? _selectedAggregatorSourceKey;
+  PosInHouseOrderFilter _selectedInHouseFilter = PosInHouseOrderFilter.all;
   bool _onlyUnpaid = false;
   String? _selectedOrderId;
   DocumentSnapshot? _selectedOrderDoc;
   StreamSubscription<List<AggregatorConfig>>? _aggregatorConfigSubscription;
   List<AggregatorConfig> _aggregatorConfigs = const [];
   bool _isGridView = false;
-  final Set<String> _failedAssets = {};
   final ScrollController _gridScrollController = ScrollController();
   final ScrollController _listScrollController = ScrollController();
   String? _cachedBranchSignature;
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>? _cachedOrdersStream;
-  bool _isRetryingIntegrations = false;
 
   @override
   void initState() {
@@ -672,12 +865,6 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
       if (!mounted) return;
       setState(() {
         _aggregatorConfigs = configs;
-        if (_selectedAggregatorSourceKey != null &&
-            !configs.any((config) =>
-                config.isActive &&
-                config.sourceKey == _selectedAggregatorSourceKey)) {
-          _selectedAggregatorSourceKey = null;
-        }
       });
     }, onError: (error) {
       debugPrint('⚠️ DeliveryOrdersPanel aggregator config error: $error');
@@ -718,70 +905,6 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
     return _cachedOrdersStream!;
   }
 
-  AggregatorConfig? _getConfigForSource(String sourceKey) {
-    for (final c in _aggregatorConfigs) {
-      if (c.sourceKey == sourceKey) return c;
-    }
-    return null;
-  }
-
-  List<AggregatorConfig> get _enabledIntegrations => _aggregatorConfigs
-      .where((c) => c.orderApiConfig != null && c.orderApiConfig!.enabled)
-      .toList();
-
-  List<AggregatorConfig> get _erroredIntegrations => _enabledIntegrations
-      .where((c) => c.orderApiConfig!.connectionStatus == AggregatorApiConfig.statusError)
-      .toList();
-
-  DateTime? get _latestSyncTime {
-    DateTime? latest;
-    for (final c in _enabledIntegrations) {
-      final polled = c.orderApiConfig!.lastPolledAt;
-      if (polled != null) {
-        if (latest == null || polled.isAfter(latest)) {
-          latest = polled;
-        }
-      }
-    }
-    return latest;
-  }
-
-  String _formatLastSynced(DateTime dateTime) {
-    final diff = DateTime.now().difference(dateTime);
-    if (diff.inMinutes < 1) return 'Just now';
-    if (diff.inMinutes == 1) return '1 min ago';
-    if (diff.inMinutes < 60) return '${diff.inMinutes} mins ago';
-    return '${dateTime.hour.toString().padLeft(2, '0')}:${dateTime.minute.toString().padLeft(2, '0')}';
-  }
-
-  Widget? _buildStatusDot(AggregatorConfig? config) {
-    if (config == null || config.orderApiConfig == null || !config.orderApiConfig!.enabled) {
-      return Container(
-        width: 8,
-        height: 8,
-        decoration: const BoxDecoration(
-          color: Colors.grey,
-          shape: BoxShape.circle,
-        ),
-      );
-    }
-    final status = config.orderApiConfig!.connectionStatus;
-    Color dotColor = Colors.grey;
-    if (status == AggregatorApiConfig.statusConnected || status == AggregatorApiConfig.statusPolling) {
-      dotColor = Colors.green;
-    } else if (status == AggregatorApiConfig.statusError) {
-      dotColor = Colors.red;
-    }
-    return Container(
-      width: 8,
-      height: 8,
-      decoration: BoxDecoration(
-        color: dotColor,
-        shape: BoxShape.circle,
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
@@ -802,7 +925,10 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
               decoration: BoxDecoration(
                 border: Border(bottom: BorderSide(color: glassBorder)),
               ),
-              child: _buildPlatformTabs(unpaidCount: 0),
+              child: _buildPlatformTabs(
+                unpaidCount: 0,
+                filterCounts: const {},
+              ),
             ),
             Expanded(
               child: _buildEmptyState('No branch selected', Icons.store_outlined),
@@ -818,12 +944,24 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
         stream: _getRawOrdersStream(effectiveBranchIds),
         builder: (context, snapshot) {
           final rawDocs = snapshot.data ?? const [];
+          final filterCounts = <PosInHouseOrderFilter, int>{};
+          for (final filter in PosInHouseOrderFilter.values) {
+            filterCounts[filter] = rawDocs
+                .where(
+                  (doc) => DeliveryOrdersBoardLogic.matchesInHouseFilter(
+                    doc.data(),
+                    filter: filter,
+                    onlyUnpaid: false,
+                    configs: _aggregatorConfigs,
+                  ),
+                )
+                .length;
+          }
           final unpaidMatchingCount = rawDocs
               .where(
-                (doc) => DeliveryOrdersBoardLogic.matchesFilters(
+                (doc) => DeliveryOrdersBoardLogic.matchesInHouseFilter(
                   doc.data(),
-                  platform: _selectedPlatform,
-                  aggregatorSourceKey: _selectedAggregatorSourceKey,
+                  filter: _selectedInHouseFilter,
                   onlyUnpaid: true,
                   configs: _aggregatorConfigs,
                 ),
@@ -837,7 +975,10 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
                 decoration: BoxDecoration(
                   border: Border(bottom: BorderSide(color: glassBorder)),
                 ),
-                child: _buildPlatformTabs(unpaidCount: unpaidMatchingCount),
+                child: _buildPlatformTabs(
+                  unpaidCount: unpaidMatchingCount,
+                  filterCounts: filterCounts,
+                ),
               ),
               Expanded(
                 child: LayoutBuilder(
@@ -915,95 +1056,147 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
     );
   }
 
-  // ── Platform Tabs & Orthogonal Unpaid Filter ───────────────────
-  Widget _buildPlatformTabs({required int unpaidCount}) {
+  // ── In-House Order Type Toggle (matches POS top toggle) ────────
+  Widget _buildPlatformTabs({
+    required int unpaidCount,
+    required Map<PosInHouseOrderFilter, int> filterCounts,
+  }) {
     final colors = context.appColors;
-    final customAggregators = _aggregatorConfigs
-        .where((config) =>
-            config.isActive &&
-            !AggregatorService.defaultAggregatorNames
-                .containsKey(config.sourceKey))
-        .toList();
 
-    final enabled = _enabledIntegrations;
-    final syncTime = _latestSyncTime;
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: colors.border),
-        boxShadow: colors.panelShadow(blur: 10, y: 3),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (enabled.isNotEmpty && syncTime != null) ...[
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6, left: 4),
+    return Row(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Container(
+              key: const ValueKey('pos-orders-type-toggle'),
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: colors.surfaceSubtle,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: colors.border.withValues(alpha: 0.7)),
+              ),
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.sync_rounded, color: Colors.green, size: 14),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: Text(
-                      'Aggregator Integration Active · Last Synced: ${_formatLastSynced(syncTime)}',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: colors.textMuted,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                  for (var i = 0; i < PosInHouseOrderFilter.values.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 4),
+                    _buildInHouseToggleButton(
+                      PosInHouseOrderFilter.values[i],
+                      count: filterCounts[PosInHouseOrderFilter.values[i]] ?? 0,
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
-          ],
-          Row(
+          ),
+        ),
+        const SizedBox(width: 8),
+        _buildUnpaidFilterChip(unpaidCount: unpaidCount),
+        const SizedBox(width: 8),
+        // Layout Toggle
+        Container(
+          decoration: BoxDecoration(
+            color: colors.surfaceSubtle,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: colors.border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      ...DeliveryPlatform.values.map(_buildPlatformChip),
-                      ...customAggregators.map(_buildAggregatorChipFilter),
-                    ],
-                  ),
-                ),
+              _buildLayoutToggleButton(
+                icon: Icons.list_rounded,
+                isSelected: !_isGridView,
+                onTap: () => setState(() => _isGridView = false),
               ),
-              const SizedBox(width: 8),
-              _buildUnpaidFilterChip(unpaidCount: unpaidCount),
-              const SizedBox(width: 8),
-              // Layout Toggle
-              Container(
-                decoration: BoxDecoration(
-                  color: colors.surfaceSubtle,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: colors.border),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _buildLayoutToggleButton(
-                      icon: Icons.list_rounded,
-                      isSelected: !_isGridView,
-                      onTap: () => setState(() => _isGridView = false),
-                    ),
-                    _buildLayoutToggleButton(
-                      icon: Icons.grid_view_rounded,
-                      isSelected: _isGridView,
-                      onTap: () => setState(() => _isGridView = true),
-                    ),
-                  ],
-                ),
+              _buildLayoutToggleButton(
+                icon: Icons.grid_view_rounded,
+                isSelected: _isGridView,
+                onTap: () => setState(() => _isGridView = true),
               ),
             ],
           ),
-        ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildInHouseToggleButton(
+    PosInHouseOrderFilter filter, {
+    required int count,
+  }) {
+    final colors = context.appColors;
+    final isSelected = _selectedInHouseFilter == filter;
+    final activeColor = filter.color;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      decoration: BoxDecoration(
+        color: isSelected ? activeColor : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          key: ValueKey('pos-orders-filter-${filter.name}'),
+          onTap: () {
+            setState(() {
+              _selectedInHouseFilter = filter;
+              _selectedOrderId = null;
+              _selectedOrderDoc = null;
+            });
+            _scrollOrdersToTop();
+          },
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  filter.icon,
+                  size: 15,
+                  color: isSelected ? Colors.white : colors.textSecondary,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  filter.label.toUpperCase(),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                    letterSpacing: 0.4,
+                    color: isSelected ? Colors.white : colors.textSecondary,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                  decoration: BoxDecoration(
+                    color: isSelected
+                        ? Colors.white.withValues(alpha: 0.22)
+                        : colors.surface,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: isSelected
+                          ? Colors.transparent
+                          : colors.border,
+                    ),
+                  ),
+                  child: Text(
+                    '$count',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      color: isSelected ? Colors.white : colors.textSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1088,221 +1281,6 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
     );
   }
 
-  Widget _buildPlatformChip(DeliveryPlatform platform) {
-    final colors = context.appColors;
-    final isSelected =
-        _selectedPlatform == platform && _selectedAggregatorSourceKey == null;
-
-    final String? sourceKey = platform == DeliveryPlatform.snoonu
-        ? 'snoonu'
-        : platform == DeliveryPlatform.talabat
-            ? 'talabat'
-            : platform == DeliveryPlatform.rafeeq
-                ? 'rafeeq'
-                : platform == DeliveryPlatform.keeta
-                    ? 'keeta'
-                    : null;
-    final config = sourceKey != null ? _getConfigForSource(sourceKey) : null;
-    final showDot = sourceKey != null && config != null && config.orderApiConfig != null && config.orderApiConfig!.enabled;
-    final dot = showDot ? _buildStatusDot(config) : null;
-
-    String? assetPath;
-    if (platform == DeliveryPlatform.snoonu) assetPath = 'assets/snoonu_logo.png';
-    if (platform == DeliveryPlatform.talabat) assetPath = 'assets/talabat_logo.png';
-    if (platform == DeliveryPlatform.rafeeq) assetPath = 'assets/rafeeq_logo.png';
-    if (platform == DeliveryPlatform.keeta) assetPath = 'assets/keeta_logo.png';
-    if (platform == DeliveryPlatform.whatsapp) assetPath = 'assets/whatsapp_logo.png';
-
-    final bool hasValidLogo = assetPath != null && !_failedAssets.contains(assetPath);
-    final String logo = assetPath ?? '';
-
-    final chipContent = AnimatedContainer(
-      duration: const Duration(milliseconds: 200),
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
-        color: isSelected
-            ? platform.color.withValues(alpha: 0.12)
-            : colors.surfaceSubtle,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isSelected ? platform.color : colors.border,
-          width: isSelected ? 2.0 : 1,
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (hasValidLogo) ...[
-            ClipRRect(
-              borderRadius: BorderRadius.circular(9),
-              child: Image.asset(
-                logo,
-                width: 38,
-                height: 38,
-                fit: BoxFit.cover,
-                errorBuilder: (context, error, stackTrace) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted && !_failedAssets.contains(logo)) {
-                      setState(() {
-                        _failedAssets.add(logo);
-                      });
-                    }
-                  });
-                  return const SizedBox.shrink();
-                },
-              ),
-            ),
-          ] else ...[
-            SizedBox(
-              width: 38,
-              height: 38,
-              child: Center(
-                child: Icon(
-                  platform.icon,
-                  size: 26,
-                  color: isSelected ? platform.color : colors.textMuted,
-                ),
-              ),
-            ),
-          ],
-          if (dot != null) ...[
-            const SizedBox(width: 4),
-            dot,
-          ],
-        ],
-      ),
-    );
-
-    return Padding(
-      padding: const EdgeInsets.only(right: 10),
-      child: Tooltip(
-        message: platform.label,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: () {
-              setState(() {
-                _selectedPlatform = platform;
-                _selectedAggregatorSourceKey = null;
-              });
-              _scrollOrdersToTop();
-            },
-            borderRadius: BorderRadius.circular(12),
-            child: chipContent,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildAggregatorChipFilter(AggregatorConfig config) {
-    final colors = context.appColors;
-    final isSelected = _selectedAggregatorSourceKey == config.sourceKey;
-    const color = Color(0xFF0F9D58);
-    final showDot = config.orderApiConfig != null && config.orderApiConfig!.enabled;
-    final dot = showDot ? _buildStatusDot(config) : null;
-
-    final String logoUrl = config.logoUrl.trim();
-    final bool hasValidLogo = logoUrl.isNotEmpty && !_failedAssets.contains(logoUrl);
-
-    final chipContent = AnimatedContainer(
-      duration: const Duration(milliseconds: 200),
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
-        color: isSelected
-            ? color.withValues(alpha: 0.12)
-            : colors.surfaceSubtle,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isSelected ? color : colors.border,
-          width: isSelected ? 2.0 : 1,
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (hasValidLogo) ...[
-            ClipRRect(
-              borderRadius: BorderRadius.circular(9),
-              child: logoUrl.startsWith('http')
-                  ? Image.network(
-                      logoUrl,
-                      width: 38,
-                      height: 38,
-                      fit: BoxFit.cover,
-                      errorBuilder: (context, error, stackTrace) {
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          if (mounted && !_failedAssets.contains(logoUrl)) {
-                            setState(() {
-                              _failedAssets.add(logoUrl);
-                            });
-                          }
-                        });
-                        return const SizedBox.shrink();
-                      },
-                    )
-                  : Image.asset(
-                      logoUrl,
-                      width: 38,
-                      height: 38,
-                      fit: BoxFit.cover,
-                      errorBuilder: (context, error, stackTrace) {
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          if (mounted && !_failedAssets.contains(logoUrl)) {
-                            setState(() {
-                              _failedAssets.add(logoUrl);
-                            });
-                          }
-                        });
-                        return const SizedBox.shrink();
-                      },
-                    ),
-            ),
-          ] else ...[
-            SizedBox(
-              width: 38,
-              height: 38,
-              child: Center(
-                child: Icon(
-                  Icons.hub_outlined,
-                  size: 26,
-                  color: isSelected ? color : colors.textMuted,
-                ),
-              ),
-            ),
-          ],
-          if (dot != null) ...[
-            const SizedBox(width: 4),
-            dot,
-          ],
-        ],
-      ),
-    );
-
-    return Padding(
-      padding: const EdgeInsets.only(right: 10),
-      child: Tooltip(
-        message: config.name,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: () {
-              setState(() {
-                _selectedPlatform = DeliveryPlatform.all;
-                _selectedAggregatorSourceKey = config.sourceKey;
-                _selectedOrderId = null;
-                _selectedOrderDoc = null;
-              });
-              _scrollOrdersToTop();
-            },
-            borderRadius: BorderRadius.circular(12),
-            child: chipContent,
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildLayoutToggleButton({
     required IconData icon,
     required bool isSelected,
@@ -1330,102 +1308,12 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
     );
   }
 
-  Widget _buildErrorBanner(List<AggregatorConfig> errored) {
-    final colors = context.appColors;
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      decoration: BoxDecoration(
-        color: colors.danger.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: colors.danger.withValues(alpha: 0.24)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.error_outline, color: colors.danger, size: 20),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Integration Sync Issues (${errored.length})',
-                  style: TextStyle(
-                    color: colors.danger,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                  ),
-                ),
-              ),
-              TextButton.icon(
-                style: TextButton.styleFrom(
-                  foregroundColor: colors.danger,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                onPressed: _isRetryingIntegrations
-                    ? null
-                    : () => _retryAllErroredIntegrations(errored),
-                icon: const Icon(Icons.refresh_rounded, size: 16),
-                label: const Text('Retry', style: TextStyle(fontWeight: FontWeight.bold)),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          for (final config in errored)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                '• ${config.name}: ${config.orderApiConfig?.lastError ?? 'Unknown error'}',
-                style: TextStyle(
-                  color: colors.textSecondary,
-                  fontSize: 12.5,
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _retryAllErroredIntegrations(List<AggregatorConfig> errored) async {
-    if (_isRetryingIntegrations) return;
-    setState(() => _isRetryingIntegrations = true);
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Retrying aggregator connection(s)...')),
-    );
-    try {
-      for (final config in errored) {
-        await AggregatorOrderIntegrationService().forceSync(config.id);
-      }
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Retry triggers sent successfully.')),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Retry failed: ${PosService.displayError(e)}'),
-          backgroundColor: Colors.red.shade700,
-        ),
-      );
-    } finally {
-      if (mounted) {
-        setState(() => _isRetryingIntegrations = false);
-      }
-    }
-  }
-
   // ── Orders List ────────────────────────────────────────────────
   Widget _buildOrdersListPane({
     required AsyncSnapshot<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
         snapshot,
     required List<String> effectiveBranchIds,
   }) {
-    final errored = _erroredIntegrations;
-
     if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
       return _buildLoadingState();
     }
@@ -1443,10 +1331,9 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
     final rawDocs = snapshot.data ?? const [];
     final orders = rawDocs
         .where(
-          (doc) => DeliveryOrdersBoardLogic.matchesFilters(
+          (doc) => DeliveryOrdersBoardLogic.matchesInHouseFilter(
             doc.data(),
-            platform: _selectedPlatform,
-            aggregatorSourceKey: _selectedAggregatorSourceKey,
+            filter: _selectedInHouseFilter,
             onlyUnpaid: _onlyUnpaid,
             configs: _aggregatorConfigs,
           ),
@@ -1473,16 +1360,9 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
 
     Widget listContent;
     if (orders.isEmpty) {
-      final selectedAggregatorName = _selectedAggregatorSourceKey == null
-          ? null
-          : AggregatorService.displayNameForSource(
-              _selectedAggregatorSourceKey,
-              configs: _aggregatorConfigs,
-            );
-      final baseLabel = selectedAggregatorName ??
-          (_selectedPlatform == DeliveryPlatform.all
-              ? (_onlyUnpaid ? '' : 'delivery')
-              : _selectedPlatform.label);
+      final baseLabel = _selectedInHouseFilter == PosInHouseOrderFilter.all
+          ? (_onlyUnpaid ? '' : 'in-house')
+          : _selectedInHouseFilter.label;
       final emptyMessage = _onlyUnpaid
           ? (baseLabel.isEmpty
               ? 'No unpaid orders'
@@ -1491,7 +1371,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
       listContent = Expanded(
         child: _buildEmptyState(
           emptyMessage,
-          _onlyUnpaid ? Icons.payments_outlined : Icons.delivery_dining_outlined,
+          _onlyUnpaid ? Icons.payments_outlined : _selectedInHouseFilter.icon,
         ),
       );
     } else if (_isGridView) {
@@ -1499,10 +1379,9 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
         child: LayoutBuilder(
           builder: (context, gridConstraints) {
             final gridWidth = gridConstraints.maxWidth;
-            final cols = gridWidth < 380 ? 1 : (gridWidth < 680 ? 2 : 3);
-            final ratio = cols == 1
-                ? 1.85
-                : (gridWidth < 520 ? 0.96 : (cols == 2 ? 1.08 : 1.15));
+            // Deterministic card height tuned for 1024×768 and widescreen POS
+            final cols = gridWidth < 400 ? 1 : (gridWidth < 720 ? 2 : 3);
+            const mainAxisExtent = 186.0;
             return Scrollbar(
               controller: _gridScrollController,
               thumbVisibility: true,
@@ -1512,12 +1391,12 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
               child: GridView.builder(
                 controller: _gridScrollController,
                 primary: false,
-                padding: EdgeInsets.all(cols <= 2 ? 12 : 16),
+                padding: EdgeInsets.all(cols <= 2 ? 12 : 14),
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: cols,
                   crossAxisSpacing: 10,
                   mainAxisSpacing: 10,
-                  childAspectRatio: ratio,
+                  mainAxisExtent: mainAxisExtent,
                 ),
                 itemCount: orders.length,
                 itemBuilder: (context, index) {
@@ -1582,7 +1461,6 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
 
     return Column(
       children: [
-        if (errored.isNotEmpty) _buildErrorBanner(errored),
         listContent,
       ],
     );
@@ -1600,7 +1478,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
             height: 40,
             child: CircularProgressIndicator(
               strokeWidth: 3,
-              color: _selectedPlatform.color,
+              color: _selectedInHouseFilter.color,
             ),
           ),
           const SizedBox(height: 16),
@@ -1691,7 +1569,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel> {
               icon: const Icon(Icons.refresh, size: 18),
               label: const Text('Retry'),
               style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFF8AB4F8),
+                foregroundColor: AppThemeColors.defaultPrimary,
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12)),
               ),
@@ -1755,8 +1633,7 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
     final customerName = widget.data['customerName']?.toString() ?? 'Customer';
     final customerPhone = widget.data['customerPhone']?.toString().trim() ?? '';
     final totalAmount = _numberOrZero(widget.data['totalAmount']);
-    final tableNum = widget.data['tableNumber']?.toString() ??
-        widget.data['tableName']?.toString();
+    final tableNum = displayablePosTableLabel(widget.data);
     final isStale = _isStaleOrderData(
       widget.data,
       configs: widget.aggregatorConfigs,
@@ -1797,7 +1674,7 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
                         fontSize: 15,
                       ),
                     ),
-                    if (tableNum != null && tableNum.trim().isNotEmpty)
+                    if (tableNum != null)
                       Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 6, vertical: 2),
@@ -1806,7 +1683,7 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
                           borderRadius: BorderRadius.circular(4),
                         ),
                         child: Text(
-                          'T-$tableNum',
+                          tableNum,
                           style: const TextStyle(
                               fontSize: 10,
                               fontWeight: FontWeight.bold,
@@ -1888,13 +1765,47 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
             children: [
               Text(
                 '${AppConstants.currencySymbol}${totalAmount.toStringAsFixed(2)}',
-                style: const TextStyle(
+                style: TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 15.5,
-                    color: Color(0xFF8AB4F8)),
+                    color: colors.primary),
               ),
               const SizedBox(height: 4),
               _buildStatusBadge(),
+              if (widget.data['offlineSyncStatus'] == 'pending_upload' ||
+                  widget.data['offlineUpdated'] == true ||
+                  (widget.data['offlineCreated'] == true &&
+                      widget.data['offlineSyncStatus'] != 'synced')) ...[
+                const SizedBox(height: 4),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(
+                      color: Colors.amber.shade700.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.cloud_off_rounded,
+                          size: 10, color: Colors.amber.shade800),
+                      const SizedBox(width: 3),
+                      Text(
+                        'PENDING SYNC',
+                        style: TextStyle(
+                          fontSize: 9,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.amber.shade800,
+                          letterSpacing: 0.3,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ],
           ),
         ],
@@ -1972,7 +1883,7 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
         break;
       case AppConstants.statusPaid:
       case AppConstants.statusCollected:
-        badgeColor = const Color(0xFF8AB4F8);
+        badgeColor = AppThemeColors.defaultPrimary;
         break;
       default:
         badgeColor = Colors.grey;
@@ -2387,15 +2298,11 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
       ),
     ];
 
-    final table = firstNonEmptyLocal(
-      data['tableName'],
-      data['tableNumber'],
-      data['tableId'],
-    );
-    if (table.isNotEmpty) {
+    final tableLabel = displayablePosTableLabel(data);
+    if (tableLabel != null) {
       chips.add(_detailChip(
         icon: Icons.event_seat_outlined,
-        label: 'Table $table',
+        label: tableLabel,
       ));
     }
 
@@ -2406,6 +2313,15 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
     );
     if (customer.isNotEmpty) {
       chips.add(_detailChip(icon: Icons.person_outline, label: customer));
+    }
+
+    final customerPhone = firstNonEmptyLocal(
+      data['customerPhone'],
+      data['phone'],
+      data['customer'] is Map ? data['customer']['phone'] : null,
+    );
+    if (customerPhone.isNotEmpty) {
+      chips.add(_detailChip(icon: Icons.phone_outlined, label: customerPhone));
     }
 
     return Container(
@@ -2624,10 +2540,10 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         const SizedBox(width: 12),
         Text(
           '${AppConstants.currencySymbol}${total.toStringAsFixed(2)}',
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 22,
             fontWeight: FontWeight.bold,
-            color: Color(0xFF8AB4F8),
+            color: colors.primary,
           ),
         ),
       ],
@@ -2681,12 +2597,16 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
     );
     final showLoadOrder = isOngoing && !isAggregator;
 
-    final isKioskUnpaid = data['kioskUnpaid'] == true ||
+    final isKioskUnpaid = PosOrderLifecycle.isUnpaidKioskOrder(data) ||
         (isKioskOrder && !isPaid && data['status'] == AppConstants.statusPending);
 
     if (isKioskUnpaid) {
-      // Hold back from advancing status to kitchen; cashier MUST load and tender payment first!
-      nextStatus = null;
+      // Kiosk pay-at-cashier flow: cashier collects payment first;
+      // receipt prints and order moves straight to preparing.
+      nextStatus = AppConstants.statusPreparing;
+      statusLabel = 'PAY & PREPARE';
+      statusColor = const Color(0xFF16A34A);
+      statusIcon = Icons.point_of_sale_rounded;
     } else if (status == AppConstants.statusPending) {
       nextStatus = AppConstants.statusPreparing;
       statusLabel = 'ACCEPT ORDER';
@@ -2765,7 +2685,12 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
           onPressed: _isUpdating
               ? null
               : () async {
-                  if ((normalizedOrderType == AppConstants.orderTypeTakeaway ||
+                  if (isKioskUnpaid) {
+                    await _collectPaymentForOrder(
+                      doc,
+                      targetStatus: AppConstants.statusPreparing,
+                    );
+                  } else if ((normalizedOrderType == AppConstants.orderTypeTakeaway ||
                           normalizedOrderType ==
                               AppConstants.orderTypePickup) &&
                       !isPaid &&
@@ -2788,9 +2713,12 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
                     final updated = await _updateOrderStatus(doc, nextStatus!);
                     if (updated &&
                         nextStatus == AppConstants.statusPreparing &&
-                        PrinterConfigService.instance.autoPrintKotOnAccept &&
                         mounted) {
-                      unawaited(PrintingService.printKOT(context, doc));
+                      if (PrinterConfigService.instance.autoPrintKotOnAccept) {
+                        unawaited(PrintingService.printKOT(context, doc));
+                      }
+                      // Customer receipt prints ONLY after payment is captured
+                      // (via autoPrintReceiptAfterPayment), never on accept.
                     }
                   }
                 },
@@ -2847,7 +2775,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
           style: ElevatedButton.styleFrom(
             backgroundColor: isKioskUnpaid
                 ? const Color(0xFFD97706)
-                : const Color(0xFF8AB4F8),
+                : AppThemeColors.defaultPrimary,
             foregroundColor: Colors.white,
             padding: EdgeInsets.symmetric(horizontal: compactDetail ? 10 : 14),
             shape: RoundedRectangleBorder(
@@ -3154,9 +3082,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         reason: 'Stale paid order marked complete manually from order board',
       );
       if (!mounted) return;
-      messenger.showSnackBar(
-        const SnackBar(content: Text('Stale paid order marked complete')),
-      );
+      /* snackbar suppressed in POS */
       widget.onClose();
     } catch (e) {
       if (mounted) {
@@ -3186,9 +3112,10 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
     }
 
     final outstanding = PosOrderLifecycle.outstandingAmount(data);
+    final paidAmount = PosOrderLifecycle.paidAmountFromData(data);
     final total = outstanding > 0
         ? outstanding
-        : PosOrderLifecycle.totalAmountFromData(data);
+        : (paidAmount <= 0 ? PosOrderLifecycle.totalAmountFromData(data) : 0.0);
 
     if (total <= 0) {
       await _updateOrderStatus(doc, targetStatus);
@@ -3199,6 +3126,26 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
     final posService = context.read<PosService>();
     final appFeature = context.read<AppFeatureService>();
     final branchFilter = context.read<BranchFilterService>();
+
+    final cashRegisterEnabled = FeatureAccessMatrix.isPosSubFeatureAllowed(
+      appFeature,
+      'cash_register',
+      isDevAdmin: false,
+    );
+    if (cashRegisterEnabled &&
+        (posService.registerSessionId == null ||
+            posService.registerSessionId!.trim().isEmpty)) {
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception(
+            'You must open the register before collecting payments. Please open the register first.',
+          ),
+          title: 'Register Not Open',
+        );
+      }
+      return;
+    }
 
     final effectiveBranchIds = _branchIdsFromOrderData(data).isNotEmpty
         ? _branchIdsFromOrderData(data)
@@ -3235,11 +3182,47 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
     setState(() => _isUpdating = true);
     bool paymentFinalized = false;
     try {
-      final fresh = await doc.reference.get();
-      if (!fresh.exists) {
-        throw Exception('This order is no longer available.');
+      Map<String, dynamic> freshData = data;
+      final isKnownOfflineOrder = data['offlineCreated'] == true &&
+          data['offlineSyncStatus'] != 'synced';
+      final online = isKnownOfflineOrder
+          ? false
+          : await ConnectionUtils.hasInternetConnection();
+      var fetchTimedOut = false;
+      if (online) {
+        try {
+          final fresh = await doc.reference
+              .get()
+              .timeout(const Duration(seconds: 3));
+          if (!fresh.exists) {
+            throw Exception('This order is no longer available.');
+          }
+          freshData = fresh.data() as Map<String, dynamic>? ?? data;
+        } catch (fetchErr) {
+          if (fetchErr.toString().toLowerCase().contains('no longer available')) {
+            rethrow;
+          }
+          fetchTimedOut = true;
+          ConnectionUtils.markOfflineHint();
+          try {
+            final cacheDoc = await doc.reference
+                .get(const GetOptions(source: Source.cache))
+                .timeout(const Duration(seconds: 2));
+            if (cacheDoc.exists && cacheDoc.data() != null) {
+              freshData = cacheDoc.data() as Map<String, dynamic>;
+            }
+          } catch (_) {}
+        }
+      } else {
+        try {
+          final cacheDoc = await doc.reference
+              .get(const GetOptions(source: Source.cache))
+              .timeout(const Duration(seconds: 2));
+          if (cacheDoc.exists && cacheDoc.data() != null) {
+            freshData = cacheDoc.data() as Map<String, dynamic>;
+          }
+        } catch (_) {}
       }
-      final freshData = fresh.data() as Map<String, dynamic>? ?? {};
       if (_isTerminalOrderData(freshData)) {
         throw Exception('This order was already completed or cancelled.');
       }
@@ -3263,11 +3246,12 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
       final isManager = PosService.canApproveCancellation(userScope);
       final isSuperAdmin = userScope.isSuperAdmin || userScope.isDevAdmin;
 
-      // 1. Finalize payment in mutation service & ledger
-      await PaymentService.finalizePosPayment(
+      // 1. Finalize payment in mutation service & ledger (attributed to active till)
+      final paymentResult = await PaymentService.finalizePosPayment(
         orderIds: [doc.id],
         payment: payment,
         paymentMode: payment.paymentMode,
+        registerSessionId: posService.registerSessionId,
         operationId:
             'pospay_${doc.id}_${DateTime.now().microsecondsSinceEpoch}',
         recordedBy: recorder,
@@ -3276,7 +3260,32 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         isManager: isManager,
         isSuperAdmin: isSuperAdmin,
       );
+      final paymentOfflineQueued = paymentResult['offlineQueued'] == true;
       paymentFinalized = true;
+
+      // Kick cash drawer immediately after payment commit when cash was tendered
+      // (kiosk pay-at-cashier, takeaway pickup, or delivery COD).
+      if (primaryBranchId.isNotEmpty &&
+          payment.includesCash &&
+          payment.totalCashAmount > 0.005) {
+        unawaited(
+          PrinterConfigService.instance.kickCashDrawerForPayment(
+            includesCash: payment.includesCash,
+            cashAmount: payment.totalCashAmount,
+            onAttempted: (kickResult) => PosRegisterService().logCashDrawerEvent(
+              branchId: primaryBranchId,
+              registerSessionId: posService.registerSessionId,
+              openedBy: recorder,
+              trigger: 'cash_payment',
+              orderId: doc.id,
+              amount: payment.totalCashAmount,
+              reason: kickResult.success
+                  ? 'Order board cash tender'
+                  : 'Order board cash tender (kick failed: ${kickResult.message})',
+            ),
+          ),
+        );
+      }
 
       // Capture wallet hold immediately after payment ledger commit succeeds
       // so a secondary status transition failure cannot leak uncaptured holds.
@@ -3291,10 +3300,110 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         );
       }
 
-      // 2. Terminal status & collection timestamps via tracked POS operation
-      final postPaySnap = await doc.reference.get();
-      final postPayData =
+      // 2. Fetch latest order doc, and reconcile with the payment we JUST
+      //    committed so a stale/eventual-consistent read never shows a fake
+      //    "Partial payment recorded (0.00 / total)" error or prints an unpaid receipt.
+      DocumentSnapshot postPaySnap = doc;
+      var postPayFetchedFresh = false;
+      if (!paymentOfflineQueued && !isKnownOfflineOrder && !fetchTimedOut && online) {
+        for (int attempt = 0; attempt < 3; attempt++) {
+          try {
+            final snap = await doc.reference
+                .get(const GetOptions(source: Source.server))
+                .timeout(const Duration(seconds: 4));
+            postPaySnap = snap;
+            final snapData = snap.data() as Map<String, dynamic>?;
+            if (snapData != null &&
+                (_isDeliveryOrderPaymentCaptured(snapData) ||
+                    PosOrderLifecycle.paidAmountFromData(snapData) > 0.005)) {
+              postPayFetchedFresh = true;
+              break;
+            }
+          } catch (_) {
+            ConnectionUtils.markOfflineHint();
+            break;
+          }
+          if (attempt < 2) {
+            await Future.delayed(const Duration(milliseconds: 250));
+          }
+        }
+        if (!postPayFetchedFresh) {
+          try {
+            postPaySnap = await doc.reference
+                .get(const GetOptions(source: Source.cache))
+                .timeout(const Duration(seconds: 2));
+          } catch (_) {}
+        }
+      } else {
+        try {
+          postPaySnap = await doc.reference
+              .get(const GetOptions(source: Source.cache))
+              .timeout(const Duration(seconds: 2));
+        } catch (_) {}
+      }
+      final rawPostPayData =
           postPaySnap.data() as Map<String, dynamic>? ?? freshData;
+      final postPayData = Map<String, dynamic>.from(rawPostPayData);
+
+      final finalizedIds =
+          (paymentResult['finalizedOrderIds'] as List?)
+              ?.map((e) => e.toString())
+              .toSet() ??
+          const <String>{};
+      final alreadyPaidIds =
+          (paymentResult['alreadyPaidOrderIds'] as List?)
+              ?.map((e) => e.toString())
+              .toSet() ??
+          const <String>{};
+      final serverConfirmedPayment =
+          finalizedIds.contains(doc.id) || alreadyPaidIds.contains(doc.id);
+
+      // Compute expected paid total from our committed tender so stale reads
+      // cannot under-report paidAmount as QAR 0.00.
+      final priorPaid = PosOrderLifecycle.paidAmountFromData(freshData);
+      final expectedPaid = priorPaid + payment.appliedAmount;
+      final expectedTotal = PosOrderLifecycle.totalAmountFromData(postPayData);
+      final expectedFullyPaid =
+          expectedTotal <= 0.005 || expectedPaid >= expectedTotal - 0.01;
+      if (serverConfirmedPayment &&
+          PosOrderLifecycle.paidAmountFromData(postPayData) + 0.005 <
+              expectedPaid) {
+        postPayData['paidAmount'] = expectedPaid;
+        postPayData['amountPaid'] = expectedPaid;
+        postPayData['collectedAmount'] = expectedPaid;
+        postPayData['receivedAmount'] = expectedPaid;
+        postPayData['balanceDue'] =
+            expectedFullyPaid ? 0.0 : (expectedTotal - expectedPaid).clamp(0.0, double.infinity);
+        postPayData['isPaid'] = expectedFullyPaid;
+        postPayData['paymentStatus'] = expectedFullyPaid
+            ? PosOrderLifecycle.paymentPaid
+            : PosOrderLifecycle.paymentPartial;
+        postPayData['paymentMethod'] = payment.isSplit
+            ? 'split'
+            : (payment.paymentMode.isNotEmpty ? payment.paymentMode : 'cash');
+      }
+
+      final isPostPayFullyPaid = paymentOfflineQueued ||
+          alreadyPaidIds.contains(doc.id) ||
+          _isDeliveryOrderPaymentCaptured(postPayData) ||
+          (serverConfirmedPayment && expectedFullyPaid);
+      if (targetStatus == AppConstants.statusPreparing && !isPostPayFullyPaid) {
+        final paidNow = PosOrderLifecycle.paidAmountFromData(postPayData);
+        final totalNow = PosOrderLifecycle.totalAmountFromData(postPayData);
+        final dueNow = PosOrderLifecycle.outstandingAmount(postPayData);
+        debugPrint(
+          'ℹ️ Partial payment recorded (${CurrencyFormatter.format(paidNow)} / ${CurrencyFormatter.format(totalNow)}). Remaining ${CurrencyFormatter.format(dueNow)}.',
+        );
+        if (mounted) {
+          unawaited(PrintingService.autoPrintReceiptAfterPayment(
+            context,
+            orderId: doc.id,
+            overrideData: postPayData,
+            showFeedback: false,
+          ));
+        }
+        return;
+      }
       final alreadyTargetStatus =
           AppConstants.normalizeStatus(postPayData['status']?.toString()) ==
               targetStatus;
@@ -3319,7 +3428,12 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
               'poscollect_${doc.id}_${DateTime.now().microsecondsSinceEpoch}',
           actor: PosService.actorFromScope(userScope),
           extraUpdates: extraUpdates,
+          cachedOrderData: postPayData,
+          preferOffline:
+              paymentOfflineQueued || isKnownOfflineOrder || !online || fetchTimedOut,
         );
+        postPayData['status'] = targetStatus;
+        postPayData['orderStatus'] = targetStatus;
       }
 
       // 4. Enqueue inventory deduction
@@ -3338,23 +3452,13 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         unawaited(PrintingService.autoPrintReceiptAfterPayment(
           context,
           orderId: doc.id,
+          overrideData: postPayData,
           showFeedback: false,
         ));
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Row(
-              children: [
-                const Icon(Icons.check_circle, color: Colors.white),
-                const SizedBox(width: 8),
-                Text(targetStatus == AppConstants.statusDelivered
-                    ? 'Payment collected & order delivered!'
-                    : 'Payment collected & order handed off!'),
-              ],
-            ),
-            backgroundColor: Colors.green.shade700,
-            duration: const Duration(seconds: 2),
-          ),
-        );
+        if (targetStatus == AppConstants.statusPreparing &&
+            PrinterConfigService.instance.autoPrintKotOnAccept) {
+          unawaited(PrintingService.printKOT(context, postPaySnap));
+        }
       }
     } catch (e, stack) {
       debugPrint('DeliveryOrdersPanel payment collection failed: $e\n$stack');
@@ -3392,6 +3496,17 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
       configs: widget.aggregatorConfigs,
     );
 
+    // Defense-in-depth: an unpaid kiosk order must be collected at the cashier
+    // before it can move into Preparing.
+    if (PosOrderLifecycle.isUnpaidKioskOrder(data) &&
+        (newStatus == AppConstants.statusPreparing ||
+            newStatus == AppConstants.statusPrepared ||
+            newStatus == AppConstants.statusServed ||
+            newStatus == AppConstants.statusCollected)) {
+      await _collectPaymentForOrder(doc, targetStatus: AppConstants.statusPreparing);
+      return false;
+    }
+
     // Defense-in-depth: if handoff/collected/delivered is requested for an unpaid order,
     // force the complete payment dialog and ledger finalization pipeline.
     if (newStatus == AppConstants.statusCollected &&
@@ -3417,13 +3532,53 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
     }
 
     final userScope = context.read<UserScopeService>();
+    final messenger = ScaffoldMessenger.maybeOf(context);
     setState(() => _isUpdating = true);
     try {
-      final freshDoc = await doc.reference.get();
-      if (!freshDoc.exists) {
-        throw Exception('Order was already removed by another device.');
+      Map<String, dynamic> freshData = data;
+      final isKnownOfflineOrder = data['offlineCreated'] == true &&
+          data['offlineSyncStatus'] != 'synced';
+      final online = isKnownOfflineOrder
+          ? false
+          : await ConnectionUtils.hasInternetConnection();
+      var fetchTimedOut = false;
+      if (online) {
+        try {
+          final freshDoc = await doc.reference
+              .get()
+              .timeout(const Duration(seconds: 3));
+          if (!freshDoc.exists) {
+            throw Exception('Order was already removed by another device.');
+          }
+          freshData = freshDoc.data() as Map<String, dynamic>? ?? data;
+        } catch (fetchErr) {
+          final errText = fetchErr.toString().toLowerCase();
+          if (errText.contains('already removed')) rethrow;
+          fetchTimedOut = true;
+          ConnectionUtils.markOfflineHint();
+          try {
+            final cacheDoc = await doc.reference
+                .get(const GetOptions(source: Source.cache))
+                .timeout(const Duration(seconds: 2));
+            if (cacheDoc.exists && cacheDoc.data() != null) {
+              freshData = cacheDoc.data() as Map<String, dynamic>;
+            }
+          } catch (_) {
+            // Keep existing snapshot data so the cashier can still accept offline.
+          }
+        }
+      } else {
+        try {
+          final cacheDoc = await doc.reference
+              .get(const GetOptions(source: Source.cache))
+              .timeout(const Duration(seconds: 2));
+          if (cacheDoc.exists && cacheDoc.data() != null) {
+            freshData = cacheDoc.data() as Map<String, dynamic>;
+          }
+        } catch (_) {
+          // Keep existing snapshot data so offline accept + receipt print never stalls.
+        }
       }
-      final freshData = freshDoc.data() as Map<String, dynamic>? ?? {};
       if (_isTerminalOrderData(freshData)) {
         throw Exception('Order is already closed and cannot be updated.');
       }
@@ -3456,7 +3611,8 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         },
       };
 
-      await PosFirestoreMutationService.instance.transitionOrder(
+      final transitionResult =
+          await PosFirestoreMutationService.instance.transitionOrder(
         orderId: doc.id,
         action: newStatus,
         operationId:
@@ -3464,7 +3620,13 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         actor: PosService.actorFromScope(userScope),
         extraUpdates: extraUpdates.isEmpty ? null : extraUpdates,
         releaseAssignedRiderOnCompletion: true,
+        cachedOrderData: freshData,
+        preferOffline: isKnownOfflineOrder || !online || fetchTimedOut,
       );
+      if (transitionResult['offlineQueued'] == true && mounted) {
+        final isAccept = newStatus == AppConstants.statusPreparing;
+        /* snackbar suppressed in POS */
+      }
       return true;
     } catch (e) {
       if (mounted) {
@@ -3490,9 +3652,39 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
     if (!mounted) return;
     setState(() => _isUpdating = true);
     try {
-      final latest = await doc.reference.get();
-      final latestData = latest.data() as Map<String, dynamic>? ?? {};
-      if (!latest.exists || _isTerminalOrderData(latestData)) {
+      DocumentSnapshot latest = doc;
+      Map<String, dynamic> latestData = data;
+      final isKnownOfflineOrder = data['offlineCreated'] == true &&
+          data['offlineSyncStatus'] != 'synced';
+      final online = isKnownOfflineOrder
+          ? false
+          : await ConnectionUtils.hasInternetConnection();
+      if (online) {
+        try {
+          latest = await doc.reference
+              .get()
+              .timeout(const Duration(seconds: 3));
+          if (!latest.exists) {
+            throw Exception('This order was already handled on another device.');
+          }
+          latestData = latest.data() as Map<String, dynamic>? ?? data;
+        } catch (fetchErr) {
+          if (fetchErr.toString().toLowerCase().contains('already handled')) {
+            rethrow;
+          }
+          ConnectionUtils.markOfflineHint();
+          try {
+            final cacheDoc = await doc.reference
+                .get(const GetOptions(source: Source.cache))
+                .timeout(const Duration(seconds: 2));
+            if (cacheDoc.exists && cacheDoc.data() != null) {
+              latest = cacheDoc;
+              latestData = cacheDoc.data() as Map<String, dynamic>;
+            }
+          } catch (_) {}
+        }
+      }
+      if (_isTerminalOrderData(latestData)) {
         throw Exception('This order was already handled on another device.');
       }
       final isPaid = _isDeliveryOrderPaymentCaptured(latestData);
@@ -3525,13 +3717,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         ));
       }
       if (!mounted) return;
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(isPaid
-              ? 'Order cancelled & refund issued'
-              : 'Stale unpaid order cancelled'),
-        ),
-      );
+      /* snackbar suppressed in POS */
       widget.onClose();
     } catch (e) {
       if (mounted) {
@@ -3639,13 +3825,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
       );
       if (result == null || !mounted) return;
       widget.onClose();
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            formatForceClearSummary(result, tableName: tableName ?? tableId),
-          ),
-        ),
-      );
+      /* snackbar suppressed in POS */
     } catch (e) {
       if (mounted) {
         showAppErrorDialog(
@@ -3716,9 +3896,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
       widget.onSwitchToPos();
 
       if (!mounted) return;
-      messenger.showSnackBar(
-        const SnackBar(content: Text('Order loaded into cart')),
-      );
+      /* snackbar suppressed in POS */
     } catch (e) {
       if (!mounted) return;
       showAppErrorDialog(context, Exception(PosService.displayError(e)));
@@ -3752,8 +3930,7 @@ class _DeliveryOrderGridCard extends StatelessWidget {
     final customerName = data['customerName']?.toString() ?? 'Customer';
     final customerPhone = data['customerPhone']?.toString().trim() ?? '';
     final totalAmount = _numberOrZero(data['totalAmount']);
-    final tableNum =
-        data['tableNumber']?.toString() ?? data['tableName']?.toString();
+    final tableNum = displayablePosTableLabel(data);
     final source = AggregatorService.sourceFromOrder(data).isNotEmpty
         ? AggregatorService.sourceFromOrder(data)
         : 'unknown';
@@ -3823,7 +4000,7 @@ class _DeliveryOrderGridCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 6),
-          if (tableNum != null && tableNum.trim().isNotEmpty)
+          if (tableNum != null)
             Container(
               margin: const EdgeInsets.only(bottom: 4),
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -3832,7 +4009,7 @@ class _DeliveryOrderGridCard extends StatelessWidget {
                 borderRadius: BorderRadius.circular(4),
               ),
               child: Text(
-                'TABLE $tableNum',
+                tableNum,
                 style: const TextStyle(
                   fontSize: 9,
                   fontWeight: FontWeight.bold,
@@ -3881,17 +4058,60 @@ class _DeliveryOrderGridCard extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
           ],
-          const SizedBox(height: 6),
-          Text(
-            '${AppConstants.currencySymbol}${totalAmount.toStringAsFixed(2)}',
-            style: const TextStyle(
-              fontWeight: FontWeight.bold,
-              fontSize: 14,
-              color: Color(0xFF8AB4F8),
-            ),
+          const Spacer(),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Flexible(
+                child: Text(
+                  '${AppConstants.currencySymbol}${totalAmount.toStringAsFixed(2)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                    color: colors.primary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              _buildStatusBadge(status),
+            ],
           ),
-          const SizedBox(height: 8),
-          _buildStatusBadge(status),
+          if (data['offlineSyncStatus'] == 'pending_upload' ||
+              data['offlineUpdated'] == true ||
+              (data['offlineCreated'] == true &&
+                  data['offlineSyncStatus'] != 'synced')) ...[
+            const SizedBox(height: 4),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: Colors.amber.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(
+                  color: Colors.amber.shade700.withValues(alpha: 0.6),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.cloud_off_rounded,
+                      size: 10, color: Colors.amber.shade800),
+                  const SizedBox(width: 3),
+                  Text(
+                    'PENDING SYNC',
+                    style: TextStyle(
+                      fontSize: 9,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.amber.shade800,
+                      letterSpacing: 0.3,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -3984,7 +4204,7 @@ class _DeliveryOrderGridCard extends StatelessWidget {
         break;
       case AppConstants.statusPaid:
       case AppConstants.statusCollected:
-        badgeColor = const Color(0xFF8AB4F8);
+        badgeColor = AppThemeColors.defaultPrimary;
         break;
       default:
         badgeColor = Colors.teal;

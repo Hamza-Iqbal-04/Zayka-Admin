@@ -19,6 +19,7 @@ import '../../Models/IngredientModel.dart';
 import '../../services/ingredients/ingredient_service.dart';
 import '../../services/ingredients/recipe_validation_service.dart';
 import '../../services/core/app_feature_service.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../services/inventory/inventory_service.dart';
@@ -5779,18 +5780,29 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     final filterService = context.watch<BranchFilterService>();
     final currentBranch = filterService.selectedBranchId ??
         (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '');
+    final effectiveBranchIds =
+        filterService.getFilterBranchIds(userScope.branchIds);
+    final isSuperAdminScope =
+        (userScope.isSuperAdmin || userScope.isDevAdmin) &&
+            effectiveBranchIds.isEmpty;
 
     return StreamBuilder<QuerySnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection('promoSales')
-          .where('isActive', isEqualTo: true)
-          .snapshots(),
+      stream: BranchQuerySnapshotHelper.streamByBranches(
+        baseQuery: FirebaseFirestore.instance.collection('promoSales'),
+        branchIds: effectiveBranchIds,
+        isSuperAdmin: isSuperAdminScope,
+        filter: (doc) => doc.data()['isActive'] == true,
+        operation: 'DishEditScreenLarge.activePromoSales',
+      ),
       builder: (context, salesSnapshot) {
         return StreamBuilder<QuerySnapshot>(
-          stream: FirebaseFirestore.instance
-              .collection('combos')
-              .where('isActive', isEqualTo: true)
-              .snapshots(),
+          stream: BranchQuerySnapshotHelper.streamByBranches(
+            baseQuery: FirebaseFirestore.instance.collection('combos'),
+            branchIds: effectiveBranchIds,
+            isSuperAdmin: isSuperAdminScope,
+            filter: (doc) => doc.data()['isActive'] == true,
+            operation: 'DishEditScreenLarge.activeCombos',
+          ),
           builder: (context, combosSnapshot) {
             if (salesSnapshot.connectionState == ConnectionState.waiting ||
                 combosSnapshot.connectionState == ConnectionState.waiting) {

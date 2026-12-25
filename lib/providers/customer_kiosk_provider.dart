@@ -6,7 +6,11 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../Models/promo_models.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
+import '../../services/promotions/discount_engine.dart';
+import '../../utils/qatar_phone_validator.dart';
 import '../services/pos/pos_models.dart';
 
 // ── Enums ──────────────────────────────────────────────────────────────────────
@@ -56,6 +60,12 @@ class KioskCartItem {
   final String? selectedDrink;
   final String? selectedSide;
   final List<String> removedIngredients;
+  // Firestore `combos` collection deal reference (distinct from `menu_items`)
+  final bool isComboDeal;
+  final String? comboDealId;
+  final int? maxQuantityPerOrder;
+  final double? taxPercent;
+  final bool? isTaxInclusive;
 
   KioskCartItem({
     required this.productId,
@@ -74,9 +84,14 @@ class KioskCartItem {
     this.selectedDrink,
     this.selectedSide,
     this.removedIngredients = const [],
+    this.isComboDeal = false,
+    this.comboDealId,
+    this.maxQuantityPerOrder,
+    this.taxPercent,
+    this.isTaxInclusive,
   });
 
-  bool get isCombo => comboType != KioskComboMealType.none;
+  bool get isCombo => isComboDeal || comboType != KioskComboMealType.none;
 
   double get unitPrice {
     final addonTotal =
@@ -101,6 +116,11 @@ class KioskCartItem {
     String? selectedDrink,
     String? selectedSide,
     List<String>? removedIngredients,
+    bool? isComboDeal,
+    String? comboDealId,
+    int? maxQuantityPerOrder,
+    double? taxPercent,
+    bool? isTaxInclusive,
   }) {
     return KioskCartItem(
       productId: productId,
@@ -119,6 +139,11 @@ class KioskCartItem {
       selectedDrink: selectedDrink ?? this.selectedDrink,
       selectedSide: selectedSide ?? this.selectedSide,
       removedIngredients: removedIngredients ?? this.removedIngredients,
+      isComboDeal: isComboDeal ?? this.isComboDeal,
+      comboDealId: comboDealId ?? this.comboDealId,
+      maxQuantityPerOrder: maxQuantityPerOrder ?? this.maxQuantityPerOrder,
+      taxPercent: taxPercent ?? this.taxPercent,
+      isTaxInclusive: isTaxInclusive ?? this.isTaxInclusive,
     );
   }
 
@@ -126,6 +151,9 @@ class KioskCartItem {
   PosCartItem toPosCartItem() {
     final parts = <String>[];
     if (notes.trim().isNotEmpty) parts.add(notes.trim());
+    if (isComboDeal && !notes.contains('[Combo Deal]')) {
+      parts.add('[Combo Deal]');
+    }
     if (comboType == KioskComboMealType.mediumMeal) parts.add('[Medium Meal]');
     if (comboType == KioskComboMealType.largeMeal) parts.add('[Large Meal]');
     if (selectedSide != null && selectedSide!.trim().isNotEmpty) parts.add('Side: ${selectedSide!.trim()}');
@@ -146,6 +174,8 @@ class KioskCartItem {
       notes: fullNotes,
       addons: List<PosAddon>.from(addons),
       dishCost: dishCost,
+      taxPercent: taxPercent ?? 0.0,
+      isTaxInclusive: isTaxInclusive ?? false,
     );
   }
 }
@@ -182,20 +212,29 @@ class CustomerKioskProvider extends ChangeNotifier {
   // ── Payment state ──
   KioskPaymentChoice _paymentChoice = KioskPaymentChoice.none;
   KioskGatewayStatus _gatewayStatus = KioskGatewayStatus.idle;
+  bool _isSubmittingOrder = false;
   String? _gatewayTransactionId;
   String? _gatewayErrorMessage;
 
   StreamSubscription<bool>? _branchStatusSub;
+  StreamSubscription<List<PromoSaleModel>>? _promoSalesSub;
+  List<PromoSaleModel> _activePromoSales = const [];
 
   // ── Cart state ──
   final List<KioskCartItem> _cartItems = [];
 
   // ── Last submitted order ──
   String? _lastOrderId;
+  double? _lastOrderTotal;
+  int? _lastOrderItemCount;
+  String? _lastOrderPhone;
+  KioskOrderType? _lastOrderType;
+  String? _lastOrderTableName;
 
   @override
   void dispose() {
     _branchStatusSub?.cancel();
+    _promoSalesSub?.cancel();
     super.dispose();
   }
 
@@ -215,6 +254,13 @@ class CustomerKioskProvider extends ChangeNotifier {
   String get customerPhone => _customerPhone;
   bool get isBranchOpen => _isBranchOpen;
   String? get lastOrderId => _lastOrderId;
+  double? get lastOrderTotal => _lastOrderTotal;
+  int? get lastOrderItemCount => _lastOrderItemCount;
+  String? get lastOrderPhone => _lastOrderPhone;
+  KioskOrderType? get lastOrderType => _lastOrderType;
+  String? get lastOrderTableName => _lastOrderTableName;
+  bool get hasValidCustomerPhone =>
+      QatarPhoneValidator.isValidQatarMobile(_customerPhone);
   KioskSettings get settings => _settings;
 
   bool get isAccessibilityMode => _isAccessibilityMode;
@@ -225,7 +271,9 @@ class CustomerKioskProvider extends ChangeNotifier {
 
   KioskPaymentChoice get paymentChoice => _paymentChoice;
   KioskGatewayStatus get gatewayStatus => _gatewayStatus;
+  bool get isSubmittingOrder => _isSubmittingOrder;
   bool get isPaymentInProgress =>
+      _isSubmittingOrder ||
       _gatewayStatus == KioskGatewayStatus.connecting ||
       _gatewayStatus == KioskGatewayStatus.waitingForCard ||
       _gatewayStatus == KioskGatewayStatus.processing;
@@ -239,13 +287,81 @@ class CustomerKioskProvider extends ChangeNotifier {
   int get itemCount =>
       _cartItems.fold(0, (acc, item) => acc + item.quantity);
 
+  List<PromoSaleModel> get activePromoSales =>
+      List.unmodifiable(_activePromoSales);
+
+  void setActivePromoSales(List<PromoSaleModel> sales) {
+    _activePromoSales = List<PromoSaleModel>.unmodifiable(sales);
+    notifyListeners();
+  }
+
+  PromoEvaluationResult get activePromoResult {
+    if (_cartItems.isEmpty || _activePromoSales.isEmpty) {
+      return PromoEvaluationResult.none;
+    }
+    final lines = _cartItems
+        .map((i) => DiscountCartLine(
+              productId: i.productId,
+              categoryId: i.categoryId,
+              unitPrice: i.unitPrice,
+              quantity: i.quantity,
+              lineSubtotal: i.subtotal,
+              isComboDeal: i.isComboDeal,
+            ))
+        .toList();
+    return DiscountEngine.evaluatePromoSales(
+      sales: _activePromoSales,
+      lines: lines,
+      subtotal: subtotal,
+      channel: 'kiosk',
+      nowQatar: TimeUtils.nowQatar(),
+    );
+  }
+
+  double get discountAmount => activePromoResult.discountAmount;
+
+  EffectiveTaxResult get _effectiveTaxResult {
+    if (_cartItems.isEmpty) {
+      return const EffectiveTaxResult(
+        exclusiveTax: 0.0,
+        inclusiveTax: 0.0,
+        totalTax: 0.0,
+        discountScale: 1.0,
+      );
+    }
+    double rawExclusive = 0.0;
+    double rawInclusive = 0.0;
+    for (final item in _cartItems) {
+      final pct = item.taxPercent ?? _settings.taxPercent;
+      if (pct <= 0) continue;
+      final isInclusive = item.isTaxInclusive ?? false;
+      if (isInclusive) {
+        rawInclusive += item.subtotal * (pct / (100.0 + pct));
+      } else {
+        rawExclusive += item.subtotal * (pct / 100.0);
+      }
+    }
+    return DiscountEngine.computeEffectiveTax(
+      subtotal: subtotal,
+      orderDiscount: discountAmount,
+      exclusiveTax: rawExclusive,
+      inclusiveTax: rawInclusive,
+    );
+  }
+
   double get subtotal =>
       double.parse(_cartItems.fold(0.0, (acc, item) => acc + item.subtotal).toStringAsFixed(2));
 
   double get taxAmount =>
-      double.parse((subtotal * _settings.taxPercent / 100).toStringAsFixed(2)).clamp(0.0, 999999.0);
+      _effectiveTaxResult.exclusiveTax.clamp(0.0, 999999.0);
 
-  double get total => double.parse((subtotal + taxAmount).toStringAsFixed(2));
+  double get inclusiveTaxAmount =>
+      _effectiveTaxResult.inclusiveTax.clamp(0.0, 999999.0);
+
+  double get total => double.parse(
+        ((subtotal - discountAmount).clamp(0.0, double.infinity) + taxAmount)
+            .toStringAsFixed(2),
+      );
 
   // ── Session control ───────────────────────────────────────────────────────────
 
@@ -262,6 +378,11 @@ class CustomerKioskProvider extends ChangeNotifier {
     _currentPage = KioskPage.attract;
     _cartItems.clear();
     _lastOrderId = null;
+    _lastOrderTotal = null;
+    _lastOrderItemCount = null;
+    _lastOrderPhone = null;
+    _lastOrderType = null;
+    _lastOrderTableName = null;
     _tableNumber = null;
     _selectedTableId = null;
     _selectedTableName = null;
@@ -274,6 +395,7 @@ class CustomerKioskProvider extends ChangeNotifier {
     _inactivityWarningVisible = false;
     _paymentChoice = KioskPaymentChoice.none;
     _gatewayStatus = KioskGatewayStatus.idle;
+    _isSubmittingOrder = false;
     _gatewayTransactionId = null;
     _gatewayErrorMessage = null;
     
@@ -281,11 +403,34 @@ class CustomerKioskProvider extends ChangeNotifier {
       _branchStatusSub?.cancel();
       _branchStatusSub = CustomerKioskService.instance
           .watchBranchStatus(branchId)
-          .listen((isOpen) {
-        _isBranchOpen = isOpen;
-        notifyListeners();
-      });
+          .listen(
+        (isOpen) {
+          _isBranchOpen = isOpen;
+          notifyListeners();
+        },
+        onError: (_) {
+          _isBranchOpen = false;
+          notifyListeners();
+        },
+      );
     } catch (_) {}
+
+    try {
+      _promoSalesSub?.cancel();
+      _promoSalesSub = CustomerKioskService.instance
+          .watchActivePromoSales([branchId])
+          .listen(
+        (sales) {
+          _activePromoSales = sales;
+          notifyListeners();
+        },
+        onError: (e) {
+          debugPrint('⚠️ Kiosk promo sales stream error: $e');
+        },
+      );
+    } catch (e) {
+      debugPrint('⚠️ Failed to subscribe to kiosk promo sales: $e');
+    }
 
     notifyListeners();
   }
@@ -294,7 +439,13 @@ class CustomerKioskProvider extends ChangeNotifier {
     _isActive = false;
     _activeBranchId = '';
     _cartItems.clear();
+    _activePromoSales = const [];
     _lastOrderId = null;
+    _lastOrderTotal = null;
+    _lastOrderItemCount = null;
+    _lastOrderPhone = null;
+    _lastOrderType = null;
+    _lastOrderTableName = null;
     _tableNumber = null;
     _selectedTableId = null;
     _selectedTableName = null;
@@ -306,9 +457,12 @@ class CustomerKioskProvider extends ChangeNotifier {
     _inactivityWarningVisible = false;
     _paymentChoice = KioskPaymentChoice.none;
     _gatewayStatus = KioskGatewayStatus.idle;
+    _isSubmittingOrder = false;
     
     _branchStatusSub?.cancel();
     _branchStatusSub = null;
+    _promoSalesSub?.cancel();
+    _promoSalesSub = null;
     
     notifyListeners();
   }
@@ -364,9 +518,17 @@ class CustomerKioskProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setSubmittingOrder(bool submitting) {
+    if (_isSubmittingOrder == submitting) return;
+    _isSubmittingOrder = submitting;
+    if (submitting) _inactivityWarningVisible = false;
+    notifyListeners();
+  }
+
   void resetPayment() {
     _paymentChoice = KioskPaymentChoice.none;
     _gatewayStatus = KioskGatewayStatus.idle;
+    _isSubmittingOrder = false;
     _gatewayTransactionId = null;
     _gatewayErrorMessage = null;
     notifyListeners();
@@ -375,7 +537,12 @@ class CustomerKioskProvider extends ChangeNotifier {
   // ── Navigation ────────────────────────────────────────────────────────────────
 
   void goToPage(KioskPage page) {
-    _currentPage = page;
+    // Single-flow Chowking kiosk skips Dine-In / Takeaway selection and goes
+    // directly to the menu.
+    _currentPage = page == KioskPage.diningOption ? KioskPage.menu : page;
+    if (page == KioskPage.diningOption || page == KioskPage.menu) {
+      _orderType = KioskOrderType.takeaway;
+    }
     _inactivityWarningVisible = false;
     notifyListeners();
   }
@@ -464,25 +631,63 @@ class CustomerKioskProvider extends ChangeNotifier {
 
   // ── Cart operations ───────────────────────────────────────────────────────────
 
+  int _comboDealQuantityInCart(String comboDealId, {int? excludeIndex}) {
+    final targetId = comboDealId.trim();
+    if (targetId.isEmpty) return 0;
+    int total = 0;
+    for (int i = 0; i < _cartItems.length; i++) {
+      if (excludeIndex != null && i == excludeIndex) continue;
+      final ci = _cartItems[i];
+      if (!ci.isComboDeal) continue;
+      final cid = (ci.comboDealId ?? ci.productId).trim();
+      if (cid == targetId) total += ci.quantity;
+    }
+    return total;
+  }
+
   void addItem(KioskCartItem item) {
     if (item.productId.trim().isEmpty) return;
 
-    // Merge if same product + same combo type + same addons + same removals + same drink/side
+    int qtyToAdd = item.quantity;
+    if (item.isComboDeal &&
+        item.maxQuantityPerOrder != null &&
+        item.maxQuantityPerOrder! > 0) {
+      final cid = (item.comboDealId ?? item.productId).trim();
+      final existingComboQty = _comboDealQuantityInCart(cid);
+      final remaining = item.maxQuantityPerOrder! - existingComboQty;
+      if (remaining <= 0) {
+        debugPrint(
+            '⚠️ Combo "$cid" reached maxQuantityPerOrder (${item.maxQuantityPerOrder})');
+        return;
+      }
+      if (qtyToAdd > remaining) qtyToAdd = remaining;
+    }
+
+    // Merge only if product, combo deal, combo upgrade, drink/side, removals,
+    // notes, and add-ons (including add-on quantities) all match exactly.
+    final normalizedNotes = item.notes.trim();
     final existingIndex = _cartItems.indexWhere((i) {
       if (i.productId != item.productId) return false;
+      if (i.isComboDeal != item.isComboDeal) return false;
+      if (i.comboDealId != item.comboDealId) return false;
       if (i.comboType != item.comboType) return false;
       if (i.selectedDrink != item.selectedDrink) return false;
       if (i.selectedSide != item.selectedSide) return false;
+      if (i.notes.trim() != normalizedNotes) return false;
       if (i.removedIngredients.length != item.removedIngredients.length) return false;
       if (i.addons.length != item.addons.length) return false;
 
-      // Sort addons by name to ensure consistent matching regardless of order
-      final iAddons = List.from(i.addons)..sort((a, b) => a.name.compareTo(b.name));
-      final itemAddons = List.from(item.addons)..sort((a, b) => a.name.compareTo(b.name));
+      // Sort addons by canonical name/id so order never prevents merging
+      final iAddons = List<PosAddon>.from(i.addons)
+        ..sort((a, b) => '${a.id ?? ''}:${a.name}'.compareTo('${b.id ?? ''}:${b.name}'));
+      final itemAddons = List<PosAddon>.from(item.addons)
+        ..sort((a, b) => '${a.id ?? ''}:${a.name}'.compareTo('${b.id ?? ''}:${b.name}'));
 
       for (int k = 0; k < iAddons.length; k++) {
-        if (iAddons[k].name != itemAddons[k].name ||
-            iAddons[k].price != itemAddons[k].price) {
+        if (iAddons[k].id != itemAddons[k].id ||
+            iAddons[k].name != itemAddons[k].name ||
+            iAddons[k].price != itemAddons[k].price ||
+            iAddons[k].count != itemAddons[k].count) {
           return false;
         }
       }
@@ -495,7 +700,7 @@ class CustomerKioskProvider extends ChangeNotifier {
       return true;
     });
 
-    final potentialNewTotal = itemCount + item.quantity;
+    final potentialNewTotal = itemCount + qtyToAdd;
     if (potentialNewTotal > 100) {
       debugPrint('⚠️ Kiosk cart full (max 100 items total)');
       return;
@@ -503,13 +708,15 @@ class CustomerKioskProvider extends ChangeNotifier {
 
     if (existingIndex != -1) {
       _cartItems[existingIndex].quantity =
-          (_cartItems[existingIndex].quantity + item.quantity).clamp(1, 99);
+          (_cartItems[existingIndex].quantity + qtyToAdd).clamp(1, 99);
     } else {
       if (_cartItems.length >= 50) {
         debugPrint('⚠️ Kiosk cart full (max 50 unique items)');
         return;
       }
-      _cartItems.add(item);
+      _cartItems.add(
+        qtyToAdd == item.quantity ? item : item.copyWith(quantity: qtyToAdd),
+      );
     }
     notifyListeners();
   }
@@ -526,13 +733,25 @@ class CustomerKioskProvider extends ChangeNotifier {
     if (qty <= 0) {
       _cartItems.removeAt(index);
     } else {
-      final itemOldQty = _cartItems[index].quantity;
-      final difference = qty - itemOldQty;
+      final cartItem = _cartItems[index];
+      int targetQty = qty.clamp(1, 99);
+      if (cartItem.isComboDeal &&
+          cartItem.maxQuantityPerOrder != null &&
+          cartItem.maxQuantityPerOrder! > 0) {
+        final cid = (cartItem.comboDealId ?? cartItem.productId).trim();
+        final otherComboQty = _comboDealQuantityInCart(cid, excludeIndex: index);
+        final maxForLine = (cartItem.maxQuantityPerOrder! - otherComboQty)
+            .clamp(0, 99);
+        if (maxForLine <= 0) return;
+        if (targetQty > maxForLine) targetQty = maxForLine;
+      }
+      final itemOldQty = cartItem.quantity;
+      final difference = targetQty - itemOldQty;
       if (itemCount + difference > 100) {
         debugPrint('⚠️ Kiosk cart full (max 100 items total)');
         return;
       }
-      _cartItems[index].quantity = qty.clamp(1, 99);
+      cartItem.quantity = targetQty;
     }
     notifyListeners();
   }
@@ -553,8 +772,14 @@ class CustomerKioskProvider extends ChangeNotifier {
     _customerName = '';
     _customerPhone = '';
     _lastOrderId = null;
+    _lastOrderTotal = null;
+    _lastOrderItemCount = null;
+    _lastOrderPhone = null;
+    _lastOrderType = null;
+    _lastOrderTableName = null;
     _paymentChoice = KioskPaymentChoice.none;
     _gatewayStatus = KioskGatewayStatus.idle;
+    _isSubmittingOrder = false;
     _gatewayTransactionId = null;
     _gatewayErrorMessage = null;
     _inactivityWarningVisible = false;
@@ -563,9 +788,22 @@ class CustomerKioskProvider extends ChangeNotifier {
 
   // ── Order completion ─────────────────────────────────────────────────────────
 
-  void onOrderPlaced(String orderId) {
+  void onOrderPlaced(
+    String orderId, {
+    double? totalAmount,
+    int? itemCount,
+    String? customerPhone,
+    KioskOrderType? orderType,
+    String? tableName,
+  }) {
     _lastOrderId = orderId;
+    _lastOrderTotal = totalAmount ?? total;
+    _lastOrderItemCount = itemCount ?? this.itemCount;
+    _lastOrderPhone = customerPhone ?? _customerPhone;
+    _lastOrderType = orderType ?? _orderType;
+    _lastOrderTableName = tableName ?? _selectedTableName ?? _tableNumber;
     _activeDraftOperationId = null;
+    _isSubmittingOrder = false;
     _cartItems.clear();
     _currentPage = KioskPage.confirmation;
     _inactivityWarningVisible = false;
@@ -574,6 +812,11 @@ class CustomerKioskProvider extends ChangeNotifier {
 
   void resetAfterConfirmation() {
     _lastOrderId = null;
+    _lastOrderTotal = null;
+    _lastOrderItemCount = null;
+    _lastOrderPhone = null;
+    _lastOrderType = null;
+    _lastOrderTableName = null;
     _tableNumber = null;
     _selectedTableId = null;
     _selectedTableName = null;
@@ -585,6 +828,7 @@ class CustomerKioskProvider extends ChangeNotifier {
     _orderType = KioskOrderType.takeaway;
     _paymentChoice = KioskPaymentChoice.none;
     _gatewayStatus = KioskGatewayStatus.idle;
+    _isSubmittingOrder = false;
     _gatewayTransactionId = null;
     _gatewayErrorMessage = null;
     _inactivityWarningVisible = false;

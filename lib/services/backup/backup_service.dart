@@ -64,6 +64,11 @@ const List<String> _kCoreCollections = [
   // Finance & Wallets
   'expenses',
   'company_wallets',
+  'company_wallet_transactions',
+  'wallet_accounts',
+  'wallet_transactions',
+  'wallet_holds',
+  'wallet_topups',
   // Settings & System Config
   'settings',
   'aggregators',
@@ -73,6 +78,7 @@ const List<String> _kCoreCollections = [
   'timingTemplates',
   // Customers & QR
   'clients',
+  'marketing_campaigns',
   'qr_sessions',
   'qr_tokens',
   // Audit Logs
@@ -88,13 +94,13 @@ const List<String> _kCoreCollections = [
 /// Collections that have sub-collections.
 const Map<String, List<String>> _kSubCollections = {
   'clients': ['addresses'],
+  'marketing_campaigns': ['recipients'],
 };
 
 /// Collections with single `branchId` field.
 const Set<String> _kSingleBranchCollections = {
   'orders',
   'Orders',
-  'promoSales',
   'expenses',
   'attendance',
   'shifts',
@@ -113,17 +119,19 @@ const Set<String> _kArrayBranchCollections = {
   'menu_items',
   'menu_categories',
   'combos',
+  'promoSales',
+  'coupons',
   'recipes',
   'ingredients',
   'suppliers',
   'staff',
+  'marketing_campaigns',
 };
 
 /// Collections that can be date-filtered.
 const Set<String> _kDateFilteredCollections = {
   'orders',
   'Orders',
-  'promoSales',
 };
 
 class BackupService {

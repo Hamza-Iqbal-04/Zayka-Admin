@@ -4,7 +4,11 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../constants.dart';
+import '../../main.dart'; // UserScopeService
 import '../../services/kiosk/customer_kiosk_service.dart';
 import '../../theme/app_theme_tokens.dart';
 
@@ -45,9 +49,20 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
   KioskSettings _loadedSettings = const KioskSettings();
   StreamSubscription<KioskSettings>? _settingsSub;
 
+  bool _isSuperAdminScope = false;
+  List<String> _assignedBranchIds = const [];
+
   @override
   void initState() {
     super.initState();
+    try {
+      final scope = context.read<UserScopeService>();
+      _isSuperAdminScope = scope.isSuperAdmin;
+      _assignedBranchIds = scope.branchIds;
+      if (!_isSuperAdminScope && _assignedBranchIds.isNotEmpty) {
+        _selectedBranchId = _assignedBranchIds.first;
+      }
+    } catch (_) {}
     _loadSettingsForBranch(_selectedBranchId);
   }
 
@@ -194,6 +209,8 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
                 children: [
                   // ── Branch Scope Selector Bar ──
                   _buildBranchSelectorBar(colors, isDark),
+                  const SizedBox(height: 16),
+                  _buildStandaloneKioskUrlCard(isDark),
                   const SizedBox(height: 24),
 
                   // ── Row of Configuration Cards ──
@@ -236,6 +253,104 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
     );
   }
 
+  String _standaloneKioskUrl() {
+    final host = Uri.base.host.trim().toLowerCase();
+    final String base;
+    if (host.isEmpty ||
+        host == 'localhost' ||
+        host == '127.0.0.1' ||
+        host == 'qa-chowking.web.app' ||
+        host == 'qa-chowking.firebaseapp.com') {
+      base = 'https://chowking-kiosk.web.app';
+    } else if (host.startsWith('kiosk-') ||
+        host.startsWith('kiosk.') ||
+        host.endsWith('-kiosk.web.app')) {
+      base = '${Uri.base.scheme}://$host';
+    } else if (host.endsWith('.web.app') || host.endsWith('.firebaseapp.com')) {
+      base = 'https://kiosk-$host';
+    } else {
+      base = 'https://kiosk.$host';
+    }
+    if (_selectedBranchId.isEmpty) return base;
+    return '$base/?branch=${Uri.encodeQueryComponent(_selectedBranchId)}';
+  }
+
+  Widget _buildStandaloneKioskUrlCard(bool isDark) {
+    final url = _standaloneKioskUrl();
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF262626) : Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: isDark ? Colors.white10 : const Color(0xFFE5E7EB),
+        ),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.open_in_browser_rounded,
+            color: Color(0xFFC82313),
+            size: 22,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Standalone Kiosk App URL',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: isDark ? Colors.white : const Color(0xFF1A1A1A),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                SelectableText(
+                  url,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: isDark ? Colors.white70 : Colors.black54,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          OutlinedButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: url));
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Kiosk URL copied to clipboard.'),
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+            },
+            icon: const Icon(Icons.copy_rounded, size: 16),
+            label: const Text('Copy'),
+          ),
+          const SizedBox(width: 8),
+          ElevatedButton.icon(
+            onPressed: () async {
+              final uri = Uri.tryParse(url);
+              if (uri == null) return;
+              await launchUrl(uri, mode: LaunchMode.externalApplication);
+            },
+            icon: const Icon(Icons.open_in_new_rounded, size: 16),
+            label: const Text('Open'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFC82313),
+              foregroundColor: Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildBranchSelectorBar(dynamic colors, bool isDark) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
@@ -272,7 +387,43 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
                 .collection(AppConstants.collectionBranch)
                 .snapshots(),
             builder: (context, snapshot) {
-              final docs = snapshot.data?.docs ?? [];
+              final allDocs = snapshot.data?.docs ?? [];
+              final docs = _isSuperAdminScope
+                  ? allDocs
+                  : allDocs
+                      .where((d) => _assignedBranchIds.contains(d.id))
+                      .toList();
+              final effectiveItems = <DropdownMenuItem<String>>[
+                if (_isSuperAdminScope)
+                  const DropdownMenuItem(
+                    value: '',
+                    child: Text(
+                      '🌐 Global Default (All Branches)',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ...docs.map((d) {
+                  final data = d.data() as Map<String, dynamic>;
+                  final name = data['name']?.toString() ?? d.id;
+                  return DropdownMenuItem(
+                    value: d.id,
+                    child: Text(
+                      '📍 $name',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  );
+                }),
+              ];
+              final desiredValue = (!_isSuperAdminScope &&
+                      _selectedBranchId.isEmpty &&
+                      docs.isNotEmpty)
+                  ? docs.first.id
+                  : _selectedBranchId;
+              final hasDesired =
+                  effectiveItems.any((item) => item.value == desiredValue);
+              final effectiveValue = hasDesired
+                  ? desiredValue
+                  : (effectiveItems.isNotEmpty ? effectiveItems.first.value : null);
               return Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
                 decoration: BoxDecoration(
@@ -284,28 +435,9 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
                 ),
                 child: DropdownButtonHideUnderline(
                   child: DropdownButton<String>(
-                    value: _selectedBranchId,
+                    value: effectiveValue,
                     borderRadius: BorderRadius.circular(12),
-                    items: [
-                      const DropdownMenuItem(
-                        value: '',
-                        child: Text(
-                          '🌐 Global Default (All Branches)',
-                          style: TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                      ...docs.map((d) {
-                        final data = d.data() as Map<String, dynamic>;
-                        final name = data['name']?.toString() ?? d.id;
-                        return DropdownMenuItem(
-                          value: d.id,
-                          child: Text(
-                            '📍 $name',
-                            style: const TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                        );
-                      }),
-                    ],
+                    items: effectiveItems,
                     onChanged: (val) {
                       if (val != null) {
                         setState(() => _selectedBranchId = val);
@@ -421,15 +553,17 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
         SwitchListTile(
           title: const Text('Enable "Pay Here" (Card Terminal)',
               style: TextStyle(fontWeight: FontWeight.w700)),
-          subtitle: const Text('Customers pay directly at the kiosk card reader terminal'),
+          subtitle: const Text(
+              'Requires a connected EFTPOS terminal. Leave off to use the Pay at Cashier flow.'),
           value: _enablePayHere,
           activeColor: const Color(0xFFFFBC0D),
           onChanged: (val) => setState(() => _enablePayHere = val),
         ),
         SwitchListTile(
-          title: const Text('Enable "Pay at Counter"',
+          title: const Text('Enable "Pay at Cashier"',
               style: TextStyle(fontWeight: FontWeight.w700)),
-          subtitle: const Text('Orders are sent to cashier for cash/tender collection'),
+          subtitle: const Text(
+              'Order is saved as pending; customer pays at cashier, gets receipt, and order moves to preparing.'),
           value: _enablePayAtCounter,
           activeColor: const Color(0xFFFFBC0D),
           onChanged: (val) => setState(() => _enablePayAtCounter = val),
@@ -550,9 +684,18 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
       iconColor: const Color(0xFF06B6D4),
       isDark: isDark,
       children: [
+        if (!_isSuperAdminScope && _selectedBranchId.isEmpty)
+          const Text(
+            'Select a branch to view connected kiosk devices.',
+            style: TextStyle(fontSize: 13, color: Color(0xFF6B7280)),
+          )
+        else
         StreamBuilder<QuerySnapshot>(
-          stream: FirebaseFirestore.instance
-              .collection('kiosk_devices')
+          stream: (_selectedBranchId.isNotEmpty
+                  ? FirebaseFirestore.instance
+                      .collection('kiosk_devices')
+                      .where('branchId', isEqualTo: _selectedBranchId)
+                  : FirebaseFirestore.instance.collection('kiosk_devices'))
               .orderBy('lastHeartbeat', descending: true)
               .snapshots(),
           builder: (context, snapshot) {

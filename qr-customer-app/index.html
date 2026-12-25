@@ -2,62 +2,46 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="description" content="Scan, browse & order directly from your table">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <title>Order from your table</title>
-    
-    <!-- ── Version-aware cache invalidation ────────────────────────────────────
-         If the stored app version in localStorage doesn't match, redirect to
-         a cache-busted URL (?_v=2) so the browser is FORCED to fetch fresh HTML.
-         This runs before any CSS or JS loads, fixing stale-cache on phones.
-    ──────────────────────────────────────────────────────────────────────── -->
-    <script>
-        (function() {
-            var V = '5';
-            try {
-                var stored = localStorage.getItem('_qr_app_v');
-                if (stored !== V) {
-                    localStorage.setItem('_qr_app_v', V);
-                    if (stored !== null) {
-                        // Version mismatch from a previous deploy — redirect to bust cache
-                        var url = new URL(location.href);
-                        url.searchParams.set('_v', V);
-                        window.location.replace(url.toString());
-                    }
-                }
-            } catch(e) {}
-        })();
-    </script>
 
     <!-- Theme Script injected before page renders to prevent flash of wrong colors -->
     <script>
         (function() {
-            const savedTheme = localStorage.getItem('theme');
-            if (savedTheme === 'dark') document.documentElement.classList.add('dark');
-            else if (savedTheme === 'light') document.documentElement.classList.add('light');
+            try {
+                var savedTheme = localStorage.getItem('theme');
+                if (savedTheme === 'dark') document.documentElement.classList.add('dark');
+                else if (savedTheme === 'light') document.documentElement.classList.add('light');
+                var savedLang = localStorage.getItem('qr_lang');
+                if (savedLang === 'ar') {
+                    document.documentElement.setAttribute('dir', 'rtl');
+                    document.documentElement.setAttribute('lang', 'ar');
+                }
+            } catch (e) {}
         })();
-        
+
         function toggleTheme() {
-            const root = document.documentElement;
-            const isDark = root.classList.contains('dark') || 
-                          (!root.classList.contains('light') && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            var root = document.documentElement;
+            var isDark = root.classList.contains('dark') ||
+                (!root.classList.contains('light') && window.matchMedia('(prefers-color-scheme: dark)').matches);
             if (isDark) {
                 root.classList.remove('dark');
                 root.classList.add('light');
-                localStorage.setItem('theme', 'light');
+                try { localStorage.setItem('theme', 'light'); } catch (e) {}
             } else {
                 root.classList.remove('light');
                 root.classList.add('dark');
-                localStorage.setItem('theme', 'dark');
+                try { localStorage.setItem('theme', 'dark'); } catch (e) {}
             }
         }
     </script>
 
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/css/main.css?v=5">
-    <link rel="stylesheet" href="/css/animations.css?v=4">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Arabic:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/css/main.css?v=6">
+    <link rel="stylesheet" href="/css/animations.css?v=6">
 </head>
 <body>
 
@@ -100,15 +84,28 @@
     </div>
 
     <!-- Service Request Confirmation Dialog -->
-    <div id="service-confirm-dialog" class="confirm-dialog" style="display:none;">
+    <div id="service-confirm-dialog" class="confirm-dialog" style="display:none;" role="dialog" aria-modal="true">
         <div class="confirm-overlay"></div>
         <div class="confirm-content">
             <div class="confirm-icon">🔔</div>
             <h3 class="confirm-title" data-i18n="callWaiterTitle">Call a Waiter?</h3>
             <p class="confirm-message" data-i18n="callWaiterMsg">A waiter will be notified and will come to your table shortly.</p>
+            <div class="payment-method-selector" id="bill-payment-method-selector" style="display:none;">
+                <span class="payment-method-label" data-i18n="paymentPreferenceLabel">Preferred payment method</span>
+                <div class="payment-method-options" role="radiogroup" aria-label="Preferred payment method">
+                    <button type="button" class="payment-method-option selected" data-payment-method="cash" aria-pressed="true">
+                        <span class="pm-icon">💵</span>
+                        <span data-i18n="payCash">Cash</span>
+                    </button>
+                    <button type="button" class="payment-method-option" data-payment-method="card" aria-pressed="false">
+                        <span class="pm-icon">💳</span>
+                        <span data-i18n="payCard">Card</span>
+                    </button>
+                </div>
+            </div>
             <div class="confirm-actions">
-                <button class="confirm-no" data-i18n="cancel">Cancel</button>
-                <button class="confirm-yes" data-i18n="confirm">Confirm</button>
+                <button type="button" class="confirm-no" data-i18n="cancel">Cancel</button>
+                <button type="button" class="confirm-yes" data-i18n="confirm">Confirm</button>
             </div>
         </div>
     </div>
@@ -116,18 +113,17 @@
     <!-- ═══ Loading Screen ═══════════════════════════════════════════════════ -->
     <div id="loading-screen" class="screen loading-screen">
         <div class="loading-content">
-            <!-- Simple clean professional spinner -->
             <div class="pro-spinner"></div>
-            
-            <h2 class="loading-title">Welcome to Chowking</h2>
-            <p class="loading-text" id="loading-status-text">Setting up your table...</p>
+
+            <h2 class="loading-title" id="loading-title" data-i18n="loadingTitle">Welcome</h2>
+            <p class="loading-text" id="loading-status-text" data-i18n="settingUpTable">Setting up your table...</p>
 
             <!-- Retry button (shown after 30s timeout) -->
-            <button class="loading-retry-btn" id="loading-retry-btn" onclick="window.location.reload()" style="display:none;">
+            <button type="button" class="loading-retry-btn" id="loading-retry-btn" style="display:none;">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-                Try Again
+                <span data-i18n="tryAgain">Try Again</span>
             </button>
-            <p class="loading-timeout-note" id="loading-timeout-note" style="display:none;">Taking longer than usual. Check your connection.</p>
+            <p class="loading-timeout-note" id="loading-timeout-note" style="display:none;" data-i18n="loadingTimeoutNote">Taking longer than usual. Check your connection.</p>
         </div>
     </div>
 
@@ -141,9 +137,9 @@
                     <path d="M12 17h.01"></path>
                 </svg>
             </div>
-            <h2 class="error-title">Cannot Load Menu</h2>
-            <p class="error-message" id="error-message">This QR code is invalid or has expired. Please ask your server for assistance.</p>
-            <button class="primary-btn" style="margin-top:32px;" onclick="window.location.reload()">Try Again</button>
+            <h2 class="error-title" id="error-title" data-i18n="cannotLoadMenu">Cannot Load Menu</h2>
+            <p class="error-message" id="error-message" data-i18n="errorDefaultMsg">This QR code is invalid or has expired. Please ask your server for assistance.</p>
+            <button type="button" class="primary-btn" id="error-retry-btn" style="margin-top:32px;" data-i18n="tryAgain">Try Again</button>
         </div>
     </div>
 
@@ -156,22 +152,22 @@
                     <polyline points="22 4 12 14.01 9 11.01"></polyline>
                 </svg>
             </div>
-            <h2 class="error-title">Session Closed</h2>
-            <p class="error-message">Thank you for dining with us! We hope to see you again soon.</p>
+            <h2 class="error-title" data-i18n="sessionClosedTitle">Session Closed</h2>
+            <p class="error-message" data-i18n="sessionClosedMsg">Thank you for dining with us! We hope to see you again soon.</p>
         </div>
     </div>
 
     <!-- ═══ Landing Screen ═══════════════════════════════════════════════════ -->
     <div id="landing-screen" class="screen" style="display:none; flex-direction:column;">
         <div class="landing-header" style="position:relative;">
-            
+
             <!-- Language Toggle -->
-            <button class="icon-btn" id="lang-toggle-btn-1" onclick="window.setLanguage(window.currentLang === 'en' ? 'ar' : 'en')" aria-label="Toggle Language" style="position: absolute; top: 24px; inset-inline-end: 72px; width: auto; padding: 0 12px; font-weight: 600; font-size: 14px;">
+            <button type="button" class="icon-btn lang-toggle-btn" id="lang-toggle-btn-1" aria-label="Toggle Language" style="position: absolute; top: calc(env(safe-area-inset-top, 0px) + 24px); inset-inline-end: 72px; width: auto; padding: 0 12px; font-weight: 600; font-size: 14px;">
                 <span>عربي</span>
             </button>
 
             <!-- Theme Toggle -->
-            <button class="icon-btn theme-toggle" onclick="toggleTheme()" aria-label="Toggle Theme" style="position: absolute; top: 24px; inset-inline-end: 24px;">
+            <button type="button" class="icon-btn theme-toggle" aria-label="Toggle Theme" style="position: absolute; top: calc(env(safe-area-inset-top, 0px) + 24px); inset-inline-end: 24px;">
                 <svg class="sun-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
                 <svg class="moon-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
             </button>
@@ -184,25 +180,25 @@
                 </svg>
             </div>
             <h1 class="restaurant-name" id="restaurant-name">Restaurant</h1>
-            <div class="table-badge" id="table-badge">Table 1</div>
+            <div class="table-badge" id="table-badge">Table</div>
         </div>
         <div class="landing-body">
-            <p class="landing-subtitle" data-i18n="welcomeTo">Scan, browse & order directly from your phone.</p>
+            <p class="landing-subtitle" data-i18n="scanBrowseOrder">Scan, browse &amp; order directly from your phone.</p>
             <div class="guest-selector">
                 <label data-i18n="selectGuests">How many guests?</label>
                 <div class="guest-counter">
-                    <button class="counter-btn" id="guest-minus" aria-label="Decrease guests">
+                    <button type="button" class="counter-btn" id="guest-minus" aria-label="Decrease guests">
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                     </button>
                     <span class="counter-value" id="guest-count" data-guests="1">1</span>
-                    <button class="counter-btn" id="guest-plus" aria-label="Increase guests">
+                    <button type="button" class="counter-btn" id="guest-plus" aria-label="Increase guests">
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                     </button>
                 </div>
             </div>
-            <button class="primary-btn" id="start-ordering-btn" data-i18n="startOrdering">
-                Start Ordering
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-inline-start:4px;"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>
+            <button type="button" class="primary-btn" id="start-ordering-btn">
+                <span data-i18n="startOrdering">Start Ordering</span>
+                <svg class="dir-arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-inline-start:4px;"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>
             </button>
         </div>
     </div>
@@ -216,22 +212,22 @@
                     <div class="menu-table-chip" id="menu-table-name"></div>
                 </div>
                 <div style="display:flex;gap:12px;align-items:center;">
-                    
+
                     <!-- Language Toggle -->
-                    <button class="icon-btn" id="lang-toggle-btn-2" onclick="window.setLanguage(window.currentLang === 'en' ? 'ar' : 'en')" aria-label="Toggle Language" style="width: auto; padding: 0 12px; font-weight: 600; font-size: 14px;">
+                    <button type="button" class="icon-btn lang-toggle-btn" id="lang-toggle-btn-2" aria-label="Toggle Language" style="width: auto; padding: 0 12px; font-weight: 600; font-size: 14px;">
                         <span>عربي</span>
                     </button>
 
                     <!-- Theme Toggle -->
-                    <button class="icon-btn theme-toggle" onclick="toggleTheme()" aria-label="Toggle Theme">
+                    <button type="button" class="icon-btn theme-toggle" aria-label="Toggle Theme">
                         <svg class="sun-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
                         <svg class="moon-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
                     </button>
 
-                    <button class="icon-btn" id="view-orders-btn" style="display:none;" title="View Orders">
+                    <button type="button" class="icon-btn" id="view-orders-btn" style="display:none;" title="View Orders" aria-label="View Orders">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
                     </button>
-                    <button class="icon-btn cart-btn" id="view-cart-btn" aria-label="View Cart">
+                    <button type="button" class="icon-btn cart-btn" id="view-cart-btn" aria-label="View Cart">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"></circle><circle cx="20" cy="21" r="1"></circle><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path></svg>
                         <span class="cart-count" id="cart-count" style="display:none;">0</span>
                     </button>
@@ -244,9 +240,9 @@
                 <input type="text" id="menu-search" placeholder="Search dishes…" autocomplete="off">
             </div>
             <div class="category-tabs" id="category-tabs"></div>
-            
+
             <div class="tags-filter" id="tags-filter">
-                <button class="tag-btn" data-tag="veg">
+                <button type="button" class="tag-btn" data-tag="veg">
                     <span class="tag-icon">
                         <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
                             <rect x="1.5" y="1.5" width="13" height="13" stroke="#10b981" stroke-width="1.5" rx="2"/>
@@ -254,7 +250,7 @@
                         </svg>
                     </span> <span data-i18n="tagVeg">Veg</span>
                 </button>
-                <button class="tag-btn" data-tag="nonveg">
+                <button type="button" class="tag-btn" data-tag="nonveg">
                     <span class="tag-icon">
                         <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
                             <rect x="1.5" y="1.5" width="13" height="13" stroke="#ef4444" stroke-width="1.5" rx="2"/>
@@ -262,10 +258,10 @@
                         </svg>
                     </span> <span data-i18n="tagNonVeg">Non-Veg</span>
                 </button>
-                <button class="tag-btn" data-tag="healthy">
+                <button type="button" class="tag-btn" data-tag="healthy">
                     <span class="tag-icon">🥗</span> <span data-i18n="tagHealthy">Healthy</span>
                 </button>
-                <button class="tag-btn" data-tag="spicy">
+                <button type="button" class="tag-btn" data-tag="spicy">
                     <span class="tag-icon">🌶️</span> <span data-i18n="tagSpicy">Spicy</span>
                 </button>
             </div>
@@ -278,7 +274,7 @@
                 <span class="fcb-count" id="fcb-count">0 items</span>
                 <span class="fcb-total" id="fcb-total">QAR 0.00</span>
             </div>
-            <button class="fcb-btn" id="fcb-view-cart">View Cart</button>
+            <button type="button" class="fcb-btn" id="fcb-view-cart" data-i18n="viewCart">View Cart</button>
         </div>
     </div>
 
@@ -290,7 +286,7 @@
             <div class="modal-body">
                 <div class="modal-header-row">
                     <h3 class="modal-item-name" id="modal-item-name"></h3>
-                    <button class="modal-close" id="modal-close" aria-label="Close">
+                    <button type="button" class="modal-close" id="modal-close" aria-label="Close">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                     </button>
                 </div>
@@ -304,15 +300,15 @@
             </div>
             <div class="modal-qty-row">
                 <div class="qty-control">
-                    <button class="qty-btn" id="modal-qty-minus" aria-label="Decrease">
+                    <button type="button" class="qty-btn" id="modal-qty-minus" aria-label="Decrease">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                     </button>
                     <span class="qty-value" id="modal-qty">1</span>
-                    <button class="qty-btn" id="modal-qty-plus" aria-label="Increase">
+                    <button type="button" class="qty-btn" id="modal-qty-plus" aria-label="Increase">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                     </button>
                 </div>
-                <button class="add-to-cart-btn" id="modal-add-btn">Add to Order</button>
+                <button type="button" class="add-to-cart-btn" id="modal-add-btn">Add to Order</button>
             </div>
         </div>
     </div>
@@ -320,20 +316,20 @@
     <!-- ═══ Cart Screen ════════════════════════════════════════════════════════ -->
     <div id="cart-screen" class="screen" style="display:none; flex-direction:column;">
         <div class="cart-header" style="position:relative;">
-            
+
             <!-- Theme Toggle -->
-            <button class="icon-btn theme-toggle" onclick="toggleTheme()" aria-label="Toggle Theme" style="position: absolute; top: 16px; inset-inline-end: 24px;">
+            <button type="button" class="icon-btn theme-toggle" aria-label="Toggle Theme" style="position: absolute; top: calc(env(safe-area-inset-top, 0px) + 16px); inset-inline-end: 24px;">
                 <svg class="sun-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
                 <svg class="moon-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
             </button>
 
-            <button class="back-btn" id="cart-back-btn" data-i18n="menu">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
-                Menu
+            <button type="button" class="back-btn" id="cart-back-btn">
+                <svg class="dir-arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+                <span data-i18n="menu">Menu</span>
             </button>
             <h2 data-i18n="yourOrder">Your Order</h2>
         </div>
-        
+
         <!-- Cart Sync Banner -->
         <div id="cart-sync-banner" class="cart-sync-banner" style="display: none;">
             <div class="banner-body">
@@ -344,8 +340,8 @@
                 </div>
             </div>
             <div class="banner-actions">
-                <button class="banner-btn accept-btn" id="cart-accept-btn" data-i18n="mergeRefresh">Merge & Refresh</button>
-                <button class="banner-btn ignore-btn" id="cart-ignore-btn" data-i18n="keepMine">Keep Mine</button>
+                <button type="button" class="banner-btn accept-btn" id="cart-accept-btn" data-i18n="mergeRefresh">Merge &amp; Refresh</button>
+                <button type="button" class="banner-btn ignore-btn" id="cart-ignore-btn" data-i18n="keepMine">Keep Mine</button>
             </div>
         </div>
 
@@ -355,49 +351,50 @@
                 <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"></circle><circle cx="20" cy="21" r="1"></circle><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path></svg>
             </div>
             <p data-i18n="emptyCartWarning">Your cart is empty</p>
-            <button class="secondary-btn" id="cart-browse-btn" style="margin-top:24px;" data-i18n="menu">Browse Menu</button>
+            <button type="button" class="secondary-btn" id="cart-browse-btn" style="margin-top:24px;" data-i18n="browseMenu">Browse Menu</button>
         </div>
         <div class="cart-footer" id="cart-footer" style="display:none;">
             <div class="cart-notes">
-                <label data-i18n="orderNotes">Order notes</label>
+                <label for="order-notes" data-i18n="orderNotes">Order notes</label>
                 <textarea id="order-notes" placeholder="Any special requests for the kitchen…" maxlength="500" rows="2"></textarea>
             </div>
-            <div class="cart-summary">
-                <div class="summary-row">
-                    <span data-i18n="total">Subtotal</span>
+            <div class="cart-summary" id="cart-summary">
+                <div class="summary-row" id="cart-subtotal-row">
+                    <span data-i18n="subtotal">Subtotal</span>
                     <span id="cart-subtotal">QAR 0.00</span>
                 </div>
+                <div id="cart-extra-charges"></div>
             </div>
-            <button class="primary-btn" id="checkout-continue-btn" data-i18n="checkout">Continue</button>
+            <button type="button" class="primary-btn" id="checkout-continue-btn" data-i18n="continueLabel">Continue</button>
         </div>
     </div>
 
     <!-- ═══ Checkout Screen ═══════════════════════════════════════════════════ -->
     <div id="checkout-screen" class="screen checkout-screen" style="display:none; flex-direction:column;">
         <div class="cart-header checkout-header" style="position:relative;">
-            
+
             <!-- Theme Toggle -->
-            <button class="icon-btn theme-toggle" onclick="toggleTheme()" aria-label="Toggle Theme" style="position: absolute; top: 16px; inset-inline-end: 24px;">
+            <button type="button" class="icon-btn theme-toggle" aria-label="Toggle Theme" style="position: absolute; top: calc(env(safe-area-inset-top, 0px) + 16px); inset-inline-end: 24px;">
                 <svg class="sun-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
                 <svg class="moon-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
             </button>
 
-            <button class="back-btn" id="checkout-back-btn">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
-                Order
+            <button type="button" class="back-btn" id="checkout-back-btn">
+                <svg class="dir-arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+                <span data-i18n="orderLabel">Order</span>
             </button>
-            <h2>Confirm Details</h2>
-            <p class="checkout-subtitle">We only use this to identify your table order.</p>
+            <h2 data-i18n="confirmDetails">Confirm Details</h2>
+            <p class="checkout-subtitle" data-i18n="checkoutSubtitle">We only use this to identify your table order.</p>
         </div>
 
         <div class="checkout-body">
             <div class="checkout-context-card">
                 <div>
-                    <span class="checkout-context-label">Table</span>
+                    <span class="checkout-context-label" data-i18n="tableLabel">Table</span>
                     <strong id="checkout-table-name">Table</strong>
                 </div>
                 <div>
-                    <span class="checkout-context-label">Items</span>
+                    <span class="checkout-context-label" data-i18n="itemsLabel">Items</span>
                     <strong id="checkout-item-count">0</strong>
                 </div>
             </div>
@@ -405,58 +402,62 @@
             <div class="customer-contact-card checkout-contact-card">
                 <div class="contact-title-row">
                     <div>
-                        <div class="contact-title">Your details</div>
-                        <div class="contact-subtitle">Required before sending the order to the kitchen.</div>
+                        <div class="contact-title" data-i18n="yourDetails">Your details</div>
+                        <div class="contact-subtitle" data-i18n="detailsRequiredHint">Required before sending the order to the kitchen.</div>
                     </div>
                 </div>
                 <div class="contact-field">
-                    <label for="customer-name">Name</label>
+                    <label for="customer-name" data-i18n="nameLabel">Name</label>
                     <input id="customer-name" type="text" inputmode="text" autocomplete="name" maxlength="80" placeholder="Your name">
                     <div class="contact-error" id="customer-name-error"></div>
                 </div>
                 <div class="contact-field">
-                    <label for="customer-phone">Phone number</label>
+                    <label for="customer-phone" data-i18n="phoneLabel">Phone number</label>
                     <input id="customer-phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="24" placeholder="+974 5xxx xxxx">
                     <div class="contact-error" id="customer-phone-error"></div>
                 </div>
                 <div class="contact-field">
-                    <label for="customer-email">Email <span>optional</span></label>
+                    <label for="customer-email"><span data-i18n="emailLabel">Email</span> <span class="label-optional" data-i18n="optionalLabel">optional</span></label>
                     <input id="customer-email" type="email" inputmode="email" autocomplete="email" maxlength="120" placeholder="you@example.com">
                     <div class="contact-error" id="customer-email-error"></div>
                 </div>
                 <label class="marketing-consent-row">
                     <input id="marketing-consent" type="checkbox" checked>
-                    <span>Send me updates and offers</span>
+                    <span data-i18n="marketingConsent">Send me updates and offers</span>
                 </label>
             </div>
 
             <div class="checkout-summary-card">
-                <div class="checkout-summary-title">Order summary</div>
+                <div class="checkout-summary-title" data-i18n="orderSummary">Order summary</div>
                 <div class="checkout-summary-lines" id="checkout-summary-lines"></div>
+                <div id="checkout-extra-charges"></div>
                 <div class="summary-row checkout-total-row">
-                    <span>Total</span>
+                    <span data-i18n="total">Total</span>
                     <span id="checkout-subtotal">QAR 0.00</span>
                 </div>
             </div>
         </div>
 
         <div class="checkout-footer">
-            <button class="primary-btn" id="place-order-btn">Place Order</button>
+            <button type="button" class="primary-btn" id="place-order-btn" data-i18n="placeOrder">Place Order</button>
         </div>
     </div>
 
     <!-- ═══ Order Tracker Screen ══════════════════════════════════════════════ -->
     <div id="tracker-screen" class="screen" style="display:none; flex-direction:column;">
         <div class="tracker-header" style="position:relative;">
-            
+
             <!-- Theme Toggle -->
-            <button class="icon-btn theme-toggle" onclick="toggleTheme()" aria-label="Toggle Theme" style="position: absolute; top: 20px; inset-inline-end: 24px;">
+            <button type="button" class="icon-btn theme-toggle" aria-label="Toggle Theme" style="position: absolute; top: calc(env(safe-area-inset-top, 0px) + 20px); inset-inline-end: 24px;">
                 <svg class="sun-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
                 <svg class="moon-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
             </button>
 
-            <h2 data-i18n="yourOrder">Your Orders</h2>
-            <p class="tracker-subtitle" data-i18n="realtimeUpdates">Real-time updates from the kitchen</p>
+            <h2 data-i18n="yourOrders">Your Orders</h2>
+            <div class="tracker-meta-row">
+                <p class="tracker-subtitle" data-i18n="realtimeUpdates">Real-time updates from the kitchen</p>
+                <span class="menu-table-chip tracker-table-badge" id="tracker-table-badge"></span>
+            </div>
         </div>
 
         <!-- Progress Bar -->
@@ -493,22 +494,22 @@
 
         <!-- Actions -->
         <div class="tracker-actions">
-            <button class="outline-btn" id="order-more-btn" style="margin-bottom:16px;" data-i18n="orderMore">
+            <button type="button" class="outline-btn" id="order-more-btn" style="margin-bottom:16px;">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                Order More Items
+                <span data-i18n="orderMore">Order More Items</span>
             </button>
-            <button class="outline-btn" id="reorder-btn" style="margin-bottom:16px; display:none;" onclick="reorderPreviousItems()" data-i18n="reorderPrevious">
+            <button type="button" class="outline-btn" id="reorder-btn" style="margin-bottom:16px; display:none;">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
-                Reorder Cancelled Items
+                <span data-i18n="reorderPrevious">Reorder Cancelled Items</span>
             </button>
             <div class="service-btns">
-                <button class="service-btn" id="call-waiter-btn" data-i18n="callWaiter">
+                <button type="button" class="service-btn" id="call-waiter-btn">
                     <svg class="service-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
-                    <span>Call Waiter</span>
+                    <span data-i18n="callWaiter">Call Waiter</span>
                 </button>
-                <button class="service-btn" id="request-bill-btn" data-i18n="requestBill">
+                <button type="button" class="service-btn" id="request-bill-btn">
                     <svg class="service-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"></rect><line x1="1" y1="10" x2="23" y2="10"></line></svg>
-                    <span>Request Bill</span>
+                    <span data-i18n="requestBill">Request Bill</span>
                 </button>
             </div>
         </div>
@@ -521,12 +522,12 @@
     <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-functions-compat.js"></script>
 
     <!-- App Scripts (order matters) -->
-    <script src="/js/firebase.js?v=5"></script>
-    <script src="/js/i18n.js?v=5"></script>
-    <script src="/js/session.js?v=5"></script>
-    <script src="/js/menu.js?v=5"></script>
-    <script src="/js/cart.js?v=5"></script>
-    <script src="/js/order.js?v=5"></script>
-    <script src="/js/app.js?v=5"></script>
+    <script src="/js/firebase.js?v=6"></script>
+    <script src="/js/i18n.js?v=6"></script>
+    <script src="/js/session.js?v=6"></script>
+    <script src="/js/menu.js?v=6"></script>
+    <script src="/js/cart.js?v=6"></script>
+    <script src="/js/order.js?v=6"></script>
+    <script src="/js/app.js?v=6"></script>
 </body>
 </html>

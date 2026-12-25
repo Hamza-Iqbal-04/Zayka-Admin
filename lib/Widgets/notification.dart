@@ -616,6 +616,18 @@ class OrderNotificationService with ChangeNotifier {
           }
         }
 
+        // Unpaid kiosk orders stay strictly pending until the cashier takes
+        // payment and releases them to preparing — never trigger the kitchen
+        // accept/auto-accept popup or timer.
+        if (PosOrderLifecycle.isUnpaidKioskOrder(data) ||
+            PosOrderLifecycle.isKioskOrder(data)) {
+          debugPrint(
+              "⏭️ Skipping kitchen auto-accept popup for kiosk order $nextOrderId (managed at cashier POS).");
+          _isProcessingQueue = false;
+          _processOrderQueue(scopeService);
+          return;
+        }
+
         final configs = await _getAggregatorConfigs();
         final String source = AggregatorService.sourceFromOrder(data);
         final bool isAggregator = AggregatorService.isAggregatorOrderData(
@@ -630,7 +642,7 @@ class OrderNotificationService with ChangeNotifier {
         if (!showPopup) {
           debugPrint(
               "🚫 Skipping popup for order $nextOrderId (Source: $source)");
-          _startPosAutoAcceptTimer(nextOrderId);
+          _startPosAutoAcceptTimer(nextOrderId, orderData: data);
           _isProcessingQueue = false;
           _processOrderQueue(scopeService);
           return;
@@ -663,10 +675,25 @@ class OrderNotificationService with ChangeNotifier {
     return true;
   }
 
-  void _startPosAutoAcceptTimer(String orderId) {
+  void _startPosAutoAcceptTimer(
+    String orderId, {
+    Map<String, dynamic>? orderData,
+  }) {
     if (_isDisposed) return;
     final cleanId = orderId.trim();
     if (cleanId.isEmpty) return;
+
+    if (orderData != null) {
+      final status = (orderData['status'] ?? '').toString().trim().toLowerCase();
+      if (status.isNotEmpty && status != AppConstants.statusPending) {
+        return;
+      }
+      if (orderData['autoAcceptEnabled'] == false ||
+          PosOrderLifecycle.isKioskOrder(orderData) ||
+          PosOrderLifecycle.isUnpaidKioskOrder(orderData)) {
+        return;
+      }
+    }
 
     // Guard: never start a second timer for the same order (stream rebuilds
     // can call this method multiple times for the same orderId).
@@ -674,8 +701,20 @@ class OrderNotificationService with ChangeNotifier {
       debugPrint("⏭️ Auto-accept timer already running for POS order $cleanId — skipping duplicate");
       return;
     }
-    debugPrint("⏳ Starting 15s auto-accept timer for POS order $cleanId");
-    final timer = Timer(const Duration(seconds: 15), () async {
+
+    Duration delay = const Duration(seconds: 15);
+    if (orderData != null) {
+      final remaining = PosOrderLifecycle.kitchenResponseTimeRemaining(orderData);
+      if (remaining != null) {
+        delay = remaining < const Duration(seconds: 1)
+            ? const Duration(seconds: 1)
+            : (remaining > const Duration(minutes: 15)
+                ? const Duration(minutes: 15)
+                : remaining);
+      }
+    }
+    debugPrint("⏳ Starting ${delay.inSeconds}s auto-accept timer for POS order $cleanId");
+    final timer = Timer(delay, () async {
       _activePosTimers.remove(cleanId);
       if (_isDisposed) return;
       try {
@@ -688,6 +727,15 @@ class OrderNotificationService with ChangeNotifier {
         if (data == null) return;
         final status = data['status']?.toString() ?? '';
         final decision = data['kitchenDecisionStatus']?.toString() ?? '';
+
+        // Hard guard: kiosk orders must never auto-accept from pending to preparing.
+        if (PosOrderLifecycle.isKioskOrder(data) ||
+            PosOrderLifecycle.isUnpaidKioskOrder(data) ||
+            data['autoAcceptEnabled'] == false) {
+          debugPrint(
+              "⏭️ Skipping auto-accept timer for kiosk order $cleanId");
+          return;
+        }
 
         if (status == AppConstants.statusPending && decision == PosOrderLifecycle.kitchenDecisionPending) {
           final scope = _scopeService;
@@ -901,6 +949,19 @@ class OrderNotificationService with ChangeNotifier {
               try {
                 debugPrint(
                     "⏳ Timer expired. Attempting to Auto-Accept order $orderId...");
+                final snap = await FirebaseFirestore.instance
+                    .collection('Orders')
+                    .doc(orderId)
+                    .get();
+                final currentData = snap.data();
+                if (currentData != null &&
+                    (PosOrderLifecycle.isKioskOrder(currentData) ||
+                        PosOrderLifecycle.isUnpaidKioskOrder(currentData) ||
+                        currentData['autoAcceptEnabled'] == false)) {
+                  debugPrint(
+                      "⏭️ Refusing auto-accept for kiosk order $orderId — awaits cashier.");
+                  return;
+                }
                 final scope = scopeService;
                 final actor = PosMutationActor.current(
                   fallbackId: scope.userIdentifier.isNotEmpty

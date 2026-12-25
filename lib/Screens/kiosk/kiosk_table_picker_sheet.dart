@@ -115,7 +115,7 @@ class KioskTablePickerSheet extends StatelessWidget {
                         isArabic ? 'مشغولة' : 'Occupied',
                       ),
                       _legendDot(
-                        const Color(0xFFD97706),
+                        const Color(0xFFC82313),
                         isArabic ? 'تنظيف' : 'Cleaning',
                       ),
                       _legendDot(
@@ -200,8 +200,8 @@ class KioskTablePickerSheet extends StatelessWidget {
                             fg = const Color(0xFF991B1B);
                             statusLabel = isArabic ? 'مشغولة' : 'Occupied';
                           } else if (table.isDirty) {
-                            bg = const Color(0xFFFEF3C7);
-                            border = const Color(0xFFD97706);
+                            bg = const Color(0xFFFDF0EE);
+                            border = const Color(0xFFC82313);
                             fg = const Color(0xFF92400E);
                             statusLabel = isArabic ? 'تنظيف' : 'Cleaning';
                           } else if (table.isReserved) {

@@ -32,45 +32,32 @@ class MyTimeClockWidget extends StatefulWidget {
 }
 
 class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
-  Timer? _timer;
-  DateTime? _clockInTime;
+  Stream<QuerySnapshot>? _attendanceStream;
+  StaffService? _streamService;
+  String? _streamStaffId;
+  String? _streamDateKey;
   bool _isSubmitting = false;
+  bool _checkingRegister = false;
 
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  void _startTimer(DateTime clockIn) {
-    if (_clockInTime == clockIn && _timer != null && _timer!.isActive) return;
-
-    _timer?.cancel();
-    _clockInTime = clockIn;
-
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      _updateElapsed();
-    });
-  }
-
-  void _updateElapsed() {
-    if (_clockInTime != null && mounted) {
-      setState(() {});
+  Stream<QuerySnapshot> _ensureAttendanceStream(
+    StaffService staffService,
+    String staffId,
+  ) {
+    final nowQatar = TimeUtils.nowQatar();
+    final dateKey =
+        '${nowQatar.year}-${nowQatar.month.toString().padLeft(2, '0')}-${nowQatar.day.toString().padLeft(2, '0')}';
+    if (_attendanceStream == null ||
+        !identical(_streamService, staffService) ||
+        _streamStaffId != staffId ||
+        _streamDateKey != dateKey) {
+      _streamService = staffService;
+      _streamStaffId = staffId;
+      _streamDateKey = dateKey;
+      _attendanceStream = staffService.getTodayAttendanceStream(
+        staffId: staffId,
+      );
     }
-  }
-
-  void _stopTimer() {
-    _timer?.cancel();
-    _timer = null;
-    _clockInTime = null;
-  }
-
-  String _formatDuration(Duration d) {
-    final hours = d.inHours;
-    final minutes = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final seconds = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    if (hours > 0) return '$hours:$minutes:$seconds';
-    return '$minutes:$seconds';
+    return _attendanceStream!;
   }
 
   List<String> _resolveClockInBranchIds(
@@ -254,12 +241,13 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
     BuildContext context,
     StaffService staffService,
     String docId,
-    Duration elapsed, {
+    DateTime clockIn, {
     bool isCompact = false,
   }) {
     final colors = context.appColors;
     final errorColor = colors.danger;
     final warningColor = colors.warning;
+    final busy = _isSubmitting || _checkingRegister;
 
     if (isCompact) {
       return Container(
@@ -276,8 +264,8 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
           children: [
             Icon(Icons.timer, color: errorColor, size: 14),
             const SizedBox(width: 4),
-            Text(
-              _formatDuration(elapsed),
+            _ElapsedClockText(
+              clockIn: clockIn,
               style: TextStyle(
                 color: errorColor,
                 fontWeight: FontWeight.bold,
@@ -287,7 +275,7 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
             const SizedBox(width: 5),
             // Break button (compact)
             InkWell(
-              onTap: _isSubmitting
+              onTap: busy
                   ? null
                   : () => _handleStartBreak(context, staffService, docId),
               borderRadius: BorderRadius.circular(10),
@@ -303,7 +291,7 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
             ),
             const SizedBox(width: 5),
             InkWell(
-              onTap: _isSubmitting
+              onTap: busy
                   ? null
                   : () => _confirmClockOut(context, staffService, docId),
               borderRadius: BorderRadius.circular(10),
@@ -313,7 +301,7 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
                   color: errorColor,
                   borderRadius: BorderRadius.circular(10),
                 ),
-                child: _isSubmitting
+                child: busy
                     ? const SizedBox(
                         width: 10,
                         height: 10,
@@ -344,8 +332,8 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
         children: [
           Icon(Icons.timer, color: errorColor, size: 16),
           const SizedBox(width: 6),
-          Text(
-            _formatDuration(elapsed),
+          _ElapsedClockText(
+            clockIn: clockIn,
             style: TextStyle(
               color: errorColor,
               fontWeight: FontWeight.bold,
@@ -355,7 +343,7 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
           const SizedBox(width: 6),
           // Take break button
           InkWell(
-            onTap: _isSubmitting
+            onTap: busy
                 ? null
                 : () => _handleStartBreak(context, staffService, docId),
             borderRadius: BorderRadius.circular(12),
@@ -385,7 +373,7 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
           ),
           const SizedBox(width: 6),
           InkWell(
-            onTap: _isSubmitting
+            onTap: busy
                 ? null
                 : () => _confirmClockOut(context, staffService, docId),
             borderRadius: BorderRadius.circular(12),
@@ -395,7 +383,7 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
                 color: errorColor,
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: _isSubmitting
+              child: busy
                   ? const SizedBox(
                       width: 12,
                       height: 12,
@@ -773,10 +761,13 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
     final screenWidth = MediaQuery.sizeOf(context).width;
     final isCompact = widget.compact ?? (screenWidth < 520);
 
+    final attendanceStream = _ensureAttendanceStream(
+      staffService,
+      userScope.userIdentifier,
+    );
+
     return StreamBuilder<QuerySnapshot>(
-      stream: staffService.getTodayAttendanceStream(
-        staffId: userScope.userIdentifier,
-      ),
+      stream: attendanceStream,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           FirestoreIndexLogger.logIfMissingIndex(
@@ -784,15 +775,18 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
             operation: 'MyTimeClockWidget.todayAttendanceStream',
             stackTrace: snapshot.stackTrace,
           );
-          _stopTimer();
           return Tooltip(
-            message: 'Attendance could not refresh. Please retry in a moment.',
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Icon(
-                Icons.warning_amber_rounded,
-                color: Theme.of(context).colorScheme.error,
-                size: 20,
+            message: 'Attendance could not refresh. Tap to view details or retry.',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(16),
+              onTap: () => _showStreamErrorDialog(context, snapshot.error),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Icon(
+                  Icons.warning_amber_rounded,
+                  color: Theme.of(context).colorScheme.error,
+                  size: 20,
+                ),
               ),
             ),
           );
@@ -823,15 +817,6 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
           final data = activeRecord.data() as Map<String, dynamic>;
           final clockIn = HrSafety.date(data['clockIn']);
           if (clockIn != null) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) {
-                _startTimer(clockIn);
-              }
-            });
-            // [FIX] Use Qatar timezone for elapsed calculation — clockIn is
-            // stored in Qatar time, so the diff must be against Qatar now.
-            final elapsed = TimeUtils.nowQatar().difference(clockIn);
-
             if (data['isOnBreak'] == true) {
               return AnimatedSwitcher(
                 duration: const Duration(milliseconds: 180),
@@ -851,7 +836,7 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
                 context,
                 staffService,
                 activeRecord.id,
-                elapsed,
+                clockIn,
                 isCompact: isCompact,
               ),
             );
@@ -859,9 +844,6 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
         }
 
         if (completedTodayRecord != null) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _stopTimer();
-          });
           return AnimatedSwitcher(
             duration: const Duration(milliseconds: 180),
             child: _buildCompletedTodayChip(
@@ -874,10 +856,6 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
             ),
           );
         }
-
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _stopTimer();
-        });
 
         return AnimatedSwitcher(
           duration: const Duration(milliseconds: 180),
@@ -893,31 +871,9 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
     );
   }
 
-  Future<void> _confirmClockOut(
-      BuildContext context, StaffService staffService, String docId) async {
+  Future<void> _showStreamErrorDialog(BuildContext context, Object? error) async {
     final colors = context.appColors;
-    final authService = context.read<AuthService>();
-    final branchFilter = context.read<BranchFilterService>();
-    final userScope = context.read<UserScopeService>();
-
-    final String? activeBranchId = branchFilter.selectedBranchId ??
-        (userScope.branchIds.length == 1 &&
-                userScope.branchIds.first != 'all' &&
-                userScope.branchIds.first != '*'
-            ? userScope.branchIds.first
-            : null);
-
-    PosRegisterSession? openSession;
-    if (activeBranchId != null && activeBranchId.isNotEmpty) {
-      try {
-        final lookup =
-            widget.openRegisterLookup ?? PosRegisterService().getOpenSession;
-        openSession =
-            await lookup(activeBranchId).timeout(const Duration(seconds: 2));
-      } catch (_) {}
-    }
-
-    if (!context.mounted) return;
+    final message = StaffService.displayError(error);
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -925,81 +881,216 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         title: Row(
           children: [
-            Icon(Icons.logout_rounded, color: colors.danger),
+            Icon(Icons.warning_amber_rounded, color: colors.danger),
             const SizedBox(width: 10),
-            const Text('Clock Out & Sign Out?'),
+            const Expanded(child: Text('Time Clock Unavailable')),
           ],
         ),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Clocking out will end your shift and automatically sign you out of this POS terminal.',
-                style: TextStyle(color: colors.textSecondary, height: 1.35),
-              ),
-              if (openSession != null) ...[
-                const SizedBox(height: 14),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: colors.warning.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: colors.warning.withValues(alpha: 0.45),
-                    ),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        Icons.warning_amber_rounded,
-                        color: colors.warning,
-                        size: 20,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'POS cash register is still open (${openSession.openedBy}). Consider closing the register before clocking out if your cash shift is ending.',
-                          style: TextStyle(
-                            color: colors.textPrimary,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ],
-          ),
+        content: Text(
+          message.isNotEmpty
+              ? message
+              : 'Attendance could not refresh. Please check your connection and retry.',
+          style: TextStyle(color: colors.textSecondary, height: 1.35),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: Text('Cancel', style: TextStyle(color: colors.textMuted)),
+            child: Text('Close', style: TextStyle(color: colors.textMuted)),
           ),
-          ElevatedButton(
-            onPressed: () async {
+          ElevatedButton.icon(
+            onPressed: () {
               Navigator.pop(ctx);
-              await _handleClockOut(
-                context,
-                staffService,
-                docId,
-                authService: authService,
-              );
+              if (mounted) {
+                setState(() {
+                  _attendanceStream = null;
+                  _streamDateKey = null;
+                });
+              }
             },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: colors.danger,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Clock Out & Logout'),
+            icon: const Icon(Icons.refresh, size: 16),
+            label: const Text('Retry'),
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _confirmClockOut(
+      BuildContext context, StaffService staffService, String docId) async {
+    if (_checkingRegister || _isSubmitting) return;
+    setState(() => _checkingRegister = true);
+    try {
+      final colors = context.appColors;
+      final authService = context.read<AuthService>();
+      final branchFilter = context.read<BranchFilterService>();
+      final userScope = context.read<UserScopeService>();
+
+      final String? activeBranchId = branchFilter.selectedBranchId ??
+          (userScope.branchIds.length == 1 &&
+                  userScope.branchIds.first != 'all' &&
+                  userScope.branchIds.first != '*'
+              ? userScope.branchIds.first
+              : null);
+
+      PosRegisterSession? openSession;
+      if (activeBranchId != null && activeBranchId.isNotEmpty) {
+        try {
+          final lookup =
+              widget.openRegisterLookup ?? PosRegisterService().getOpenSession;
+          openSession =
+              await lookup(activeBranchId).timeout(const Duration(seconds: 2));
+        } catch (_) {}
+      }
+
+      if (!context.mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: colors.surface,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Row(
+            children: [
+              Icon(Icons.logout_rounded, color: colors.danger),
+              const SizedBox(width: 10),
+              const Text('Clock Out & Sign Out?'),
+            ],
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Clocking out will end your shift and automatically sign you out of this POS terminal.',
+                  style: TextStyle(color: colors.textSecondary, height: 1.35),
+                ),
+                if (openSession != null) ...[
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: colors.warning.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: colors.warning.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.warning_amber_rounded,
+                          color: colors.warning,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'POS cash register is still open (${openSession.openedBy}). Consider closing the register before clocking out if your cash shift is ending.',
+                            style: TextStyle(
+                              color: colors.textPrimary,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text('Cancel', style: TextStyle(color: colors.textMuted)),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                Navigator.pop(ctx);
+                await _handleClockOut(
+                  context,
+                  staffService,
+                  docId,
+                  authService: authService,
+                );
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: colors.danger,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Clock Out & Logout'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _checkingRegister = false);
+    }
+  }
+}
+
+class _ElapsedClockText extends StatefulWidget {
+  final DateTime clockIn;
+  final TextStyle style;
+
+  const _ElapsedClockText({
+    required this.clockIn,
+    required this.style,
+  });
+
+  @override
+  State<_ElapsedClockText> createState() => _ElapsedClockTextState();
+}
+
+class _ElapsedClockTextState extends State<_ElapsedClockText> {
+  Timer? _timer;
+  late Duration _elapsed;
+
+  @override
+  void initState() {
+    super.initState();
+    _elapsed = _computeElapsed();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() {
+        _elapsed = _computeElapsed();
+      });
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _ElapsedClockText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.clockIn != widget.clockIn) {
+      _elapsed = _computeElapsed();
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Duration _computeElapsed() {
+    final diff = TimeUtils.nowQatar().difference(widget.clockIn);
+    return diff.isNegative ? Duration.zero : diff;
+  }
+
+  String _formatDuration(Duration d) {
+    final safe = d.isNegative ? Duration.zero : d;
+    final hours = safe.inHours;
+    final minutes = safe.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final seconds = safe.inSeconds.remainder(60).toString().padLeft(2, '0');
+    if (hours > 0) return '$hours:$minutes:$seconds';
+    return '$minutes:$seconds';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(_formatDuration(_elapsed), style: widget.style);
   }
 }

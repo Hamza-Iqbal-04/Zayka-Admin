@@ -1,0 +1,364 @@
+// lib/services/pos/pos_order_settings_service.dart
+// Global & per-branch configuration for POS-only order auto-accept behavior.
+// Stored in Firestore at `settings/pos_config` with SharedPreferences offline cache.
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class PosAutoAcceptConfig {
+  static const int minSeconds = 5;
+  static const int maxSeconds = 600;
+  static const int defaultSeconds = 30;
+  static const bool defaultEnabled = true;
+
+  /// When `true`: POS orders start as `pending` and automatically transition
+  /// to `preparing` after [autoAcceptSeconds].
+  /// When `false`: POS orders skip `pending` and start directly in `preparing`.
+  final bool autoAcceptEnabled;
+  final int autoAcceptSeconds;
+  final bool isBranchOverride;
+  final DateTime? updatedAt;
+  final String? updatedBy;
+
+  const PosAutoAcceptConfig({
+    this.autoAcceptEnabled = defaultEnabled,
+    this.autoAcceptSeconds = defaultSeconds,
+    this.isBranchOverride = false,
+    this.updatedAt,
+    this.updatedBy,
+  });
+
+  static const PosAutoAcceptConfig defaults = PosAutoAcceptConfig();
+
+  Duration get delay => Duration(seconds: clampSeconds(autoAcceptSeconds));
+
+  static int clampSeconds(int value) {
+    if (value < minSeconds) return minSeconds;
+    if (value > maxSeconds) return maxSeconds;
+    return value;
+  }
+
+  static int _parseSeconds(dynamic raw, {int fallback = defaultSeconds}) {
+    if (raw is int) return clampSeconds(raw);
+    if (raw is num) return clampSeconds(raw.round());
+    final parsed = int.tryParse(raw?.toString().trim() ?? '');
+    if (parsed == null) return fallback;
+    return clampSeconds(parsed);
+  }
+
+  static bool _parseBool(dynamic raw, {bool fallback = defaultEnabled}) {
+    if (raw is bool) return raw;
+    if (raw is String) {
+      final lower = raw.trim().toLowerCase();
+      if (lower == 'true' || lower == '1') return true;
+      if (lower == 'false' || lower == '0') return false;
+    }
+    return fallback;
+  }
+
+  static DateTime? _parseDate(dynamic raw) {
+    if (raw is Timestamp) return raw.toDate();
+    if (raw is DateTime) return raw;
+    if (raw is String) return DateTime.tryParse(raw);
+    if (raw is int) return DateTime.fromMillisecondsSinceEpoch(raw);
+    return null;
+  }
+
+  factory PosAutoAcceptConfig.fromMap(
+    Map<String, dynamic>? map, {
+    bool isBranchOverride = false,
+    PosAutoAcceptConfig fallback = defaults,
+  }) {
+    if (map == null || map.isEmpty) {
+      return isBranchOverride ? fallback : defaults;
+    }
+    return PosAutoAcceptConfig(
+      autoAcceptEnabled: _parseBool(
+        map['posAutoAcceptEnabled'] ?? map['autoAcceptEnabled'],
+        fallback: fallback.autoAcceptEnabled,
+      ),
+      autoAcceptSeconds: _parseSeconds(
+        map['posAutoAcceptSeconds'] ?? map['autoAcceptSeconds'],
+        fallback: fallback.autoAcceptSeconds,
+      ),
+      isBranchOverride: isBranchOverride,
+      updatedAt: _parseDate(map['updatedAt']),
+      updatedBy: map['updatedBy']?.toString(),
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'posAutoAcceptEnabled': autoAcceptEnabled,
+        'posAutoAcceptSeconds': clampSeconds(autoAcceptSeconds),
+      };
+
+  Map<String, dynamic> toCacheMap() => {
+        'posAutoAcceptEnabled': autoAcceptEnabled,
+        'posAutoAcceptSeconds': clampSeconds(autoAcceptSeconds),
+        'isBranchOverride': isBranchOverride,
+        if (updatedAt != null) 'updatedAt': updatedAt!.toIso8601String(),
+        if (updatedBy != null) 'updatedBy': updatedBy,
+      };
+
+  PosAutoAcceptConfig copyWith({
+    bool? autoAcceptEnabled,
+    int? autoAcceptSeconds,
+    bool? isBranchOverride,
+    DateTime? updatedAt,
+    String? updatedBy,
+  }) {
+    return PosAutoAcceptConfig(
+      autoAcceptEnabled: autoAcceptEnabled ?? this.autoAcceptEnabled,
+      autoAcceptSeconds: autoAcceptSeconds != null
+          ? clampSeconds(autoAcceptSeconds)
+          : this.autoAcceptSeconds,
+      isBranchOverride: isBranchOverride ?? this.isBranchOverride,
+      updatedAt: updatedAt ?? this.updatedAt,
+      updatedBy: updatedBy ?? this.updatedBy,
+    );
+  }
+
+  String get formattedDelay {
+    final sec = clampSeconds(autoAcceptSeconds);
+    if (sec % 60 == 0) {
+      final mins = sec ~/ 60;
+      return mins == 1 ? '1 min' : '$mins mins';
+    }
+    if (sec > 60) {
+      final mins = sec ~/ 60;
+      final rem = sec % 60;
+      return '${mins}m ${rem}s';
+    }
+    return '${sec}s';
+  }
+}
+
+class PosOrderSettingsService extends ChangeNotifier {
+  PosOrderSettingsService._();
+
+  static final PosOrderSettingsService instance = PosOrderSettingsService._();
+
+  static const String settingsCollection = 'settings';
+  static const String posConfigDocId = 'pos_config';
+  static const String _cacheKey = 'pos_auto_accept_config_v1';
+
+  PosAutoAcceptConfig _globalConfig = PosAutoAcceptConfig.defaults;
+  Map<String, PosAutoAcceptConfig> _branchOverrides = const {};
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _sub;
+  bool _cacheLoaded = false;
+  bool _watching = false;
+
+  PosAutoAcceptConfig get globalConfig => _globalConfig;
+  Map<String, PosAutoAcceptConfig> get branchOverrides =>
+      Map.unmodifiable(_branchOverrides);
+
+  /// Returns true if [branchId] has its own explicit override stored.
+  bool hasBranchOverride(String? branchId) {
+    final clean = (branchId ?? '').trim();
+    return clean.isNotEmpty && _branchOverrides.containsKey(clean);
+  }
+
+  /// Synchronously resolves effective POS auto-accept config for [branchId].
+  /// Safe to call even before Firestore responds (uses cached or safe defaults).
+  PosAutoAcceptConfig resolveForBranch(String? branchId) {
+    final clean = (branchId ?? '').trim();
+    if (clean.isNotEmpty) {
+      final override = _branchOverrides[clean];
+      if (override != null) return override;
+    }
+    return _globalConfig;
+  }
+
+  /// Loads offline cache (once) and starts a live Firestore listener.
+  /// Safe to call repeatedly and safe in headless tests where Firebase isn't initialized.
+  Future<void> ensureLoaded() async {
+    if (!_cacheLoaded) {
+      _cacheLoaded = true;
+      await _loadFromCache();
+    }
+    if (_watching) return;
+    if (Firebase.apps.isEmpty) return;
+    _startWatching();
+  }
+
+  void _startWatching() {
+    _watching = true;
+    try {
+      _sub = FirebaseFirestore.instance
+          .collection(settingsCollection)
+          .doc(posConfigDocId)
+          .snapshots()
+          .listen(
+        (snap) {
+          _applyDocData(snap.data());
+          unawaited(_saveToCache());
+        },
+        onError: (Object error) {
+          debugPrint('PosOrderSettingsService snapshot error: $error');
+        },
+      );
+    } catch (e) {
+      _watching = false;
+      debugPrint('PosOrderSettingsService failed to start watch: $e');
+    }
+  }
+
+  void _applyDocData(Map<String, dynamic>? data) {
+    final nextGlobal = PosAutoAcceptConfig.fromMap(data);
+    final nextOverrides = <String, PosAutoAcceptConfig>{};
+    final rawOverrides = data?['branchOverrides'];
+    if (rawOverrides is Map) {
+      rawOverrides.forEach((key, value) {
+        final branchId = key?.toString().trim() ?? '';
+        if (branchId.isEmpty || value is! Map) return;
+        nextOverrides[branchId] = PosAutoAcceptConfig.fromMap(
+          Map<String, dynamic>.from(value),
+          isBranchOverride: true,
+          fallback: nextGlobal,
+        );
+      });
+    }
+    _globalConfig = nextGlobal;
+    _branchOverrides = nextOverrides;
+    notifyListeners();
+  }
+
+  Future<void> _loadFromCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_cacheKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final globalMap = decoded['global'];
+      final overridesMap = decoded['branchOverrides'];
+      final nextGlobal = globalMap is Map
+          ? PosAutoAcceptConfig.fromMap(Map<String, dynamic>.from(globalMap))
+          : PosAutoAcceptConfig.defaults;
+      final nextOverrides = <String, PosAutoAcceptConfig>{};
+      if (overridesMap is Map) {
+        overridesMap.forEach((key, value) {
+          final branchId = key?.toString().trim() ?? '';
+          if (branchId.isEmpty || value is! Map) return;
+          nextOverrides[branchId] = PosAutoAcceptConfig.fromMap(
+            Map<String, dynamic>.from(value),
+            isBranchOverride: true,
+            fallback: nextGlobal,
+          );
+        });
+      }
+      _globalConfig = nextGlobal;
+      _branchOverrides = nextOverrides;
+      notifyListeners();
+    } catch (e) {
+      debugPrint('PosOrderSettingsService cache read error: $e');
+    }
+  }
+
+  Future<void> _saveToCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final payload = jsonEncode({
+        'global': _globalConfig.toCacheMap(),
+        'branchOverrides': _branchOverrides.map(
+          (k, v) => MapEntry(k, v.toCacheMap()),
+        ),
+      });
+      await prefs.setString(_cacheKey, payload);
+    } catch (e) {
+      debugPrint('PosOrderSettingsService cache write error: $e');
+    }
+  }
+
+  /// Saves global or branch-specific POS auto-accept config.
+  Future<void> saveConfig({
+    String? branchId,
+    required bool autoAcceptEnabled,
+    required int autoAcceptSeconds,
+    required String updatedBy,
+  }) async {
+    final cleanBranchId = (branchId ?? '').trim();
+    final clampedSeconds = PosAutoAcceptConfig.clampSeconds(autoAcceptSeconds);
+    final docRef = FirebaseFirestore.instance
+        .collection(settingsCollection)
+        .doc(posConfigDocId);
+
+    if (cleanBranchId.isEmpty) {
+      await docRef.set({
+        'posAutoAcceptEnabled': autoAcceptEnabled,
+        'posAutoAcceptSeconds': clampedSeconds,
+        'updatedAt': FieldValue.serverTimestamp(),
+        'updatedBy': updatedBy.trim(),
+      }, SetOptions(merge: true));
+      _globalConfig = PosAutoAcceptConfig(
+        autoAcceptEnabled: autoAcceptEnabled,
+        autoAcceptSeconds: clampedSeconds,
+        updatedAt: DateTime.now(),
+        updatedBy: updatedBy.trim(),
+      );
+    } else {
+      final overrideMap = <String, dynamic>{
+        'posAutoAcceptEnabled': autoAcceptEnabled,
+        'posAutoAcceptSeconds': clampedSeconds,
+        'updatedAt': Timestamp.now(),
+        'updatedBy': updatedBy.trim(),
+      };
+      await docRef.set({
+        'branchOverrides': {
+          cleanBranchId: overrideMap,
+        },
+        'updatedAt': FieldValue.serverTimestamp(),
+        'updatedBy': updatedBy.trim(),
+      }, SetOptions(merge: true));
+      _branchOverrides = {
+        ..._branchOverrides,
+        cleanBranchId: PosAutoAcceptConfig(
+          autoAcceptEnabled: autoAcceptEnabled,
+          autoAcceptSeconds: clampedSeconds,
+          isBranchOverride: true,
+          updatedAt: DateTime.now(),
+          updatedBy: updatedBy.trim(),
+        ),
+      };
+    }
+
+    await _saveToCache();
+    notifyListeners();
+  }
+
+  /// Removes a branch-specific override so the branch inherits Global defaults.
+  Future<void> clearBranchOverride({
+    required String branchId,
+    required String updatedBy,
+  }) async {
+    final cleanBranchId = branchId.trim();
+    if (cleanBranchId.isEmpty) return;
+    final docRef = FirebaseFirestore.instance
+        .collection(settingsCollection)
+        .doc(posConfigDocId);
+    await docRef.set({
+      'branchOverrides': {
+        cleanBranchId: FieldValue.delete(),
+      },
+      'updatedAt': FieldValue.serverTimestamp(),
+      'updatedBy': updatedBy.trim(),
+    }, SetOptions(merge: true));
+    final next = Map<String, PosAutoAcceptConfig>.from(_branchOverrides);
+    next.remove(cleanBranchId);
+    _branchOverrides = next;
+    await _saveToCache();
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    _watching = false;
+    super.dispose();
+  }
+}

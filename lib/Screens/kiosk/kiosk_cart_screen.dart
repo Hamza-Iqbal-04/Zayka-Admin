@@ -10,8 +10,8 @@ import '../../providers/customer_kiosk_provider.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
 import '../../services/kiosk/kiosk_image_cache_manager.dart';
 import '../../utils/qatar_phone_validator.dart';
+import 'kiosk_brand_theme.dart';
 import 'kiosk_payment_dialog.dart';
-import 'kiosk_table_picker_sheet.dart';
 
 class KioskCartScreen extends StatefulWidget {
   final KioskSettings settings;
@@ -22,7 +22,6 @@ class KioskCartScreen extends StatefulWidget {
 }
 
 class _KioskCartScreenState extends State<KioskCartScreen> {
-  final TextEditingController _tableController = TextEditingController();
   String _phoneDigits = '';
   String? _phoneError;
 
@@ -30,10 +29,6 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
   void initState() {
     super.initState();
     final kiosk = context.read<CustomerKioskProvider>();
-    final currentTable = kiosk.tableNumber;
-    if (currentTable != null) {
-      _tableController.text = currentTable;
-    }
     _phoneDigits = QatarPhoneValidator.digitsOnly(kiosk.customerPhone);
     if (_phoneDigits.length > 8) {
       _phoneDigits = _phoneDigits.substring(0, 8);
@@ -76,27 +71,7 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
 
   @override
   void dispose() {
-    _tableController.dispose();
     super.dispose();
-  }
-
-  Future<void> _openTablePicker() async {
-    final kiosk = context.read<CustomerKioskProvider>();
-    final picked = await KioskTablePickerSheet.show(
-      context,
-      branchId: kiosk.activeBranchId,
-      isArabic: kiosk.isArabic,
-      selectedTableId: kiosk.selectedTableId,
-    );
-    if (picked == null || !mounted) return;
-    kiosk.setSelectedTable(
-      tableId: picked.id,
-      tableNumber: picked.number,
-      tableName: picked.name,
-    );
-    setState(() {
-      _tableController.text = picked.name;
-    });
   }
 
   Future<void> _confirmClearCart(CustomerKioskProvider kiosk, bool isAr) async {
@@ -119,7 +94,7 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFDC2626),
+                backgroundColor: const Color(0xFFC82313),
                 foregroundColor: Colors.white,
               ),
               onPressed: () => Navigator.of(ctx).pop(true),
@@ -131,7 +106,6 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
     );
     if (ok == true && mounted) {
       kiosk.clearCart();
-      _tableController.clear();
     }
   }
 
@@ -140,34 +114,6 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
     if (kiosk.isEmpty) return;
 
     final isAr = kiosk.isArabic;
-    final isDineIn = kiosk.orderType == KioskOrderType.dineIn;
-    final hasRealTable = (kiosk.selectedTableId?.isNotEmpty ?? false);
-    if (isDineIn && widget.settings.requireTableNumberForDineIn && !hasRealTable) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: const Color(0xFFDC2626),
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-          content: Row(
-            children: [
-              const Icon(Icons.error_outline_rounded, color: Colors.white, size: 22),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  isAr
-                      ? 'يرجى اختيار طاولة متاحة للمتابعة'
-                      : 'Please choose an available table to continue with Dine In.',
-                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-      await _openTablePicker();
-      return;
-    }
-
     if (!QatarPhoneValidator.isValidQatarMobile(_phoneDigits)) {
       setState(() {
         _phoneError = _phoneDigits.isEmpty
@@ -199,20 +145,20 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
     return Directionality(
       textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
       child: Scaffold(
-        backgroundColor: const Color(0xFFF4F4F6),
+        backgroundColor: KioskBrandTheme.creamCanvas,
         body: SafeArea(
           child: Column(
             children: [
               // ── Top Bar ──
               _buildTopBar(kiosk, isAr),
 
-              // ── Body (stacks vertically on portrait 10" tablets < 760px) ──
+              // ── Body (stacks cleanly on portrait tablets < 900px) ──
               Expanded(
                 child: kiosk.isEmpty
                     ? _buildEmptyState(kiosk, isAr)
                     : LayoutBuilder(
                         builder: (context, constraints) {
-                          final isPortraitNarrow = constraints.maxWidth < 760;
+                          final isPortraitNarrow = constraints.maxWidth < 900;
                           final itemList = ListView.separated(
                             padding: EdgeInsets.all(isPortraitNarrow ? 16 : 24),
                             itemCount: items.length,
@@ -280,10 +226,11 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
   // ── Top Bar ──
 
   Widget _buildTopBar(CustomerKioskProvider kiosk, bool isAr) {
+    final isPortrait = MediaQuery.sizeOf(context).width < 900;
     return Container(
-      height: 76,
+      height: isPortrait ? 68 : 76,
       color: Colors.white,
-      padding: const EdgeInsets.symmetric(horizontal: 24),
+      padding: EdgeInsets.symmetric(horizontal: isPortrait ? 14 : 24),
       child: Row(
         children: [
           Material(
@@ -335,11 +282,11 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
             TextButton.icon(
               onPressed: () => _confirmClearCart(kiosk, isAr),
               icon: const Icon(Icons.delete_outline_rounded,
-                  color: Color(0xFFDC2626), size: 20),
+                  color: Color(0xFFC82313), size: 20),
               label: Text(
                 isAr ? 'تفريغ السلة' : 'Clear All',
                 style: const TextStyle(
-                  color: Color(0xFFDC2626),
+                  color: Color(0xFFC82313),
                   fontWeight: FontWeight.w800,
                 ),
               ),
@@ -360,12 +307,12 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
             width: 120,
             height: 120,
             decoration: BoxDecoration(
-              color: const Color(0xFFFFBC0D).withValues(alpha: 0.15),
+              color: const Color(0xFFC82313).withValues(alpha: 0.12),
               shape: BoxShape.circle,
             ),
             child: const Center(
               child: Icon(Icons.shopping_basket_outlined,
-                  size: 60, color: Color(0xFFD97706)),
+                  size: 60, color: Color(0xFFC82313)),
             ),
           ),
           const SizedBox(height: 24),
@@ -388,16 +335,18 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
           ElevatedButton(
             onPressed: () => kiosk.goToPage(KioskPage.menu),
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFFFBC0D),
+              backgroundColor: const Color(0xFFC82313),
+              foregroundColor: Colors.white,
               padding:
                   const EdgeInsets.symmetric(horizontal: 36, vertical: 18),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(16)),
+              elevation: 0,
             ),
             child: Text(
               isAr ? 'تصفح القائمة' : 'BROWSE MENU',
               style: const TextStyle(
-                color: Color(0xFF121212),
+                color: Colors.white,
                 fontSize: 16,
                 fontWeight: FontWeight.w900,
               ),
@@ -416,15 +365,6 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
     String currency, {
     bool isStacked = false,
   }) {
-    final isDineIn = kiosk.orderType == KioskOrderType.dineIn;
-    final selectedTableLabel = kiosk.selectedTableName?.isNotEmpty == true
-        ? kiosk.selectedTableName!
-        : (kiosk.tableNumber?.isNotEmpty == true
-            ? 'Table ${kiosk.tableNumber}'
-            : '');
-    if (_tableController.text != selectedTableLabel) {
-      _tableController.text = selectedTableLabel;
-    }
 
     return Container(
       margin: isStacked
@@ -447,107 +387,6 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Dining Mode Card
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF9FAFB),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: const Color(0xFFE5E7EB)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      isAr ? 'طريقة الاستلام' : 'Dining Option',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFF6B7280),
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        minimumSize: const Size(48, 44),
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                      ),
-                      onPressed: () => kiosk.goToPage(KioskPage.diningOption),
-                      child: Text(
-                        isAr ? 'تغيير' : 'Change',
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w800,
-                          color: Color(0xFFDC2626),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Icon(
-                      isDineIn
-                          ? Icons.restaurant_rounded
-                          : Icons.shopping_bag_rounded,
-                      color: isDineIn
-                          ? const Color(0xFFDA291C)
-                          : const Color(0xFFD97706),
-                      size: 20,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      isDineIn
-                          ? (isAr ? 'تناول بالمطعم' : 'Eat In (Dine In)')
-                          : (isAr ? 'طلب سفري' : 'Take Out (To Go)'),
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w900,
-                        color: Color(0xFF111827),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-
-          // Live Table Selection (if Dine In)
-          if (isDineIn) ...[
-            const SizedBox(height: 16),
-            InkWell(
-              onTap: _openTablePicker,
-              borderRadius: BorderRadius.circular(16),
-              child: IgnorePointer(
-                child: TextField(
-                  controller: _tableController,
-                  readOnly: true,
-                  decoration: InputDecoration(
-                    labelText: isAr ? 'اختر الطاولة' : 'Selected Table',
-                    hintText: isAr
-                        ? 'اضغط لاختيار طاولة متاحة'
-                        : 'Tap to choose an available table',
-                    prefixIcon: const Icon(Icons.table_restaurant_rounded),
-                    suffixIcon: const Icon(Icons.grid_view_rounded,
-                        color: Color(0xFF16A34A)),
-                    filled: true,
-                    fillColor: const Color(0xFFF9FAFB),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-
-          const SizedBox(height: 16),
-
           // Required Qatar Mobile Number (+974 0000 0000)
           InkWell(
             onTap: _openPhonePad,
@@ -559,7 +398,7 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(
                   color: _phoneError != null
-                      ? const Color(0xFFDC2626)
+                      ? const Color(0xFFC82313)
                       : (QatarPhoneValidator.isValidQatarMobile(_phoneDigits)
                           ? const Color(0xFF16A34A)
                           : const Color(0xFFE5E7EB)),
@@ -578,13 +417,46 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
                           size: 16, color: Color(0xFF6B7280)),
                       const SizedBox(width: 6),
                       Expanded(
-                        child: Text(
-                          isAr ? 'رقم الجوال (مطلوب)' : 'Mobile Number (Required)',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                            color: Color(0xFF6B7280),
-                          ),
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                isAr ? 'رقم الجوال' : 'Mobile Number',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF6B7280),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: QatarPhoneValidator.isValidQatarMobile(
+                                        _phoneDigits)
+                                    ? const Color(0xFFDCFCE7)
+                                    : const Color(0xFFFEE2E2),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                QatarPhoneValidator.isValidQatarMobile(
+                                        _phoneDigits)
+                                    ? (isAr ? 'مؤكد' : 'VERIFIED')
+                                    : (isAr ? 'إلزامي *' : 'REQUIRED *'),
+                                style: TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 0.4,
+                                  color: QatarPhoneValidator.isValidQatarMobile(
+                                          _phoneDigits)
+                                      ? const Color(0xFF166534)
+                                      : const Color(0xFFC82313),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                       if (QatarPhoneValidator.isValidQatarMobile(_phoneDigits))
@@ -642,7 +514,7 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
                       style: const TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
-                        color: Color(0xFFDC2626),
+                        color: Color(0xFFC82313),
                       ),
                     ),
                   ],
@@ -692,7 +564,7 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
                 style: const TextStyle(
                   fontSize: 26,
                   fontWeight: FontWeight.w900,
-                  color: Color(0xFFDA291C),
+                  color: Color(0xFFC82313),
                 ),
               ),
             ],
@@ -706,7 +578,8 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
             child: ElevatedButton(
               onPressed: () => _proceedToPayment(context),
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFFFBC0D), // Gold
+                backgroundColor: const Color(0xFFC82313),
+                foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(20),
                 ),
@@ -715,19 +588,28 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.payment_rounded,
-                      color: Color(0xFF121212), size: 24),
+                  Icon(
+                    widget.settings.enablePayHere
+                        ? Icons.payment_rounded
+                        : Icons.point_of_sale_rounded,
+                    color: Colors.white,
+                    size: 24,
+                  ),
                   const SizedBox(width: 10),
                   Flexible(
                     child: Text(
-                      isAr ? 'المتابعة للدفع' : 'CHECKOUT & PAY',
+                      widget.settings.enablePayHere
+                          ? (isAr ? 'المتابعة للدفع' : 'CHECKOUT & PAY')
+                          : (isAr
+                              ? 'إرسال الطلب — الدفع عند الكاشير'
+                              : 'CHECKOUT — PAY AT CASHIER'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        color: Color(0xFF121212),
-                        fontSize: 17,
+                        color: Colors.white,
+                        fontSize: 16,
                         fontWeight: FontWeight.w900,
-                        letterSpacing: 0.8,
+                        letterSpacing: 0.6,
                       ),
                     ),
                   ),
@@ -866,7 +748,7 @@ class _CartItemRow extends StatelessWidget {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFFEF3C7),
+                      color: const Color(0xFFFDF0EE),
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
@@ -906,7 +788,7 @@ class _CartItemRow extends StatelessWidget {
                     style: const TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
-                      color: Color(0xFFDC2626),
+                      color: Color(0xFFC82313),
                     ),
                   ),
                 ],
@@ -944,44 +826,86 @@ class _CartItemRow extends StatelessWidget {
 
                 const SizedBox(height: 12),
 
-                // Price & Stepper (wraps cleanly on narrow portrait screens)
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 12,
-                  runSpacing: 8,
+                // Price & Quantity Stepper (fixed compact Row, never stretches full width)
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    Text(
-                      '$currency ${item.subtotal.toStringAsFixed(2)}',
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w900,
-                        color: Color(0xFFDA291C),
+                    Flexible(
+                      child: Text(
+                        '$currency ${item.subtotal.toStringAsFixed(2)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                          color: KioskBrandTheme.primaryRed,
+                        ),
                       ),
                     ),
+                    const SizedBox(width: 12),
                     Container(
+                      height: 40,
                       decoration: BoxDecoration(
-                        color: const Color(0xFFF3F4F6),
+                        color: KioskBrandTheme.surfaceMuted,
                         borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: KioskBrandTheme.borderSubtle),
                       ),
                       child: Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          IconButton(
-                            icon: const Icon(Icons.remove_rounded, size: 18),
-                            onPressed: () =>
-                                onQtyChange(item.quantity - 1),
-                          ),
-                          Text(
-                            '${item.quantity}',
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w900,
+                          InkWell(
+                            borderRadius: BorderRadius.horizontal(
+                              left: isAr
+                                  ? Radius.zero
+                                  : const Radius.circular(11),
+                              right: isAr
+                                  ? const Radius.circular(11)
+                                  : Radius.zero,
+                            ),
+                            onTap: () => onQtyChange(item.quantity - 1),
+                            child: const SizedBox(
+                              width: 40,
+                              height: 40,
+                              child: Icon(
+                                Icons.remove_rounded,
+                                size: 20,
+                                color: KioskBrandTheme.textPrimary,
+                              ),
                             ),
                           ),
-                          IconButton(
-                            icon: const Icon(Icons.add_rounded, size: 18),
-                            onPressed: () =>
-                                onQtyChange(item.quantity + 1),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(minWidth: 30),
+                            child: Center(
+                              child: Text(
+                                '${item.quantity}',
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w900,
+                                  color: KioskBrandTheme.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ),
+                          InkWell(
+                            borderRadius: BorderRadius.horizontal(
+                              left: isAr
+                                  ? const Radius.circular(11)
+                                  : Radius.zero,
+                              right: isAr
+                                  ? Radius.zero
+                                  : const Radius.circular(11),
+                            ),
+                            onTap: () => onQtyChange(item.quantity + 1),
+                            child: const SizedBox(
+                              width: 40,
+                              height: 40,
+                              child: Icon(
+                                Icons.add_rounded,
+                                size: 20,
+                                color: KioskBrandTheme.primaryRed,
+                              ),
+                            ),
                           ),
                         ],
                       ),
@@ -1113,7 +1037,7 @@ class _KioskQatarPhonePadSheetState extends State<_KioskQatarPhonePadSheet> {
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(
                         color: _error != null
-                            ? const Color(0xFFDC2626)
+                            ? const Color(0xFFC82313)
                             : (isValid
                                 ? const Color(0xFF16A34A)
                                 : const Color(0xFFD1D5DB)),
@@ -1162,7 +1086,7 @@ class _KioskQatarPhonePadSheetState extends State<_KioskQatarPhonePadSheet> {
                     style: const TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
-                      color: Color(0xFFDC2626),
+                      color: Color(0xFFC82313),
                     ),
                   ),
                 ],
@@ -1211,7 +1135,7 @@ class _KioskQatarPhonePadSheetState extends State<_KioskQatarPhonePadSheet> {
                                       fontSize: key == 'C' ? 14 : 22,
                                       fontWeight: FontWeight.w800,
                                       color: key == 'C'
-                                          ? const Color(0xFFDC2626)
+                                          ? const Color(0xFFC82313)
                                           : const Color(0xFF111827),
                                     ),
                                   ),
@@ -1229,9 +1153,11 @@ class _KioskQatarPhonePadSheetState extends State<_KioskQatarPhonePadSheet> {
                     onPressed: _submit,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: isValid
-                          ? const Color(0xFFFFBC0D)
+                          ? KioskBrandTheme.primaryRed
                           : const Color(0xFFE5E7EB),
-                      foregroundColor: const Color(0xFF121212),
+                      foregroundColor: isValid
+                          ? Colors.white
+                          : const Color(0xFF6B7280),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(16),
                       ),

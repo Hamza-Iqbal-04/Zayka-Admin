@@ -14,7 +14,7 @@ Future<void> showAttendanceErrorDialog(
   if (lower.contains('converted future') ||
       lower.contains('dart exception') ||
       lower.contains('legacyjavascriptobject') ||
-      lower.contains('javascript') ||
+      lower.contains('javascriptobject') ||
       lower.contains('[object') ||
       message.trim().isEmpty) {
     message =
@@ -56,11 +56,13 @@ Future<void> showAttendanceErrorDialog(
           ),
         ],
       ),
-      content: Text(
-        message,
-        style: TextStyle(
-          height: 1.45,
-          color: theme.textTheme.bodyMedium?.color,
+      content: SingleChildScrollView(
+        child: Text(
+          message,
+          style: TextStyle(
+            height: 1.45,
+            color: theme.textTheme.bodyMedium?.color,
+          ),
         ),
       ),
       actions: [

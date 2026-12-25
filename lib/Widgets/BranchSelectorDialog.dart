@@ -5,12 +5,14 @@ class BranchSelectorDialog extends StatefulWidget {
   final List<String> initialSelectedBranchIds;
   final Function(List<String>)? onSelectionChanged;
   final bool isMultiSelect;
+  final List<String>? allowedBranchIds;
 
   const BranchSelectorDialog({
     super.key,
     required this.initialSelectedBranchIds,
     this.onSelectionChanged,
     this.isMultiSelect = true,
+    this.allowedBranchIds,
   });
 
   @override
@@ -25,20 +27,34 @@ class _BranchSelectorDialogState extends State<BranchSelectorDialog> {
   @override
   void initState() {
     super.initState();
-    _selectedIds = List.from(widget.initialSelectedBranchIds);
+    final allowed = widget.allowedBranchIds
+        ?.map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    _selectedIds = widget.initialSelectedBranchIds
+        .where((id) => allowed == null || allowed.isEmpty || allowed.contains(id))
+        .toList();
     _fetchBranches();
   }
 
   Future<void> _fetchBranches() async {
     try {
       final snapshot = await FirebaseFirestore.instance.collection('Branch').get();
-      final branches = {
-        for (var doc in snapshot.docs)
-          doc.id: doc.data()['name'] as String? ?? doc.id
-      };
+      final allowed = widget.allowedBranchIds
+          ?.map((id) => id.trim())
+          .where((id) => id.isNotEmpty)
+          .toSet();
+      final branches = <String, String>{};
+      for (final doc in snapshot.docs) {
+        if (allowed != null && allowed.isNotEmpty && !allowed.contains(doc.id)) {
+          continue;
+        }
+        branches[doc.id] = doc.data()['name'] as String? ?? doc.id;
+      }
       if (mounted) {
         setState(() {
           _allBranches = branches;
+          _selectedIds.retainWhere(_allBranches.containsKey);
           _loading = false;
         });
       }

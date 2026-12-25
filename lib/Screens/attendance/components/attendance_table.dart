@@ -1,10 +1,13 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:csv/csv.dart';
 import 'package:file_saver/file_saver.dart';
 import 'package:flutter/material.dart';
 
 import '../../../Widgets/TimeUtils.dart';
+import '../../../utils/spreadsheet_security.dart';
+import '../../../services/staff/attendance_action_guard.dart';
 import '../../../services/staff/hr_safety.dart';
 import '../../../services/staff/staff_service.dart';
 import '../helpers/attendance_actions.dart';
@@ -36,9 +39,22 @@ class AttendanceTable extends StatefulWidget {
   State<AttendanceTable> createState() => _AttendanceTableState();
 }
 
+const double _kActionsColumnWidth = 172.0;
+
 class _AttendanceTableState extends State<AttendanceTable> {
   final Set<String> _selectedDocIds = {};
   bool _bulkProcessing = false;
+  bool _exporting = false;
+
+  @override
+  void didUpdateWidget(covariant AttendanceTable oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final validIds = widget.records
+        .map((r) => r['_docId']?.toString() ?? '')
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    _selectedDocIds.removeWhere((id) => !validIds.contains(id));
+  }
 
   void _toggleSelectAll(bool? selected) {
     setState(() {
@@ -64,7 +80,7 @@ class _AttendanceTableState extends State<AttendanceTable> {
   }
 
   Future<void> _exportSelectedCsv() async {
-    if (_selectedDocIds.isEmpty) return;
+    if (_selectedDocIds.isEmpty || _exporting) return;
     final selectedRecords = widget.records.where((r) {
       final id = r['_docId']?.toString() ?? '';
       return _selectedDocIds.contains(id);
@@ -72,70 +88,89 @@ class _AttendanceTableState extends State<AttendanceTable> {
 
     if (selectedRecords.isEmpty) return;
 
-    final rows = <List<dynamic>>[
-      [
-        'Staff Name',
-        'Email',
-        'Date',
-        'Scheduled Start',
-        'Scheduled End',
-        'Clock In',
-        'Clock Out',
-        'Status',
-        'Total Hours',
-        'Break Minutes',
-        'Late Minutes',
-        'Overtime Minutes'
-      ],
-    ];
+    setState(() => _exporting = true);
+    try {
+      final rows = <List<dynamic>>[
+        [
+          'Staff Name',
+          'Email',
+          'Date',
+          'Scheduled Start',
+          'Scheduled End',
+          'Clock In',
+          'Clock Out',
+          'Status',
+          'Total Hours',
+          'Break Minutes',
+          'Late Minutes',
+          'Overtime Minutes'
+        ],
+      ];
 
-    for (final r in selectedRecords) {
-      final ci = HrSafety.date(r['clockIn']);
-      final co = HrSafety.date(r['clockOut']);
-      final rawStatus = HrSafety.text(r['status']);
-      final statusLabel = attendanceStatusLabel[rawStatus] ?? rawStatus.toUpperCase();
+      for (final r in selectedRecords) {
+        final ci = HrSafety.date(r['clockIn']);
+        final co = HrSafety.date(r['clockOut']);
+        final rawStatus = HrSafety.text(r['status']);
+        final statusLabel = attendanceStatusLabel[rawStatus] ?? rawStatus.toUpperCase();
 
-      double calcHours = 0.0;
-      if (ci != null && co != null) {
-        calcHours = co.difference(ci).inSeconds / 3600.0;
-        if (calcHours < 0) calcHours = 0.0;
+        double calcHours = 0.0;
+        if (ci != null && co != null) {
+          calcHours = co.difference(ci).inSeconds / 3600.0;
+          if (calcHours < 0) calcHours = 0.0;
+        }
+        final double totalH = (r['totalHoursWorked'] as num?)?.toDouble() ?? calcHours;
+        final int breakMin = extractAttendanceBreakMinutes(r);
+
+        rows.add([
+          SpreadsheetSecurity.sanitizeCell(HrSafety.text(r['staffName'])),
+          SpreadsheetSecurity.sanitizeCell(HrSafety.text(r['staffEmail'])),
+          SpreadsheetSecurity.sanitizeCell(HrSafety.text(r['date'])),
+          SpreadsheetSecurity.sanitizeCell(HrSafety.text(r['scheduledStart'])),
+          SpreadsheetSecurity.sanitizeCell(HrSafety.text(r['scheduledEnd'])),
+          SpreadsheetSecurity.sanitizeCell(
+            ci != null ? fmtAttendanceTime(TimeUtils.getRestaurantTime(ci)) : '',
+          ),
+          SpreadsheetSecurity.sanitizeCell(
+            co != null ? fmtAttendanceTime(TimeUtils.getRestaurantTime(co)) : '',
+          ),
+          SpreadsheetSecurity.sanitizeCell(statusLabel),
+          totalH > 0 ? totalH.toStringAsFixed(2) : '0.00',
+          HrSafety.integer(breakMin),
+          HrSafety.integer(r['lateMinutes']),
+          HrSafety.integer(r['overtimeMinutes']),
+        ]);
       }
-      final double totalH = (r['totalHoursWorked'] as num?)?.toDouble() ?? calcHours;
-      final int breakMin = extractAttendanceBreakMinutes(r);
 
-      rows.add([
-        HrSafety.text(r['staffName']),
-        HrSafety.text(r['staffEmail']),
-        HrSafety.text(r['date']),
-        HrSafety.text(r['scheduledStart']),
-        HrSafety.text(r['scheduledEnd']),
-        ci != null ? fmtAttendanceTime(TimeUtils.getRestaurantTime(ci)) : '',
-        co != null ? fmtAttendanceTime(TimeUtils.getRestaurantTime(co)) : '',
-        statusLabel,
-        totalH > 0 ? totalH.toStringAsFixed(2) : '0.00',
-        HrSafety.integer(breakMin),
-        HrSafety.integer(r['lateMinutes']),
-        HrSafety.integer(r['overtimeMinutes']),
-      ]);
-    }
+      final csvData = const ListToCsvConverter().convert(rows);
+      final bytes = Uint8List.fromList(utf8.encode(csvData));
+      final fileName = 'selected_attendance_${DateTime.now().millisecondsSinceEpoch}.csv';
 
-    final csvData = const ListToCsvConverter().convert(rows);
-    final bytes = Uint8List.fromList(utf8.encode(csvData));
-    final fileName = 'selected_attendance_${DateTime.now().millisecondsSinceEpoch}.csv';
-
-    await FileSaver.instance.saveFile(
-      name: fileName,
-      bytes: bytes,
-      mimeType: MimeType.csv,
-    );
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Exported ${_selectedDocIds.length} selected record(s) ($fileName).'),
-          backgroundColor: const Color(0xFF22C55E),
-        ),
+      await FileSaver.instance.saveFile(
+        name: fileName,
+        bytes: bytes,
+        mimeType: MimeType.csv,
       );
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Exported ${selectedRecords.length} selected record(s) ($fileName).'),
+            backgroundColor: const Color(0xFF22C55E),
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('Selected attendance CSV export error: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Selected attendance CSV could not be exported. Please retry.'),
+            backgroundColor: Color(0xFFEF4444),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exporting = false);
     }
   }
 
@@ -154,6 +189,7 @@ class _AttendanceTableState extends State<AttendanceTable> {
     }
     setState(() => _bulkProcessing = true);
     int approvedCount = 0;
+    int skippedCount = 0;
     try {
       final toApprove = widget.records.where((r) {
         final id = r['_docId']?.toString() ?? '';
@@ -165,7 +201,7 @@ class _AttendanceTableState extends State<AttendanceTable> {
           return false;
         }
         if (widget.allowedBranchIds.isNotEmpty) {
-          final rBranches = (r['branchIds'] as List? ?? []).map((b) => b.toString()).toSet();
+          final rBranches = HrSafety.stringList(r['branchIds']).toSet();
           if (r['branchId'] != null) rBranches.add(r['branchId'].toString());
           if (rBranches.isNotEmpty && !rBranches.any((b) => widget.allowedBranchIds.contains(b))) {
             return false;
@@ -188,21 +224,49 @@ class _AttendanceTableState extends State<AttendanceTable> {
       for (final r in toApprove) {
         final id = r['_docId']?.toString() ?? '';
         final status = r['status']?.toString() ?? '';
-        if (id.isEmpty) continue;
-        if (status == 'unscheduled_present') {
-          await widget.staffService.approveUnscheduledArrival(id, widget.managerEmail);
-          approvedCount++;
-        } else if (status == 'suspicious' || status == 'auto_closed') {
-          await widget.staffService.approveAttendanceRecord(id, approvedBy: widget.managerEmail);
-          approvedCount++;
+        if (id.isEmpty) {
+          skippedCount++;
+          continue;
+        }
+        final guard = await AttendanceActionGuard.validateLatestRecord(
+          db: FirebaseFirestore.instance,
+          docId: id,
+          actionLabel: status == 'unscheduled_present'
+              ? 'approve unscheduled attendance'
+              : 'approve suspicious attendance',
+          branchIds: widget.allowedBranchIds,
+          allowedStatuses: status == 'unscheduled_present'
+              ? const {'unscheduled_present'}
+              : const {'suspicious', 'auto_closed'},
+        );
+        if (!guard.allowed) {
+          skippedCount++;
+          continue;
+        }
+        try {
+          if (status == 'unscheduled_present') {
+            await widget.staffService.approveUnscheduledArrival(id, widget.managerEmail);
+            approvedCount++;
+          } else if (status == 'suspicious' || status == 'auto_closed') {
+            await widget.staffService.approveAttendanceRecord(id, approvedBy: widget.managerEmail);
+            approvedCount++;
+          }
+        } catch (e) {
+          debugPrint('Bulk approval item error ($id): $e');
+          skippedCount++;
         }
       }
 
       if (mounted) {
+        final msg = skippedCount > 0
+            ? 'Approved $approvedCount record(s); skipped $skippedCount locked, stale, or invalid record(s).'
+            : 'Approved $approvedCount attendance record(s).';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Approved $approvedCount attendance record(s).'),
-            backgroundColor: const Color(0xFF22C55E),
+            content: Text(msg),
+            backgroundColor: skippedCount > 0
+                ? const Color(0xFFF59E0B)
+                : const Color(0xFF22C55E),
           ),
         );
         setState(() => _selectedDocIds.clear());
@@ -280,8 +344,14 @@ class _AttendanceTableState extends State<AttendanceTable> {
             ),
             const SizedBox(width: 8),
             TextButton.icon(
-              onPressed: _exportSelectedCsv,
-              icon: const Icon(Icons.download_rounded, size: 16),
+              onPressed: _exporting ? null : _exportSelectedCsv,
+              icon: _exporting
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.download_rounded, size: 16),
               label: const Text('Export Selected CSV'),
               style: TextButton.styleFrom(
                 foregroundColor: widget.primaryColor,
@@ -350,7 +420,7 @@ class _AttendanceTableState extends State<AttendanceTable> {
           );
         }
 
-        final minTableWidth = widget.showDate ? 1140.0 : 1020.0;
+        final minTableWidth = widget.showDate ? 1200.0 : 1080.0;
         final tableWidth = constraints.maxWidth < minTableWidth
             ? minTableWidth
             : constraints.maxWidth;
@@ -490,7 +560,7 @@ class TableHeader extends StatelessWidget {
             flex: 2,
             child: Text('STATUS', style: style.copyWith(color: hintColor)),
           ),
-          const SizedBox(width: 108),
+          const SizedBox(width: _kActionsColumnWidth),
         ],
       ),
     );
@@ -854,29 +924,38 @@ class _AttendanceRowState extends State<AttendanceRow> {
                         ],
                       ),
                     ),
-                    if (widget.record['isSplitShift'] == true ||
-                        (widget.record['sessions'] is List &&
-                            (widget.record['sessions'] as List).length > 1))
-                      Padding(
-                        padding: const EdgeInsets.only(top: 3, left: 2),
-                        child: Text(
-                          '${(widget.record['sessions'] as List).length} shifts',
-                          style: TextStyle(
-                            fontSize: 9,
-                            fontWeight: FontWeight.w700,
-                            color: theme.hintColor,
+                    Builder(
+                      builder: (_) {
+                        final rawSessions = widget.record['sessions'];
+                        final shiftCount =
+                            rawSessions is List ? rawSessions.length : 0;
+                        final isSplit =
+                            widget.record['isSplitShift'] == true ||
+                                shiftCount > 1;
+                        if (!isSplit) return const SizedBox.shrink();
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 3, left: 2),
+                          child: Text(
+                            shiftCount > 1 ? '$shiftCount shifts' : 'Split shift',
+                            style: TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w700,
+                              color: theme.hintColor,
+                            ),
                           ),
-                        ),
-                      ),
+                        );
+                      },
+                    ),
                   ],
                 ),
               ),
               // Actions
               SizedBox(
-                width: 130,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  mainAxisAlignment: MainAxisAlignment.end,
+                width: _kActionsColumnWidth,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 2,
+                  runSpacing: 2,
                   children: [
                     if (_busy)
                       const SizedBox(
@@ -964,7 +1043,7 @@ class _AttendanceRowState extends State<AttendanceRow> {
                         ),
                       if (status != 'approved_leave' &&
                           status != 'unpaid_leave' &&
-                          status != 'auto_closed')
+                          !HrSafety.isPayrollLocked(widget.record))
                         _actionBtn(
                           Icons.edit_note,
                           Colors.grey,

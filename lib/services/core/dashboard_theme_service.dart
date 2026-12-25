@@ -34,7 +34,7 @@ class DashboardThemeService with ChangeNotifier {
 
   SharedPreferences? _prefs;
   bool _isDarkMode =
-      false; // Default to light mode (white background, blue text)
+      false; // Default to light mode (white background, brand red accents)
   Color _primaryColor = AppThemeColors.defaultPrimary;
   DisplayScaleMode _displayScaleMode = DisplayScaleMode.manual;
   double _uiScale = 1.0;
@@ -64,8 +64,17 @@ class DashboardThemeService with ChangeNotifier {
       _prefs = await SharedPreferences.getInstance();
       _isDarkMode = _prefs?.getBool(_themePrefKey) ?? _isDarkMode;
       final colorValue = _prefs?.getInt(_primaryColorPrefKey);
-      if (colorValue != null) {
+      const legacyDefaultBlueValue = 0xFF8AB4F8;
+      if (colorValue != null && colorValue != legacyDefaultBlueValue) {
         _primaryColor = AppThemeColors.normalizePrimary(Color(colorValue));
+      } else {
+        _primaryColor = AppThemeColors.defaultPrimary;
+        if (colorValue == legacyDefaultBlueValue) {
+          await _prefs?.setInt(
+            _primaryColorPrefKey,
+            AppThemeColors.defaultPrimary.toARGB32(),
+          );
+        }
       }
       _displayScaleMode = DisplayScaleMode.fromStorage(
         _prefs?.getString(_displayScaleModePrefKey),

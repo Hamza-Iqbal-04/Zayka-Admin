@@ -2728,48 +2728,75 @@ function registerRecoveredFunctions(exports, ctx) {
         }
     );
 
-    exports.processTableCleanSecondaryCleanupTask = ctx.onRequest(lowCpuOptions(ctx), async (req, res) => {
-        if (!(await ctx.serverFunctionFeatureEnabled("processTableCleanSecondaryCleanupTask"))) {
-            res.status(200).json({ skipped: true });
-            return;
+    exports.processTableCleanSecondaryCleanupTask = ctx.onRequest(
+        lowCpuOptions(ctx, { invoker: "private" }),
+        async (req, res) => {
+            if (req.method !== "POST") {
+                res.status(405).json({ error: "method_not_allowed" });
+                return;
+            }
+            if (!(await ctx.serverFunctionFeatureEnabled("processTableCleanSecondaryCleanupTask"))) {
+                res.status(200).json({ skipped: true });
+                return;
+            }
+            const branchId = cleanString(req.body?.branchId || req.query?.branchId, 120);
+            const tableId = cleanString(req.body?.tableId || req.query?.tableId, 120);
+            if (
+                !branchId ||
+                !tableId ||
+                !/^[A-Za-z0-9_.:-]+$/.test(branchId) ||
+                !/^[A-Za-z0-9_.: -]+$/.test(tableId)
+            ) {
+                res.status(400).json({ error: "valid branchId and tableId required" });
+                return;
+            }
+            const requests = await ctx.db.collection("qr_service_requests")
+                .where("branchIds", "array-contains", branchId)
+                .where("tableId", "==", tableId)
+                .where("status", "in", ["pending", "acknowledged", "open", "in_progress"])
+                .limit(20)
+                .get();
+            const batch = ctx.db.batch();
+            requests.docs.forEach((doc) => batch.set(doc.ref, {
+                status: "resolved",
+                resolution: "table_clean_secondary_cleanup",
+                resolvedAt: ctx.FieldValue.serverTimestamp(),
+                updatedAt: ctx.FieldValue.serverTimestamp(),
+            }, { merge: true }));
+            await batch.commit();
+            res.status(200).json({ resolvedRequests: requests.size });
         }
-        const branchId = cleanString(req.body?.branchId || req.query?.branchId, 120);
-        const tableId = cleanString(req.body?.tableId || req.query?.tableId, 120);
-        if (!branchId || !tableId) {
-            res.status(400).json({ error: "branchId and tableId required" });
-            return;
-        }
-        const requests = await ctx.db.collection("qr_service_requests")
-            .where("branchIds", "array-contains", branchId)
-            .where("tableId", "==", tableId)
-            .where("status", "in", ["pending", "acknowledged", "open"])
-            .limit(20)
-            .get();
-        const batch = ctx.db.batch();
-        requests.docs.forEach((doc) => batch.set(doc.ref, {
-            status: "resolved",
-            resolution: "table_clean_secondary_cleanup",
-            resolvedAt: ctx.FieldValue.serverTimestamp(),
-            updatedAt: ctx.FieldValue.serverTimestamp(),
-        }, { merge: true }));
-        await batch.commit();
-        res.status(200).json({ resolvedRequests: requests.size });
-    });
+    );
 
-    exports.handleStalePosOrderResolution = ctx.onRequest(lowCpuOptions(ctx), async (req, res) => {
-        if (!(await ctx.serverFunctionFeatureEnabled("handleStalePosOrderResolution"))) {
-            res.status(200).json({ skipped: true });
-            return;
-        }
-        const orderId = cleanString(req.body?.orderId || req.query?.orderId, 180);
-        if (orderId) {
-            await ctx.db.collection("Orders").doc(orderId).set({
+    exports.handleStalePosOrderResolution = ctx.onRequest(
+        lowCpuOptions(ctx, { invoker: "private" }),
+        async (req, res) => {
+            if (req.method !== "POST") {
+                res.status(405).json({ error: "method_not_allowed" });
+                return;
+            }
+            if (!(await ctx.serverFunctionFeatureEnabled("handleStalePosOrderResolution"))) {
+                res.status(200).json({ skipped: true });
+                return;
+            }
+            const orderId = cleanString(req.body?.orderId || req.query?.orderId, 180);
+            if (!orderId || !/^[A-Za-z0-9_.-]+$/.test(orderId)) {
+                res.status(400).json({ error: "valid orderId required" });
+                return;
+            }
+            const orderRef = ctx.db.collection("Orders").doc(orderId);
+            const orderSnap = await orderRef.get();
+            if (!orderSnap.exists) {
+                res.status(404).json({ error: "order_not_found" });
+                return;
+            }
+            await orderRef.set({
                 staleReminderResolvedAt: ctx.FieldValue.serverTimestamp(),
                 staleReminderStatus: "resolved",
             }, { merge: true });
+            res.status(200).json({ handled: true });
         }
-        res.status(200).json({ handled: true });
-    });
+    );
 
     exports.stalePosOrderReminderSweep = ctx.onSchedule(
         lowCpuOptions(ctx, { schedule: "every 15 minutes" }),
@@ -2796,6 +2823,7 @@ function registerRecoveredFunctions(exports, ctx) {
                     entityId: doc.id,
                     routeKey: "pos",
                     dedupeKey: `stale_pos:${doc.id}`,
+                    createdAtMs: Date.now(),
                     createdAt: ctx.FieldValue.serverTimestamp(),
                     status: "active",
                 }, { merge: true });
@@ -2827,6 +2855,7 @@ function registerRecoveredFunctions(exports, ctx) {
                     entityId: doc.id,
                     routeKey: "manualAssignment",
                     dedupeKey: `manual_assignment:${doc.id}`,
+                    createdAtMs: Date.now(),
                     createdAt: ctx.FieldValue.serverTimestamp(),
                     status: "active",
                 }, { merge: true });
@@ -2841,13 +2870,59 @@ function registerRecoveredFunctions(exports, ctx) {
             res.status(200).json({ skipped: true });
             return;
         }
-        const orderId = cleanString(req.body?.orderId || req.query?.orderId, 180);
-        if (orderId) {
-            await ctx.db.collection("app_notifications").doc(safeDocId(`manual_assignment_${orderId}`, "manual_assignment")).set({
-                status: "resolved",
-                resolvedAt: ctx.FieldValue.serverTimestamp(),
-            }, { merge: true });
+        const authHeader = String(req.headers?.authorization || req.get?.("authorization") || "").trim();
+        const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader);
+        if (!bearerMatch || !bearerMatch[1].trim()) {
+            res.status(401).json({ error: "unauthorized" });
+            return;
         }
+        const token = bearerMatch[1].trim();
+        let authenticated = false;
+        const sharedSecret = String(process.env.MANUAL_REMINDER_SECRET || "").trim();
+        if (sharedSecret) {
+            const tokenBuf = Buffer.from(token);
+            const secretBuf = Buffer.from(sharedSecret);
+            if (tokenBuf.length === secretBuf.length && crypto.timingSafeEqual(tokenBuf, secretBuf)) {
+                authenticated = true;
+            }
+        }
+        if (!authenticated) {
+            try {
+                const { OAuth2Client } = require("google-auth-library");
+                const oauthClient = new OAuth2Client();
+                const expectedAudience = String(process.env.MANUAL_REMINDER_OIDC_AUDIENCE || "").trim() || undefined;
+                const ticket = await oauthClient.verifyIdToken({
+                    idToken: token,
+                    audience: expectedAudience,
+                });
+                const payload = ticket.getPayload() || {};
+                const allowedServiceEmail = String(process.env.MANUAL_REMINDER_SERVICE_ACCOUNT_EMAIL || "").trim().toLowerCase();
+                if (payload.email_verified === true && (!allowedServiceEmail || String(payload.email || "").toLowerCase() === allowedServiceEmail)) {
+                    authenticated = true;
+                }
+            } catch (_) {
+                authenticated = false;
+            }
+        }
+        if (!authenticated) {
+            res.status(403).json({ error: "forbidden" });
+            return;
+        }
+        const orderId = cleanString(req.body?.orderId || req.query?.orderId, 180);
+        if (!orderId) {
+            res.status(400).json({ error: "orderId is required" });
+            return;
+        }
+        const notifRef = ctx.db.collection("app_notifications").doc(safeDocId(`manual_assignment_${orderId}`, "manual_assignment"));
+        const notifSnap = await notifRef.get();
+        if (!notifSnap.exists) {
+            res.status(404).json({ error: "notification_not_found" });
+            return;
+        }
+        await notifRef.set({
+            status: "resolved",
+            resolvedAt: ctx.FieldValue.serverTimestamp(),
+        }, { merge: true });
         res.status(200).json({ handled: true });
     });
 
@@ -2878,6 +2953,7 @@ function registerRecoveredFunctions(exports, ctx) {
                             entityId: doc.id,
                             routeKey: "inventory",
                             dedupeKey: `low_stock:${doc.id}:${branchId}`,
+                            createdAtMs: Date.now(),
                             createdAt: ctx.FieldValue.serverTimestamp(),
                             status: "active",
                         }, { merge: true });
@@ -2913,6 +2989,7 @@ function registerRecoveredFunctions(exports, ctx) {
                 entityId: event.params.poId,
                 routeKey: "purchaseOrders",
                 dedupeKey: `po_status:${event.params.poId}:${after.status}`,
+                createdAtMs: Date.now(),
                 createdAt: ctx.FieldValue.serverTimestamp(),
                 status: "active",
             }, { merge: true });

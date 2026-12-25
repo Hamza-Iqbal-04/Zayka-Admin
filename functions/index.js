@@ -43,6 +43,9 @@ const {
 const {
     isCompanyWalletBillingEnabledForBranch,
     resolveRafeeqDeliveryFee,
+    reserveDeliveryFeeForDispatch,
+    confirmDeliveryFeeReservation,
+    releaseDeliveryFeeReservation,
     deductDeliveryFeeForDispatch,
     creditRefundForCancelledDispatch,
 } = require("./companyWalletFunctions");
@@ -201,7 +204,19 @@ const TASK_HANDLER_URL = process.env.TASK_HANDLER_URL || `https://${GCP_LOCATION
 const KITCHEN_RESPONSE_TIMEOUT_SECONDS = parseInt(process.env.KITCHEN_RESPONSE_TIMEOUT_SECONDS, 10) || 30;
 const KITCHEN_TASK_HANDLER_URL = process.env.KITCHEN_TASK_HANDLER_URL || `https://${GCP_LOCATION}-${GCP_PROJECT_ID}.cloudfunctions.net/processKitchenResponseTask`;
 const SERVICE_ACCOUNT_EMAIL = process.env.SERVICE_ACCOUNT_EMAIL || `${GCP_PROJECT_ID}@appspot.gserviceaccount.com`;
-const MARKETING_CAMPAIGN_BATCH_SIZE = parseInt(process.env.MARKETING_CAMPAIGN_BATCH_SIZE, 10) || 450;
+function clampMarketingBatchSize(rawValue, fallback = 450) {
+    const parsed = parseInt(rawValue, 10);
+    if (!Number.isFinite(parsed) || parsed <= 0) return Math.min(Math.max(parseInt(fallback, 10) || 450, 1), 450);
+    return Math.min(Math.max(parsed, 1), 450);
+}
+
+const MARKETING_CAMPAIGN_BATCH_SIZE = clampMarketingBatchSize(process.env.MARKETING_CAMPAIGN_BATCH_SIZE, 450);
+const MARKETING_CAMPAIGN_CHUNK_SIZE = 10;
+const MARKETING_CAMPAIGN_LEASE_MS = 10 * 60 * 1000;
+const MARKETING_FETCH_TIMEOUT_MS = 15000;
+const MARKETING_MAX_RETRIES = 2;
+const MARKETING_QUIET_HOURS_START = 21; // 21:00 Asia/Qatar
+const MARKETING_QUIET_HOURS_END = 9;    // 09:00 Asia/Qatar
 const WHATSAPP_API_VERSION = process.env.WHATSAPP_API_VERSION || "v19.0";
 const WHATSAPP_ALLOW_FREEFORM = (process.env.WHATSAPP_ALLOW_FREEFORM || "false").toLowerCase() === "true";
 const WHATSAPP_TEMPLATE_MEDIA_HEADER = (process.env.WHATSAPP_TEMPLATE_MEDIA_HEADER || "true").toLowerCase() !== "false";
@@ -2706,6 +2721,30 @@ async function createRafeeqDeliveryForOrder({
         };
     });
 
+    let walletReserved = false;
+    const currency = cleanRafeeqString(reservation.orderData?.currency || integrationConfig.currency) || "QAR";
+    if (reservation.billingEnabled && reservation.branchId && reservation.dispatchFee > 0) {
+        if (typeof reserveDeliveryFeeForDispatch === "function") {
+            const reserveResult = await reserveDeliveryFeeForDispatch({
+                db,
+                FieldValue,
+                logger,
+                branchId: reservation.branchId,
+                orderId,
+                amount: reservation.dispatchFee,
+                reason: `Rafeeq dispatch fee hold for order #${orderId}`,
+                currency,
+            });
+            if (reserveResult && reserveResult.reserved === false && !reserveResult.alreadyReserved) {
+                throw new HttpsError(
+                    "failed-precondition",
+                    `Qore Delivery Wallet balance is insufficient for ${reservation.dispatchFee.toFixed(2)} ${currency} dispatch fee.`,
+                );
+            }
+            walletReserved = true;
+        }
+    }
+
     try {
         const client = createRafeeqClient({
             baseUrl: reservation.integrationConfig.baseUrl,
@@ -2723,18 +2762,7 @@ async function createRafeeqDeliveryForOrder({
             });
         }
 
-        if (reservation.billingEnabled && reservation.branchId && reservation.dispatchFee > 0) {
-            await deductDeliveryFeeForDispatch({
-                db,
-                FieldValue,
-                logger,
-                branchId: reservation.branchId,
-                orderId,
-                feeAmount: reservation.dispatchFee,
-                description: `Rafeeq dispatch fee (#${externalOrderId})`,
-            });
-        }
-
+        // Persist externalOrderId immediately so retries never duplicate the Rafeeq order.
         await orderRef.update({
             "externalDelivery.provider": "rafeeq",
             "externalDelivery.status": "created",
@@ -2752,6 +2780,31 @@ async function createRafeeqDeliveryForOrder({
         });
         await appendRafeeqEvent(orderRef, "created", { externalOrderId, response });
 
+        if (walletReserved && typeof confirmDeliveryFeeReservation === "function") {
+            try {
+                await confirmDeliveryFeeReservation({
+                    db,
+                    FieldValue,
+                    logger,
+                    branchId: reservation.branchId,
+                    orderId,
+                    externalOrderId,
+                });
+            } catch (confirmError) {
+                logger.error(`[Rafeeq] CRITICAL: Wallet reservation confirm failed AFTER externalOrderId persisted for ${orderId} (${externalOrderId}):`, confirmError?.message || confirmError);
+            }
+        } else if (reservation.billingEnabled && reservation.branchId && reservation.dispatchFee > 0 && !walletReserved) {
+            await deductDeliveryFeeForDispatch({
+                db,
+                FieldValue,
+                logger,
+                branchId: reservation.branchId,
+                orderId,
+                feeAmount: reservation.dispatchFee,
+                description: `Rafeeq dispatch fee (#${externalOrderId})`,
+            });
+        }
+
         return {
             success: true,
             alreadyCreated: false,
@@ -2759,6 +2812,29 @@ async function createRafeeqDeliveryForOrder({
             status: "created",
         };
     } catch (error) {
+        const isAmbiguous =
+            error?.retryable === true ||
+            (Number(error?.status) >= 500) ||
+            Number(error?.status) === 0 ||
+            cleanRafeeqString(error?.code) === "missing_external_order_id";
+
+        if (walletReserved && typeof releaseDeliveryFeeReservation === "function") {
+            if (!isAmbiguous) {
+                await releaseDeliveryFeeReservation({
+                    db,
+                    FieldValue,
+                    logger,
+                    branchId: reservation.branchId,
+                    orderId,
+                    reason: cleanRafeeqString(error?.message) || "Rafeeq placeOrder rejected prior to acceptance",
+                }).catch((releaseError) => {
+                    logger.error(`[Rafeeq] Failed to release wallet reservation for ${orderId}:`, releaseError?.message || releaseError);
+                });
+            } else {
+                logger.warn(`[Rafeeq] Keeping wallet reservation held for ${orderId} due to ambiguous placeOrder outcome (${error?.code || error?.status})`);
+            }
+        }
+
         await orderRef.update({
             "externalDelivery.status": "failed",
             "externalDelivery.error": {
@@ -2841,7 +2917,13 @@ async function applyRafeeqUpdateTx({ orderRef, canonicalStatus, orderResult = nu
             return { status: canonicalStatus, unchanged: true };
         }
 
-        if (canonicalStatus === "cancelled" && normalizeStatus(data.status || data.orderStatus || "") !== STATUS.DELIVERED) {
+        const priorOrderStatus = normalizeStatus(data.status || data.orderStatus || "");
+        const priorExternalStatus = cleanRafeeqString(external.status || data.rafeeqStatus).toLowerCase();
+        const hasPickedUp = Boolean(
+            external.pickedUpAt ||
+            ["picked_up", "delivery_started", "completed", "delivered"].includes(priorExternalStatus)
+        );
+        if (canonicalStatus === "cancelled" && priorOrderStatus !== STATUS.DELIVERED) {
             updates.status = STATUS.CANCELLED;
             updates.orderStatus = STATUS.CANCELLED;
         }
@@ -2862,8 +2944,45 @@ async function applyRafeeqUpdateTx({ orderRef, canonicalStatus, orderResult = nu
             timestamp: new Date(incomingTime),
         }));
 
-        return { status: canonicalStatus, applied: true };
+        const branchId = primaryBranchId(data) || cleanRafeeqString(data.branchId || data.branch_id);
+        return {
+            status: canonicalStatus,
+            applied: true,
+            branchId,
+            externalOrderId: external.externalOrderId || data.rafeeqOrderId || "",
+            refundEligible: canonicalStatus === "cancelled" && !hasPickedUp && priorOrderStatus !== STATUS.DELIVERED,
+        };
     });
+}
+
+async function maybeRefundCancelledRafeeqDispatch(orderId, txResult) {
+    if (!txResult || !txResult.applied || !txResult.refundEligible || !txResult.branchId) return;
+    const extId = cleanRafeeqString(txResult.externalOrderId) || orderId;
+    let releaseResult = null;
+    if (typeof releaseDeliveryFeeReservation === "function") {
+        releaseResult = await releaseDeliveryFeeReservation({
+            db,
+            FieldValue,
+            logger,
+            branchId: txResult.branchId,
+            orderId,
+            reason: `Rafeeq confirmed terminal cancelled pre-pickup (#${extId})`,
+        }).catch((e) => {
+            logger.warn(`[Rafeeq] Reservation release skipped for ${orderId}:`, e?.message || e);
+            return null;
+        });
+    }
+    if (releaseResult?.released === true || releaseResult?.alreadyReleased === true) {
+        return;
+    }
+    await creditRefundForCancelledDispatch({
+        db,
+        FieldValue,
+        logger,
+        branchId: txResult.branchId,
+        orderId,
+        reason: `Refund for confirmed cancelled Rafeeq delivery (#${extId})`,
+    }).catch((e) => logger.warn(`[Rafeeq] Dispatch fee refund skipped for ${orderId}:`, e?.message || e));
 }
 
 async function syncRafeeqDeliveryForOrder({
@@ -2907,13 +3026,14 @@ async function syncRafeeqDeliveryForOrder({
         fallback: cleanRafeeqString(externalDelivery.status) || "created",
     });
 
-    await applyRafeeqUpdateTx({
+    const txResult = await applyRafeeqUpdateTx({
         orderRef,
         canonicalStatus,
         orderResult,
         trackResult,
         source: syncSource,
     });
+    await maybeRefundCancelledRafeeqDispatch(orderId, txResult);
 
     return {
         success: true,
@@ -3030,17 +3150,8 @@ exports.rafeeqCancelDelivery = onCall(
                 updatedAt: FieldValue.serverTimestamp(),
             });
             await appendRafeeqEvent(orderRef, "cancel_requested", { externalOrderId, comment, response });
-            const refundableBranch = primaryBranchId(orderData) || cleanRafeeqString(orderData.branchId || orderData.branch_id);
-            if (refundableBranch && ["requesting", "created", "driver_assigned", "driver_arrived"].includes(priorStatus)) {
-                await creditRefundForCancelledDispatch({
-                    db,
-                    FieldValue,
-                    logger,
-                    branchId: refundableBranch,
-                    orderId,
-                    reason: `Refund for cancelled Rafeeq delivery (#${externalOrderId})`,
-                }).catch((e) => logger.warn(`[Rafeeq] Dispatch fee refund skipped for ${orderId}:`, e?.message || e));
-            }
+            // Fee refund is strictly deferred until Rafeeq confirms terminal cancelled pre-pickup
+            // via syncRafeeqDeliveryForOrder or rafeeqWebhook (maybeRefundCancelledRafeeqDispatch).
             return { success: true, externalOrderId, status: "cancel_requested" };
         } catch (error) {
             logger.error(`[Rafeeq] Cancel delivery failed for ${orderId}`, {
@@ -3267,6 +3378,7 @@ exports.rafeeqWebhook = onRequest({ region: GCP_LOCATION }, async (req, res) => 
             res.status(202).json({ ok: true, ignored: txResult.ignored });
             return;
         }
+        await maybeRefundCancelledRafeeqDispatch(orderRef.id, txResult);
         res.status(200).json({ ok: true, status: canonicalStatus });
     } catch (error) {
         logger.error("[Rafeeq] Webhook processing failed", {
@@ -3503,6 +3615,26 @@ async function collectFcmTokensForStaffDocs(staffDocs) {
     return { tokens: [...tokens], tokenRefs, rootRefs };
 }
 
+function isInvalidFcmTokenError(err) {
+    const code = String(err?.code || "").toLowerCase();
+    return code === "messaging/registration-token-not-registered" ||
+        code === "messaging/invalid-registration-token" ||
+        code === "messaging/invalid-argument";
+}
+
+async function clearMatchingStaffFcmToken(staffRef, failedToken) {
+    if (!staffRef || !failedToken) return;
+    try {
+        await staffRef.update({ fcmTokens: FieldValue.arrayRemove(failedToken) }).catch(() => null);
+        const snap = await staffRef.get().catch(() => null);
+        if (snap && snap.exists && String(snap.data()?.fcmToken || "").trim() === String(failedToken).trim()) {
+            await staffRef.update({ fcmToken: FieldValue.delete() }).catch(() => null);
+        }
+    } catch (e) {
+        logger.warn(`[FCM] Failed clearing stale token on ${staffRef.path}:`, e?.message || e);
+    }
+}
+
 async function cleanupInvalidAdminTokens(invalidTokens, tokenRefs, rootRefs) {
     const deletions = [];
     const rootUpdates = [];
@@ -3510,9 +3642,7 @@ async function cleanupInvalidAdminTokens(invalidTokens, tokenRefs, rootRefs) {
     invalidTokens.forEach((token) => {
         (tokenRefs.get(token) || []).forEach((ref) => deletions.push(ref.delete().catch(() => null)));
         (rootRefs.get(token) || []).forEach((ref) => {
-            rootUpdates.push(ref.update({
-                fcmTokens: FieldValue.arrayRemove(token),
-            }).catch(() => null));
+            rootUpdates.push(clearMatchingStaffFcmToken(ref, token));
         });
     });
 
@@ -3802,6 +3932,13 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
         // Fast zero-read guards BEFORE loading rider assignment config (saves 7+ reads per non-delivery/self-write/assigned update)
         // --- GUARD 4: Skip Cloud Function self-writes (prevents re-trigger loop) ---
         if (afterData._cloudFunctionUpdate === true) {
+            return null;
+        }
+
+        // --- GUARD 4B: Skip auto-assignment when order was recalled to kitchen ---
+        // Allows an explicit manual retry (manualTrigger === true) to bypass.
+        if (afterData.suppressAutoAssign === true && !manualTrigger) {
+            logger.log(`[${orderId}] DIAG_EXIT guard=suppress_auto_assign`);
             return null;
         }
 
@@ -4522,27 +4659,42 @@ exports.notifyQrServiceRequestChange = onDocumentWritten(
     async (event) => {
         if (!(await serverFunctionFeatureEnabled('notifyQrServiceRequestChange'))) return null;
         if (!event.data?.after?.exists) return null;
-        if (event.data.before.exists) return null;
+
+        const beforeData = event.data?.before?.exists ? (event.data.before.data() || {}) : null;
         const data = event.data.after.data() || {};
         const requestId = event.params.requestId;
         const eventId = event.id;
-        const status = (data.status || '').toString();
+        const status = (data.status || '').toString().toLowerCase();
         if (status !== 'pending') return null;
+
+        const isCreate = !beforeData;
+        const beforeStatus = beforeData ? (beforeData.status || '').toString().toLowerCase() : '';
+        const beforePingCount = Number(beforeData?.pingCount || 1);
+        const afterPingCount = Number(data.pingCount || 1);
+        const isRePing = !isCreate && afterPingCount > beforePingCount;
+        const isReopenedFromAck = !isCreate && beforeStatus === 'acknowledged' && status === 'pending';
+
+        if (!isCreate && !isRePing && !isReopenedFromAck) return null;
+
         const branchIds = normalizeIdList(data.branchIds);
         if (branchIds.length === 0) return null;
 
-        // Idempotency: check if this event was already processed
+        // Atomic idempotency: create() fails with ALREADY_EXISTS on duplicate delivery
         const dedupRef = db.collection('_notif_dedup').doc(`qr_${requestId}_${eventId}`);
-        const dedupSnap = await dedupRef.get();
-        if (dedupSnap.exists) {
-            logger.log(`[QR] Notification for ${requestId} already processed (eventId: ${eventId})`);
-            return null;
+        try {
+            await dedupRef.create({
+                processedAt: FieldValue.serverTimestamp(),
+                requestId,
+                eventId,
+                pingCount: afterPingCount,
+            });
+        } catch (err) {
+            if (err?.code === 6 || err?.code === 'already-exists' || String(err?.message || '').includes('ALREADY_EXISTS')) {
+                logger.log(`[QR] Notification for ${requestId} already processed (eventId: ${eventId})`);
+                return null;
+            }
+            throw err;
         }
-        await dedupRef.set({
-            processedAt: FieldValue.serverTimestamp(),
-            requestId,
-            eventId,
-        });
 
         const requestType = (data.type || 'service_request').toString();
         const tableName = (data.tableName || data.tableId || 'table').toString();
@@ -4551,7 +4703,8 @@ exports.notifyQrServiceRequestChange = onDocumentWritten(
             request_bill: ['qr_request_bill', 'Bill requested', 'warning'],
             report_issue: ['qr_report_issue', 'QR issue reported', 'critical'],
         };
-        const [type, title, severity] = labels[requestType] || ['qr_service_request', 'QR service request', 'info'];
+        const [type, baseTitle, severity] = labels[requestType] || ['qr_service_request', 'QR service request', 'info'];
+        const title = isRePing ? `${baseTitle} (reminder #${afterPingCount})` : baseTitle;
 
         await writeAppNotification({
             branchIds,
@@ -4563,10 +4716,20 @@ exports.notifyQrServiceRequestChange = onDocumentWritten(
             entityType: 'qr_service_request',
             entityId: requestId,
             routeKey: 'pos',
-            targetRoles: ['super_admin', 'branch_admin', 'branch_manager', 'manager'],
+            targetRoles: ['super_admin', 'branch_admin', 'branch_manager', 'manager', 'waiter', 'cashier'],
             targetPermissions: ['canManagePOS', 'canManageOrders'],
-            dedupeKey: `qr_service_request:${requestId}:pending`,
-            metadata: { requestId, requestType, tableId: data.tableId || '', tableName, sessionId: data.sessionId || '' },
+            dedupeKey: isRePing
+                ? `qr_service_request:${requestId}:pending:${afterPingCount}`
+                : `qr_service_request:${requestId}:pending`,
+            metadata: {
+                requestId,
+                requestType,
+                tableId: data.tableId || '',
+                tableName,
+                sessionId: data.sessionId || '',
+                pingCount: afterPingCount,
+                preferredPaymentMethod: data.preferredPaymentMethod || null,
+            },
         });
         return null;
     }
@@ -4709,6 +4872,22 @@ function timeOnDate(date, timeStr) {
     return date.set({ hour, minute, second: 0, millisecond: 0 });
 }
 
+function shiftStartOnClockInDate(clockInDate, scheduledStart, scheduledEnd) {
+    let shiftStart = timeOnDate(clockInDate, scheduledStart);
+    if (!shiftStart) return null;
+    if (isOvernightShift(scheduledStart, scheduledEnd)) {
+        const [startH, startM] = scheduledStart.split(':').map(Number);
+        const [endH, endM] = scheduledEnd.split(':').map(Number);
+        const startMins = startH * 60 + startM;
+        const endMins = endH * 60 + endM;
+        const clockInMins = clockInDate.hour * 60 + clockInDate.minute;
+        if (clockInMins < startMins && clockInMins <= endMins + 180) {
+            shiftStart = shiftStart.minus({ days: 1 });
+        }
+    }
+    return shiftStart;
+}
+
 function shiftEndOnClockInDate(clockInDate, scheduledStart, scheduledEnd) {
     let shiftEnd = timeOnDate(clockInDate, scheduledEnd);
     if (!shiftEnd) return null;
@@ -4724,8 +4903,9 @@ function safeDocIdSegment(value) {
     const sanitized = (value || '')
         .toString()
         .trim()
+        .toLowerCase()
         .replace(/\//g, '_')
-        .replace(/[^A-Za-z0-9@._-]/g, '_');
+        .replace(/[^a-z0-9@._-]/g, '_');
     return sanitized === '' ? 'unknown' : sanitized;
 }
 
@@ -4737,344 +4917,488 @@ function isPayrollLocked(data) {
     return runId.length > 0 || periodKey.length > 0;
 }
 
-exports.autoManageAttendance = onSchedule("every 5 minutes", async (event) => {
-    try {
-        if (!(await serverFunctionFeatureEnabled('autoManageAttendance'))) return null;
-
-        let overtimeTriggerMinutes = 10;
-        let autoAbsentAfterMinutes = 30;
-        let maxHoursPerDay = 16;
+exports.autoManageAttendance = onSchedule(
+    { schedule: "every 5 minutes", region: GCP_LOCATION, timeZone: 'Asia/Qatar', timeoutSeconds: 300, memory: '512MiB' },
+    async (event) => {
         try {
-            const configSnap = await db.collection('attendance_config').doc('default').get();
-            if (configSnap.exists) {
-                const configData = configSnap.data() || {};
-                if (typeof configData.overtime_trigger_minutes === 'number') {
-                    overtimeTriggerMinutes = configData.overtime_trigger_minutes;
-                }
-                if (typeof configData.auto_absent_after_minutes === 'number') {
-                    autoAbsentAfterMinutes = configData.auto_absent_after_minutes;
-                }
-                if (typeof configData.max_hours_per_day === 'number') {
-                    maxHoursPerDay = configData.max_hours_per_day;
-                }
-            }
-        } catch (configError) {
-            logger.warn('[autoManageAttendance] Failed to load attendance config, using defaults:', configError);
-        }
+            if (!(await serverFunctionFeatureEnabled('autoManageAttendance'))) return null;
 
-        const now = DateTime.now().setZone('Asia/Qatar');
-        const todayDow = now.weekday;
-        const previousDow = todayDow === 1 ? 7 : todayDow - 1;
-
-        logger.log(`[autoManageAttendance] Running sweep. Qatar Time: ${now.toString()}, DayOfWeek: ${todayDow}`);
-
-        const shiftsSnap = await db.collection('shifts')
-            .where('dayOfWeek', 'in', [todayDow, previousDow])
-            .where('isOff', '==', false)
-            .limit(500)
-            .get();
-
-        // Collect all overdue shift candidates in memory first, then batch-prefetch attendance docs via db.getAll
-        const absentCandidates = [];
-        for (const shiftDoc of shiftsSnap.docs) {
-            const sd = shiftDoc.data();
-            if (sd.isOff === null || sd.isOff === true) continue;
-
-            const staffId = sd.staffId || sd.staffEmail || '';
-            const startTimeStr = sd.startTime || '';
-            const endTimeStr = sd.endTime || '';
-            const shiftDow = typeof sd.dayOfWeek === 'number' ? sd.dayOfWeek : todayDow;
-
-            if (!staffId || !startTimeStr || !endTimeStr) continue;
-
-            if (shiftDow === previousDow && !isOvernightShift(startTimeStr, endTimeStr)) {
-                continue;
-            }
-
-            const shiftDate = dateForWeekdayOnOrBefore(now, shiftDow);
-            const shiftStart = timeOnDate(shiftDate, startTimeStr);
-            if (!shiftStart) continue;
-
-            const absentThreshold = shiftStart.plus({ minutes: autoAbsentAfterMinutes });
-            if (now < absentThreshold) continue;
-
-            const branchIds = sd.branchIds || [];
-            const normalizedBranchIds = branchIds
-                .map(id => (id || '').toString().trim())
-                .filter(id => id.length > 0);
-            if (normalizedBranchIds.length === 0) continue;
-
-            const targetDateStr = shiftDate.toFormat('yyyy-MM-dd');
-            const attendanceDocId = `attendance_${safeDocIdSegment(staffId)}_${targetDateStr}`;
-            absentCandidates.push({
-                shiftDoc,
-                sd,
-                staffId,
-                startTimeStr,
-                endTimeStr,
-                normalizedBranchIds,
-                targetDateStr,
-                attendanceDocId,
-                docRef: db.collection('attendance').doc(attendanceDocId),
-            });
-        }
-
-        if (absentCandidates.length > 0) {
-            const missingAbsentCandidates = [];
-            for (const chunk of chunkArray(absentCandidates, 100)) {
-                const snaps = await db.getAll(...chunk.map((c) => c.docRef));
-                snaps.forEach((snap, idx) => {
-                    if (!snap.exists) {
-                        missingAbsentCandidates.push(chunk[idx]);
+            const defaultCfg = {
+                overtime_trigger_minutes: 10,
+                auto_absent_after_minutes: 30,
+                max_hours_per_day: 16,
+            };
+            try {
+                const configSnap = await db.collection('attendance_config').doc('default').get();
+                if (configSnap.exists) {
+                    const configData = configSnap.data() || {};
+                    if (typeof configData.overtime_trigger_minutes === 'number') {
+                        defaultCfg.overtime_trigger_minutes = configData.overtime_trigger_minutes;
                     }
+                    if (typeof configData.auto_absent_after_minutes === 'number') {
+                        defaultCfg.auto_absent_after_minutes = configData.auto_absent_after_minutes;
+                    }
+                    if (typeof configData.max_hours_per_day === 'number') {
+                        defaultCfg.max_hours_per_day = configData.max_hours_per_day;
+                    }
+                }
+            } catch (configError) {
+                logger.warn('[autoManageAttendance] Failed to load attendance config, using defaults:', configError);
+            }
+
+            const branchCfgCache = new Map();
+            const getBranchAttCfg = async (branchId) => {
+                const bKey = (branchId || '').toString().trim();
+                if (!bKey) return defaultCfg;
+                if (branchCfgCache.has(bKey)) return branchCfgCache.get(bKey);
+                let merged = { ...defaultCfg };
+                try {
+                    const bSnap = await db.collection('attendance_config').doc(bKey).get();
+                    if (bSnap.exists) {
+                        const bd = bSnap.data() || {};
+                        if (typeof bd.overtime_trigger_minutes === 'number') merged.overtime_trigger_minutes = bd.overtime_trigger_minutes;
+                        if (typeof bd.auto_absent_after_minutes === 'number') merged.auto_absent_after_minutes = bd.auto_absent_after_minutes;
+                        if (typeof bd.max_hours_per_day === 'number') merged.max_hours_per_day = bd.max_hours_per_day;
+                    }
+                } catch (e) {
+                    logger.warn(`[autoManageAttendance] Branch config read failed for ${bKey}:`, e);
+                }
+                branchCfgCache.set(bKey, merged);
+                return merged;
+            };
+
+            const branchClosureCache = new Map();
+            const isBranchHolidayOrClosed = async (branchId, dateStr, weekdayIso) => {
+                const bKey = (branchId || '').toString().trim();
+                if (!bKey) return false;
+                let meta = branchClosureCache.get(bKey);
+                if (!meta) {
+                    meta = { holidayDates: new Set(), weekendDays: null };
+                    try {
+                        const bDoc = await db.collection('Branch').doc(bKey).get();
+                        if (bDoc.exists) {
+                            const closures = bDoc.data()?.holidayClosures;
+                            if (Array.isArray(closures)) {
+                                for (const c of closures) {
+                                    const cDate = typeof c === 'string' ? c.trim() : (c?.date || '').toString().trim();
+                                    const closed = typeof c === 'string' ? true : c?.isClosed !== false;
+                                    if (cDate && closed) meta.holidayDates.add(cDate);
+                                }
+                            }
+                        }
+                        const pcDoc = await db.collection('payroll_config').doc(bKey).get();
+                        if (pcDoc.exists && Array.isArray(pcDoc.data()?.weekend_days)) {
+                            meta.weekendDays = new Set(pcDoc.data().weekend_days.map(Number).filter(Number.isFinite));
+                        }
+                    } catch (_) { }
+                    branchClosureCache.set(bKey, meta);
+                }
+                if (meta.holidayDates.has(dateStr)) return true;
+                if (meta.weekendDays && meta.weekendDays.has(weekdayIso)) return true;
+                return false;
+            };
+
+            const payrollLockCache = new Map();
+            const isPayrollPeriodLocked = async (branchId, dateStr) => {
+                const parts = (dateStr || '').split('-');
+                if (parts.length !== 3) return false;
+                const year = parseInt(parts[0], 10);
+                const month = parseInt(parts[1], 10);
+                if (!Number.isFinite(year) || !Number.isFinite(month)) return false;
+                const key = `${year}-${month}:${branchId}`;
+                if (payrollLockCache.has(key)) return payrollLockCache.get(key);
+                let locked = false;
+                try {
+                    const runSnap = await db.collection('payroll_runs')
+                        .where('year', '==', year)
+                        .where('month', '==', month)
+                        .where('branchIds', 'array-contains', branchId)
+                        .limit(10)
+                        .get();
+                    for (const rDoc of runSnap.docs) {
+                        const st = String(rDoc.data()?.status || '').trim().toLowerCase();
+                        if (['approved', 'locked', 'paid', 'finalized', 'completed', 'manager_review_required'].includes(st)) {
+                            locked = true;
+                            break;
+                        }
+                    }
+                } catch (e) {
+                    logger.warn(`[autoManageAttendance] payroll_runs check failed for ${key}, failing closed:`, e);
+                    locked = true;
+                }
+                payrollLockCache.set(key, locked);
+                return locked;
+            };
+
+            const now = DateTime.now().setZone('Asia/Qatar');
+            const todayDow = now.weekday;
+            const previousDow = todayDow === 1 ? 7 : todayDow - 1;
+
+            logger.log(`[autoManageAttendance] Running sweep. Qatar Time: ${now.toString()}, DayOfWeek: ${todayDow}`);
+
+            // Paginate through all active shifts for today/previousDow (no silent 500-shift cap)
+            const allShiftDocs = [];
+            let lastShiftDoc = null;
+            for (let page = 0; page < 10; page++) {
+                let shiftQuery = db.collection('shifts')
+                    .where('dayOfWeek', 'in', [todayDow, previousDow])
+                    .where('isOff', '==', false)
+                    .orderBy('__name__')
+                    .limit(500);
+                if (lastShiftDoc) shiftQuery = shiftQuery.startAfter(lastShiftDoc);
+                const pageSnap = await shiftQuery.get();
+                if (pageSnap.empty) break;
+                allShiftDocs.push(...pageSnap.docs);
+                if (pageSnap.docs.length < 500) break;
+                lastShiftDoc = pageSnap.docs[pageSnap.docs.length - 1];
+            }
+
+            // Collect all overdue shift candidates in memory first, then batch-prefetch attendance docs via db.getAll
+            const absentCandidates = [];
+            for (const shiftDoc of allShiftDocs) {
+                const sd = shiftDoc.data();
+                if (sd.isOff === null || sd.isOff === true) continue;
+
+                const staffId = sd.staffId || sd.staffEmail || '';
+                const startTimeStr = sd.startTime || '';
+                const endTimeStr = sd.endTime || '';
+                const shiftDow = typeof sd.dayOfWeek === 'number' ? sd.dayOfWeek : todayDow;
+
+                if (!staffId || !startTimeStr || !endTimeStr) continue;
+
+                if (shiftDow === previousDow && !isOvernightShift(startTimeStr, endTimeStr)) {
+                    continue;
+                }
+
+                const shiftDate = dateForWeekdayOnOrBefore(now, shiftDow);
+                const shiftStart = timeOnDate(shiftDate, startTimeStr);
+                if (!shiftStart) continue;
+
+                const branchIds = sd.branchIds || [];
+                const normalizedBranchIds = branchIds
+                    .map(id => (id || '').toString().trim())
+                    .filter(id => id.length > 0);
+                if (normalizedBranchIds.length === 0) continue;
+
+                const primaryBranchId = normalizedBranchIds[0];
+                const bCfg = await getBranchAttCfg(primaryBranchId);
+                const autoAbsentAfterMinutes = bCfg.auto_absent_after_minutes;
+                const absentThreshold = shiftStart.plus({ minutes: autoAbsentAfterMinutes });
+                if (now < absentThreshold) continue;
+
+                const targetDateStr = shiftDate.toFormat('yyyy-MM-dd');
+                if (await isBranchHolidayOrClosed(primaryBranchId, targetDateStr, shiftDate.weekday)) {
+                    continue;
+                }
+                if (await isPayrollPeriodLocked(primaryBranchId, targetDateStr)) {
+                    continue;
+                }
+
+                const attendanceDocId = `attendance_${safeDocIdSegment(staffId)}_${targetDateStr}`;
+                absentCandidates.push({
+                    shiftDoc,
+                    sd,
+                    staffId,
+                    startTimeStr,
+                    endTimeStr,
+                    autoAbsentAfterMinutes,
+                    normalizedBranchIds,
+                    targetDateStr,
+                    attendanceDocId,
+                    docRef: db.collection('attendance').doc(attendanceDocId),
                 });
             }
 
-            // Prefetch staff records in chunks so inactive staff never start a write transaction
-            if (missingAbsentCandidates.length > 0) {
-                const uniqueStaffRefs = [];
-                const seenStaffIds = new Set();
-                for (const c of missingAbsentCandidates) {
-                    const staffKey = safeDocIdSegment(c.staffId);
-                    if (!seenStaffIds.has(staffKey)) {
-                        seenStaffIds.add(staffKey);
-                        uniqueStaffRefs.push({ key: staffKey, ref: db.collection('staff').doc(staffKey) });
-                    }
-                }
-                const inactiveStaff = new Set();
-                for (const chunk of chunkArray(uniqueStaffRefs, 100)) {
-                    const staffSnaps = await db.getAll(...chunk.map((item) => item.ref));
-                    staffSnaps.forEach((s) => {
-                        if (s.exists && s.data()?.isActive === false) {
-                            inactiveStaff.add(s.id);
+            if (absentCandidates.length > 0) {
+                const missingAbsentCandidates = [];
+                for (const chunk of chunkArray(absentCandidates, 100)) {
+                    const snaps = await db.getAll(...chunk.map((c) => c.docRef));
+                    snaps.forEach((snap, idx) => {
+                        if (!snap.exists) {
+                            missingAbsentCandidates.push(chunk[idx]);
                         }
                     });
                 }
 
-                for (const c of missingAbsentCandidates) {
-                    if (inactiveStaff.has(safeDocIdSegment(c.staffId))) continue;
-                    await db.runTransaction(async (transaction) => {
-                        const doc = await transaction.get(c.docRef);
-                        if (doc.exists) return;
-
-                        transaction.set(c.docRef, {
-                            staffId: c.staffId,
-                            staffEmail: c.sd.staffEmail || c.staffId,
-                            staffName: c.sd.staffName || '',
-                            branchIds: c.normalizedBranchIds,
-                            date: c.targetDateStr,
-                            clockIn: null,
-                            clockOut: null,
-                            status: 'absent',
-                            lateMinutes: 0,
-                            earlyLeaveMinutes: 0,
-                            overtimeMinutes: 0,
-                            totalHoursWorked: 0.0,
-                            scheduledStart: c.startTimeStr,
-                            scheduledEnd: c.endTimeStr,
-                            shiftId: c.shiftDoc.id,
-                            isApproved: true,
-                            approvedBy: 'system_auto',
-                            note: `Auto-marked absent: no clock-in after ${autoAbsentAfterMinutes} min.`,
-                            createdAt: FieldValue.serverTimestamp(),
-                            isAutoAbsent: true,
+                // Prefetch staff records in chunks so inactive staff never start a write transaction
+                if (missingAbsentCandidates.length > 0) {
+                    const uniqueStaffRefs = [];
+                    const seenStaffIds = new Set();
+                    for (const c of missingAbsentCandidates) {
+                        const staffKey = safeDocIdSegment(c.staffId);
+                        if (!seenStaffIds.has(staffKey)) {
+                            seenStaffIds.add(staffKey);
+                            uniqueStaffRefs.push({ key: staffKey, ref: db.collection('staff').doc(staffKey) });
+                        }
+                    }
+                    const inactiveStaff = new Set();
+                    for (const chunk of chunkArray(uniqueStaffRefs, 100)) {
+                        const staffSnaps = await db.getAll(...chunk.map((item) => item.ref));
+                        staffSnaps.forEach((s) => {
+                            const rawActive = s.data()?.isActive;
+                            const isInactive = rawActive === false || rawActive === 0 || (typeof rawActive === 'string' && rawActive.trim().toLowerCase() === 'false');
+                            if (s.exists && isInactive) {
+                                inactiveStaff.add(s.id);
+                            }
                         });
-                        logger.log(`🔴 [AutoAbsent] Marked ${c.staffId} absent for date: ${c.targetDateStr}`);
-                    });
+                    }
+
+                    for (const c of missingAbsentCandidates) {
+                        if (inactiveStaff.has(safeDocIdSegment(c.staffId))) continue;
+                        await db.runTransaction(async (transaction) => {
+                            const doc = await transaction.get(c.docRef);
+                            if (doc.exists) return;
+
+                            transaction.set(c.docRef, {
+                                staffId: c.staffId,
+                                staffEmail: c.sd.staffEmail || c.staffId,
+                                staffName: c.sd.staffName || '',
+                                branchIds: c.normalizedBranchIds,
+                                date: c.targetDateStr,
+                                clockIn: null,
+                                clockOut: null,
+                                status: 'absent',
+                                lateMinutes: 0,
+                                earlyLeaveMinutes: 0,
+                                overtimeMinutes: 0,
+                                totalHoursWorked: 0.0,
+                                scheduledStart: c.startTimeStr,
+                                scheduledEnd: c.endTimeStr,
+                                shiftId: c.shiftDoc.id,
+                                isApproved: true,
+                                approvedBy: 'system_auto',
+                                note: `Auto-marked absent: no clock-in after ${c.autoAbsentAfterMinutes} min.`,
+                                createdAt: FieldValue.serverTimestamp(),
+                                isAutoAbsent: true,
+                            });
+                            logger.log(`🔴 [AutoAbsent] Marked ${c.staffId} absent for date: ${c.targetDateStr}`);
+                        });
+                    }
                 }
             }
-        }
 
-        const maxOpenHours = 24;
-        const cutoff = now.minus({ hours: maxOpenHours });
-        const cutoffTimestamp = admin.firestore.Timestamp.fromDate(cutoff.toJSDate());
+            const maxOpenHours = 24;
+            const cutoff = now.minus({ hours: maxOpenHours });
+            const cutoffTimestamp = admin.firestore.Timestamp.fromDate(cutoff.toJSDate());
 
-        const openSessionsSnap = await db.collection('attendance')
-            .where('clockOut', '==', null)
-            .where('clockIn', '<=', cutoffTimestamp)
-            .limit(100)
-            .get();
+            // Paginate stale open sessions in batches of 100 (up to 1,000 per sweep)
+            const staleDocs = [];
+            let lastOpenDoc = null;
+            for (let page = 0; page < 10; page++) {
+                let openQuery = db.collection('attendance')
+                    .where('clockOut', '==', null)
+                    .where('clockIn', '<=', cutoffTimestamp)
+                    .orderBy('clockIn')
+                    .limit(100);
+                if (lastOpenDoc) openQuery = openQuery.startAfter(lastOpenDoc);
+                const pageSnap = await openQuery.get();
+                if (pageSnap.empty) break;
+                staleDocs.push(...pageSnap.docs);
+                if (pageSnap.docs.length < 100) break;
+                lastOpenDoc = pageSnap.docs[pageSnap.docs.length - 1];
+            }
 
-        let closedCount = 0;
+            let closedCount = 0;
 
-        for (const sessionDoc of openSessionsSnap.docs) {
-            const d = sessionDoc.data();
-            if (d.clockOut !== null && d.clockOut !== undefined) continue;
-            if (d.clockIn === null || d.clockIn === undefined) continue;
-            if (d.status === 'absent') continue;
-            if (isPayrollLocked(d)) continue;
+            for (const sessionDoc of staleDocs) {
+                const d = sessionDoc.data();
+                if (d.clockOut !== null && d.clockOut !== undefined) continue;
+                if (d.clockIn === null || d.clockIn === undefined) continue;
+                if (d.status === 'absent') continue;
+                if (isPayrollLocked(d)) continue;
 
-            const activeClockInField = d.activeClockIn || d.clockIn;
-            const clockInDt = DateTime.fromJSDate(activeClockInField.toDate ? activeClockInField.toDate() : new Date(activeClockInField)).setZone('Asia/Qatar');
-            let autoClockOut;
-            const scheduledEnd = d.scheduledEnd || '';
-            const scheduledStart = d.scheduledStart || '';
+                const sessionBranchId = (d.branchId || (Array.isArray(d.branchIds) ? d.branchIds[0] : '') || '').toString().trim();
+                if (sessionBranchId && await isPayrollPeriodLocked(sessionBranchId, d.date || '')) continue;
+                const sessionCfg = await getBranchAttCfg(sessionBranchId);
+                const overtimeTriggerMinutes = sessionCfg.overtime_trigger_minutes;
+                const maxHoursPerDay = sessionCfg.max_hours_per_day;
 
-            if (scheduledEnd) {
-                const scheduledClockOut = shiftEndOnClockInDate(clockInDt, scheduledStart, scheduledEnd);
-                if (scheduledClockOut) {
-                    autoClockOut = scheduledClockOut;
-                    if (autoClockOut > now) {
-                        autoClockOut = now;
+                const activeClockInField = d.activeClockIn || d.clockIn;
+                const clockInDt = DateTime.fromJSDate(activeClockInField.toDate ? activeClockInField.toDate() : new Date(activeClockInField)).setZone('Asia/Qatar');
+                let autoClockOut;
+                const scheduledEnd = d.scheduledEnd || '';
+                const scheduledStart = d.scheduledStart || '';
+
+                if (scheduledEnd) {
+                    const scheduledClockOut = shiftEndOnClockInDate(clockInDt, scheduledStart, scheduledEnd);
+                    if (scheduledClockOut) {
+                        autoClockOut = scheduledClockOut;
+                        if (autoClockOut > now) {
+                            autoClockOut = now;
+                        }
+                    } else {
+                        autoClockOut = clockInDt.plus({ hours: maxOpenHours });
                     }
                 } else {
                     autoClockOut = clockInDt.plus({ hours: maxOpenHours });
-                }
-            } else {
-                autoClockOut = clockInDt.plus({ hours: maxOpenHours });
-                if (autoClockOut > now) {
-                    autoClockOut = now;
-                }
-            }
-
-            const rawHours = autoClockOut.diff(clockInDt, 'hours').hours;
-            let totalHoursWorked = 0.0;
-            let isSuspicious = false;
-
-            if (rawHours > maxHoursPerDay) {
-                totalHoursWorked = maxHoursPerDay;
-                isSuspicious = true;
-            } else {
-                totalHoursWorked = rawHours < 0 ? 0.0 : rawHours;
-            }
-
-            let earlyLeaveMinutes = 0;
-            let overtimeMinutes = 0;
-            let updatedStatus = d.status || 'present';
-
-            if (scheduledEnd) {
-                const shiftEnd = shiftEndOnClockInDate(clockInDt, scheduledStart, scheduledEnd);
-                if (shiftEnd) {
-                    const diffFromEnd = autoClockOut.diff(shiftEnd, 'minutes').minutes;
-                    if (diffFromEnd < 0) {
-                        earlyLeaveMinutes = Math.abs(diffFromEnd);
-                        const wasLate = updatedStatus === 'late' || updatedStatus === 'very_late';
-                        updatedStatus = wasLate ? 'partial_shift' : 'early_leave';
-                    } else if (diffFromEnd > overtimeTriggerMinutes) {
-                        overtimeMinutes = Math.floor(diffFromEnd) - overtimeTriggerMinutes;
-                        if (!isSuspicious) {
-                            updatedStatus = 'overtime';
-                        }
-                    }
-                }
-            }
-
-            const finalStatus = 'auto_closed';
-            const docRef = sessionDoc.ref;
-
-            await db.runTransaction(async (transaction) => {
-                const docVal = await transaction.get(docRef);
-                if (!docVal.exists) return;
-                const freshData = docVal.data() || {};
-                if (freshData.clockOut !== null && freshData.clockOut !== undefined) return;
-                if (isPayrollLocked(freshData)) return;
-
-                const autoClockOutTimestamp = admin.firestore.Timestamp.fromDate(autoClockOut.toJSDate());
-
-                // Auto-close break if staff was on break
-                let additionalBreakMinutes = 0;
-                let updatedBreaks = Array.isArray(freshData.breaks) ? [...freshData.breaks] : [];
-                if (freshData.isOnBreak === true && freshData.currentBreakStart) {
-                    try {
-                        const breakStartDt = freshData.currentBreakStart.toDate ? freshData.currentBreakStart.toDate() : new Date(freshData.currentBreakStart);
-                        const breakDiffMinutes = Math.floor((autoClockOut.toJSDate().getTime() - breakStartDt.getTime()) / 60000);
-                        additionalBreakMinutes = Math.max(0, Math.min(720, breakDiffMinutes));
-                        updatedBreaks.push({
-                            start: freshData.currentBreakStart,
-                            end: autoClockOutTimestamp,
-                            type: freshData.currentBreakType || 'meal',
-                            durationMinutes: additionalBreakMinutes,
-                            note: 'Auto-closed at auto clock-out',
-                        });
-                    } catch (err) {
-                        logger.warn(`Failed to parse currentBreakStart for ${docRef.id}:`, err);
+                    if (autoClockOut > now) {
+                        autoClockOut = now;
                     }
                 }
 
-                // Deduct all breaks belonging to this session (Qatar Labor Law Article 73 compliance)
-                let sessionBreakMinutes = 0;
-                const sessionStartMs = clockInDt.toJSDate().getTime();
-                for (const b of updatedBreaks) {
-                    if (b.start) {
-                        const bStartDt = b.start.toDate ? b.start.toDate() : new Date(b.start);
-                        if (bStartDt.getTime() >= sessionStartMs - 60000) {
-                            sessionBreakMinutes += (b.durationMinutes || 0);
-                        }
-                    }
+                let isSuspicious = false;
+                if (autoClockOut < clockInDt) {
+                    autoClockOut = clockInDt;
+                    isSuspicious = true;
                 }
-                const totalBreakMinutes = updatedBreaks.reduce((acc, b) => acc + (b.durationMinutes || 0), 0);
-                const sessionBreakHours = sessionBreakMinutes / 60.0;
-                const activeSessionNetHours = Math.max(0.0, rawHours - sessionBreakHours);
 
-                // Handle sessions array if present (split shifts)
-                let updatedSessions = Array.isArray(freshData.sessions) ? JSON.parse(JSON.stringify(freshData.sessions)) : [];
-                let cumulativeHours = 0.0;
-                if (updatedSessions.length > 0) {
-                    const lastIdx = updatedSessions.length - 1;
-                    const activeSession = updatedSessions[lastIdx];
-                    if (activeSession && (!activeSession.clockOut)) {
-                        activeSession.clockOut = autoClockOutTimestamp;
-                        activeSession.totalHoursWorked = activeSessionNetHours;
-                        activeSession.totalBreakMinutes = sessionBreakMinutes;
-                        activeSession.earlyLeaveMinutes = earlyLeaveMinutes;
-                        activeSession.overtimeMinutes = overtimeMinutes;
-                        activeSession.status = finalStatus;
-                    }
-                    cumulativeHours = updatedSessions.reduce((acc, s) => acc + (typeof s.totalHoursWorked === 'number' ? s.totalHoursWorked : 0), 0.0);
+                const rawHours = Math.max(0.0, autoClockOut.diff(clockInDt, 'hours').hours);
+                let totalHoursWorked = 0.0;
+
+                if (rawHours > maxHoursPerDay) {
+                    totalHoursWorked = maxHoursPerDay;
+                    isSuspicious = true;
                 } else {
-                    cumulativeHours = activeSessionNetHours;
+                    totalHoursWorked = rawHours < 0 ? 0.0 : rawHours;
                 }
 
-                let finalHoursWorked = cumulativeHours;
-                let sessionSuspicious = isSuspicious;
-                if (cumulativeHours > maxHoursPerDay) {
-                    finalHoursWorked = maxHoursPerDay;
-                    sessionSuspicious = true;
+                let earlyLeaveMinutes = 0;
+                let overtimeMinutes = 0;
+                let updatedStatus = d.status || 'present';
+
+                if (scheduledEnd) {
+                    const shiftEnd = shiftEndOnClockInDate(clockInDt, scheduledStart, scheduledEnd);
+                    if (shiftEnd) {
+                        const diffFromEnd = autoClockOut.diff(shiftEnd, 'minutes').minutes;
+                        if (diffFromEnd < 0) {
+                            earlyLeaveMinutes = Math.abs(diffFromEnd);
+                            const wasLate = updatedStatus === 'late' || updatedStatus === 'very_late';
+                            updatedStatus = wasLate ? 'partial_shift' : 'early_leave';
+                        } else if (diffFromEnd > overtimeTriggerMinutes) {
+                            const overtimeCandidate = Math.max(0, Math.floor(diffFromEnd) - overtimeTriggerMinutes);
+                            const shiftStartDt = shiftStartOnClockInDate(clockInDt, scheduledStart, scheduledEnd);
+                            if (shiftStartDt) {
+                                const scheduledDurationMinutes = Math.max(0, Math.round(shiftEnd.diff(shiftStartDt, 'minutes').minutes));
+                                const actualWorkedMinutes = Math.round(totalHoursWorked * 60);
+                                const netExcessMinutes = actualWorkedMinutes - scheduledDurationMinutes;
+                                if (netExcessMinutes > 0 && overtimeCandidate > 0) {
+                                    overtimeMinutes = Math.min(overtimeCandidate, netExcessMinutes);
+                                    if (!isSuspicious) updatedStatus = 'overtime';
+                                }
+                            } else if (!isSuspicious && overtimeCandidate > 0) {
+                                overtimeMinutes = overtimeCandidate;
+                                updatedStatus = 'overtime';
+                            }
+                        }
+                    }
                 }
 
-                const resolvedStatus = 'auto_closed';
+                const finalStatus = 'auto_closed';
+                const docRef = sessionDoc.ref;
 
-                const updatePayload = {
-                    clockOut: autoClockOutTimestamp,
-                    totalHoursWorked: finalHoursWorked,
-                    netHoursWorked: finalHoursWorked,
-                    earlyLeaveMinutes,
-                    overtimeMinutes,
-                    status: 'auto_closed',
-                    isSuspicious: sessionSuspicious,
-                    requiresReview: true,
-                    autoClosedAt: FieldValue.serverTimestamp(),
-                    autoCloseReason: 'Session exceeded 24-hour limit without manual clock-out',
-                    isAutoClosed: true,
-                    isOnBreak: false,
-                    currentBreakStart: FieldValue.delete(),
-                    currentBreakType: FieldValue.delete(),
-                    currentBreakNote: FieldValue.delete(),
-                    breaks: updatedBreaks,
-                    totalBreakMinutes,
-                    activeSessionIndex: FieldValue.delete(),
-                    activeClockIn: FieldValue.delete(),
-                    note: `Auto force-closed: session open > ${maxOpenHours} h without clock-out.`,
-                };
-                if (updatedSessions.length > 0) {
-                    updatePayload.sessions = updatedSessions;
-                }
+                await db.runTransaction(async (transaction) => {
+                    const docVal = await transaction.get(docRef);
+                    if (!docVal.exists) return;
+                    const freshData = docVal.data() || {};
+                    if (freshData.clockOut !== null && freshData.clockOut !== undefined) return;
+                    if (isPayrollLocked(freshData)) return;
 
-                transaction.update(docRef, updatePayload);
-                closedCount++;
-                logger.log(`🔒 [AutoClose] Force-closed stale session for ${freshData.staffName || freshData.staffId}`);
-            });
+                    const autoClockOutTimestamp = admin.firestore.Timestamp.fromDate(autoClockOut.toJSDate());
+
+                    // Auto-close break if staff was on break
+                    let additionalBreakMinutes = 0;
+                    let updatedBreaks = Array.isArray(freshData.breaks) ? [...freshData.breaks] : [];
+                    if (freshData.isOnBreak === true && freshData.currentBreakStart) {
+                        try {
+                            const breakStartDt = freshData.currentBreakStart.toDate ? freshData.currentBreakStart.toDate() : new Date(freshData.currentBreakStart);
+                            const breakDiffMinutes = Math.floor((autoClockOut.toJSDate().getTime() - breakStartDt.getTime()) / 60000);
+                            additionalBreakMinutes = Math.max(0, Math.min(720, breakDiffMinutes));
+                            updatedBreaks.push({
+                                start: freshData.currentBreakStart,
+                                end: autoClockOutTimestamp,
+                                type: freshData.currentBreakType || 'meal',
+                                durationMinutes: additionalBreakMinutes,
+                                note: 'Auto-closed at auto clock-out',
+                            });
+                        } catch (err) {
+                            logger.warn(`Failed to parse currentBreakStart for ${docRef.id}:`, err);
+                        }
+                    }
+
+                    // Deduct all breaks belonging to this session (Qatar Labor Law Article 73 compliance)
+                    let sessionBreakMinutes = 0;
+                    const sessionStartMs = clockInDt.toJSDate().getTime();
+                    for (const b of updatedBreaks) {
+                        if (b.start) {
+                            const bStartDt = b.start.toDate ? b.start.toDate() : new Date(b.start);
+                            if (bStartDt.getTime() >= sessionStartMs - 60000) {
+                                sessionBreakMinutes += (b.durationMinutes || 0);
+                            }
+                        }
+                    }
+                    const totalBreakMinutes = updatedBreaks.reduce((acc, b) => acc + (b.durationMinutes || 0), 0);
+                    const sessionBreakHours = sessionBreakMinutes / 60.0;
+                    const activeSessionNetHours = Math.max(0.0, rawHours - sessionBreakHours);
+
+                    // Handle sessions array if present (split shifts) — shallow copy preserves Firestore Timestamps
+                    let updatedSessions = Array.isArray(freshData.sessions) ? freshData.sessions.map((s) => ({ ...s })) : [];
+                    let cumulativeHours = 0.0;
+                    if (updatedSessions.length > 0) {
+                        const lastIdx = updatedSessions.length - 1;
+                        const activeSession = updatedSessions[lastIdx];
+                        if (activeSession && (!activeSession.clockOut)) {
+                            activeSession.clockOut = autoClockOutTimestamp;
+                            activeSession.totalHoursWorked = activeSessionNetHours;
+                            activeSession.totalBreakMinutes = sessionBreakMinutes;
+                            activeSession.earlyLeaveMinutes = earlyLeaveMinutes;
+                            activeSession.overtimeMinutes = overtimeMinutes;
+                            activeSession.status = finalStatus;
+                        }
+                        cumulativeHours = updatedSessions.reduce((acc, s) => acc + (typeof s.totalHoursWorked === 'number' ? s.totalHoursWorked : 0), 0.0);
+                    } else {
+                        cumulativeHours = activeSessionNetHours;
+                    }
+
+                    let finalHoursWorked = cumulativeHours;
+                    let sessionSuspicious = isSuspicious;
+                    if (cumulativeHours > maxHoursPerDay) {
+                        finalHoursWorked = maxHoursPerDay;
+                        sessionSuspicious = true;
+                    }
+
+                    const resolvedStatus = 'auto_closed';
+
+                    const updatePayload = {
+                        clockOut: autoClockOutTimestamp,
+                        totalHoursWorked: finalHoursWorked,
+                        netHoursWorked: finalHoursWorked,
+                        earlyLeaveMinutes,
+                        overtimeMinutes,
+                        status: 'auto_closed',
+                        isSuspicious: sessionSuspicious,
+                        requiresReview: true,
+                        autoClosedAt: FieldValue.serverTimestamp(),
+                        autoCloseReason: 'Session exceeded 24-hour limit without manual clock-out',
+                        isAutoClosed: true,
+                        isOnBreak: false,
+                        currentBreakStart: FieldValue.delete(),
+                        currentBreakType: FieldValue.delete(),
+                        currentBreakNote: FieldValue.delete(),
+                        breaks: updatedBreaks,
+                        totalBreakMinutes,
+                        activeSessionIndex: FieldValue.delete(),
+                        activeClockIn: FieldValue.delete(),
+                        note: `Auto force-closed: session open > ${maxOpenHours} h without clock-out.`,
+                    };
+                    if (updatedSessions.length > 0) {
+                        updatePayload.sessions = updatedSessions;
+                    }
+
+                    transaction.update(docRef, updatePayload);
+                    closedCount++;
+                    logger.log(`🔒 [AutoClose] Force-closed stale session for ${freshData.staffName || freshData.staffId}`);
+                });
+            }
+
+            if (closedCount > 0) {
+                logger.log(`[autoManageAttendance] Sweep complete. Closed ${closedCount} stale sessions.`);
+            }
+            return null;
+        } catch (error) {
+            logger.error("🔥 Error in autoManageAttendance scheduled sweep:", error);
+            return null;
         }
-
-        if (closedCount > 0) {
-            logger.log(`[autoManageAttendance] Sweep complete. Closed ${closedCount} stale sessions.`);
-        }
-        return null;
-    } catch (error) {
-        logger.error("🔥 Error in autoManageAttendance scheduled sweep:", error);
-        return null;
-    }
-});
+    });
 
 // -------------------- RESTAURANT STATUS SCHEDULED FUNCTION --------------------
 // Runs every 5 minutes to manage Open/Close status
@@ -6150,6 +6474,12 @@ async function sendManualAssignmentFCM(riderId, orderId) {
         await admin.messaging().send(message);
         logger.log(`[${orderId}] 📨 Sent Manual Assignment FCM to ${riderId}`);
     } catch (e) {
+        if (isInvalidFcmTokenError(e)) {
+            const staffRef = db.collection('staff').doc(riderId);
+            const snap = await staffRef.get().catch(() => null);
+            const failedToken = snap && snap.exists ? snap.data()?.fcmToken : null;
+            if (failedToken) await clearMatchingStaffFcmToken(staffRef, failedToken);
+        }
         logger.error(`[${orderId}] Failed to send manual FCM: ${e.message}`);
     }
 }
@@ -7401,6 +7731,12 @@ exports.sendRiderNotification = require("firebase-functions/v2/https").onCall(
             logger.log(`FCM sent to rider ${sanitizedRiderId} for order ${sanitizedOrderId} (by ${callerEmail})`);
             return { success: true };
         } catch (err) {
+            if (isInvalidFcmTokenError(err)) {
+                const riderRef = db.collection('staff').doc(sanitizedRiderId);
+                const snap = await riderRef.get().catch(() => null);
+                const failedToken = snap && snap.exists ? snap.data()?.fcmToken : null;
+                if (failedToken) await clearMatchingStaffFcmToken(riderRef, failedToken);
+            }
             // Unlock idempotency key so client can retry
             if (idempotencyRef) await idempotencyRef.delete();
 
@@ -7749,7 +8085,7 @@ exports.onBranchScheduleUpdate = onDocumentUpdated(
         const effectiveScheduleChangedNow =
             beforeScheduleEval.isScheduledOpen !== afterScheduleEval.isScheduledOpen ||
             JSON.stringify(beforeScheduleEval.holidayOverride?.activeHoliday || null) !==
-                JSON.stringify(afterScheduleEval.holidayOverride?.activeHoliday || null);
+            JSON.stringify(afterScheduleEval.holidayOverride?.activeHoliday || null);
 
         if (result && result.statusChanged && effectiveScheduleChangedNow) {
             updateData.manuallyClosed = false;
@@ -8129,62 +8465,232 @@ exports.notifyCustomerPickupReady = onDocumentUpdated(
 //   WHATSAPP_TEMPLATE_NAME (or WHATSAPP_ALLOW_FREEFORM=true for session texts).
 // - SMS via Twilio: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM.
 // - Email via SendGrid: SENDGRID_API_KEY, SENDGRID_FROM_EMAIL.
+function sanitizeEmailSubject(rawSubject, fallback = "Special Offer") {
+    const clean = String(rawSubject || "")
+        .replace(/[\u0000-\u001F\u007F\r\n\t]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    const chosen = clean || String(fallback || "Special Offer").trim();
+    return chosen.slice(0, 200);
+}
+
+function isAllowedMarketingMediaUrl(rawUrl) {
+    const value = String(rawUrl || "").trim();
+    if (!value) return false;
+    let parsed;
+    try {
+        parsed = new URL(value);
+    } catch (_) {
+        return false;
+    }
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    const extraHosts = String(process.env.MARKETING_MEDIA_ALLOWED_HOSTS || "")
+        .split(",")
+        .map((h) => h.trim().toLowerCase())
+        .filter(Boolean);
+    const project = String(GCP_PROJECT_ID || "").trim().toLowerCase();
+    const allowedHosts = new Set([
+        "firebasestorage.googleapis.com",
+        "storage.googleapis.com",
+        ...(project ? [`${project}.appspot.com`, `${project}.firebasestorage.app`] : []),
+        ...extraHosts,
+    ]);
+    return allowedHosts.has(host);
+}
+
+function sanitizeWhatsAppTemplateParam(value) {
+    return String(value || "")
+        .replace(/[\r\n\t]+/g, " ")
+        .replace(/ {5,}/g, " ")
+        .trim()
+        .slice(0, 1024);
+}
+
+function normalizeProviderResult(channel, ok, info = {}) {
+    const body = info.body && typeof info.body === "object" ? info.body : {};
+    let messageId = info.messageId || null;
+    if (!messageId && ok) {
+        if (channel === "whatsapp") messageId = body.messages?.[0]?.id || null;
+        else if (channel === "sms") messageId = body.sid || null;
+        else if (channel === "email") messageId = body.messageId || null;
+    }
+    const rawMsg = ok ? null : (info.errorMessage || info.reason || null);
+    return {
+        ok: Boolean(ok),
+        messageId: messageId ? String(messageId).slice(0, 120) : null,
+        statusCode: Number.isFinite(Number(info.statusCode)) ? Number(info.statusCode) : null,
+        errorCode: ok ? null : (info.errorCode ? String(info.errorCode).slice(0, 64) : null),
+        errorMessage: rawMsg ? String(rawMsg).slice(0, 300) : null,
+    };
+}
+
+function isQuietHoursQatar(dateInput = new Date()) {
+    const date = dateInput instanceof Date ? dateInput : new Date(dateInput);
+    // Asia/Qatar is UTC+3 with no DST.
+    const qatarHour = (date.getUTCHours() + 3) % 24;
+    return qatarHour >= MARKETING_QUIET_HOURS_START || qatarHour < MARKETING_QUIET_HOURS_END;
+}
+
+function parseQrCustomerConsent(rawCustomer, sessionCustomer = {}) {
+    const source = rawCustomer && typeof rawCustomer === "object" ? rawCustomer : {};
+    const fallback = sessionCustomer && typeof sessionCustomer === "object" ? sessionCustomer : {};
+    if (source.marketingConsent !== undefined) {
+        return source.marketingConsent === true;
+    }
+    return fallback.marketingConsent === true;
+}
+
+function marketingSuppressionHash(channel, contact) {
+    const cryptoMod = require("crypto");
+    const ch = String(channel || "").trim().toLowerCase();
+    const isPhoneChannel = ch === "sms" || ch === "whatsapp";
+    const normalized = isPhoneChannel
+        ? `phone:${normalizePhone(contact)}`
+        : `email:${String(contact || "").trim().toLowerCase()}`;
+    return cryptoMod.createHash("sha256").update(normalized).digest("hex");
+}
+
+async function writeMarketingAuditLog(campaignId, action, details = {}) {
+    try {
+        await db.collection("audit_logs").add({
+            module: "customer_outreach",
+            entityType: "marketing_campaign",
+            entityId: campaignId,
+            action,
+            details: safeFirestoreValue(details),
+            createdAt: FieldValue.serverTimestamp(),
+        });
+    } catch (e) {
+        logger.warn(`[marketing:${campaignId}] audit log failed (${action}):`, e?.message || e);
+    }
+}
+
+async function isRecipientSuppressedOrOptedOut(channel, recipient) {
+    const contact = channel === "email" ? recipient.email : recipient.phone;
+    if (!contact) return true;
+    try {
+        const hash = marketingSuppressionHash(channel, contact);
+        const suppSnap = await db.collection("marketing_suppressions").doc(hash).get();
+        if (suppSnap.exists && suppSnap.data()?.active !== false) return true;
+
+        const clientId = String(recipient.clientId || recipient.customerId || "").trim();
+        if (clientId) {
+            const clientSnap = await db.collection("clients").doc(clientId).get().catch(() => null);
+            if (clientSnap && clientSnap.exists && !recipientCanReceive(channel, { ...recipient, ...(clientSnap.data() || {}) })) {
+                return true;
+            }
+        }
+    } catch (e) {
+        logger.warn("[marketing] Suppression check failed; failing closed:", e?.message || e);
+        return true;
+    }
+    return false;
+}
+
 exports.processMarketingCampaign = onDocumentCreated(
     { document: "marketing_campaigns/{campaignId}", region: FIRESTORE_TRIGGER_REGION, timeoutSeconds: 540, memory: "512MiB" },
     async (event) => {
-        if (!(await serverFunctionFeatureEnabled('processMarketingCampaign'))) return null;
         const snap = event.data;
         if (!snap) return null;
-
         const campaignRef = snap.ref;
         const campaignId = event.params.campaignId;
-        const campaign = snap.data() || {};
 
-        if ((campaign.status || "queued") !== "queued") {
-            logger.log(`[marketing:${campaignId}] skipped because status=${campaign.status}`);
-            return null;
-        }
-
-        const requestedChannels = Array.isArray(campaign.channels)
-            ? campaign.channels.map((c) => String(c).toLowerCase()).filter(Boolean)
-            : [];
-        if (requestedChannels.length === 0) {
+        if (!(await serverFunctionFeatureEnabled("processMarketingCampaign"))) {
             await campaignRef.update({
                 status: "failed",
-                failureReason: "No channels selected",
+                failureReason: "customer_outreach_disabled",
+                failedAt: FieldValue.serverTimestamp(),
                 updatedAt: FieldValue.serverTimestamp(),
-            });
+            }).catch(() => null);
+            await writeMarketingAuditLog(campaignId, "campaign_blocked_feature_disabled");
             return null;
         }
 
-        await campaignRef.update({
-            status: "processing",
-            processingStartedAt: FieldValue.serverTimestamp(),
-            updatedAt: FieldValue.serverTimestamp(),
+        const leaseOwner = `worker_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const claim = await db.runTransaction(async (tx) => {
+            const fresh = await tx.get(campaignRef);
+            if (!fresh.exists) return { claimed: false, reason: "missing" };
+            const data = fresh.data() || {};
+            const status = String(data.status || "queued");
+            if (status !== "queued") return { claimed: false, reason: `status_${status}` };
+            const requestedChannels = Array.isArray(data.channels)
+                ? data.channels.map((c) => String(c).toLowerCase()).filter(Boolean)
+                : [];
+            if (requestedChannels.length === 0) {
+                tx.update(campaignRef, {
+                    status: "failed",
+                    failureReason: "No channels selected",
+                    failedAt: FieldValue.serverTimestamp(),
+                    updatedAt: FieldValue.serverTimestamp(),
+                });
+                return { claimed: false, reason: "no_channels" };
+            }
+            const bypassQuiet = data.allowQuietHours === true || data.bypassQuietHours === true;
+            if (!bypassQuiet && isQuietHoursQatar(new Date())) {
+                tx.update(campaignRef, {
+                    status: "deferred_quiet_hours",
+                    deferredReason: "Quiet hours in Asia/Qatar (21:00-09:00)",
+                    updatedAt: FieldValue.serverTimestamp(),
+                });
+                return { claimed: false, reason: "quiet_hours" };
+            }
+            tx.update(campaignRef, {
+                status: "processing",
+                leaseOwner,
+                leaseExpiresAt: new Date(Date.now() + MARKETING_CAMPAIGN_LEASE_MS),
+                processingStartedAt: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp(),
+            });
+            return { claimed: true, campaign: data, requestedChannels };
         });
+
+        if (!claim.claimed) {
+            logger.log(`[marketing:${campaignId}] skipped claim (${claim.reason})`);
+            return null;
+        }
+
+        const campaign = claim.campaign;
+        const requestedChannels = claim.requestedChannels;
+        const configuredChannels = requestedChannels.filter((ch) => isMarketingProviderConfigured(ch));
+        await writeMarketingAuditLog(campaignId, "campaign_started", { requestedChannels, configuredChannels });
+
+        if (configuredChannels.length === 0) {
+            await campaignRef.update({
+                status: "failed",
+                failureReason: "No selected marketing providers are configured",
+                leaseOwner: FieldValue.delete(),
+                leaseExpiresAt: FieldValue.delete(),
+                failedAt: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp(),
+            });
+            await writeMarketingAuditLog(campaignId, "campaign_failed_unconfigured", { requestedChannels });
+            return null;
+        }
 
         const totals = { sent: 0, skipped: 0, failed: 0, processed: 0 };
 
         try {
             while (true) {
                 const latestCampaignSnap = await campaignRef.get();
-                const latestStatus = (latestCampaignSnap.data() || {}).status;
+                const latestData = latestCampaignSnap.data() || {};
+                const latestStatus = String(latestData.status || "");
                 if (latestStatus === "cancel_requested" || latestStatus === "cancelled") {
-                    const cancelled = await cancelQueuedMarketingRecipients(
-                        campaignRef,
-                        requestedChannels,
-                    );
+                    const cancelled = await cancelQueuedMarketingRecipients(campaignRef, requestedChannels);
                     await campaignRef.update({
                         status: "cancelled",
-                        sentCount: totals.sent,
-                        skippedCount: totals.skipped,
-                        failedCount: totals.failed,
-                        processedRecipientCount: totals.processed,
-                        cancelledRecipientCount: cancelled,
+                        cancelledRecipientCount: FieldValue.increment(cancelled),
+                        leaseOwner: FieldValue.delete(),
+                        leaseExpiresAt: FieldValue.delete(),
                         cancelledAt: FieldValue.serverTimestamp(),
                         updatedAt: FieldValue.serverTimestamp(),
                     });
-                    logger.log(`[marketing:${campaignId}] cancelled`, { ...totals, cancelled });
+                    await writeMarketingAuditLog(campaignId, "campaign_cancelled", { ...totals, cancelled });
+                    return null;
+                }
+                if (latestData.leaseOwner && latestData.leaseOwner !== leaseOwner) {
+                    logger.warn(`[marketing:${campaignId}] lost lease to ${latestData.leaseOwner}`);
                     return null;
                 }
 
@@ -8207,21 +8713,40 @@ exports.processMarketingCampaign = onDocumentCreated(
                     if (recipientSnap.empty) break;
                 }
 
-                const batch = db.batch();
-                for (const docChunk of chunkArray(recipientSnap.docs, 10)) {
+                for (const docChunk of chunkArray(recipientSnap.docs, MARKETING_CAMPAIGN_CHUNK_SIZE)) {
+                    const checkSnap = await campaignRef.get();
+                    const checkData = checkSnap.data() || {};
+                    if (checkData.status === "cancel_requested" || checkData.status === "cancelled") {
+                        const cancelled = await cancelQueuedMarketingRecipients(campaignRef, requestedChannels);
+                        await campaignRef.update({
+                            status: "cancelled",
+                            cancelledRecipientCount: FieldValue.increment(cancelled),
+                            leaseOwner: FieldValue.delete(),
+                            leaseExpiresAt: FieldValue.delete(),
+                            cancelledAt: FieldValue.serverTimestamp(),
+                            updatedAt: FieldValue.serverTimestamp(),
+                        });
+                        await writeMarketingAuditLog(campaignId, "campaign_cancelled", { ...totals, cancelled });
+                        return null;
+                    }
+
                     const processedChunk = await Promise.all(
                         docChunk.map(async (doc) => {
                             const recipient = doc.data() || {};
                             const channelStates = { ...(recipient.channels || {}) };
-                            const result = await processMarketingRecipient(
-                                campaign,
-                                recipient,
-                                requestedChannels,
-                                channelStates,
-                            );
+                            const result = await processMarketingRecipient(campaign, recipient, requestedChannels, channelStates);
                             return { doc, recipient, result };
-                        })
+                        }),
                     );
+
+                    const chunkBatch = db.batch();
+                    const campaignInc = {
+                        sentCount: 0,
+                        skippedCount: 0,
+                        failedCount: 0,
+                        processedRecipientCount: 0,
+                    };
+                    const channelStatsInc = {};
 
                     for (const { doc, recipient, result } of processedChunk) {
                         totals.sent += result.sent;
@@ -8229,7 +8754,18 @@ exports.processMarketingCampaign = onDocumentCreated(
                         totals.failed += result.failed;
                         totals.processed += 1;
 
-                        batch.update(doc.ref, {
+                        campaignInc.sentCount += result.sent;
+                        campaignInc.skippedCount += result.skipped;
+                        campaignInc.failedCount += result.failed;
+                        campaignInc.processedRecipientCount += 1;
+
+                        for (const [ch, delta] of Object.entries(result.channelDeltas || {})) {
+                            channelStatsInc[`channelStats.${ch}.sent`] = (channelStatsInc[`channelStats.${ch}.sent`] || 0) + (delta.sent || 0);
+                            channelStatsInc[`channelStats.${ch}.skipped`] = (channelStatsInc[`channelStats.${ch}.skipped`] || 0) + (delta.skipped || 0);
+                            channelStatsInc[`channelStats.${ch}.failed`] = (channelStatsInc[`channelStats.${ch}.failed`] || 0) + (delta.failed || 0);
+                        }
+
+                        chunkBatch.update(doc.ref, {
                             channels: result.channelStates,
                             status: result.status,
                             providerResults: result.providerResults,
@@ -8237,8 +8773,23 @@ exports.processMarketingCampaign = onDocumentCreated(
                             updatedAt: FieldValue.serverTimestamp(),
                         });
                     }
+
+                    const progressUpdate = {
+                        sentCount: FieldValue.increment(campaignInc.sentCount),
+                        skippedCount: FieldValue.increment(campaignInc.skippedCount),
+                        failedCount: FieldValue.increment(campaignInc.failedCount),
+                        processedRecipientCount: FieldValue.increment(campaignInc.processedRecipientCount),
+                        leaseExpiresAt: new Date(Date.now() + MARKETING_CAMPAIGN_LEASE_MS),
+                        updatedAt: FieldValue.serverTimestamp(),
+                    };
+                    for (const [k, v] of Object.entries(channelStatsInc)) {
+                        if (v > 0) progressUpdate[k] = FieldValue.increment(v);
+                    }
+                    chunkBatch.update(campaignRef, progressUpdate);
+                    await chunkBatch.commit();
+
+                    await new Promise((res) => setTimeout(res, 150));
                 }
-                await batch.commit();
             }
 
             const finalStatus = totals.failed > 0 && totals.sent === 0
@@ -8247,27 +8798,72 @@ exports.processMarketingCampaign = onDocumentCreated(
 
             await campaignRef.update({
                 status: finalStatus,
-                sentCount: totals.sent,
-                skippedCount: totals.skipped,
-                failedCount: totals.failed,
-                processedRecipientCount: totals.processed,
+                leaseOwner: FieldValue.delete(),
+                leaseExpiresAt: FieldValue.delete(),
                 completedAt: FieldValue.serverTimestamp(),
                 updatedAt: FieldValue.serverTimestamp(),
             });
-
+            await writeMarketingAuditLog(campaignId, `campaign_${finalStatus}`, totals);
             logger.log(`[marketing:${campaignId}] ${finalStatus}`, totals);
             return null;
         } catch (error) {
             logger.error(`[marketing:${campaignId}] failed`, error);
             await campaignRef.update({
                 status: "failed",
-                failureReason: error.message || String(error),
+                failureReason: String(error.message || error).slice(0, 300),
+                leaseOwner: FieldValue.delete(),
+                leaseExpiresAt: FieldValue.delete(),
+                failedAt: FieldValue.serverTimestamp(),
                 updatedAt: FieldValue.serverTimestamp(),
             });
+            await writeMarketingAuditLog(campaignId, "campaign_failed", { error: String(error.message || error).slice(0, 300) });
             return null;
         }
-    }
+    },
 );
+
+exports.reapStuckMarketingCampaigns = onSchedule(
+    { schedule: "every 15 minutes", timeZone: DEFAULT_TIMEZONE, region: GCP_LOCATION },
+    async () => {
+        const nowMs = Date.now();
+        const snap = await db.collection("marketing_campaigns")
+            .where("status", "in", ["processing", "cancel_requested"])
+            .limit(100)
+            .get();
+        let reaped = 0;
+        for (const doc of snap.docs) {
+            const data = doc.data() || {};
+            const lease = data.leaseExpiresAt;
+            const leaseMs = lease && typeof lease.toMillis === "function"
+                ? lease.toMillis()
+                : (lease ? Date.parse(String(lease)) : 0);
+            if (!leaseMs || leaseMs > nowMs) continue;
+            await doc.ref.update({
+                status: data.status === "cancel_requested" ? "cancelled" : "failed",
+                failureReason: data.status === "cancel_requested" ? FieldValue.delete() : "worker_lease_expired",
+                leaseOwner: FieldValue.delete(),
+                leaseExpiresAt: FieldValue.delete(),
+                updatedAt: FieldValue.serverTimestamp(),
+            });
+            await writeMarketingAuditLog(doc.id, "campaign_reaped", { previousStatus: data.status });
+            reaped += 1;
+        }
+        logger.log(`[marketing] reapStuckMarketingCampaigns checked=${snap.size} reaped=${reaped}`);
+        return null;
+    },
+);
+
+exports.__marketingHelpers = {
+    sanitizeEmailSubject,
+    isAllowedMarketingMediaUrl,
+    clampMarketingBatchSize,
+    sanitizeWhatsAppTemplateParam,
+    normalizeProviderResult,
+    isQuietHoursQatar,
+    parseQrCustomerConsent,
+    recipientCanReceive,
+    marketingSuppressionHash,
+};
 
 async function cancelQueuedMarketingRecipients(campaignRef, requestedChannels) {
     let cancelled = 0;
@@ -8303,35 +8899,53 @@ async function cancelQueuedMarketingRecipients(campaignRef, requestedChannels) {
 
 async function processMarketingRecipient(campaign, recipient, requestedChannels, channelStates) {
     const providerResults = {};
+    const channelDeltas = {};
     let sent = 0;
     let skipped = 0;
     let failed = 0;
 
     for (const channel of requestedChannels) {
         if (channelStates[channel] && channelStates[channel] !== "queued") continue;
+        channelDeltas[channel] = { sent: 0, skipped: 0, failed: 0 };
 
         if (!recipientCanReceive(channel, recipient)) {
             channelStates[channel] = "skipped_no_contact";
-            providerResults[channel] = { ok: false, reason: "missing_contact" };
+            providerResults[channel] = normalizeProviderResult(channel, false, { errorCode: "missing_contact_or_optout" });
+            channelDeltas[channel].skipped += 1;
+            skipped += 1;
+            continue;
+        }
+
+        if (await isRecipientSuppressedOrOptedOut(channel, recipient)) {
+            channelStates[channel] = "skipped_suppressed";
+            providerResults[channel] = normalizeProviderResult(channel, false, { errorCode: "suppressed_or_opted_out" });
+            channelDeltas[channel].skipped += 1;
             skipped += 1;
             continue;
         }
 
         if (!isMarketingProviderConfigured(channel)) {
             channelStates[channel] = "skipped_provider_not_configured";
-            providerResults[channel] = { ok: false, reason: "provider_not_configured" };
+            providerResults[channel] = normalizeProviderResult(channel, false, { errorCode: "provider_not_configured" });
+            channelDeltas[channel].skipped += 1;
             skipped += 1;
             continue;
         }
 
         try {
-            const response = await sendMarketingMessage(channel, campaign, recipient);
+            const resp = await sendMarketingMessage(channel, campaign, recipient);
             channelStates[channel] = "sent";
-            providerResults[channel] = { ok: true, response };
+            providerResults[channel] = normalizeProviderResult(channel, true, resp);
+            channelDeltas[channel].sent += 1;
             sent += 1;
         } catch (error) {
             channelStates[channel] = "failed";
-            providerResults[channel] = { ok: false, reason: error.message || String(error) };
+            providerResults[channel] = normalizeProviderResult(channel, false, {
+                statusCode: error.statusCode,
+                errorCode: error.code || "send_failed",
+                errorMessage: error.message || String(error),
+            });
+            channelDeltas[channel].failed += 1;
             failed += 1;
         }
     }
@@ -8340,13 +8954,39 @@ async function processMarketingRecipient(campaign, recipient, requestedChannels,
         ? (failed > 0 || skipped > 0 ? "sent_with_warnings" : "sent")
         : (failed > 0 ? "failed" : "skipped");
 
-    return { sent, skipped, failed, status, channelStates, providerResults };
+    return { sent, skipped, failed, status, channelStates, providerResults, channelDeltas };
 }
 
 function recipientCanReceive(channel, recipient) {
-    if (recipient.marketingOptOut === true) return false;
-    if (channel === "email") return isValidEmail(recipient.email);
-    if (channel === "sms" || channel === "whatsapp") return normalizePhone(recipient.phone).length >= 8;
+    if (!recipient || typeof recipient !== "object") return false;
+    if (
+        recipient.marketingOptOut === true ||
+        recipient.promoOptOut === true ||
+        recipient.optOutMarketing === true ||
+        recipient.doNotContact === true ||
+        recipient.unsubscribed === true ||
+        recipient.marketingConsent === false
+    ) {
+        return false;
+    }
+    const ch = String(channel || "").toLowerCase();
+    if (recipient.marketingChannels && recipient.marketingChannels[ch] === false) return false;
+    if (Array.isArray(recipient.optOutChannels) && recipient.optOutChannels.map((c) => String(c).toLowerCase()).includes(ch)) return false;
+    const isQrSource = String(recipient.source || "").toLowerCase().startsWith("qr");
+    if (isQrSource && recipient.marketingConsent !== true) return false;
+
+    if (ch === "email") {
+        if (recipient.emailOptOut === true || recipient.emailOptIn === false) return false;
+        return isValidEmail(recipient.email);
+    }
+    if (ch === "sms") {
+        if (recipient.smsOptOut === true || recipient.smsOptIn === false) return false;
+        return normalizePhone(recipient.phone).length >= 8;
+    }
+    if (ch === "whatsapp") {
+        if (recipient.whatsappOptOut === true || recipient.whatsappOptIn === false) return false;
+        return normalizePhone(recipient.phone).length >= 8;
+    }
     return false;
 }
 
@@ -8375,7 +9015,7 @@ async function sendMarketingMessage(channel, campaign, recipient) {
     if (channel === "whatsapp") return sendWhatsAppMarketingMessage(recipient.phone, text, media);
     if (channel === "sms") return sendSmsMarketingMessage(recipient.phone, text, media);
     if (channel === "email") {
-        const subject = String(campaign.name || "Zayka Offer").trim();
+        const subject = sanitizeEmailSubject(campaign.emailSubject || campaign.name, "Special Offer");
         return sendEmailMarketingMessage(recipient.email, subject, text, media);
     }
     throw new Error(`unsupported_channel_${channel}`);
@@ -8391,7 +9031,7 @@ function getMarketingMedia(campaign, recipient) {
         campaignMedia.url ||
         ""
     ).trim();
-    if (!/^https?:\/\//i.test(url)) return null;
+    if (!isAllowedMarketingMediaUrl(url)) return null;
 
     const type = String(
         recipient.mediaType ||
@@ -8448,7 +9088,7 @@ async function sendWhatsAppMarketingMessage(rawPhone, text, media) {
     }
     templateComponents.push({
         type: "body",
-        parameters: [{ type: "text", text: bodyText }],
+        parameters: [{ type: "text", text: sanitizeWhatsAppTemplateParam(bodyText) }],
     });
 
     const payload = templateName
@@ -8485,15 +9125,16 @@ async function sendSmsMarketingMessage(rawPhone, text, media) {
     const phone = normalizePhone(rawPhone);
     const sid = process.env.TWILIO_ACCOUNT_SID;
     const token = process.env.TWILIO_AUTH_TOKEN;
+    const smsText = `${text}\nReply STOP to opt out.`;
     const body = new URLSearchParams();
     body.append("To", phone);
     body.append("From", process.env.TWILIO_FROM);
-    body.append("Body", media && TWILIO_ENABLE_MMS ? text : appendMediaLink(text, media));
+    body.append("Body", media && TWILIO_ENABLE_MMS ? smsText : appendMediaLink(smsText, media));
     if (media && TWILIO_ENABLE_MMS) {
         body.append("MediaUrl", media.url);
     }
 
-    const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+    const response = await fetchWithRetry(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
         method: "POST",
         headers: {
             Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`,
@@ -8509,21 +9150,55 @@ async function sendEmailMarketingMessage(email, subject, text, media) {
     if (media) {
         content.push({ type: "text/html", value: renderMarketingEmailHtml(text, media) });
     }
-    return postJson("https://api.sendgrid.com/v3/mail/send", {
+    const headers = {};
+    const unsubParts = [];
+    if (process.env.MARKETING_UNSUBSCRIBE_MAILTO) unsubParts.push(`<mailto:${process.env.MARKETING_UNSUBSCRIBE_MAILTO}>`);
+    if (process.env.MARKETING_UNSUBSCRIBE_URL) unsubParts.push(`<${process.env.MARKETING_UNSUBSCRIBE_URL}>`);
+    if (unsubParts.length > 0) {
+        headers["List-Unsubscribe"] = unsubParts.join(", ");
+        if (process.env.MARKETING_UNSUBSCRIBE_URL) {
+            headers["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click";
+        }
+    }
+    const payload = {
         personalizations: [{ to: [{ email }] }],
         from: {
             email: process.env.SENDGRID_FROM_EMAIL,
             name: SENDGRID_FROM_NAME,
         },
-        subject,
+        subject: sanitizeEmailSubject(subject),
         content,
-    }, {
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    };
+    return postJson("https://api.sendgrid.com/v3/mail/send", payload, {
         Authorization: `Bearer ${process.env.SENDGRID_API_KEY}`,
     });
 }
 
+async function fetchWithRetry(url, init, attempt = 0) {
+    try {
+        const response = await fetch(url, {
+            ...init,
+            signal: AbortSignal.timeout(MARKETING_FETCH_TIMEOUT_MS),
+        });
+        if ((response.status === 429 || response.status >= 500) && attempt < MARKETING_MAX_RETRIES) {
+            const retryAfter = parseInt(response.headers.get("retry-after") || "0", 10);
+            const delayMs = retryAfter > 0 ? Math.min(retryAfter * 1000, 10000) : (400 * Math.pow(2, attempt));
+            await new Promise((res) => setTimeout(res, delayMs));
+            return fetchWithRetry(url, init, attempt + 1);
+        }
+        return response;
+    } catch (err) {
+        if (attempt < MARKETING_MAX_RETRIES) {
+            await new Promise((res) => setTimeout(res, 400 * Math.pow(2, attempt)));
+            return fetchWithRetry(url, init, attempt + 1);
+        }
+        throw err;
+    }
+}
+
 async function postJson(url, payload, headers = {}) {
-    const response = await fetch(url, {
+    const response = await fetchWithRetry(url, {
         method: "POST",
         headers: {
             "Content-Type": "application/json",
@@ -8542,13 +9217,16 @@ async function parseProviderResponse(response) {
     } catch (_) {
         // Keep raw provider response.
     }
+    const headerMsgId = response.headers?.get?.("x-message-id") || null;
     if (!response.ok) {
         const message = typeof body === "object" && body && body.error
             ? JSON.stringify(body.error)
             : String(text || response.statusText);
-        throw new Error(`provider_${response.status}_${message}`);
+        const err = new Error(`provider_${response.status}_${message}`);
+        err.statusCode = response.status;
+        throw err;
     }
-    return body;
+    return { statusCode: response.status, body, messageId: headerMsgId };
 }
 
 function normalizePhone(value) {
@@ -8600,9 +9278,7 @@ function parseQrCustomer(rawCustomer, sessionCustomer = {}) {
     const name = cleanQrText(source.name ?? fallback.name, 80);
     const phone = normalizeQrCustomerPhone(source.phone ?? fallback.phone);
     const email = cleanQrText(source.email ?? fallback.email, 120).toLowerCase();
-    const marketingConsent = source.marketingConsent !== undefined
-        ? source.marketingConsent !== false
-        : fallback.marketingConsent !== false;
+    const marketingConsent = parseQrCustomerConsent(source, fallback);
 
     if (name.length < 2) {
         throw new HttpsError("invalid-argument", "Please enter the customer name before placing the order.");
@@ -8682,16 +9358,40 @@ function sanitizeQrModifiers(rawModifiers, menuData) {
 // QR functions moved to v2 https
 const crypto = require("crypto");
 
-// QR signing secret — uses process.env.QR_SIGNING_SECRET if provided (>= 32 chars),
-// otherwise falls back to a persistent secure 64-character signing secret without crashing runtime startup.
-const QR_SECRET = (process.env.QR_SIGNING_SECRET && process.env.QR_SIGNING_SECRET.length >= 32)
-    ? process.env.QR_SIGNING_SECRET
-    : 'zayka-qr-system-hmac-production-fallback-key-2026-min-64-characters-long';
+// TODO(security): Migrate QR_SIGNING_SECRET to defineSecret('QR_SIGNING_SECRET') once
+// provisioned in Google Secret Manager (deploying an unprovisioned secret fails deploy).
+const QR_MIN_SECRET_LENGTH = 32;
+const QR_MAX_SESSION_DEVICES = 20;
+const QR_MAX_SESSION_AUTH_UIDS = 20;
+const QR_ACTIVE_REQUEST_STATUSES = ['pending', 'acknowledged', 'open', 'in_progress'];
+// Firestore caps combined IN disjunctions at 30: 7 * 4 = 28 <= 30.
+const QR_SESSION_REQUEST_CHUNK_SIZE = Math.max(1, Math.floor(30 / QR_ACTIVE_REQUEST_STATUSES.length));
+const QR_TABLE_ROOTS = ['Tables', 'tables', 'DineInTables'];
+const QR_DEV_SECRET_STATE = { warned: false, value: null };
+
+function getQrSigningSecret() {
+    const envSecret = process.env.QR_SIGNING_SECRET;
+    if (typeof envSecret === 'string' && envSecret.length >= QR_MIN_SECRET_LENGTH) {
+        return envSecret;
+    }
+    const isLocalOrTest = process.env.NODE_ENV === 'test' || process.env.FUNCTIONS_EMULATOR === 'true';
+    if (isLocalOrTest) {
+        if (!QR_DEV_SECRET_STATE.warned) {
+            QR_DEV_SECRET_STATE.warned = true;
+            logger.warn('[QR] QR_SIGNING_SECRET is missing or < 32 chars; using ephemeral local/test secret.');
+        }
+        if (!QR_DEV_SECRET_STATE.value) {
+            QR_DEV_SECRET_STATE.value = crypto.randomBytes(32).toString('hex');
+        }
+        return QR_DEV_SECRET_STATE.value;
+    }
+    throw new Error('QR_SIGNING_SECRET must be configured with at least 32 characters.');
+}
 
 // --- HELPER: Generate HMAC signature for QR token ---
 function signQrToken(payload) {
     const data = JSON.stringify(payload);
-    return crypto.createHmac('sha256', QR_SECRET).update(data).digest('hex');
+    return crypto.createHmac('sha256', getQrSigningSecret()).update(data).digest('hex');
 }
 
 // --- HELPER: Verify HMAC signature ---
@@ -8702,6 +9402,63 @@ function verifyQrToken(payload, signature) {
     const sigBuf = Buffer.from(signature);
     if (expBuf.length !== sigBuf.length) return false;
     return crypto.timingSafeEqual(expBuf, sigBuf);
+}
+
+function isAnonymousAuth(auth) {
+    return auth?.token?.firebase?.sign_in_provider === 'anonymous';
+}
+
+function resolveQrBranchTableRoot(branchData = {}, tableId = '') {
+    const cleanId = cleanQrText(tableId, 120);
+    for (const root of QR_TABLE_ROOTS) {
+        const map = branchData?.[root];
+        if (map && typeof map === 'object' && !Array.isArray(map) && Object.prototype.hasOwnProperty.call(map, cleanId)) {
+            return { root, table: map[cleanId] || {}, exists: true };
+        }
+    }
+    const existingRoot = QR_TABLE_ROOTS.find((r) => branchData?.[r] && typeof branchData[r] === 'object' && !Array.isArray(branchData[r])) || 'Tables';
+    return { root: existingRoot, table: null, exists: false };
+}
+
+function effectiveItemPrice(menuData = {}) {
+    const basePrice = numberOrZero(menuData.price ?? menuData.basePrice, 999999);
+    const discounted = numberOrZero(menuData.discountedPrice, 999999);
+    if (discounted > 0 && discounted < basePrice) {
+        return discounted;
+    }
+    return basePrice;
+}
+
+function qrAppendBoundedId(list, value, max = 20) {
+    const current = normalizeIdList(list);
+    const clean = cleanQrText(value, 180);
+    if (!clean || current.includes(clean)) return current.slice(-max);
+    const next = [...current, clean];
+    return next.length > max ? next.slice(next.length - max) : next;
+}
+
+function validateQrCustomDomain(rawDomain, allowedDomains = null) {
+    if (typeof rawDomain !== 'string') return null;
+    let candidate = rawDomain.trim();
+    if (!candidate) return null;
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
+        if (!/^https:\/\//i.test(candidate)) return null;
+        candidate = candidate.replace(/^https:\/\//i, '');
+    }
+    if (candidate.endsWith('/')) candidate = candidate.slice(0, -1);
+    if (/[\/?#@:\s\\]/.test(candidate)) return null;
+    const lower = candidate.toLowerCase();
+    if (lower === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(lower)) return null;
+    const hostnameRegex = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+    if (!hostnameRegex.test(lower)) return null;
+    if (Array.isArray(allowedDomains) && allowedDomains.length > 0) {
+        const normalizedAllow = allowedDomains
+            .map((d) => String(d || '').trim().toLowerCase())
+            .filter(Boolean);
+        const matches = normalizedAllow.some((entry) => lower === entry || lower.endsWith(`.${entry}`));
+        if (!matches) return null;
+    }
+    return lower;
 }
 
 function qrSigningPayload(branchId, tableId, rotationKey) {
@@ -8730,14 +9487,12 @@ function qrStaffCanBypassBranch(role) {
     return [
         'dev_admin',
         'devadmin',
+        'developer_admin',
+        'developer',
         'super_admin',
         'superadmin',
-        'admin',
-        'branch_admin',
-        'branchadmin',
-        'branch_manager',
-        'branchmanager',
-        'manager',
+        'owner',
+        'master',
     ].includes(role);
 }
 
@@ -8757,8 +9512,21 @@ function qrStaffHasBranchAccess(staffData = {}, branchId = '') {
     return qrStaffBranchIds(staffData).includes(cleanBranchId);
 }
 
-async function assertQrStaffForBranch(request, branchId, action) {
-    if (!request.auth) {
+async function isVerifiedStaffRequest(request, branchId = '') {
+    if (!request?.auth || isAnonymousAuth(request.auth)) return false;
+    const staff = await loadCallableStaffData(request.auth);
+    const staffData = staff?.data || {};
+    if (!staff || staffData.isActive === false || String(staffData.status || 'active').toLowerCase() === 'inactive') {
+        return false;
+    }
+    if (branchId && !qrStaffHasBranchAccess(staffData, branchId)) {
+        return false;
+    }
+    return true;
+}
+
+async function assertQrStaffForBranch(request, branchId, action, options = {}) {
+    if (!request.auth || isAnonymousAuth(request.auth)) {
         throw new HttpsError('unauthenticated', 'Authentication required', {
             reason: 'auth_required',
             action,
@@ -8779,6 +9547,28 @@ async function assertQrStaffForBranch(request, branchId, action) {
             branchId,
         });
     }
+    const role = normalizeStaffRole(staffData.role || staffData.staffType);
+    const perms = staffData.permissions;
+    const isManager = qrStaffCanBypassBranch(role) ||
+        ['admin', 'branch_admin', 'branchadmin', 'branch_manager', 'branchmanager', 'manager'].includes(role) ||
+        hasTruthyPermission(perms, ['canManageSettings', 'canManageQR', 'pos_settings', 'all']);
+    const isOperational = isManager ||
+        ['pos', 'cashier', 'waiter', 'server', 'staff', 'supervisor', 'floor_manager', 'shift_manager', 'host'].includes(role) ||
+        hasTruthyPermission(perms, ['canManagePOS', 'canManageOrders', 'pos', 'orders']);
+
+    if (options.requireManager === true && !isManager) {
+        throw new HttpsError('permission-denied', 'Manager or admin permission is required for this QR action', {
+            reason: 'manager_required',
+            action,
+        });
+    }
+    if (options.requireOperational === true && !isOperational) {
+        throw new HttpsError('permission-denied', 'POS or order management permission is required for this QR action', {
+            reason: 'operational_permission_required',
+            action,
+        });
+    }
+
     return {
         staff,
         staffData,
@@ -8786,7 +9576,7 @@ async function assertQrStaffForBranch(request, branchId, action) {
         staffUid: request.auth.uid,
         staffName: qrStaffDisplayName(staff, request.auth),
         staffEmail: qrStaffEmail(staff, request.auth),
-        role: normalizeStaffRole(staffData.role || staffData.staffType),
+        role,
     };
 }
 
@@ -8821,7 +9611,7 @@ function qrRequestHandledLabel(data = {}) {
 }
 
 function qrActiveRequestStatus(status) {
-    return ['pending', 'acknowledged', 'open'].includes(String(status || '').toLowerCase());
+    return QR_ACTIVE_REQUEST_STATUSES.includes(String(status || '').toLowerCase());
 }
 
 function qrActiveSessionStatus(status) {
@@ -8906,11 +9696,24 @@ function simpleMenuAvailabilityForBranch(menuData = {}, branchId = '') {
 }
 
 function qrSessionDeviceAllowed(request, session = {}) {
-    if (request.auth) return true;
-    const deviceId = cleanQrText(request.data?.deviceId, 180);
+    if (request?._verifiedQrStaff === true) return true;
+    const uid = request?.auth?.uid ? cleanQrText(request.auth.uid, 128) : '';
+    const knownAuthUids = normalizeIdList(session.authUids);
+    if (uid && knownAuthUids.includes(uid)) return true;
+    const deviceId = cleanQrText(request?.data?.deviceId, 180);
     const knownDevices = normalizeIdList(session.deviceIds);
-    if (knownDevices.length === 0 && deviceId) return true;
+    if (knownDevices.length === 0 && knownAuthUids.length === 0 && deviceId) return true;
     return !!deviceId && knownDevices.includes(deviceId);
+}
+
+function qrOrderSettledOrCancelled(order = {}) {
+    const status = cleanQrText(order.status).toLowerCase();
+    const orderStatus = cleanQrText(order.orderStatus).toLowerCase();
+    const paymentStatus = cleanQrText(order.paymentStatus || order.payment_status).toLowerCase();
+    const cancelled = ['cancelled', 'canceled', 'voided', 'rejected', 'forcecleared', 'refunded'];
+    if (cancelled.includes(status) || cancelled.includes(orderStatus)) return true;
+    if (order.isPaid === true) return true;
+    return ['paid', 'collected', 'settled', 'captured'].includes(paymentStatus);
 }
 
 function qrOrderTerminalForSession(order = {}) {
@@ -8921,9 +9724,8 @@ function qrOrderTerminalForSession(order = {}) {
     if (['cancelled', 'canceled', 'voided', 'rejected', 'forcecleared', 'refunded'].includes(orderStatus)) return true;
     if (['completed', 'closed', 'delivered', 'collected'].includes(status)) return true;
     if (['completed', 'closed', 'delivered', 'collected'].includes(orderStatus)) return true;
+    if (order.isPaid === true) return true;
     if (['paid', 'collected', 'settled', 'captured'].includes(paymentStatus)) return true;
-    const outstandingAmount = Number(order.outstandingAmount ?? order.totalAmount ?? 0);
-    if (outstandingAmount <= 0.001 && status !== 'open' && orderStatus !== 'open') return true;
     return false;
 }
 
@@ -8933,19 +9735,42 @@ function qrOrderPayable(order = {}) {
     const paymentStatus = cleanQrText(order.paymentStatus).toLowerCase();
     if (['cancelled', 'canceled', 'voided', 'rejected', 'forcecleared', 'refunded'].includes(status)) return false;
     if (['cancelled', 'canceled', 'voided', 'rejected', 'forcecleared', 'refunded'].includes(orderStatus)) return false;
-    return !['paid', 'collected', 'settled'].includes(paymentStatus);
+    if (order.isPaid === true) return false;
+    return !['paid', 'collected', 'settled', 'captured'].includes(paymentStatus);
 }
 
-function sanitizeQrCartItems(rawItems) {
+function parseStrictQrQuantity(rawValue) {
+    const num = Number(rawValue);
+    if (!Number.isFinite(num) || !Number.isInteger(num) || num <= 0) {
+        return null;
+    }
+    return num;
+}
+
+function sanitizeQrCartItems(rawItems, options = {}) {
     const items = Array.isArray(rawItems) ? rawItems.slice(0, 50) : [];
-    return items.map((item) => ({
-        ...item,
-        itemId: cleanQrText(item?.itemId || item?.id || item?.menuItemId, 120),
-        name: cleanQrText(item?.name, 160),
-        quantity: normalizeOrderQuantity(item?.quantity),
-        specialInstructions: cleanQrText(item?.specialInstructions || item?.notes, 500),
-        lineId: cleanQrText(item?.lineId || item?.cartLineId, 160),
-    })).filter((item) => item.itemId && item.quantity > 0);
+    const strict = options.strict === true;
+    const sanitized = [];
+    for (const item of items) {
+        const itemId = cleanQrText(item?.itemId || item?.id || item?.menuItemId, 120);
+        if (!itemId) continue;
+        const parsedQty = parseStrictQrQuantity(item?.quantity);
+        if (parsedQty === null) {
+            if (strict) {
+                throw new HttpsError('invalid-argument', 'Item quantity must be a positive whole number.');
+            }
+            continue;
+        }
+        sanitized.push({
+            ...item,
+            itemId,
+            name: cleanQrText(item?.name, 160),
+            quantity: Math.min(parsedQty, 99),
+            specialInstructions: cleanQrText(item?.specialInstructions || item?.notes, 500),
+            lineId: cleanQrText(item?.lineId || item?.cartLineId, 160),
+        });
+    }
+    return sanitized;
 }
 
 function qrLineId(operationId, itemId, index) {
@@ -8955,11 +9780,28 @@ function qrLineId(operationId, itemId, index) {
 }
 
 async function buildQrUrl(branchId, tableId, signature, rotationKey) {
-    let domain = `qr-${GCP_PROJECT_ID}.web.app`;
+    // Dedicated table QR ordering domain for qa-chowking.
+    if (GCP_PROJECT_ID === 'qa-chowking') {
+        const qrParams = new URLSearchParams({
+            token: signature,
+            r: String(rotationKey),
+        });
+        return `https://chowking-qr.web.app/scan/${encodeURIComponent(branchId)}/${encodeURIComponent(tableId)}?${qrParams.toString()}`;
+    }
+    const defaultDomain = `qr-${GCP_PROJECT_ID}.web.app`;
+    let domain = defaultDomain;
     try {
         const qrConfig = await db.collection('settings').doc('qr_config').get();
-        if (qrConfig.exists && qrConfig.data().customDomain) {
-            domain = qrConfig.data().customDomain.trim().replace(/^https?:\/\//, '');
+        if (qrConfig.exists) {
+            const cfg = qrConfig.data() || {};
+            if (cfg.customDomain) {
+                const validated = validateQrCustomDomain(cfg.customDomain, cfg.allowedDomains);
+                if (validated) {
+                    domain = validated;
+                } else {
+                    logger.warn('[QR] Rejected invalid settings/qr_config.customDomain; using default domain.');
+                }
+            }
         }
     } catch (err) {
         logger.warn('[QR] Failed to read settings/qr_config for customDomain:', err);
@@ -8977,62 +9819,80 @@ async function buildQrUrl(branchId, tableId, signature, rotationKey) {
  */
 exports.generateQrToken = onCall({ region: 'us-central1' }, async (request) => {
     await requireServerFunctionFeature('generateQrToken');
-    // Auth check — must be staff
-    if (!request.auth) {
-        throw new HttpsError('unauthenticated', 'Authentication required');
-    }
-
-    const { branchIds, tableId, tableName } = request.data;
-    const branchId = Array.isArray(branchIds) && branchIds.length > 0 ? String(branchIds[0]) : '';
-    if (!branchId || !tableId) {
+    const { branchIds, tableId, tableName } = request.data || {};
+    const branchId = Array.isArray(branchIds) && branchIds.length > 0 ? cleanQrText(branchIds[0], 120) : '';
+    const cleanTableId = cleanQrText(tableId, 120);
+    if (!branchId || !cleanTableId) {
         throw new HttpsError('invalid-argument', 'branchIds and tableId are required');
     }
 
+    const actor = await assertQrStaffForBranch(request, branchId, 'generate_qr_token', { requireManager: true });
+
     try {
-        // Check if active token already exists for this table
-        const existing = await db.collection('qr_tokens')
+        // Pre-query all active tokens for this table; lock & deactivate them atomically in the transaction
+        const existingQuery = await db.collection('qr_tokens')
             .where('branchIds', 'array-contains', branchId)
-            .where('tableId', '==', tableId)
+            .where('tableId', '==', cleanTableId)
             .where('isActive', '==', true)
-            .limit(1)
             .get();
 
-        // Deactivate old token
-        if (!existing.empty) {
-            await existing.docs[0].ref.update({ isActive: false });
-        }
-
-        // Generate new token
         const rotationKey = Date.now();
-        const payload = qrSigningPayload(branchId, tableId, rotationKey);
+        const payload = qrSigningPayload(branchId, cleanTableId, rotationKey);
         const signature = signQrToken(payload);
+        const qrUrl = await buildQrUrl(branchId, cleanTableId, signature, rotationKey);
+        const newTokenRef = db.collection('qr_tokens').doc();
 
-        // Build the QR URL — points to the customer PWA using the new path-based format
-        const qrUrl = await buildQrUrl(branchId, tableId, signature, rotationKey);
+        await db.runTransaction(async (tx) => {
+            const branchRef = db.collection('Branch').doc(branchId);
+            const branchSnap = await tx.get(branchRef);
+            if (!branchSnap.exists) {
+                throw new HttpsError('not-found', 'Branch not found', { reason: 'branch_not_found' });
+            }
+            const branchData = branchSnap.data() || {};
+            const { table, exists: tableExists } = resolveQrBranchTableRoot(branchData, cleanTableId);
+            if (!tableExists) {
+                throw new HttpsError('not-found', 'Table does not exist in this branch', { reason: 'table_not_found' });
+            }
 
-        const tokenData = {
-            branchIds: [branchId],
-            tableId,
-            tableName: tableName || tableId,
-            token: signature,
-            payload: JSON.stringify(payload),
-            rotationKey,
-            isActive: true,
-            qrUrl,
-            generatedAt: FieldValue.serverTimestamp(),
-            generatedBy: request.auth.token.email || request.auth.uid,
-        };
+            const existingSnaps = await Promise.all(existingQuery.docs.map((doc) => tx.get(doc.ref)));
+            const now = FieldValue.serverTimestamp();
+            existingSnaps.forEach((snap) => {
+                if (snap.exists && snap.data()?.isActive === true) {
+                    tx.update(snap.ref, { isActive: false, deactivatedAt: now });
+                }
+            });
 
-        const tokenRef = await db.collection('qr_tokens').add(tokenData);
+            const resolvedTableName = cleanQrText(
+                tableName || table?.name || table?.tableName || table?.tableNumber || cleanTableId,
+                120
+            );
+            const resolvedTableNameAr = cleanQrText(table?.name_ar || table?.tableName_ar || '', 120);
 
-        logger.log(`[QR] Generated token for table ${tableId} in branch ${branchId}`);
+            tx.set(newTokenRef, {
+                branchIds: [branchId],
+                tableId: cleanTableId,
+                tableName: resolvedTableName,
+                ...(resolvedTableNameAr ? { tableName_ar: resolvedTableNameAr } : {}),
+                token: signature,
+                payload: JSON.stringify(payload),
+                rotationKey,
+                isActive: true,
+                qrUrl,
+                generatedAt: now,
+                generatedBy: actor.staffEmail || actor.staffId,
+                generatedByUid: actor.staffUid,
+            });
+        });
+
+        logger.log(`[QR] Generated token for table ${cleanTableId} in branch ${branchId}`);
 
         return {
-            tokenId: tokenRef.id,
+            tokenId: newTokenRef.id,
             qrUrl,
             token: signature,
         };
     } catch (error) {
+        if (error instanceof HttpsError) throw error;
         logger.error('[QR] Error generating token:', error);
         throw new HttpsError('internal', 'Failed to generate QR token');
     }
@@ -9061,6 +9921,10 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
         try {
             isValid = verifyQrToken(payload, token);
         } catch (e) {
+            if (String(e?.message || '').includes('QR_SIGNING_SECRET')) {
+                logger.error('[QR] Missing QR_SIGNING_SECRET during validateQrScan');
+                throw new HttpsError('internal', 'QR service is temporarily misconfigured.');
+            }
             isValid = false;
         }
 
@@ -9082,73 +9946,105 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
         }
 
         // Extract tableName from token BEFORE the if/else — available in both branches
-        const tokenData = tokenSnap.docs[0].data();
+        const tokenData = tokenSnap.docs[0].data() || {};
+        // Check optional token expiration timestamp
+        if (tokenData.expiresAt) {
+            const expiresMs = typeof tokenData.expiresAt.toMillis === 'function'
+                ? tokenData.expiresAt.toMillis()
+                : (typeof tokenData.expiresAt === 'number' ? tokenData.expiresAt : Date.parse(String(tokenData.expiresAt)));
+            if (Number.isFinite(expiresMs) && expiresMs > 0 && expiresMs < Date.now()) {
+                throw new HttpsError('failed-precondition', 'This QR code has expired. Please ask staff for a new one.');
+            }
+        }
         const tokenTableName = tokenData.tableName || tableId;
         const tokenTableNameAr = tokenData.tableName_ar || '';
+        const cleanDeviceId = cleanQrText(deviceId, 180);
+        const callerAuthUid = request.auth?.uid ? cleanQrText(request.auth.uid, 128) : '';
 
-        // Step 2.5: Verify branch is open before creating or joining session
-        const branchSnap = await db.collection('Branch').doc(branchId).get();
-        const branchData = branchSnap.data() || {};
-        if (branchData.isOpen === false) {
-            throw new HttpsError('failed-precondition', 'This restaurant is currently closed.');
-        }
-
-        // Step 3: Check for existing active session on this table
-        const existingSession = await db.collection('qr_sessions')
+        // Step 3: Atomically verify branch/table and join or create active session
+        const activeSessionsQuery = db.collection('qr_sessions')
             .where('branchIds', 'array-contains', branchId)
             .where('tableId', '==', tableId)
             .where('status', 'in', ['open', 'ordering', 'waiting_payment'])
-            .limit(1)
-            .get();
+            .limit(1);
 
-        let sessionId;
-        let sessionData;
-
-        if (!existingSession.empty) {
-            // Join existing session
-            sessionId = existingSession.docs[0].id;
-            sessionData = existingSession.docs[0].data();
-
-            // Add this device if not already tracked
-            if (deviceId && !(sessionData.deviceIds || []).includes(deviceId)) {
-                await existingSession.docs[0].ref.update({
-                    deviceIds: FieldValue.arrayUnion(deviceId),
-                    lastActivityAt: FieldValue.serverTimestamp(),
-                });
-                sessionData.deviceIds = [...(sessionData.deviceIds || []), deviceId];
+        const txResult = await db.runTransaction(async (tx) => {
+            const branchRef = db.collection('Branch').doc(branchId);
+            const branchSnap = await tx.get(branchRef);
+            if (!branchSnap.exists) {
+                throw new HttpsError('not-found', 'Restaurant branch not found.');
+            }
+            const branchData = branchSnap.data() || {};
+            if (branchData.isOpen === false) {
+                throw new HttpsError('failed-precondition', 'This restaurant is currently closed.');
+            }
+            const { root: tableRoot, table: tableObj, exists: tableExists } = resolveQrBranchTableRoot(branchData, tableId);
+            if (!tableExists) {
+                throw new HttpsError('not-found', 'This table is no longer active. Please ask staff for assistance.');
             }
 
-            logger.log(`[QR] Device joined existing session ${sessionId} for table ${tableId}`);
-        } else {
-            // Create new session
-            sessionData = {
-                branchIds: [branchId],
-                tableId,
-                tableName: tokenTableName,
-                status: 'open',
-                qrToken: token,
-                openedAt: FieldValue.serverTimestamp(),
-                closedAt: null,
-                coverCount: 1,
-                deviceIds: deviceId ? [deviceId] : [],
-                cart: { items: [], version: 0, updatedAt: null },
-                orderIds: [],
-                totalSpent: 0,
-                payments: [],
-                lastActivityAt: FieldValue.serverTimestamp(),
-            };
+            const existingSession = await tx.get(activeSessionsQuery);
+            let sessionId;
+            let sessionData;
+            let joined = false;
 
-            const sessionRef = await db.collection('qr_sessions').add(sessionData);
-            sessionId = sessionRef.id;
+            if (!existingSession.empty) {
+                joined = true;
+                sessionId = existingSession.docs[0].id;
+                sessionData = existingSession.docs[0].data() || {};
 
-            // Update table status in Branch doc
-            await db.collection('Branch').doc(branchId).update({
-                [`Tables.${tableId}.qrSessionActive`]: true,
-                [`Tables.${tableId}.qrSessionId`]: sessionId,
-            });
+                const nextDeviceIds = cleanDeviceId
+                    ? qrAppendBoundedId(sessionData.deviceIds, cleanDeviceId, QR_MAX_SESSION_DEVICES)
+                    : normalizeIdList(sessionData.deviceIds).slice(-QR_MAX_SESSION_DEVICES);
+                const nextAuthUids = callerAuthUid
+                    ? qrAppendBoundedId(sessionData.authUids, callerAuthUid, QR_MAX_SESSION_AUTH_UIDS)
+                    : normalizeIdList(sessionData.authUids).slice(-QR_MAX_SESSION_AUTH_UIDS);
 
-            logger.log(`[QR] Created new session ${sessionId} for table ${tableId}`);
-        }
+                tx.update(existingSession.docs[0].ref, {
+                    deviceIds: nextDeviceIds,
+                    authUids: nextAuthUids,
+                    lastActivityAt: FieldValue.serverTimestamp(),
+                });
+                sessionData.deviceIds = nextDeviceIds;
+                sessionData.authUids = nextAuthUids;
+            } else {
+                const newSessionRef = db.collection('qr_sessions').doc();
+                sessionId = newSessionRef.id;
+                const initialDeviceIds = cleanDeviceId ? [cleanDeviceId] : [];
+                const initialAuthUids = callerAuthUid ? [callerAuthUid] : [];
+                const resolvedTableName = tokenTableName || tableObj?.name || tableObj?.tableName || tableId;
+
+                sessionData = {
+                    branchIds: [branchId],
+                    tableId,
+                    tableName: resolvedTableName,
+                    status: 'open',
+                    qrToken: token,
+                    openedAt: FieldValue.serverTimestamp(),
+                    closedAt: null,
+                    coverCount: 1,
+                    deviceIds: initialDeviceIds,
+                    authUids: initialAuthUids,
+                    cart: { items: [], version: 0, updatedAt: null },
+                    orderIds: [],
+                    totalSpent: 0,
+                    payments: [],
+                    lastActivityAt: FieldValue.serverTimestamp(),
+                    qrSessionRevision: 1,
+                };
+
+                tx.set(newSessionRef, sessionData);
+                tx.update(branchRef, {
+                    [`${tableRoot}.${tableId}.qrSessionActive`]: true,
+                    [`${tableRoot}.${tableId}.qrSessionId`]: sessionId,
+                });
+            }
+
+            return { sessionId, sessionData, branchData, joined };
+        });
+
+        const { sessionId, sessionData, branchData, joined } = txResult;
+        logger.log(`[QR] ${joined ? 'Device joined existing' : 'Created new'} session ${sessionId} for table ${tableId}`);
 
         // Step 4: Fetch menu for this branch (with snapshot cache)
         const snapshotRef = db.collection('menu_snapshots').doc(branchId);
@@ -9287,9 +10183,25 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
             }).catch(e => logger.warn(`[QR] Failed to update menu snapshot for branch ${branchId}:`, e));
         }
 
+        // Strip sensitive internal fields and prior diner PII from scan response
+        const safeSession = {
+            branchIds: normalizeIdList(sessionData.branchIds),
+            tableId: sessionData.tableId || tableId,
+            tableName: sessionData.tableName || tokenTableName,
+            status: sessionData.status || 'open',
+            openedAt: null,
+            closedAt: null,
+            lastActivityAt: null,
+            coverCount: sessionData.coverCount || 1,
+            cart: sessionData.cart || { items: [], version: 0, updatedAt: null },
+            orderIds: Array.isArray(sessionData.orderIds) ? sessionData.orderIds : [],
+            totalSpent: numberOrZero(sessionData.totalSpent),
+            qrSessionRevision: sessionData.qrSessionRevision || 0,
+        };
+
         return {
             sessionId,
-            session: { ...sessionData, openedAt: null, lastActivityAt: null },
+            session: safeSession,
             menu: { items: menuItems, categories },
             branchInfo: {
                 name: branchData.name || branchData.branchName || '',
@@ -9344,10 +10256,13 @@ exports.qrUpdateSession = onCall({ region: 'us-central1', maxInstances: 20 }, as
                 });
             }
             if (!qrSessionDeviceAllowed(request, session)) {
-                throw new HttpsError('permission-denied', 'This device is not linked to this QR session. Please rescan the QR code.', {
-                    reason: 'device_not_linked',
-                    action,
-                });
+                const isStaff = await isVerifiedStaffRequest(request, primaryBranchId(session));
+                if (!isStaff) {
+                    throw new HttpsError('permission-denied', 'This device is not linked to this QR session. Please rescan the QR code.', {
+                        reason: 'device_not_linked',
+                        action,
+                    });
+                }
             }
 
             const now = FieldValue.serverTimestamp();
@@ -9355,12 +10270,16 @@ exports.qrUpdateSession = onCall({ region: 'us-central1', maxInstances: 20 }, as
                 lastActivityAt: now,
                 qrSessionRevision: FieldValue.increment(1),
             };
+            const callerAuthUid = request.auth?.uid ? cleanQrText(request.auth.uid, 128) : '';
+            if (callerAuthUid) {
+                update.authUids = qrAppendBoundedId(session.authUids, callerAuthUid, QR_MAX_SESSION_AUTH_UIDS);
+            }
 
             if (action === 'start_ordering') {
                 const guestCount = Math.max(1, Math.min(20, Math.floor(numberOrZero(request.data?.guestCount, 20) || 1)));
                 update.coverCount = guestCount;
                 update.status = 'ordering';
-                if (deviceId) update.deviceIds = FieldValue.arrayUnion(deviceId);
+                if (deviceId) update.deviceIds = qrAppendBoundedId(session.deviceIds, deviceId, QR_MAX_SESSION_DEVICES);
             } else if (action === 'cancel_bill_request') {
                 update.status = 'ordering';
             } else if (action === 'sync_cart') {
@@ -9420,7 +10339,7 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
         180
     ).replace(/[^A-Za-z0-9_.-]/g, '_');
     const submitDeviceId = cleanQrText(request.data?.deviceId, 180);
-    const submittedCartItems = sanitizeQrCartItems(request.data?.cartItems || request.data?.items);
+    const submittedCartItems = sanitizeQrCartItems(request.data?.cartItems || request.data?.items, { strict: true });
 
     if (!sessionId) {
         throw new HttpsError('invalid-argument', 'sessionId is required');
@@ -9434,7 +10353,7 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
     const preSessionData = preSessionSnap.data() || {};
     const preCartItems = submittedCartItems.length > 0
         ? submittedCartItems
-        : sanitizeQrCartItems((preSessionData.cart || {}).items);
+        : sanitizeQrCartItems((preSessionData.cart || {}).items, { strict: true });
     const preItemIds = [...new Set(preCartItems
         .map((i) => (i?.itemId || '').toString().trim())
         .filter(Boolean))];
@@ -9470,11 +10389,16 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
         });
     }
 
+    const scopedOperationId = `${sessionId}_${operationId}`.slice(0, 300);
+
     try {
         const result = await db.runTransaction(async (transaction) => {
-            const operationRef = db.collection('qr_order_operations').doc(operationId);
+            const operationRef = db.collection('qr_order_operations').doc(scopedOperationId);
             const operationSnap = await transaction.get(operationRef);
             if (operationSnap.exists && operationSnap.data()?.status === 'synced') {
+                if (operationSnap.data()?.sessionId !== sessionId) {
+                    throw new HttpsError('permission-denied', 'Operation ID belongs to another session.');
+                }
                 return {
                     ...(operationSnap.data()?.result || {}),
                     alreadyHandled: true,
@@ -9498,9 +10422,12 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 throw new HttpsError('failed-precondition', 'This session has been closed');
             }
             if (!qrSessionDeviceAllowed(request, session)) {
-                throw new HttpsError('permission-denied', 'This device is not linked to this QR session. Please rescan the QR code.', {
-                    reason: 'device_not_linked',
-                });
+                const isStaff = await isVerifiedStaffRequest(request, sessionBranchId);
+                if (!isStaff) {
+                    throw new HttpsError('permission-denied', 'This device is not linked to this QR session. Please rescan the QR code.', {
+                        reason: 'device_not_linked',
+                    });
+                }
             }
             if (session.status === 'waiting_payment') {
                 logger.log(`[QR] Session ${sessionId} was waiting_payment; new order will reopen ordering flow`);
@@ -9513,7 +10440,7 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
             const cart = session.cart || { items: [] };
             const cartItems = submittedCartItems.length > 0
                 ? submittedCartItems
-                : sanitizeQrCartItems(cart.items);
+                : sanitizeQrCartItems(cart.items, { strict: true });
             if (cartItems.length === 0) {
                 throw new HttpsError('failed-precondition', 'Cart is empty');
             }
@@ -9597,8 +10524,11 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
             for (const cartItem of cartItems) {
                 const itemId = (cartItem.itemId || '').toString().trim();
                 if (!itemId) continue;
-                requestedQuantitiesByItem[itemId] = (requestedQuantitiesByItem[itemId] || 0) +
-                    normalizeOrderQuantity(cartItem.quantity);
+                const qty = parseStrictQrQuantity(cartItem.quantity);
+                if (qty === null) {
+                    throw new HttpsError('invalid-argument', `"${cartItem.name || itemId}" must have a positive whole quantity.`);
+                }
+                requestedQuantitiesByItem[itemId] = (requestedQuantitiesByItem[itemId] || 0) + qty;
             }
 
             const availabilityByItem = {};
@@ -9633,8 +10563,11 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                     throw new HttpsError('failed-precondition', `"${cartItem.name}" has been disabled`);
                 }
 
-                const currentPrice = numberOrZero(menuData.price ?? menuData.basePrice, 999999);
-                const qty = normalizeOrderQuantity(cartItem.quantity);
+                const currentPrice = effectiveItemPrice(menuData);
+                const qty = parseStrictQrQuantity(cartItem.quantity);
+                if (qty === null) {
+                    throw new HttpsError('invalid-argument', `"${menuData.name || cartItem.name}" must have a positive whole quantity.`);
+                }
                 if (qty > 20) {
                     throw new HttpsError('failed-precondition', `"${menuData.name || cartItem.name}" quantity is too high. Please ask staff for assistance.`);
                 }
@@ -9658,7 +10591,7 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                     name_ar: menuData.name_ar || null,
                     price: currentPrice,
                     quantity: qty,
-                    total: (currentPrice * qty) + (modTotal * qty),
+                    total: Math.round(((currentPrice * qty) + (modTotal * qty)) * 100) / 100,
                     notes: cleanQrText(cartItem.specialInstructions, 500),
                     imageUrl: menuData.imageUrl || null,
                     addons: modifiers,
@@ -9667,8 +10600,28 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 cartIndex++;
             }
 
-            const newSubtotal = validatedNewItems.reduce((sum, i) => sum + i.total, 0);
-            const newTotal = Math.round(newSubtotal * 100) / 100;
+            const newSubtotal = Math.round(validatedNewItems.reduce((sum, i) => sum + i.total, 0) * 100) / 100;
+            const branchTaxRate = numberOrZero(branchData.taxRate ?? branchData.vatRate ?? branchData.taxPercent ?? 0, 100);
+            const branchTaxInclusive = branchData.taxInclusive === true;
+            const branchServiceChargePercent = branchData.enableServiceCharge === false
+                ? 0
+                : numberOrZero(branchData.serviceChargePercent ?? branchData.serviceChargeRate ?? 0, 100);
+            const computeCharges = (subtotalVal) => {
+                const sub = Math.round(Math.max(0, Number(subtotalVal) || 0) * 100) / 100;
+                const serviceChargeAmount = branchServiceChargePercent > 0
+                    ? Math.round((sub * branchServiceChargePercent / 100) * 100) / 100
+                    : 0;
+                const taxBase = sub + serviceChargeAmount;
+                const taxAmount = branchTaxRate > 0
+                    ? (branchTaxInclusive
+                        ? Math.round((taxBase - (taxBase / (1 + branchTaxRate / 100))) * 100) / 100
+                        : Math.round((taxBase * branchTaxRate / 100) * 100) / 100)
+                    : 0;
+                const totalAmount = Math.round((branchTaxInclusive ? taxBase : (taxBase + taxAmount)) * 100) / 100;
+                return { subtotal: sub, serviceChargeAmount, taxAmount, totalAmount };
+            };
+            const newCharges = computeCharges(newSubtotal);
+            const newTotal = newCharges.totalAmount;
             const customerOrderFields = qrCustomerOrderFields(customer);
 
             // 3. Check if there is an existing appendable order for this session or table
@@ -9677,15 +10630,13 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
             let appendableOrderId = null;
             let appendableOrderData = null;
 
-            // Try the table's currentOrderId first (POS might have created it)
-            const tableData = (branchData.Tables || branchData.tables || {})[session.tableId];
+            const { root: tableRoot, table: tableData } = resolveQrBranchTableRoot(branchData, session.tableId);
             const currentOrderId = tableData ? tableData.currentOrderId : null;
 
             // Collect all potential order IDs to check (currentOrderId + any from session)
             const potentialOrderIds = new Set(session.orderIds || []);
             if (currentOrderId) potentialOrderIds.add(currentOrderId);
 
-            // Check potential orders (newest first if checking session array)
             // Check potential orders (newest first if checking session array) in parallel
             const orderIdsArr = [...potentialOrderIds].reverse();
             const orderSnaps = await Promise.all(
@@ -9694,13 +10645,17 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
             for (let i = 0; i < orderSnaps.length; i++) {
                 const snap = orderSnaps[i];
                 if (!snap.exists) continue;
-                const orderData = snap.data();
+                const orderData = snap.data() || {};
+                const orderBranches = normalizeIdList(orderData.branchIds);
+                if (orderBranches.length > 0 && !orderBranches.includes(sessionBranchId)) continue;
+                if (!qrOrderTableMatch(orderData, session.tableId, session.tableName)) continue;
                 const status = cleanQrText(orderData.status, 40).toLowerCase();
                 const orderStatus = cleanQrText(orderData.orderStatus, 40).toLowerCase();
                 const paymentStatus = cleanQrText(orderData.paymentStatus, 40).toLowerCase();
                 const nonAppendable = ['cancelled', 'canceled', 'voided', 'rejected', 'completed', 'closed'];
                 if (!nonAppendable.includes(status) &&
                     !nonAppendable.includes(orderStatus) &&
+                    orderData.isPaid !== true &&
                     !['paid', 'collected', 'settled'].includes(paymentStatus)) {
                     appendableOrderId = orderIdsArr[i];
                     appendableOrderData = orderData;
@@ -9722,10 +10677,10 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
             let leadOrderCountIncrement = 1;
             let inventoryBatchKey = 'main';
 
-            // Auto-resolve any pending/acknowledged request_bill service requests since customer is ordering more food
+            // Auto-resolve any active request_bill service requests since customer is ordering more food
             activeBillRequestsSnap.docs.forEach((reqDoc) => {
                 const reqData = reqDoc.data() || {};
-                if (['pending', 'acknowledged'].includes(String(reqData.status || '').toLowerCase())) {
+                if (qrActiveRequestStatus(reqData.status)) {
                     transaction.update(reqDoc.ref, {
                         status: 'resolved',
                         resolvedAt: FieldValue.serverTimestamp(),
@@ -9735,9 +10690,17 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 }
             });
 
+            const clearTableSeatingFields = {
+                [`${tableRoot}.${session.tableId}.dirtyAt`]: FieldValue.delete(),
+                [`${tableRoot}.${session.tableId}.seatingHoldId`]: FieldValue.delete(),
+                [`${tableRoot}.${session.tableId}.seatingHoldBy`]: FieldValue.delete(),
+                [`${tableRoot}.${session.tableId}.seatingHoldByUid`]: FieldValue.delete(),
+                [`${tableRoot}.${session.tableId}.seatingHoldAt`]: FieldValue.delete(),
+                [`${tableRoot}.${session.tableId}.seatingHoldExpiresAt`]: FieldValue.delete(),
+            };
+
             if (appendableOrderId) {
                 // ── APPEND to existing order (POS-style) ──────────────────────────
-                // Mark existing items as 'sent' so KDS can show them crossed out
                 const wasServedOrPrepared = ['served', 'prepared', 'ready', 'delivered', 'collected'].includes(appendableOrderData.status);
 
                 const existingItems = (appendableOrderData.items || []).map(item => {
@@ -9761,7 +10724,6 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 }));
                 const mergedItems = [...existingItems, ...addonItems];
 
-                // Recalculate completedItems and completedItemLineIds lists
                 const completedItems = [];
                 const completedItemLineIds = [];
                 for (let i = 0; i < mergedItems.length; i++) {
@@ -9775,10 +10737,14 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                     }
                 }
 
-                const prevSubtotal = numberOrZero(appendableOrderData.subtotal || appendableOrderData.totalAmount);
-                const prevTotalAmount = numberOrZero(appendableOrderData.totalAmount || appendableOrderData.subtotal);
-                const nextSubtotal = Math.round((prevSubtotal + newTotal) * 100) / 100;
-                const nextTotalAmount = Math.round((prevTotalAmount + newTotal) * 100) / 100;
+                const prevSubtotal = numberOrZero(appendableOrderData.subtotal ?? appendableOrderData.totalAmount);
+                const nextSubtotal = Math.round((prevSubtotal + newSubtotal) * 100) / 100;
+                const nextCharges = computeCharges(nextSubtotal);
+                const nextTotalAmount = nextCharges.totalAmount;
+                const paidAmount = numberOrZero(appendableOrderData.paidAmount ?? appendableOrderData.amountPaid ?? 0);
+                const nextBalanceDue = Math.max(0, Math.round((nextTotalAmount - paidAmount) * 100) / 100);
+                const nextIsPaid = nextBalanceDue <= 0.001 && nextTotalAmount > 0;
+                const nextPaymentStatus = nextIsPaid ? 'paid' : (paidAmount > 0 ? 'partial' : 'unpaid');
 
                 leadOrderCountIncrement = customerSnap.exists ? 0 : 1;
                 leadSpendAmount = customerSnap.exists ? newTotal : nextTotalAmount;
@@ -9787,15 +10753,25 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 const existingNotes = appendableOrderData.notes || '';
                 const combinedNotes = [existingNotes, additionalNotes].filter(Boolean).join(' | ');
 
-                // If the order was served/prepared/delivered, reset to pending so KDS picks up new items
                 const newStatus = wasServedOrPrepared ? STATUS.PENDING : appendableOrderData.status;
-
                 const nextItemCount = mergedItems.reduce((sum, item) => sum + Math.max(1, Math.floor(item.quantity || 1)), 0);
+
+                // Preserve original POS source/orderSource when appending to a staff-created order
+                const existingSource = cleanQrText(appendableOrderData.source, 60) || 'qr_table';
+                const existingOrderSource = cleanQrText(appendableOrderData.orderSource, 60) || existingSource;
 
                 const updatePayload = {
                     items: mergedItems,
                     totalAmount: nextTotalAmount,
                     subtotal: nextSubtotal,
+                    taxAmount: nextCharges.taxAmount,
+                    serviceChargeAmount: nextCharges.serviceChargeAmount,
+                    taxRate: branchTaxRate,
+                    serviceChargePercent: branchServiceChargePercent,
+                    balanceDue: nextBalanceDue,
+                    outstandingAmount: nextBalanceDue,
+                    isPaid: nextIsPaid,
+                    paymentStatus: nextPaymentStatus,
                     itemCount: nextItemCount,
                     notes: combinedNotes,
                     hasAddons: true,
@@ -9803,8 +10779,8 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                     addOnRound: nextAddOnRound,
                     previousItemCount: (appendableOrderData.items || []).length,
                     status: newStatus,
-                    source: 'qr_table',
-                    orderSource: 'qr_table',
+                    source: existingSource,
+                    orderSource: existingOrderSource,
                     qrSessionId: sessionId,
                     hasQrItems: true,
                     inventoryDeductionStatus: recipeStockEnabled ? 'queued' : 'skipped',
@@ -9822,8 +10798,11 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 if (wasServedOrPrepared) {
                     updatePayload.orderStatus = STATUS.PENDING;
                     updatePayload.kitchenDecisionStatus = FieldValue.delete();
+                    updatePayload.preparedAt = FieldValue.delete();
                     updatePayload.servedAt = FieldValue.delete();
                     updatePayload.completedAt = FieldValue.delete();
+                    updatePayload['timestamps.prepared'] = FieldValue.delete();
+                    updatePayload['timestamps.served'] = FieldValue.delete();
                 }
 
                 transaction.update(db.collection('Orders').doc(appendableOrderId), updatePayload);
@@ -9831,7 +10810,6 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 orderId = appendableOrderId;
                 orderNumber = appendableOrderData.orderNumber || appendableOrderData.dailyOrderNumber || appendableOrderId;
 
-                // Only increment totalSpent by the NEW items
                 transaction.update(sessionRef, {
                     status: 'ordering',
                     customer: customerOrderFields.customer,
@@ -9855,11 +10833,12 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                     orderIds: FieldValue.arrayUnion(appendableOrderId),
                 });
                 transaction.update(branchRef, {
-                    [`Tables.${session.tableId}.status`]: 'occupied',
-                    [`Tables.${session.tableId}.currentOrderId`]: appendableOrderId,
-                    [`Tables.${session.tableId}.activeOrderIds`]: FieldValue.arrayUnion(appendableOrderId),
-                    [`Tables.${session.tableId}.qrSessionActive`]: true,
-                    [`Tables.${session.tableId}.qrSessionId`]: sessionId,
+                    ...clearTableSeatingFields,
+                    [`${tableRoot}.${session.tableId}.status`]: 'occupied',
+                    [`${tableRoot}.${session.tableId}.currentOrderId`]: appendableOrderId,
+                    [`${tableRoot}.${session.tableId}.activeOrderIds`]: FieldValue.arrayUnion(appendableOrderId),
+                    [`${tableRoot}.${session.tableId}.qrSessionActive`]: true,
+                    [`${tableRoot}.${session.tableId}.qrSessionId`]: sessionId,
                 });
 
                 logger.log(`[QR] Appended ${validatedNewItems.length} items to order ${appendableOrderId}`);
@@ -9886,9 +10865,17 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 transaction.set(orderRef, {
                     items: validatedNewItems,
                     totalAmount: newTotal,
-                    subtotal: newTotal,
+                    subtotal: newSubtotal,
+                    taxAmount: newCharges.taxAmount,
+                    serviceChargeAmount: newCharges.serviceChargeAmount,
+                    taxRate: branchTaxRate,
+                    serviceChargePercent: branchServiceChargePercent,
+                    balanceDue: newTotal,
+                    outstandingAmount: newTotal,
+                    isPaid: false,
                     itemCount: validatedNewItems.reduce((sum, item) => sum + Math.max(1, Math.floor(item.quantity || 1)), 0),
                     status: STATUS.PENDING,
+                    orderStatus: STATUS.PENDING,
                     Order_type: ORDER_TYPE.DINE_IN,
                     source: 'qr_table',
                     orderSource: 'qr_table',
@@ -9943,13 +10930,13 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                     qrSessionRevision: FieldValue.increment(1),
                 });
 
-                const branchRef = db.collection('Branch').doc(sessionBranchId);
                 transaction.update(branchRef, {
-                    [`Tables.${session.tableId}.status`]: 'occupied',
-                    [`Tables.${session.tableId}.currentOrderId`]: orderId,
-                    [`Tables.${session.tableId}.activeOrderIds`]: FieldValue.arrayUnion(orderId),
-                    [`Tables.${session.tableId}.qrSessionActive`]: true,
-                    [`Tables.${session.tableId}.qrSessionId`]: sessionId,
+                    ...clearTableSeatingFields,
+                    [`${tableRoot}.${session.tableId}.status`]: 'occupied',
+                    [`${tableRoot}.${session.tableId}.currentOrderId`]: orderId,
+                    [`${tableRoot}.${session.tableId}.activeOrderIds`]: FieldValue.arrayUnion(orderId),
+                    [`${tableRoot}.${session.tableId}.qrSessionActive`]: true,
+                    [`${tableRoot}.${session.tableId}.qrSessionId`]: sessionId,
                 });
             }
 
@@ -9979,19 +10966,12 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 updatedAt: FieldValue.serverTimestamp(),
             }, { merge: true });
 
-            transaction.set(customerRef, {
+            // Avoid overwriting existing verified user PII or flipping marketing opt-out flags back on
+            const existingCustomerData = customerSnap.exists ? (customerSnap.data() || {}) : null;
+            const customerDocUpdate = {
                 id: customerRef.id,
                 uid: customerRef.id,
-                role: 'customer',
-                status: 'active',
-                isActive: true,
-                name: customer.name,
-                displayName: customer.name,
-                phone: customer.phone,
-                ...(customer.email ? { email: customer.email } : {}),
-                customerKey: customer.customerKey,
                 branchIds: FieldValue.arrayUnion(sessionBranchId),
-                source: customerSnap.exists ? (customerSnap.data()?.source || 'qr_table') : 'qr_table',
                 sources: FieldValue.arrayUnion('qr_table'),
                 totalSpent: FieldValue.increment(leadSpendAmount),
                 totalSpend: FieldValue.increment(leadSpendAmount),
@@ -10000,17 +10980,42 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 orderIds: FieldValue.arrayUnion(orderId),
                 lastOrderAt: FieldValue.serverTimestamp(),
                 lastActivityAt: FieldValue.serverTimestamp(),
-                marketingConsent: customer.marketingConsent,
-                marketingOptOut: customer.marketingConsent !== true,
-                whatsappOptIn: customer.marketingConsent === true,
-                smsOptIn: customer.marketingConsent === true,
-                ...(customer.email || customer.marketingConsent !== true
-                    ? { emailOptIn: customer.marketingConsent === true && !!customer.email }
-                    : {}),
                 updatedAt: FieldValue.serverTimestamp(),
                 lastUpdated: FieldValue.serverTimestamp(),
-                ...(customerSnap.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
-            }, { merge: true });
+            };
+            if (!existingCustomerData) {
+                Object.assign(customerDocUpdate, {
+                    role: 'customer',
+                    status: 'active',
+                    isActive: true,
+                    name: customer.name,
+                    displayName: customer.name,
+                    phone: customer.phone,
+                    ...(customer.email ? { email: customer.email } : {}),
+                    customerKey: customer.customerKey,
+                    source: 'qr_table',
+                    marketingConsent: customer.marketingConsent,
+                    marketingOptOut: customer.marketingConsent !== true,
+                    whatsappOptIn: customer.marketingConsent === true,
+                    smsOptIn: customer.marketingConsent === true,
+                    emailOptIn: customer.marketingConsent === true && !!customer.email,
+                    createdAt: FieldValue.serverTimestamp(),
+                });
+            } else {
+                if (!existingCustomerData.name && customer.name) customerDocUpdate.name = customer.name;
+                if (!existingCustomerData.displayName && customer.name) customerDocUpdate.displayName = customer.name;
+                if (!existingCustomerData.phone && customer.phone) customerDocUpdate.phone = customer.phone;
+                if (!existingCustomerData.email && customer.email) customerDocUpdate.email = customer.email;
+                if (!existingCustomerData.customerKey && customer.customerKey) customerDocUpdate.customerKey = customer.customerKey;
+                if (customer.marketingConsent === false) {
+                    customerDocUpdate.marketingConsent = false;
+                    customerDocUpdate.marketingOptOut = true;
+                    customerDocUpdate.whatsappOptIn = false;
+                    customerDocUpdate.smsOptIn = false;
+                    customerDocUpdate.emailOptIn = false;
+                }
+            }
+            transaction.set(customerRef, customerDocUpdate, { merge: true });
 
             const resultPayload = {
                 orderId,
@@ -10054,149 +11059,173 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
 exports.createServiceRequest = onCall({ region: 'us-central1' }, async (request) => {
     await requireServerFunctionFeature('createServiceRequest');
     try {
-        const { sessionId, type, message } = request.data;
+        const { sessionId, type, message, preferredPaymentMethod } = request.data || {};
         const validTypes = ['call_waiter', 'request_bill', 'report_issue'];
 
         if (!sessionId || !type || !validTypes.includes(type)) {
             throw new HttpsError('invalid-argument', 'Invalid request parameters');
         }
 
+        const rawPrefMethod = cleanQrText(preferredPaymentMethod, 20).toLowerCase();
+        const normalizedPaymentMethod = ['cash', 'card'].includes(rawPrefMethod) ? rawPrefMethod : null;
+
         const sessionRef = db.collection('qr_sessions').doc(sessionId);
-        const sessionSnap = await sessionRef.get();
-        if (!sessionSnap.exists) {
-            throw new HttpsError('not-found', 'Session not found');
-        }
-        const session = sessionSnap.data();
-        if (!qrActiveSessionStatus(session.status)) {
-            throw new HttpsError('failed-precondition', 'This QR session is no longer active.', {
-                reason: 'session_closed',
-            });
-        }
-        if (!qrSessionDeviceAllowed(request, session)) {
-            throw new HttpsError('permission-denied', 'This device is not linked to this QR session. Please rescan the QR code.', {
-                reason: 'device_not_linked',
-            });
-        }
-        const sessionBranchId = primaryBranchId(session);
-        if (!sessionBranchId) {
-            throw new HttpsError('failed-precondition', 'Session is missing branchIds');
-        }
+        const recentReqsQuery = db.collection('qr_service_requests')
+            .where('sessionId', '==', sessionId)
+            .orderBy('createdAtMs', 'desc')
+            .limit(25);
 
-        const orderIdsForBill = type === 'request_bill' ? normalizeIdList(session.orderIds).slice(0, 50) : [];
-        if (type === 'request_bill' && orderIdsForBill.length === 0) {
-            throw new HttpsError('failed-precondition', 'Please place an order before requesting the bill.', {
-                reason: 'no_orders_for_bill',
-            });
-        }
-
-        const [branchSnap, allSessionRequestsSnap, ...orderSnaps] = await Promise.all([
-            db.collection('Branch').doc(sessionBranchId).get(),
-            db.collection('qr_service_requests')
-                .where('sessionId', '==', sessionId)
-                .limit(25)
-                .get(),
-            ...orderIdsForBill.map((orderId) => db.collection('Orders').doc(orderId).get()),
-        ]);
-        const branchData = branchSnap.data() || {};
-        if (branchData.isOpen === false) {
-            throw new HttpsError('failed-precondition', 'This restaurant is currently closed.', {
-                reason: 'branch_closed',
-            });
-        }
-
-        const oneMinuteAgo = Date.now() - 60000;
-        let recentCount = 0;
-        let existingActive = null;
-
-        allSessionRequestsSnap.docs.forEach(doc => {
-            const d = doc.data() || {};
-            const createdMs = d.createdAtMs || (d.createdAt && d.createdAt.toMillis ? d.createdAt.toMillis() : 0);
-            if (d.type === type) {
-                if (createdMs > oneMinuteAgo) {
-                    recentCount++;
-                }
-                if (['pending', 'acknowledged'].includes(String(d.status || '').toLowerCase()) && !existingActive) {
-                    existingActive = doc;
+        const result = await db.runTransaction(async (tx) => {
+            const sessionSnap = await tx.get(sessionRef);
+            if (!sessionSnap.exists) {
+                throw new HttpsError('not-found', 'Session not found');
+            }
+            const session = sessionSnap.data() || {};
+            if (!qrActiveSessionStatus(session.status)) {
+                throw new HttpsError('failed-precondition', 'This QR session is no longer active.', {
+                    reason: 'session_closed',
+                });
+            }
+            const sessionBranchId = primaryBranchId(session);
+            if (!sessionBranchId) {
+                throw new HttpsError('failed-precondition', 'Session is missing branchIds');
+            }
+            if (!qrSessionDeviceAllowed(request, session)) {
+                const isStaff = await isVerifiedStaffRequest(request, sessionBranchId);
+                if (!isStaff) {
+                    throw new HttpsError('permission-denied', 'This device is not linked to this QR session. Please rescan the QR code.', {
+                        reason: 'device_not_linked',
+                    });
                 }
             }
-        });
 
-        if (recentCount >= 3) {
-            logger.warn(`[QR] Rate limit hit for session ${sessionId}, type ${type}`);
-            throw new HttpsError('resource-exhausted', 'Please wait before making another request');
-        }
+            const orderIdsForBill = type === 'request_bill' ? normalizeIdList(session.orderIds).slice(0, 50) : [];
+            if (type === 'request_bill' && orderIdsForBill.length === 0) {
+                throw new HttpsError('failed-precondition', 'Please place an order before requesting the bill.', {
+                    reason: 'no_orders_for_bill',
+                });
+            }
 
-        if (existingActive) {
-            // Update the existing request to trigger a modified event in the POS
-            await existingActive.ref.update({
+            const [branchSnap, allSessionRequestsSnap, ...orderSnaps] = await Promise.all([
+                tx.get(db.collection('Branch').doc(sessionBranchId)),
+                tx.get(recentReqsQuery),
+                ...orderIdsForBill.map((orderId) => tx.get(db.collection('Orders').doc(orderId))),
+            ]);
+            const branchData = branchSnap.data() || {};
+            if (branchData.isOpen === false) {
+                throw new HttpsError('failed-precondition', 'This restaurant is currently closed.', {
+                    reason: 'branch_closed',
+                });
+            }
+
+            if (type === 'request_bill') {
+                const hasPayableOrder = orderSnaps.some((snap) => snap.exists && qrOrderPayable(snap.data() || {}));
+                if (!hasPayableOrder) {
+                    throw new HttpsError('failed-precondition', 'There are no unpaid orders to request a bill for.', {
+                        reason: 'no_payable_orders',
+                    });
+                }
+            }
+
+            const nowMs = Date.now();
+            const oneMinuteAgo = nowMs - 60000;
+            let recentCount = 0;
+            let existingActive = null;
+
+            allSessionRequestsSnap.docs.forEach((doc) => {
+                const d = doc.data() || {};
+                const createdMs = d.createdAtMs || (d.createdAt && d.createdAt.toMillis ? d.createdAt.toMillis() : 0);
+                if (d.type === type) {
+                    if (createdMs > oneMinuteAgo) {
+                        recentCount++;
+                    }
+                    if (qrActiveRequestStatus(d.status) && !existingActive) {
+                        existingActive = doc;
+                    }
+                }
+            });
+
+            if (recentCount >= 3) {
+                logger.warn(`[QR] Rate limit hit for session ${sessionId}, type ${type}`);
+                throw new HttpsError('resource-exhausted', 'Please wait before making another request');
+            }
+
+            const now = FieldValue.serverTimestamp();
+            if (existingActive) {
+                const prevData = existingActive.data() || {};
+                const nextPingCount = Number(prevData.pingCount || 1) + 1;
+                const updatePayload = {
+                    status: 'pending',
+                    pingCount: FieldValue.increment(1),
+                    createdAt: now,
+                    createdAtMs: nowMs,
+                    lastUpdatedAt: now,
+                    message: cleanQrText(message, 300) || prevData.message || '',
+                    acknowledgedAt: null,
+                    acknowledgedBy: null,
+                    resolvedAt: null,
+                    resolvedBy: null,
+                    resolution: null,
+                };
+                if (normalizedPaymentMethod) {
+                    updatePayload.preferredPaymentMethod = normalizedPaymentMethod;
+                }
+                tx.update(existingActive.ref, updatePayload);
+                if (type === 'request_bill') {
+                    tx.update(sessionRef, {
+                        status: 'waiting_payment',
+                        billRequestedAt: now,
+                        lastActivityAt: now,
+                        lastOrderUpdateAt: now,
+                        qrSessionRevision: FieldValue.increment(1),
+                    });
+                }
+                logger.log(`[QR] Service request ${type} re-pinged (#${nextPingCount}) for table ${session.tableId}`);
+                return {
+                    requestId: existingActive.id,
+                    alreadyPending: true,
+                    status: 'pending',
+                    pingCount: nextPingCount,
+                };
+            }
+
+            const ref = db.collection('qr_service_requests').doc();
+            const requestData = {
+                sessionId,
+                branchIds: [sessionBranchId],
+                tableId: session.tableId,
+                tableName: session.tableName,
+                type,
+                message: cleanQrText(message, 300),
                 status: 'pending',
-                createdAt: FieldValue.serverTimestamp(),
-                createdAtMs: Date.now(),
-                message: (message || '').substring(0, 300) || existingActive.data().message,
+                pingCount: 1,
+                ...(normalizedPaymentMethod ? { preferredPaymentMethod: normalizedPaymentMethod } : {}),
+                createdAt: now,
+                createdAtMs: nowMs,
                 acknowledgedAt: null,
                 acknowledgedBy: null,
                 resolvedAt: null,
                 resolvedBy: null,
                 resolution: null,
-            });
-            logger.log(`[QR] Service request ${type} updated for table ${session.tableId} (was already active)`);
-            return {
-                requestId: existingActive.id,
-                alreadyPending: true,
-                status: 'pending',
+                orderIds: Array.isArray(session.orderIds) ? session.orderIds : [],
             };
-        }
+            tx.set(ref, requestData);
 
-        if (type === 'request_bill') {
-            const hasPayableOrder = orderSnaps.some((snap) => snap.exists && qrOrderPayable(snap.data() || {}));
-            if (!hasPayableOrder) {
-                throw new HttpsError('failed-precondition', 'There are no unpaid orders to request a bill for.', {
-                    reason: 'no_payable_orders',
+            if (type === 'request_bill') {
+                tx.update(sessionRef, {
+                    status: 'waiting_payment',
+                    billRequestedAt: now,
+                    lastActivityAt: now,
+                    lastOrderUpdateAt: now,
+                    qrSessionRevision: FieldValue.increment(1),
                 });
             }
-        }
 
-        const requestData = {
-            sessionId,
-            branchIds: [sessionBranchId],
-            tableId: session.tableId,
-            tableName: session.tableName,
-            type,
-            message: (message || '').substring(0, 300),
-            status: 'pending',
-            createdAt: FieldValue.serverTimestamp(),
-            createdAtMs: Date.now(), // numeric epoch for range queries without composite index
-            acknowledgedAt: null,
-            acknowledgedBy: null,
-            resolvedAt: null,
-            resolvedBy: null,
-            resolution: null,
-            orderIds: Array.isArray(session.orderIds) ? session.orderIds : [],
-        };
+            logger.log(`[QR] Service request ${type} created for table ${session.tableId}`);
+            return { requestId: ref.id, status: 'pending', pingCount: 1 };
+        });
 
-        const ref = db.collection('qr_service_requests').doc();
-        const batch = db.batch();
-        batch.set(ref, requestData);
-
-        // When requesting bill, update session status to 'waiting_payment'
-        // so POS can see the table is ready for payment
-        if (type === 'request_bill') {
-            batch.update(sessionRef, {
-                status: 'waiting_payment',
-                billRequestedAt: FieldValue.serverTimestamp(),
-                lastActivityAt: FieldValue.serverTimestamp(),
-                lastOrderUpdateAt: FieldValue.serverTimestamp(),
-                qrSessionRevision: FieldValue.increment(1),
-            });
-        }
-        await batch.commit();
-        if (type === 'request_bill') {
-            logger.log(`[QR] Session ${sessionId} set to waiting_payment`);
-        }
-
-        logger.log(`[QR] Service request ${type} created for table ${session.tableId}`);
-
-        return { requestId: ref.id };
+        return result;
     } catch (err) {
         logger.error('[QR] Fatal error in createServiceRequest:', err);
         if (err instanceof HttpsError) throw err;
@@ -10244,7 +11273,7 @@ exports.qrServiceRequestAction = onCall({ region: 'us-central1' }, async (reques
             action,
         });
     }
-    const actor = await assertQrStaffForBranch(request, branchId, `qr_${action}`);
+    const actor = await assertQrStaffForBranch(request, branchId, `qr_${action}`, { requireOperational: true });
 
     try {
         return await db.runTransaction(async (tx) => {
@@ -10428,11 +11457,11 @@ exports.batchResolveServiceRequests = onCall({ region: 'us-central1' }, async (r
         throw new HttpsError('invalid-argument', 'branchId is required');
     }
 
-    const actor = await assertQrStaffForBranch(request, branchId, 'batch_resolve_service_requests');
+    const actor = await assertQrStaffForBranch(request, branchId, 'batch_resolve_service_requests', { requireOperational: true });
 
     let query = db.collection('qr_service_requests')
         .where('branchIds', 'array-contains', branchId)
-        .where('status', 'in', ['pending', 'acknowledged']);
+        .where('status', 'in', QR_ACTIVE_REQUEST_STATUSES);
 
     if (sessionId) {
         query = query.where('sessionId', '==', sessionId);
@@ -10440,31 +11469,83 @@ exports.batchResolveServiceRequests = onCall({ region: 'us-central1' }, async (r
         query = query.where('tableId', '==', tableId);
     }
 
-    const snap = await query.limit(200).get();
-    if (snap.empty) return { success: true, resolved: 0, resolvedCount: 0 };
+    const resolvedCount = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(query.limit(200));
+        if (snap.empty) return 0;
 
-    const docsToResolve = requestIds && requestIds.length > 0
-        ? snap.docs.filter((d) => requestIds.includes(d.id))
-        : snap.docs;
+        const docsToResolve = requestIds && requestIds.length > 0
+            ? snap.docs.filter((d) => requestIds.includes(d.id))
+            : snap.docs;
+        if (docsToResolve.length === 0) return 0;
 
-    if (docsToResolve.length === 0) return { success: true, resolved: 0, resolvedCount: 0 };
-
-    const batch = db.batch();
-    const now = FieldValue.serverTimestamp();
-    docsToResolve.forEach((doc) => {
-        batch.update(doc.ref, {
-            status: 'resolved',
-            resolvedAt: now,
-            resolvedBy: actor.staffEmail || actor.staffId,
-            resolvedByUid: actor.staffUid,
-            resolvedByName: actor.staffName,
-            resolution,
+        const resolvedIds = new Set(docsToResolve.map((d) => d.id));
+        const affectedSessionIds = new Set();
+        if (sessionId) affectedSessionIds.add(sessionId);
+        docsToResolve.forEach((d) => {
+            const sid = cleanQrText(d.data()?.sessionId, 120);
+            if (sid) affectedSessionIds.add(sid);
         });
-    });
-    await batch.commit();
 
-    logger.log(`[QR] Batch resolved ${docsToResolve.length} service requests for session=${sessionId || ''} table=${tableId || ''}`);
-    return { success: true, resolved: docsToResolve.length, resolvedCount: docsToResolve.length };
+        // Perform ALL transaction reads before any writes
+        const sessionResetPlans = [];
+        for (const sid of affectedSessionIds) {
+            const sRef = db.collection('qr_sessions').doc(sid);
+            const sSnap = await tx.get(sRef);
+            if (!sSnap.exists) continue;
+            const sData = sSnap.data() || {};
+            let resetToOrdering = false;
+            if (String(sData.status || '').toLowerCase() === 'waiting_payment') {
+                // Reset waiting_payment -> ordering when no active bill request remains and unpaid orders are open
+                const remainingBillSnap = await tx.get(
+                    db.collection('qr_service_requests')
+                        .where('branchIds', 'array-contains', branchId)
+                        .where('sessionId', '==', sid)
+                        .where('status', 'in', QR_ACTIVE_REQUEST_STATUSES)
+                        .limit(50)
+                );
+                const hasRemainingBillRequest = remainingBillSnap.docs.some((d) =>
+                    !resolvedIds.has(d.id) && (d.data()?.type === 'request_bill')
+                );
+                if (!hasRemainingBillRequest) {
+                    const orderIds = normalizeIdList(sData.orderIds).slice(0, 50);
+                    const orderSnaps = await Promise.all(orderIds.map((oid) => tx.get(db.collection('Orders').doc(oid))));
+                    resetToOrdering = orderSnaps.some((oSnap) => oSnap.exists && qrOrderPayable(oSnap.data() || {}));
+                }
+            }
+            sessionResetPlans.push({ sRef, resetToOrdering });
+        }
+
+        // Now perform all transaction writes
+        const now = FieldValue.serverTimestamp();
+        docsToResolve.forEach((doc) => {
+            tx.update(doc.ref, {
+                status: 'resolved',
+                resolvedAt: now,
+                resolvedBy: actor.staffEmail || actor.staffId,
+                resolvedByUid: actor.staffUid,
+                resolvedByName: actor.staffName,
+                resolution,
+                lastUpdatedAt: now,
+            });
+        });
+
+        for (const { sRef, resetToOrdering } of sessionResetPlans) {
+            const sessionUpdate = {
+                lastActivityAt: now,
+                lastOrderUpdateAt: now,
+                qrSessionRevision: FieldValue.increment(1),
+            };
+            if (resetToOrdering) {
+                sessionUpdate.status = 'ordering';
+            }
+            tx.update(sRef, sessionUpdate);
+        }
+
+        return docsToResolve.length;
+    });
+
+    logger.log(`[QR] Batch resolved ${resolvedCount} service requests for session=${sessionId || ''} table=${tableId || ''}`);
+    return { success: true, resolved: resolvedCount, resolvedCount };
 });
 
 /**
@@ -10490,7 +11571,7 @@ exports.posTransferTable = onCall({ region: 'us-central1' }, async (request) => 
         });
     }
 
-    const actor = await assertQrStaffForBranch(request, branchId, 'pos_table_transfer');
+    const actor = await assertQrStaffForBranch(request, branchId, 'pos_table_transfer', { requireOperational: true });
     const opRef = db.collection('pos_table_operations').doc(operationId);
 
     try {
@@ -10513,9 +11594,19 @@ exports.posTransferTable = onCall({ region: 'us-central1' }, async (request) => 
                 });
             }
             const branchData = branchSnap.data() || {};
-            const tables = branchData.Tables || branchData.tables || {};
-            const sourceTable = tables[sourceTableId] || {};
-            const targetTable = tables[targetTableId] || {};
+            const sourceResolved = resolveQrBranchTableRoot(branchData, sourceTableId);
+            const targetResolved = resolveQrBranchTableRoot(branchData, targetTableId);
+            if (!targetResolved.exists) {
+                throw new HttpsError('not-found', 'Target table does not exist in this branch', {
+                    reason: 'target_table_not_found',
+                    action: 'pos_table_transfer',
+                    targetTableId,
+                });
+            }
+            const sourceTableRoot = sourceResolved.root;
+            const targetTableRoot = targetResolved.root;
+            const sourceTable = sourceResolved.table || {};
+            const targetTable = targetResolved.table || {};
 
             if (qrTargetTableUnavailable(targetTable)) {
                 throw new HttpsError('failed-precondition', 'Target table is not available', {
@@ -10583,11 +11674,11 @@ exports.posTransferTable = onCall({ region: 'us-central1' }, async (request) => 
                     .where('status', 'in', ['open', 'ordering', 'waiting_payment'])
                     .limit(25)
             );
-            const requestSnap = await tx.get(
+            const requestByTableSnap = await tx.get(
                 db.collection('qr_service_requests')
                     .where('branchIds', 'array-contains', branchId)
                     .where('tableId', '==', sourceTableId)
-                    .where('status', 'in', ['pending', 'acknowledged'])
+                    .where('status', 'in', QR_ACTIVE_REQUEST_STATUSES)
                     .limit(50)
             );
 
@@ -10595,8 +11686,28 @@ exports.posTransferTable = onCall({ region: 'us-central1' }, async (request) => 
                 .filter((doc) => qrTransferActiveOrder(doc.data() || {}, sourceTableId, sourceTableName));
             const activeSessionDocs = sessionSnap.docs
                 .filter((doc) => qrActiveSessionStatus((doc.data() || {}).status));
-            const activeRequestDocs = requestSnap.docs
-                .filter((doc) => qrActiveRequestStatus((doc.data() || {}).status));
+            const transferredSessionIds = activeSessionDocs.map((doc) => doc.id);
+
+            const requestDocMap = new Map();
+            requestByTableSnap.docs.forEach((doc) => {
+                if (qrActiveRequestStatus((doc.data() || {}).status)) {
+                    requestDocMap.set(doc.id, doc);
+                }
+            });
+            for (const chunk of chunkArray(transferredSessionIds, QR_SESSION_REQUEST_CHUNK_SIZE)) {
+                const reqBySessionSnap = await tx.get(
+                    db.collection('qr_service_requests')
+                        .where('sessionId', 'in', chunk)
+                        .where('status', 'in', QR_ACTIVE_REQUEST_STATUSES)
+                        .limit(50)
+                );
+                reqBySessionSnap.docs.forEach((doc) => {
+                    if (qrActiveRequestStatus((doc.data() || {}).status)) {
+                        requestDocMap.set(doc.id, doc);
+                    }
+                });
+            }
+            const activeRequestDocs = [...requestDocMap.values()];
 
             if (!activeOrderDocs.length && !activeSessionDocs.length && !activeRequestDocs.length) {
                 throw new HttpsError('failed-precondition', 'Source table has no active order or QR session to transfer', {
@@ -10607,7 +11718,6 @@ exports.posTransferTable = onCall({ region: 'us-central1' }, async (request) => 
             }
 
             const transferredOrderIds = activeOrderDocs.map((doc) => doc.id);
-            const transferredSessionIds = activeSessionDocs.map((doc) => doc.id);
             const now = FieldValue.serverTimestamp();
 
             activeOrderDocs.forEach((doc) => {
@@ -10648,33 +11758,40 @@ exports.posTransferTable = onCall({ region: 'us-central1' }, async (request) => 
 
             const firstOrderId = transferredOrderIds[0] || '';
             const firstSessionId = transferredSessionIds[0] || '';
+            const seatingMetaFields = ['occupiedAt', 'guestCount', 'coverCount', 'seatingHoldId', 'reservationId'];
             const branchUpdate = {
-                [`Tables.${sourceTableId}.status`]: 'dirty',
-                [`Tables.${sourceTableId}.currentOrderId`]: FieldValue.delete(),
-                [`Tables.${sourceTableId}.activeOrderIds`]: [],
-                [`Tables.${sourceTableId}.qrSessionActive`]: false,
-                [`Tables.${sourceTableId}.qrSessionId`]: FieldValue.delete(),
-                [`Tables.${sourceTableId}.dirtyAt`]: now,
-                [`Tables.${sourceTableId}.lastTableTransferAt`]: now,
-                [`Tables.${sourceTableId}.lastTableTransferOperationId`]: operationId,
-                [`Tables.${targetTableId}.status`]: 'occupied',
-                [`Tables.${targetTableId}.occupiedSource`]: 'pos_table_transfer',
-                [`Tables.${targetTableId}.activeOrderIds`]: transferredOrderIds,
-                [`Tables.${targetTableId}.lastTableReconciledAt`]: now,
-                [`Tables.${targetTableId}.lastTableReconcileReason`]: 'table_transfer_target',
-                [`Tables.${targetTableId}.lastTableReconciledBy`]: actor.staffName,
-                [`Tables.${targetTableId}.lastTableTransferAt`]: now,
-                [`Tables.${targetTableId}.lastTableTransferOperationId`]: operationId,
+                [`${sourceTableRoot}.${sourceTableId}.status`]: 'dirty',
+                [`${sourceTableRoot}.${sourceTableId}.currentOrderId`]: FieldValue.delete(),
+                [`${sourceTableRoot}.${sourceTableId}.activeOrderIds`]: [],
+                [`${sourceTableRoot}.${sourceTableId}.qrSessionActive`]: false,
+                [`${sourceTableRoot}.${sourceTableId}.qrSessionId`]: FieldValue.delete(),
+                [`${sourceTableRoot}.${sourceTableId}.dirtyAt`]: now,
+                [`${sourceTableRoot}.${sourceTableId}.lastTableTransferAt`]: now,
+                [`${sourceTableRoot}.${sourceTableId}.lastTableTransferOperationId`]: operationId,
+                [`${targetTableRoot}.${targetTableId}.status`]: 'occupied',
+                [`${targetTableRoot}.${targetTableId}.occupiedSource`]: 'pos_table_transfer',
+                [`${targetTableRoot}.${targetTableId}.activeOrderIds`]: transferredOrderIds,
+                [`${targetTableRoot}.${targetTableId}.lastTableReconciledAt`]: now,
+                [`${targetTableRoot}.${targetTableId}.lastTableReconcileReason`]: 'table_transfer_target',
+                [`${targetTableRoot}.${targetTableId}.lastTableReconciledBy`]: actor.staffName,
+                [`${targetTableRoot}.${targetTableId}.lastTableTransferAt`]: now,
+                [`${targetTableRoot}.${targetTableId}.lastTableTransferOperationId`]: operationId,
                 lastPosTableOperationId: operationId,
             };
+            seatingMetaFields.forEach((field) => {
+                if (sourceTable[field] !== undefined && sourceTable[field] !== null) {
+                    branchUpdate[`${targetTableRoot}.${targetTableId}.${field}`] = sourceTable[field];
+                }
+                branchUpdate[`${sourceTableRoot}.${sourceTableId}.${field}`] = FieldValue.delete();
+            });
             if (firstOrderId) {
-                branchUpdate[`Tables.${targetTableId}.currentOrderId`] = firstOrderId;
+                branchUpdate[`${targetTableRoot}.${targetTableId}.currentOrderId`] = firstOrderId;
             } else {
-                branchUpdate[`Tables.${targetTableId}.currentOrderId`] = FieldValue.delete();
+                branchUpdate[`${targetTableRoot}.${targetTableId}.currentOrderId`] = FieldValue.delete();
             }
             if (firstSessionId) {
-                branchUpdate[`Tables.${targetTableId}.qrSessionActive`] = true;
-                branchUpdate[`Tables.${targetTableId}.qrSessionId`] = firstSessionId;
+                branchUpdate[`${targetTableRoot}.${targetTableId}.qrSessionActive`] = true;
+                branchUpdate[`${targetTableRoot}.${targetTableId}.qrSessionId`] = firstSessionId;
             }
             tx.update(branchRef, branchUpdate);
 
@@ -10771,10 +11888,12 @@ exports.closeQrSession = onCall({ region: 'us-central1' }, async (request) => {
     );
 
     let actor = null;
-    if (request.auth) {
-        // Staff closure: caller must be registered staff for this branch
-        actor = await assertQrStaffForBranch(request, sessionBranchIdPre, 'close_qr_session');
+    const isNonAnonAuth = Boolean(request.auth && !isAnonymousAuth(request.auth));
+    if (isNonAnonAuth && await isVerifiedStaffRequest(request, sessionBranchIdPre)) {
+        // Staff closure: caller is verified active staff for this branch with operational permissions
+        actor = await assertQrStaffForBranch(request, sessionBranchIdPre, 'close_qr_session', { requireOperational: true });
     } else {
+        // Customer self-close (anonymous auth or linked non-staff auth or legacy deviceId)
         if (!isQrLinkedDevice) {
             throw new HttpsError('permission-denied', 'This device is not linked to this QR session. Please rescan the QR code.', {
                 reason: 'device_not_linked',
@@ -10782,7 +11901,6 @@ exports.closeQrSession = onCall({ region: 'us-central1' }, async (request) => {
             });
         }
         if (!sessionIsPayable) {
-            // Customer device, but session is not in waiting_payment
             throw new HttpsError(
                 'permission-denied',
                 'Only staff can close an active session. Please ask your server to settle the bill.',
@@ -10809,7 +11927,7 @@ exports.closeQrSession = onCall({ region: 'us-central1' }, async (request) => {
         .map((doc) => doc.id);
 
     const serviceRequests = serviceRequestsSnap.docs.filter((doc) =>
-        ['pending', 'acknowledged'].includes(String((doc.data() || {}).status || '').toLowerCase())
+        qrActiveRequestStatus((doc.data() || {}).status)
     );
 
     try {
@@ -10826,13 +11944,22 @@ exports.closeQrSession = onCall({ region: 'us-central1' }, async (request) => {
             }
 
             const orderIds = normalizeIdList(session.orderIds).slice(0, 80);
-            const sessionOrderSnaps = await Promise.all(
-                orderIds.map((orderId) => tx.get(db.collection('Orders').doc(orderId)))
-            );
-            const allSessionOrdersTerminal = sessionOrderSnaps.every((snap) =>
-                !snap.exists || qrOrderTerminalForSession(snap.data() || {})
-            );
-            if (!allSessionOrdersTerminal) {
+            const branchRef = db.collection('Branch').doc(sessionBranchId);
+            const [branchSnap, ...sessionOrderSnaps] = await Promise.all([
+                tx.get(branchRef),
+                ...orderIds.map((orderId) => tx.get(db.collection('Orders').doc(orderId))),
+            ]);
+
+            const isStaffPaymentClose = Boolean(actor && closeReason === 'payment_collected');
+            const allSessionOrdersOk = sessionOrderSnaps.every((snap) => {
+                if (!snap.exists) return true;
+                const orderData = snap.data() || {};
+                // Staff payment_collected allows closing when orders are paid/cancelled even if kitchen is still preparing
+                return isStaffPaymentClose
+                    ? qrOrderSettledOrCancelled(orderData)
+                    : qrOrderTerminalForSession(orderData);
+            });
+            if (!allSessionOrdersOk) {
                 throw new HttpsError('failed-precondition', 'This QR session still has active orders.', {
                     reason: 'active_orders_remain',
                     action: 'close_qr_session',
@@ -10851,26 +11978,37 @@ exports.closeQrSession = onCall({ region: 'us-central1' }, async (request) => {
                 qrSessionRevision: FieldValue.increment(1),
             });
 
-            const branchUpdate = {
-                [`Tables.${session.tableId}.qrSessionActive`]: false,
-                [`Tables.${session.tableId}.qrSessionId`]: FieldValue.delete(),
-                [`Tables.${session.tableId}.lastTableReconciledAt`]: now,
-                [`Tables.${session.tableId}.lastTableReconcileReason`]: 'qr_session_closed',
-            };
-            if (activeTableOrderIds.length > 0) {
-                branchUpdate[`Tables.${session.tableId}.status`] = 'occupied';
-                branchUpdate[`Tables.${session.tableId}.activeOrderIds`] = activeTableOrderIds;
-                branchUpdate[`Tables.${session.tableId}.currentOrderId`] = activeTableOrderIds[0];
-            } else {
-                const isCleaned = (closeReason === 'table_cleaned');
-                branchUpdate[`Tables.${session.tableId}.status`] = isCleaned ? 'available' : 'dirty';
-                if (!isCleaned) {
-                    branchUpdate[`Tables.${session.tableId}.dirtyAt`] = now;
+            const branchData = branchSnap.exists ? (branchSnap.data() || {}) : {};
+            const { root: tableRoot, table: tableData, exists: tableExists } = resolveQrBranchTableRoot(branchData, session.tableId);
+            const isCleaned = (closeReason === 'table_cleaned');
+            const nextTableStatus = activeTableOrderIds.length > 0
+                ? 'occupied'
+                : (isCleaned ? 'available' : 'dirty');
+
+            if (tableExists) {
+                const sessionOwnsTable = !tableData.qrSessionId || tableData.qrSessionId === sessionId;
+                const branchUpdate = {
+                    [`${tableRoot}.${session.tableId}.lastTableReconciledAt`]: now,
+                    [`${tableRoot}.${session.tableId}.lastTableReconcileReason`]: 'qr_session_closed',
+                };
+                if (sessionOwnsTable) {
+                    branchUpdate[`${tableRoot}.${session.tableId}.qrSessionActive`] = false;
+                    branchUpdate[`${tableRoot}.${session.tableId}.qrSessionId`] = FieldValue.delete();
                 }
-                branchUpdate[`Tables.${session.tableId}.activeOrderIds`] = [];
-                branchUpdate[`Tables.${session.tableId}.currentOrderId`] = FieldValue.delete();
+                if (activeTableOrderIds.length > 0) {
+                    branchUpdate[`${tableRoot}.${session.tableId}.status`] = 'occupied';
+                    branchUpdate[`${tableRoot}.${session.tableId}.activeOrderIds`] = activeTableOrderIds;
+                    branchUpdate[`${tableRoot}.${session.tableId}.currentOrderId`] = activeTableOrderIds[0];
+                } else {
+                    branchUpdate[`${tableRoot}.${session.tableId}.status`] = nextTableStatus;
+                    if (!isCleaned) {
+                        branchUpdate[`${tableRoot}.${session.tableId}.dirtyAt`] = now;
+                    }
+                    branchUpdate[`${tableRoot}.${session.tableId}.activeOrderIds`] = [];
+                    branchUpdate[`${tableRoot}.${session.tableId}.currentOrderId`] = FieldValue.delete();
+                }
+                tx.update(branchRef, branchUpdate);
             }
-            tx.update(db.collection('Branch').doc(sessionBranchId), branchUpdate);
 
             serviceRequests.forEach((doc) => {
                 tx.update(doc.ref, {
@@ -10883,7 +12021,7 @@ exports.closeQrSession = onCall({ region: 'us-central1' }, async (request) => {
 
             return {
                 success: true,
-                tableStatus: activeTableOrderIds.length > 0 ? 'occupied' : 'dirty',
+                tableStatus: nextTableStatus,
                 activeOrderIds: activeTableOrderIds,
             };
         });
@@ -10906,55 +12044,87 @@ exports.closeQrSession = onCall({ region: 'us-central1' }, async (request) => {
 exports.rotateQrToken = onCall({ region: 'us-central1' }, async (request) => {
     await requireServerFunctionFeature('rotateQrToken');
     const { branchIds, tableId } = request.data || {};
-    const branchId = Array.isArray(branchIds) && branchIds.length > 0 ? String(branchIds[0]) : '';
-    if (!branchId || !tableId) {
+    const branchId = Array.isArray(branchIds) && branchIds.length > 0 ? cleanQrText(branchIds[0], 120) : '';
+    const cleanTableId = cleanQrText(tableId, 120);
+    if (!branchId || !cleanTableId) {
         throw new HttpsError('invalid-argument', 'branchIds and tableId are required');
     }
-    const actor = await assertQrStaffForBranch(request, branchId, 'rotate_qr_token');
+    const actor = await assertQrStaffForBranch(request, branchId, 'rotate_qr_token', { requireManager: true });
 
     // Pre-fetch outside transaction (collection queries cannot be run inside transactions)
-    const [existingTokens, activeSessions] = await Promise.all([
+    const [existingTokens, activeSessions, tableOrdersSnap] = await Promise.all([
         db.collection('qr_tokens')
             .where('branchIds', 'array-contains', branchId)
-            .where('tableId', '==', tableId)
+            .where('tableId', '==', cleanTableId)
             .where('isActive', '==', true)
             .get(),
         db.collection('qr_sessions')
             .where('branchIds', 'array-contains', branchId)
-            .where('tableId', '==', tableId)
+            .where('tableId', '==', cleanTableId)
             .where('status', 'in', ['open', 'ordering', 'waiting_payment'])
+            .get(),
+        db.collection('Orders')
+            .where('branchIds', 'array-contains', branchId)
+            .where('tableId', '==', cleanTableId)
+            .limit(100)
             .get(),
     ]);
 
+    const activeSessionIds = activeSessions.docs.map((d) => d.id);
+    const pendingReqDocs = [];
+    for (const chunk of chunkArray(activeSessionIds, QR_SESSION_REQUEST_CHUNK_SIZE)) {
+        const pendingReqs = await db.collection('qr_service_requests')
+            .where('sessionId', 'in', chunk)
+            .where('status', 'in', QR_ACTIVE_REQUEST_STATUSES)
+            .limit(100)
+            .get();
+        pendingReqs.docs.forEach((d) => pendingReqDocs.push(d));
+    }
+
+    const oldTokenData = existingTokens.empty ? {} : (existingTokens.docs[0].data() || {});
+
     // Build new token data before transaction
     const rotationKey = Date.now();
-    const payload = qrSigningPayload(branchId, tableId, rotationKey);
+    const payload = qrSigningPayload(branchId, cleanTableId, rotationKey);
     const signature = signQrToken(payload);
-    const qrUrl = await buildQrUrl(branchId, tableId, signature, rotationKey);
-    const newTokenRef = db.collection('qr_tokens').doc(); // Pre-allocate document ID
-
-    const tokenData = {
-        branchIds: [branchId],
-        tableId,
-        tableName: tableId,
-        token: signature,
-        payload: JSON.stringify(payload),
-        rotationKey,
-        isActive: true,
-        qrUrl,
-        generatedAt: FieldValue.serverTimestamp(),
-        generatedBy: actor.staffEmail || actor.staffId || request.auth?.token?.email || request.auth?.uid,
-    };
+    const qrUrl = await buildQrUrl(branchId, cleanTableId, signature, rotationKey);
+    const newTokenRef = db.collection('qr_tokens').doc();
 
     const now = FieldValue.serverTimestamp();
+    const reqDocsForTx = pendingReqDocs.slice(0, 150);
+    const overflowReqDocs = pendingReqDocs.slice(150);
 
     await db.runTransaction(async (tx) => {
-        // Read existing token docs inside tx for transactional lock
-        const oldTokenSnaps = await Promise.all(
-            existingTokens.docs.map((doc) => tx.get(doc.ref))
+        const branchRef = db.collection('Branch').doc(branchId);
+        const [branchSnap, ...readSnaps] = await Promise.all([
+            tx.get(branchRef),
+            ...existingTokens.docs.map((doc) => tx.get(doc.ref)),
+            ...activeSessions.docs.map((doc) => tx.get(doc.ref)),
+            ...reqDocsForTx.map((doc) => tx.get(doc.ref)),
+        ]);
+
+        if (!branchSnap.exists) {
+            throw new HttpsError('not-found', 'Branch not found', { reason: 'branch_not_found' });
+        }
+        const branchData = branchSnap.data() || {};
+        const { root: tableRoot, table: tableObj, exists: tableExists } = resolveQrBranchTableRoot(branchData, cleanTableId);
+
+        const oldTokenCount = existingTokens.docs.length;
+        const oldSessionCount = activeSessions.docs.length;
+        const oldTokenSnaps = readSnaps.slice(0, oldTokenCount);
+        const oldSessionSnaps = readSnaps.slice(oldTokenCount, oldTokenCount + oldSessionCount);
+        const txReqSnaps = readSnaps.slice(oldTokenCount + oldSessionCount);
+
+        const preservedTableName = cleanQrText(
+            oldTokenData.tableName || tableObj?.name || tableObj?.tableName || tableObj?.tableNumber || cleanTableId,
+            120
         );
-        const oldSessionSnaps = await Promise.all(
-            activeSessions.docs.map((doc) => tx.get(doc.ref))
+        const preservedTableNameAr = cleanQrText(
+            oldTokenData.tableName_ar || tableObj?.name_ar || tableObj?.tableName_ar || '',
+            120
+        );
+        const hasActiveOrders = tableOrdersSnap.docs.some((doc) =>
+            qrTransferActiveOrder(doc.data() || {}, cleanTableId, preservedTableName)
         );
 
         // Deactivate old tokens
@@ -10964,10 +12134,9 @@ exports.rotateQrToken = onCall({ region: 'us-central1' }, async (request) => {
             }
         });
 
-        // Close active sessions + clear branch table state
+        // Close active sessions
         for (const snap of oldSessionSnaps) {
             if (!snap.exists) continue;
-            const session = snap.data() || {};
             tx.update(snap.ref, {
                 status: 'closed',
                 closedAt: now,
@@ -10976,55 +12145,78 @@ exports.rotateQrToken = onCall({ region: 'us-central1' }, async (request) => {
                 lastActivityAt: now,
                 qrSessionRevision: FieldValue.increment(1),
             });
+        }
 
-            const sessionBranchId = primaryBranchId(session) || branchId;
-            if (sessionBranchId) {
-                tx.update(db.collection('Branch').doc(sessionBranchId), {
-                    [`Tables.${session.tableId || tableId}.qrSessionActive`]: false,
-                    [`Tables.${session.tableId || tableId}.qrSessionId`]: FieldValue.delete(),
-                    [`Tables.${session.tableId || tableId}.status`]: 'dirty',
-                    [`Tables.${session.tableId || tableId}.dirtyAt`]: now,
+        // Resolve active service requests atomically inside transaction
+        txReqSnaps.forEach((snap) => {
+            if (!snap.exists) return;
+            if (qrActiveRequestStatus((snap.data() || {}).status)) {
+                tx.update(snap.ref, {
+                    status: 'resolved',
+                    resolvedAt: now,
+                    resolvedBy: actor.staffEmail || actor.staffId,
+                    resolvedByUid: actor.staffUid,
+                    resolvedByName: actor.staffName,
+                    resolution: 'token_rotated',
+                    lastUpdatedAt: now,
                 });
             }
+        });
+
+        // Update Branch table flags cleanly (keep 'occupied' if active orders remain)
+        if (tableExists) {
+            const branchUpdate = {
+                [`${tableRoot}.${cleanTableId}.qrSessionActive`]: false,
+                [`${tableRoot}.${cleanTableId}.qrSessionId`]: FieldValue.delete(),
+            };
+            if (!activeSessions.empty) {
+                if (hasActiveOrders) {
+                    branchUpdate[`${tableRoot}.${cleanTableId}.status`] = 'occupied';
+                } else {
+                    branchUpdate[`${tableRoot}.${cleanTableId}.status`] = 'dirty';
+                    branchUpdate[`${tableRoot}.${cleanTableId}.dirtyAt`] = now;
+                }
+            }
+            tx.update(branchRef, branchUpdate);
         }
 
-        // Even if there were no active session docs, ensure branch table QR session flag is reset
-        if (activeSessions.empty) {
-            tx.update(db.collection('Branch').doc(branchId), {
-                [`Tables.${tableId}.qrSessionActive`]: false,
-                [`Tables.${tableId}.qrSessionId`]: FieldValue.delete(),
-            });
-        }
-
-        // Create new token atomically
-        tx.set(newTokenRef, tokenData);
+        // Create new token atomically preserving tableName / tableName_ar
+        tx.set(newTokenRef, {
+            branchIds: [branchId],
+            tableId: cleanTableId,
+            tableName: preservedTableName,
+            ...(preservedTableNameAr ? { tableName_ar: preservedTableNameAr } : {}),
+            token: signature,
+            payload: JSON.stringify(payload),
+            rotationKey,
+            isActive: true,
+            qrUrl,
+            generatedAt: now,
+            generatedBy: actor.staffEmail || actor.staffId || request.auth?.token?.email || request.auth?.uid,
+            generatedByUid: actor.staffUid,
+        });
     });
 
-    // Also auto-resolve any pending service requests for the rotated table/sessions
-    if (!activeSessions.empty) {
-        const sessionIds = activeSessions.docs.map((d) => d.id);
-        for (const chunk of chunkArray(sessionIds, 30)) {
-            const pendingReqs = await db.collection('qr_service_requests')
-                .where('sessionId', 'in', chunk)
-                .where('status', 'in', ['pending', 'acknowledged'])
-                .limit(100)
-                .get();
-            if (!pendingReqs.empty) {
-                const reqBatch = db.batch();
-                pendingReqs.docs.forEach((doc) => {
-                    reqBatch.update(doc.ref, {
-                        status: 'resolved',
-                        resolvedAt: now,
-                        resolvedBy: actor.staffEmail || actor.staffId,
-                        resolution: 'token_rotated',
-                    });
+    // Safe chunked fallback if > 150 active service requests existed
+    if (overflowReqDocs.length > 0) {
+        for (const chunk of chunkArray(overflowReqDocs, 400)) {
+            const reqBatch = db.batch();
+            chunk.forEach((doc) => {
+                reqBatch.update(doc.ref, {
+                    status: 'resolved',
+                    resolvedAt: now,
+                    resolvedBy: actor.staffEmail || actor.staffId,
+                    resolvedByUid: actor.staffUid,
+                    resolvedByName: actor.staffName,
+                    resolution: 'token_rotated',
+                    lastUpdatedAt: now,
                 });
-                await reqBatch.commit();
-            }
+            });
+            await reqBatch.commit();
         }
     }
 
-    logger.log(`[QR] Rotated token for table ${tableId} -> new token ${newTokenRef.id}`);
+    logger.log(`[QR] Rotated token for table ${cleanTableId} -> new token ${newTokenRef.id}`);
     return { tokenId: newTokenRef.id, qrUrl, token: signature };
 });
 
@@ -11057,4 +12249,5 @@ require("./tailExports").registerTailExports(exports, {
     qrOrderTerminalForSession,
     requireServerFunctionFeature,
     serverFunctionFeatureEnabled,
+    primaryBranchId,
 });

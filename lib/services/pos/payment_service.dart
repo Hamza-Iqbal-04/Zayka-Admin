@@ -18,8 +18,6 @@ class PaymentResult {
 }
 
 class PaymentService {
-  static const String _currencyIso = 'QAR';
-
   static Future<void> init() async {
     // POS payments are now recorded tenders in Firestore. No gateway SDK or
     // Cloud Function setup is required for cash/card/online POS checkout.
@@ -45,20 +43,20 @@ class PaymentService {
     required String callbackUrl,
     required String errorUrl,
   }) async {
-    final invoiceId =
-        'pos-recorded-$orderId-${DateTime.now().millisecondsSinceEpoch}';
-    debugPrint(
-      'PaymentService: recorded POS tender placeholder '
-      'amount=$amount currency=$_currencyIso invoiceId=$invoiceId',
+    throw UnsupportedError(
+      'External gateway execution is not implemented in PaymentService. '
+      'Use finalizePosPayment() for recorded POS tenders instead.',
     );
-    return PaymentResult(isSuccess: true, invoiceId: invoiceId);
   }
 
   static Future<String> verifyPayment(
     String paymentId, {
     String keyType = 'PaymentId',
   }) async {
-    return 'Paid';
+    throw UnsupportedError(
+      'External gateway payment verification is not implemented in PaymentService. '
+      'Never treat unverified payments as Paid.',
+    );
   }
 
   static Future<Map<String, dynamic>> finalizePosPayment({
@@ -73,6 +71,7 @@ class PaymentService {
     List<String> branchIds = const <String>[],
     bool isManager = false,
     bool isSuperAdmin = false,
+    String? registerSessionId,
   }) async {
     if (provider != null && provider.isNotEmpty) {
       debugPrint(
@@ -84,6 +83,7 @@ class PaymentService {
       keepOpenOrderIds: keepOpenOrderIds,
       payment: payment,
       paymentMode: paymentMode ?? payment.paymentMode,
+      registerSessionId: registerSessionId,
       operationId:
           operationId ?? 'pospay_${DateTime.now().microsecondsSinceEpoch}',
       actor: PosMutationActor.current(
@@ -108,12 +108,14 @@ class PaymentService {
     String? recordedBy,
     String? role,
     bool isManager = false,
+    String? registerSessionId,
   }) async {
     final result = await PosFirestoreMutationService.instance.finalizePayment(
       orderIds: [orderId],
       keepOpenOrderIds: [orderId], // Keep table/order open
       payment: tender,
       paymentMode: 'split_partial',
+      registerSessionId: registerSessionId,
       operationId:
           operationId ?? 'postender_${DateTime.now().microsecondsSinceEpoch}',
       actor: PosMutationActor.current(

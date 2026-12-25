@@ -9,6 +9,8 @@ import 'package:provider/provider.dart';
 
 import '../../providers/customer_kiosk_provider.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
+import '../../utils/qatar_phone_validator.dart';
+import 'kiosk_brand_theme.dart';
 
 class KioskPaymentDialog extends StatefulWidget {
   final KioskSettings settings;
@@ -26,42 +28,45 @@ class KioskPaymentDialog extends StatefulWidget {
   State<KioskPaymentDialog> createState() => _KioskPaymentDialogState();
 }
 
-class _KioskPaymentDialogState extends State<KioskPaymentDialog>
-    with SingleTickerProviderStateMixin {
+class _KioskPaymentDialogState extends State<KioskPaymentDialog> {
   bool _isProcessing = false;
   bool _isPayHereSelected = false;
   KioskGatewayStatus _terminalStatus = KioskGatewayStatus.idle;
   String? _terminalError;
   Timer? _terminalTimer;
 
-  late final AnimationController _pulseController;
-  late final Animation<double> _pulseAnim;
-
-  @override
-  void initState() {
-    super.initState();
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1000),
-    )..repeat(reverse: true);
-
-    _pulseAnim = Tween<double>(begin: 0.95, end: 1.08).animate(
-      CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
-    );
-  }
-
   @override
   void dispose() {
     _terminalTimer?.cancel();
-    _pulseController.dispose();
     super.dispose();
   }
 
-  // ── "Pay at Counter" flow ──────────────────────────────────────────────────
+  // ── "Pay at Cashier" flow ──────────────────────────────────────────────────
 
   Future<void> _handlePayAtCounter() async {
+    if (_isProcessing) return;
     final kiosk = context.read<CustomerKioskProvider>();
+    final isAr = kiosk.isArabic;
+
+    // Final safety check: compulsory valid Qatar mobile number.
+    if (!QatarPhoneValidator.isValidQatarMobile(kiosk.customerPhone)) {
+      setState(() {
+        _terminalError = isAr
+            ? 'رقم الجوال القطري مطلوب لإرسال الطلب.'
+            : 'A valid Qatar mobile number is required to submit your order.';
+      });
+      return;
+    }
+
+    // Snapshot summary values before `onOrderPlaced` clears the cart.
+    final snapshotTotal = kiosk.total;
+    final snapshotItemCount = kiosk.itemCount;
+    final snapshotPhone = QatarPhoneValidator.formatInternational(kiosk.customerPhone);
+    final snapshotOrderType = kiosk.orderType;
+    final snapshotTableName = kiosk.selectedTableName ?? kiosk.tableNumber;
+
     final opId = kiosk.ensureDraftOperationId(kiosk.activeBranchId);
+    kiosk.setSubmittingOrder(true);
     setState(() {
       _isProcessing = true;
       _terminalError = null;
@@ -71,13 +76,13 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
       final orderId = await CustomerKioskService.instance.submitKioskOrder(
         branchId: kiosk.activeBranchId,
         cartItems: List.from(kiosk.cartItems),
-        orderType: kiosk.orderType,
+        orderType: snapshotOrderType,
         tableId: kiosk.selectedTableId,
         tableNumber: kiosk.tableNumber,
         tableName: kiosk.selectedTableName,
         operationId: opId,
         customerName: kiosk.customerName,
-        customerPhone: kiosk.customerPhone,
+        customerPhone: snapshotPhone,
         settings: widget.settings,
         isBranchOpen: kiosk.isBranchOpen,
         paymentChoice: KioskPaymentChoice.counter,
@@ -85,9 +90,17 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
 
       if (!mounted) return;
       kiosk.setPaymentChoice(KioskPaymentChoice.counter);
-      kiosk.onOrderPlaced(orderId);
+      kiosk.onOrderPlaced(
+        orderId,
+        totalAmount: snapshotTotal,
+        itemCount: snapshotItemCount,
+        customerPhone: snapshotPhone,
+        orderType: snapshotOrderType,
+        tableName: snapshotTableName,
+      );
       Navigator.of(context).pop(true);
     } catch (e) {
+      kiosk.setSubmittingOrder(false);
       if (!mounted) return;
       setState(() {
         _isProcessing = false;
@@ -159,17 +172,22 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
       if (!mounted) return;
 
       // 2. Submit order with PAID status directly to Kitchen!
+      final snapshotTotal = kiosk.total;
+      final snapshotItemCount = kiosk.itemCount;
+      final snapshotPhone = QatarPhoneValidator.formatInternational(kiosk.customerPhone);
+      final snapshotOrderType = kiosk.orderType;
+      final snapshotTableName = kiosk.selectedTableName ?? kiosk.tableNumber;
       final opId = kiosk.ensureDraftOperationId(kiosk.activeBranchId);
       final orderId = await CustomerKioskService.instance.submitKioskOrder(
         branchId: kiosk.activeBranchId,
         cartItems: List.from(kiosk.cartItems),
-        orderType: kiosk.orderType,
+        orderType: snapshotOrderType,
         tableId: kiosk.selectedTableId,
         tableNumber: kiosk.tableNumber,
         tableName: kiosk.selectedTableName,
         operationId: opId,
         customerName: kiosk.customerName,
-        customerPhone: kiosk.customerPhone,
+        customerPhone: snapshotPhone,
         settings: widget.settings,
         isBranchOpen: kiosk.isBranchOpen,
         paymentChoice: KioskPaymentChoice.payHere,
@@ -193,22 +211,38 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
         KioskGatewayStatus.approved,
         txId: result.transactionId,
       );
-      kiosk.onOrderPlaced(orderId);
+      kiosk.onOrderPlaced(
+        orderId,
+        totalAmount: snapshotTotal,
+        itemCount: snapshotItemCount,
+        customerPhone: snapshotPhone,
+        orderType: snapshotOrderType,
+        tableName: snapshotTableName,
+      );
       Navigator.of(context).pop(true);
     } catch (e) {
-      if (!mounted) return;
-      if (draftId != null && draftId.isNotEmpty) {
-        CustomerKioskService.instance.updatePaymentDraft(
-          draftId: draftId,
-          status: 'error',
-          error: e.toString(),
-        );
+      if (mounted) {
+        setState(() {
+          _isProcessing = false;
+          _terminalStatus = KioskGatewayStatus.error;
+          _terminalError = e is KioskPaymentChargedException
+              ? e.message
+              : e.toString().replaceAll('Exception:', '').trim();
+        });
       }
-      setState(() {
-        _isProcessing = false;
-        _terminalStatus = KioskGatewayStatus.error;
-        _terminalError = e.toString().replaceAll('Exception:', '').trim();
-      });
+      if (draftId != null && draftId.isNotEmpty) {
+        await CustomerKioskService.instance
+            .updatePaymentDraft(
+              draftId: draftId,
+              status: e is KioskPaymentChargedException
+                  ? 'charged_order_failed'
+                  : 'error',
+              transactionId:
+                  e is KioskPaymentChargedException ? e.transactionId : null,
+              error: e.toString(),
+            )
+            .catchError((_) {});
+      }
     }
   }
 
@@ -219,7 +253,9 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
     final currency = widget.settings.currency;
     final total = kiosk.total;
 
-    return Directionality(
+    return PopScope(
+      canPop: !_isProcessing,
+      child: Directionality(
       textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
       child: Dialog(
         backgroundColor: Colors.transparent,
@@ -249,21 +285,34 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
           ),
         ),
       ),
+      ),
     );
   }
 
-  // ── Step 1: Selection View (Pay Here vs Pay at Counter) ─────────────────────
+  // ── Step 1: Selection / Pay at Cashier Confirmation View ───────────────────
 
   Widget _buildPaymentSelectionView(bool isAr, String currency, double total) {
+    final kiosk = context.read<CustomerKioskProvider>();
+    final showPayHere = widget.settings.enablePayHere;
+    final showPayAtCashier =
+        widget.settings.enablePayAtCounter || !widget.settings.enablePayHere;
+    final isCashierOnly = showPayAtCashier && !showPayHere;
+    final phoneDisplay = QatarPhoneValidator.formatInternational(kiosk.customerPhone);
+    final errLower = (_terminalError ?? '').toLowerCase();
+    final needsCartReview = errLower.contains('sold out') ||
+        errLower.contains('no longer available') ||
+        errLower.contains('price') ||
+        errLower.contains('cart');
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // Modal Header
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 22),
           decoration: const BoxDecoration(
-            color: Color(0xFF1E1E1E), // Dark Charcoal
+            color: KioskBrandTheme.primaryRed,
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -273,22 +322,24 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      isAr ? 'اختر طريقة الدفع' : 'Choose How to Pay',
+                      isCashierOnly
+                          ? (isAr ? 'تأكيد الطلب والدفع عند الكاشير' : 'Confirm Order')
+                          : (isAr ? 'اختر طريقة الدفع' : 'Choose How to Pay'),
                       style: const TextStyle(
                         color: Colors.white,
-                        fontSize: 24,
+                        fontSize: 22,
                         fontWeight: FontWeight.w900,
                       ),
                     ),
                     const SizedBox(height: 4),
                     Text(
                       isAr
-                          ? 'المبلغ المطلوب: $currency ${total.toStringAsFixed(2)}'
-                          : 'Amount to pay: $currency ${total.toStringAsFixed(2)}',
-                      style: const TextStyle(
-                        color: Color(0xFFF59E0B),
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
+                          ? 'المبلغ المطلوب عند الكاشير: $currency ${total.toStringAsFixed(2)}'
+                          : 'Total due at cashier: $currency ${total.toStringAsFixed(2)}',
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.9),
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ],
@@ -303,6 +354,31 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
             ],
           ),
         ),
+
+        // Order Verification Summary Strip
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+          color: KioskBrandTheme.creamCanvas,
+          child: Wrap(
+            spacing: 16,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              _SummaryChip(
+                icon: Icons.phone_rounded,
+                label: phoneDisplay.isNotEmpty ? phoneDisplay : '-',
+                forceLtr: true,
+              ),
+              _SummaryChip(
+                icon: Icons.receipt_long_rounded,
+                label: isAr
+                    ? '${kiosk.itemCount} صنف'
+                    : '${kiosk.itemCount} item${kiosk.itemCount == 1 ? '' : 's'}',
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1, color: KioskBrandTheme.borderSubtle),
 
         // Error banner if any
         if (_terminalError != null)
@@ -323,47 +399,163 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
                         fontWeight: FontWeight.w600),
                   ),
                 ),
+                if (needsCartReview && !_isProcessing) ...[
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(false),
+                    child: Text(
+                      isAr ? 'مراجعة السلة' : 'Review Cart',
+                      style: const TextStyle(
+                        color: Color(0xFFB91C1C),
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
 
-        // Payment Options (strictly honor settings flags; Pay at Counter by default)
+        // Payment Options (strictly honor settings flags; Pay at Cashier by default)
         Padding(
           padding: const EdgeInsets.all(24),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (widget.settings.enablePayHere) ...[
-                _PaymentChoiceCard(
-                  icon: Icons.contactless_rounded,
-                  iconColor: const Color(0xFF1E88E5),
-                  title: isAr ? 'ادفع هنا بالبطاقة' : 'Pay Here',
-                  subtitle: isAr
-                      ? 'ادفع بالبطاقة البنكية أو المحفظة الرقمية'
-                      : 'Credit/Debit Card, Apple Pay, Google Pay',
-                  badgeText: isAr ? 'أسرع' : 'FASTEST',
-                  badgeColor: const Color(0xFF2E7D32),
-                  accentColor: const Color(0xFF1E88E5),
-                  isLoading: _isProcessing && _isPayHereSelected,
-                  acceptedLogos: const ['VISA', 'MC', 'CARD'],
-                  onTap: _isProcessing ? null : _startPayHereTerminal,
+              if (isCashierOnly) ...[
+                // Clear 3-step visual explanation of the Pay at Cashier flow
+                Container(
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFFBEB),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: const Color(0xFFF3D1CC)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _FlowStepRow(
+                        number: '1',
+                        title: isAr
+                            ? 'يُرسل طلبك كـ "قيد الانتظار"'
+                            : 'Order is placed as Pending',
+                        subtitle: isAr
+                            ? 'ستحصل على رقم طلبك فوراً'
+                            : 'You get your order token right away',
+                      ),
+                      const SizedBox(height: 12),
+                      _FlowStepRow(
+                        number: '2',
+                        title: isAr
+                            ? 'ادفع عند الكاشير واستلم إيصالك'
+                            : 'Pay at the cashier & get your receipt',
+                        subtitle: isAr
+                            ? 'الدفع نقداً أو بالبطاقة عند الكاشير'
+                            : 'Pay by cash or card at the cashier counter',
+                      ),
+                      const SizedBox(height: 12),
+                      _FlowStepRow(
+                        number: '3',
+                        title: isAr
+                            ? 'يبدأ تحضير طلبك فوراً'
+                            : 'Your order goes straight to Preparing',
+                        subtitle: isAr
+                            ? 'يبدأ المطبخ التحضير فور تأكيد الدفع'
+                            : 'Kitchen starts cooking the moment payment is confirmed',
+                      ),
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 20),
+                SizedBox(
+                  height: 64,
+                  child: ElevatedButton.icon(
+                    onPressed: _isProcessing ? null : _handlePayAtCounter,
+                    icon: _isProcessing
+                        ? const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.5,
+                              color: Color(0xFF121212),
+                            ),
+                          )
+                        : const Icon(
+                            Icons.point_of_sale_rounded,
+                            color: Color(0xFF121212),
+                            size: 26,
+                          ),
+                    label: Text(
+                      _isProcessing
+                          ? (isAr ? 'جاري إرسال الطلب...' : 'PLACING ORDER...')
+                          : (isAr
+                              ? 'تأكيد الطلب والدفع عند الكاشير'
+                              : 'CONFIRM & PAY AT CASHIER'),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFC82313),
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      elevation: 0,
+                    ),
+                  ),
+                ),
+                if (!_isProcessing) ...[
+                  const SizedBox(height: 10),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(false),
+                    child: Text(
+                      isAr ? 'العودة لتعديل الطلب' : 'Back to Review Order',
+                      style: const TextStyle(
+                        color: Color(0xFF6B7280),
+                        fontWeight: FontWeight.w700,
+                        fontSize: 14,
+                      ),
+                    ),
+                  ),
+                ],
+              ] else ...[
+                if (showPayHere) ...[
+                  _PaymentChoiceCard(
+                    icon: Icons.contactless_rounded,
+                    iconColor: const Color(0xFF1E88E5),
+                    title: isAr ? 'ادفع هنا بالبطاقة' : 'Pay Here',
+                    subtitle: isAr
+                        ? 'ادفع بالبطاقة البنكية أو المحفظة الرقمية'
+                        : 'Credit/Debit Card, Apple Pay, Google Pay',
+                    badgeText: isAr ? 'أسرع' : 'FASTEST',
+                    badgeColor: const Color(0xFF2E7D32),
+                    accentColor: const Color(0xFF1E88E5),
+                    isLoading: _isProcessing && _isPayHereSelected,
+                    acceptedLogos: const ['VISA', 'MC', 'CARD'],
+                    onTap: _isProcessing ? null : _startPayHereTerminal,
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                if (showPayAtCashier)
+                  _PaymentChoiceCard(
+                    icon: Icons.point_of_sale_rounded,
+                    iconColor: const Color(0xFFC82313),
+                    title: isAr ? 'ادفع عند الكاشير' : 'Pay at Cashier',
+                    subtitle: isAr
+                        ? 'يُرسل طلبك كقيد الانتظار. ادفع نقداً أو بالبطاقة عند الكاشير لاستلام إيصالك وبدء التحضير.'
+                        : 'Order is placed as pending. Pay cash or card at the cashier to get your receipt & start preparing.',
+                    badgeText: isAr ? 'كاش / بطاقة' : 'CASH / CARD',
+                    badgeColor: const Color(0xFF1E1E1E),
+                    accentColor: const Color(0xFFC82313),
+                    isLoading: _isProcessing && !_isPayHereSelected,
+                    acceptedLogos: const ['CASH', 'CARD', 'POS'],
+                    onTap: _isProcessing ? null : _handlePayAtCounter,
+                  ),
               ],
-              if (widget.settings.enablePayAtCounter || !widget.settings.enablePayHere)
-                _PaymentChoiceCard(
-                  icon: Icons.point_of_sale_rounded,
-                  iconColor: const Color(0xFFDC2626),
-                  title: isAr ? 'ادفع عند الكاونتر أو للنادل' : 'Pay at Counter / Waiter',
-                  subtitle: isAr
-                      ? 'أرسل طلبك الآن وادفع نقداً أو بالبطاقة عند الكاونتر أو للنادل'
-                      : 'Place your order now and pay cash or card at the counter or with your waiter',
-                  badgeText: isAr ? 'كاش / بطاقة' : 'CASH / CARD',
-                  badgeColor: const Color(0xFF1E1E1E),
-                  accentColor: const Color(0xFFDC2626),
-                  isLoading: _isProcessing && !_isPayHereSelected,
-                  acceptedLogos: const ['CASH', 'CARD', 'POS'],
-                  onTap: _isProcessing ? null : _handlePayAtCounter,
-                ),
             ],
           ),
         ),
@@ -375,16 +567,19 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Icon(Icons.lock_rounded, size: 16, color: Color(0xFF6B7280)),
+              const Icon(Icons.verified_user_rounded,
+                  size: 16, color: Color(0xFF6B7280)),
               const SizedBox(width: 8),
-              Text(
-                isAr
-                    ? 'معاملات آمنة ومشفرة بالكامل بمعايير بنكية'
-                    : '100% Secure & Encrypted Bank-Grade Checkout',
-                style: const TextStyle(
-                  color: Color(0xFF6B7280),
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
+              Flexible(
+                child: Text(
+                  isAr
+                      ? 'يبدأ المطبخ بتحضير طلبك فور الدفع عند الكاشير'
+                      : 'Preparation starts immediately after payment at the cashier',
+                  style: const TextStyle(
+                    color: Color(0xFF6B7280),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ],
@@ -406,7 +601,7 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
 
     if (_terminalStatus == KioskGatewayStatus.connecting) {
       statusIcon = Icons.wifi_protected_setup_rounded;
-      statusColor = const Color(0xFFFFBC0D);
+      statusColor = const Color(0xFFC82313);
       statusTitle = isAr ? 'جارِ الاتصال بجهاز الدفع...' : 'Connecting to Terminal...';
       statusSubtitle = isAr ? 'يرجى الانتظار لحظات' : 'Initializing secure gateway session';
     } else if (_terminalStatus == KioskGatewayStatus.processing) {
@@ -454,7 +649,7 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFFFBC0D),
+                  color: const Color(0xFFC82313),
                   borderRadius: BorderRadius.circular(16),
                 ),
                 child: Text(
@@ -475,20 +670,17 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
           padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 40),
           child: Column(
             children: [
-              // Contactless animated circle
-              ScaleTransition(
-                scale: _pulseAnim,
-                child: Container(
-                  width: 120,
-                  height: 120,
-                  decoration: BoxDecoration(
-                    color: statusColor.withValues(alpha: 0.12),
-                    shape: BoxShape.circle,
-                    border: Border.all(color: statusColor, width: 3),
-                  ),
-                  child: Center(
-                    child: Icon(statusIcon, size: 64, color: statusColor),
-                  ),
+              // Contactless status circle (static — no flashing pulse)
+              Container(
+                width: 112,
+                height: 112,
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: statusColor, width: 3),
+                ),
+                child: Center(
+                  child: Icon(statusIcon, size: 58, color: statusColor),
                 ),
               ),
 
@@ -569,7 +761,7 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
                       child: ElevatedButton(
                         onPressed: _startPayHereTerminal,
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFFFFBC0D),
+                          backgroundColor: const Color(0xFFC82313),
                           padding: const EdgeInsets.symmetric(vertical: 18),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(16),
@@ -578,7 +770,7 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
                         child: Text(
                           isAr ? 'إعادة المحاولة' : 'Try Again',
                           style: const TextStyle(
-                            color: Color(0xFF121212),
+                            color: Colors.white,
                             fontSize: 16,
                             fontWeight: FontWeight.w900,
                           ),
@@ -630,6 +822,106 @@ class _KioskPaymentDialogState extends State<KioskPaymentDialog>
           fontWeight: FontWeight.w800,
         ),
       ),
+    );
+  }
+}
+
+// ── Helper Widgets ────────────────────────────────────────────────────────────
+
+class _SummaryChip extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool forceLtr;
+
+  const _SummaryChip({
+    required this.icon,
+    required this.label,
+    this.forceLtr = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final textWidget = Text(
+      label,
+      style: const TextStyle(
+        color: Color(0xFF111827),
+        fontSize: 13.5,
+        fontWeight: FontWeight.w800,
+      ),
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 17, color: const Color(0xFF4B5563)),
+        const SizedBox(width: 6),
+        forceLtr
+            ? Directionality(textDirection: TextDirection.ltr, child: textWidget)
+            : textWidget,
+      ],
+    );
+  }
+}
+
+class _FlowStepRow extends StatelessWidget {
+  final String number;
+  final String title;
+  final String subtitle;
+
+  const _FlowStepRow({
+    required this.number,
+    required this.title,
+    required this.subtitle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 26,
+          height: 26,
+          decoration: const BoxDecoration(
+            color: Color(0xFF1E1E1E),
+            shape: BoxShape.circle,
+          ),
+          child: Center(
+            child: Text(
+              number,
+              style: const TextStyle(
+                color: Color(0xFFC82313),
+                fontSize: 13,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: const TextStyle(
+                  color: Color(0xFF111827),
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 1),
+              Text(
+                subtitle,
+                style: const TextStyle(
+                  color: Color(0xFF6B7280),
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

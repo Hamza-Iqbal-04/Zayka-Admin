@@ -11,7 +11,7 @@ import 'package:provider/provider.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/Permissions.dart';
 import '../../Widgets/pos_touch_keyboard.dart';
-import '../../main.dart'; // UserScopeService
+import '../../services/core/user_scope_service.dart';
 import '../../providers/customer_kiosk_provider.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
 import '../../theme/app_theme_tokens.dart';

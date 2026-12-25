@@ -660,7 +660,8 @@ void main() {
       );
 
       final validation = PayrollWpsService.validateWpsReadiness(run);
-      expect(validation.warnings.any((w) => w.contains('Non-standard Qatar IBAN format')), true);
+      expect(validation.isValid, false);
+      expect(validation.errors.any((e) => e.contains('Invalid Qatar IBAN format')), true);
     });
 
     test('AUDIT BLOCKER 7: Unapproved suspicious attendance is NOT paid as present', () {

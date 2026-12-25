@@ -26,6 +26,7 @@ import '../../utils/order_address_formatter.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/aggregators/aggregator_service.dart';
 import '../../services/orders/live_order_safety.dart';
+import '../../services/promotions/discount_engine.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/safe_firestore_value.dart';
@@ -1819,7 +1820,7 @@ class _OrderCardState extends State<_OrderCard> {
     );
     final double storedTotal = orderModel.totalAmount;
     final bool isDeliveryOrderType = AppConstants.isDeliveryOrder(orderTypeLower);
-    final double discount = SafeFirestoreValue.number(data['discount']);
+    final double discount = DiscountEngine.resolveOrderDiscount(data);
     final double totalAmount = (isDeliveryOrderType &&
             deliveryFee > 0 &&
             (storedTotal - (subtotal - discount)).abs() < 0.01)
@@ -3467,7 +3468,7 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
           data['deliveryCharge'],
     );
     final double storedTotal = orderModel.totalAmount;
-    final double discount = SafeFirestoreValue.number(data['discount']);
+    final double discount = DiscountEngine.resolveOrderDiscount(data);
     final bool isDeliveryOrderType = AppConstants.isDeliveryOrder(
         data['Order_type'] ?? data['orderType']);
     final double totalAmount = (isDeliveryOrderType &&

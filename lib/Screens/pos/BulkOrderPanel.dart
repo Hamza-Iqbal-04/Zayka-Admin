@@ -23,6 +23,8 @@ import '../../services/pos/bulk_order_service.dart';
 import '../../services/pos/reservation_model.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
+import '../../services/pos/pos_register_service.dart';
+import '../../services/print/printer_config_service.dart';
 import '../../services/wallet/wallet_pos_payment_settlement.dart';
 import '../../Widgets/PrintingService.dart';
 import '../../theme/app_theme_tokens.dart';
@@ -816,23 +818,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       showAppErrorDialog(context, Exception(msg));
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Row(children: [
-        Icon(
-          Icons.check_circle_rounded,
-          color: Colors.white,
-          size: 18,
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(msg, style: const TextStyle(fontWeight: FontWeight.w600)),
-        ),
-      ]),
-      backgroundColor: Colors.green[700],
-      behavior: SnackBarBehavior.floating,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      duration: const Duration(seconds: 4),
-    ));
+    /* snackbar suppressed in POS */
   }
 
   // ── Build ─────────────────────────────────────────────────────────────────
@@ -4473,12 +4459,7 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
         procuredBy: actor,
       );
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('$ingredientName marked procured & locked.'),
-            backgroundColor: Colors.green[700],
-          ),
-        );
+        /* snackbar suppressed in POS */
       }
     } catch (e) {
       if (mounted) {
@@ -4499,13 +4480,7 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
         disposition: disposition,
       );
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(disposition == 'return_to_pos'
-                ? 'Cancelled dishes returned to POS stock.'
-                : 'Cancelled dishes recorded as waste.'),
-          ),
-        );
+        /* snackbar suppressed in POS */
       }
     } catch (e) {
       if (mounted) {
@@ -4526,9 +4501,7 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
         prepStatus: nextPrep,
       );
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Prep status updated to ${nextPrep.displayLabel}.')),
-        );
+        /* snackbar suppressed in POS */
       }
     } catch (e) {
       if (mounted) {
@@ -4698,6 +4671,34 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
         payment: payment?.toMap(),
       );
       final fulfilledOrderId = result['orderId']?.toString().trim() ?? '';
+      if (payment != null &&
+          payment.includesCash &&
+          payment.totalCashAmount > 0.005) {
+        final cashAmount = payment.totalCashAmount;
+        final actorEmail =
+            context.read<UserScopeService>().userEmail;
+        final regSessionId =
+            context.read<PosService>().registerSessionId;
+        unawaited(
+          PrinterConfigService.instance.kickCashDrawerForPayment(
+            includesCash: true,
+            cashAmount: cashAmount,
+            onAttempted: (kickResult) => PosRegisterService().logCashDrawerEvent(
+              branchId: widget.branchId,
+              registerSessionId: regSessionId,
+              openedBy: actorEmail.isNotEmpty ? actorEmail : 'POS Cashier',
+              trigger: 'cash_payment',
+              orderId: fulfilledOrderId.isNotEmpty
+                  ? fulfilledOrderId
+                  : widget.order.id,
+              amount: cashAmount,
+              reason: kickResult.success
+                  ? 'Bulk order cash payment'
+                  : 'Bulk order cash payment (kick failed: ${kickResult.message})',
+            ),
+          ),
+        );
+      }
       if (payment != null && fulfilledOrderId.isNotEmpty) {
         WalletPosPaymentSettlement().capturePaymentEventually(
           payment: payment,
@@ -4714,14 +4715,7 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
         ));
       }
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: const Text(
-              'Bulk order fulfilled! Ingredient reservations released.'),
-          backgroundColor: Colors.blue[700],
-          behavior: SnackBarBehavior.floating,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        ));
+        /* snackbar suppressed in POS */
       }
     } catch (e) {
       if (payment != null && payment.walletHoldIds.isNotEmpty) {

@@ -13,8 +13,11 @@ import 'package:open_file/open_file.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:csv/csv.dart';
 import '../../utils/responsive_helper.dart';
+import '../../utils/spreadsheet_security.dart';
 import '../large/analytics_screen_large.dart';
 import '../../services/analytics/analytics_pdf_service.dart';
+import '../../services/analytics/profit_loss_service.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/inventory/inventory_service.dart';
 import '../../services/ingredients/ingredient_service.dart';
 import '../../services/ingredients/recipe_service.dart';
@@ -85,10 +88,18 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         0.0;
     final orderTypeStr = data['Order_type']?.toString() ?? data['orderType']?.toString() ?? '';
     final isDelivery = AppConstants.isDeliveryOrder(orderTypeStr);
+    double total;
     if (isDelivery && deliveryFee > 0 && (rawTotal - (subtotal - discount)).abs() < 0.01) {
-      return subtotal - discount + deliveryFee;
+      total = subtotal - discount + deliveryFee;
+    } else {
+      total = rawTotal > 0 ? rawTotal : subtotal - discount + (isDelivery ? deliveryFee : 0.0);
     }
-    return rawTotal > 0 ? rawTotal : subtotal - discount + (isDelivery ? deliveryFee : 0.0);
+    final safeTotal = total < 0 ? 0.0 : total;
+    final refunded = ((data['refundAmount'] as num?)?.toDouble() ??
+            (data['refundedAmount'] as num?)?.toDouble() ??
+            0.0)
+        .clamp(0.0, safeTotal);
+    return (safeTotal - refunded).clamp(0.0, double.infinity);
   }
 
   static const Set<String> _billableStatuses = {
@@ -1749,8 +1760,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     for (final entry in wasteEntries) {
       final ts = entry['wasteDate'] as Timestamp?;
       if (ts == null) continue;
-      final d = ts.toDate();
-      final day = DateTime(d.year, d.month, d.day);
+      final d = TimeUtils.getRestaurantTime(ts.toDate());
+      final day = TimeUtils.restaurantDateTime(d.year, d.month, d.day);
       final recordedLoss = ((entry['estimatedLoss'] ??
               entry['totalCost'] ??
               entry['lossAmount'] ??
@@ -1769,11 +1780,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       'completed',
       'collected',
       'done',
-      'served'
+      'served',
+      'pickedup',
+      'picked_up',
+      'settled',
+      'closed',
     };
     final foodCostByDay = <DateTime, double>{};
     final revenueByDay = <DateTime, double>{};
-    final qtyByDay = <DateTime, int>{};
+    final qtyByDay = <DateTime, double>{};
 
     final profitabilityByItem = <String, double>{};
     for (final order in orders) {
@@ -1785,14 +1800,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
 
       final ts = order['timestamp'] as Timestamp?;
       if (ts == null) continue;
-      final d = ts.toDate();
-      final day = DateTime(d.year, d.month, d.day);
+      final d = TimeUtils.getRestaurantTime(ts.toDate());
+      final day = TimeUtils.restaurantDateTime(d.year, d.month, d.day);
       final items = List<Map<String, dynamic>>.from(order['items'] ?? const []);
       for (final item in items) {
         final menuItemId =
             (item['menuItemId'] ?? item['itemId'] ?? '').toString().trim();
         final itemName = (item['name'] ?? 'Unknown').toString();
-        final qty = (item['quantity'] as num?)?.toInt() ?? 1;
+        final qty = (item['quantity'] as num?)?.toDouble() ?? 1.0;
         final unitPrice = (item['discountedPrice'] as num?)?.toDouble() ??
             (item['price'] as num?)?.toDouble() ??
             0.0;
@@ -1820,9 +1835,13 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         }
 
         if (itemCost <= 0) {
-          // Fallback to menu list or recipe list
-          if (menu != null && menu.containsKey('dishCost')) {
-            itemCost = ((menu['dishCost'] as num?)?.toDouble() ?? 0.0);
+          // Fallback to menu dishCost/costPrice or recipe totalCost (never stop at dishCost: 0)
+          final menuDishCost = ((menu?['dishCost'] as num?)?.toDouble() ?? 0.0);
+          final menuCostPrice = ((menu?['costPrice'] as num?)?.toDouble() ?? 0.0);
+          if (menuDishCost > 0) {
+            itemCost = menuDishCost;
+          } else if (menuCostPrice > 0) {
+            itemCost = menuCostPrice;
           } else {
             final recipeId = (menu?['recipeId'] ?? '').toString();
             if (recipeId.isNotEmpty && recipeById.containsKey(recipeId)) {
@@ -1848,12 +1867,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     final costPerServingTrend = <_TimeValuePoint>[];
     double totalCost = 0.0;
     double totalRevenue = 0.0;
-    int totalItems = 0;
+    double totalItems = 0.0;
     for (final day in allDays) {
       final wasteCost = wasteCostByDay[day] ?? 0.0;
       final c = (foodCostByDay[day] ?? 0.0) + wasteCost;
       final r = revenueByDay[day] ?? 0.0;
-      final q = qtyByDay[day] ?? 0;
+      final q = qtyByDay[day] ?? 0.0;
       totalCost += c;
       totalRevenue += r;
       totalItems += q;
@@ -2244,7 +2263,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       for (final item in items) {
         final menuItemId =
             (item['menuItemId'] ?? item['itemId'] ?? '').toString();
-        final qty = (item['quantity'] as num?)?.toInt() ?? 1;
+        final qty = (item['quantity'] as num?)?.toDouble() ?? 1.0;
         final menu = menuById[menuItemId];
 
         // ✅ Use persisted dishCost if available
@@ -3368,9 +3387,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                             .toString()
                             .toLowerCase()
                             .trim();
-                        if (m == 'wallet_points' ||
-                            m == 'points' ||
-                            m == 'loyalty') {
+                        if (ProfitLossService.isPointsOrLoyaltyMethod(m)) {
                           m = 'points';
                         }
                         final pAmt = (p['amount'] as num?)?.toDouble() ??
@@ -3386,7 +3403,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                     var method =
                         (data['paymentMethod'] as String?)?.toLowerCase() ??
                             'unknown';
-                    if (method == 'wallet_points' || method == 'loyalty') {
+                    if (ProfitLossService.isPointsOrLoyaltyMethod(method)) {
                       method = 'points';
                     }
                     final amount =
@@ -5469,6 +5486,18 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       final effectiveBranchIds =
           branchFilter.getFilterBranchIds(userScope.branchIds);
 
+      if (!userScope.isSuperAdmin && effectiveBranchIds.isEmpty) {
+        if (mounted) Navigator.pop(context);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('No branches assigned to your account.'),
+            ),
+          );
+        }
+        return;
+      }
+
       // Filter by branch with chunking to protect against Firestore arrayContainsAny > 10
       List<QueryDocumentSnapshot<Map<String, dynamic>>> orders = [];
       final baseQuery = FirebaseFirestore.instance
@@ -5574,14 +5603,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
               })
           .toList();
 
-      // Aggregate order type distribution
+      // Aggregate order type distribution (billable orders only)
       final orderTypeCounts = <String, int>{
         'delivery': 0,
         'takeaway': 0,
         'pickup': 0,
         'dine_in': 0
       };
-      for (var doc in orders) {
+      for (var doc in billableOrders) {
         final data = doc.data();
         final rawType =
             (data['Order_type'] as String?)?.toLowerCase().trim() ?? 'unknown';
@@ -5601,9 +5630,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         }
       }
 
-      // Aggregate top riders (for delivery orders) using greedy ID extraction
+      // Aggregate top riders (for billable delivery orders) using greedy ID extraction
       final riderIdCounts = <String, int>{};
-      for (var doc in orders) {
+      for (var doc in billableOrders) {
         final data = doc.data();
 
         // Ensure it's a delivery order using robust check
@@ -5645,14 +5674,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         }
       }
 
-      // Aggregate top customers
+      // Aggregate top customers (billable orders only)
       final customerData = <String, Map<String, dynamic>>{};
-      for (var doc in orders) {
+      for (var doc in billableOrders) {
         final data = doc.data();
         final customerName = data['customerName'] as String? ??
             data['customer_name'] as String? ??
             'Unknown';
-        final amount = (data['totalAmount'] as num?)?.toDouble() ?? 0;
+        final amount = _extractOrderTotal(data);
         customerData.update(
           customerName,
           (v) => {
@@ -5694,7 +5723,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
 
       // Resolve branch label
       final branchLabel = branchFilter.selectedBranchId == null
-          ? 'All Branches'
+          ? (userScope.isSuperAdmin
+              ? 'All Branches'
+              : (effectiveBranchIds.isEmpty
+                  ? 'No Branches'
+                  : effectiveBranchIds.length <= 3
+                      ? effectiveBranchIds
+                          .map((id) => branchFilter.getBranchName(id))
+                          .join(', ')
+                      : '${effectiveBranchIds.length} Assigned Branches'))
           : branchFilter.getBranchName(branchFilter.selectedBranchId!);
 
       // Fetch new analytics data
@@ -5702,14 +5739,13 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       int lowStockCount = 0;
       int deadStockCount = 0;
 
-      final ingredientsSnapshot = await FirebaseFirestore.instance
-          .collectionGroup('ingredients')
-          .where('branchIds',
-              arrayContainsAny: effectiveBranchIds.isEmpty
-                  ? ['dummy']
-                  : effectiveBranchIds.take(10).toList())
-          .get();
-      for (var doc in ingredientsSnapshot.docs) {
+      final ingredientDocs = await BranchQuerySnapshotHelper.getByBranches(
+        baseQuery: FirebaseFirestore.instance.collectionGroup('ingredients'),
+        branchIds: effectiveBranchIds,
+        isSuperAdmin: userScope.isSuperAdmin,
+        operation: 'analytics PDF ingredients',
+      );
+      for (var doc in ingredientDocs) {
         final data = doc.data();
         final stock = (data['currentStock'] ?? 0).toDouble();
         final cost = (data['costPerUnit'] ?? 0).toDouble();
@@ -5723,20 +5759,21 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       int wasteCount = 0;
       final Map<String, dynamic> itemsWaste = {};
 
-      final wasteSnapshot = await FirebaseFirestore.instance
-          .collectionGroup('waste_entries')
-          .where('branchIds',
-              arrayContainsAny: effectiveBranchIds.isEmpty
-                  ? ['dummy']
-                  : effectiveBranchIds.take(10).toList())
-          .where('wasteDate',
-              isGreaterThanOrEqualTo: Timestamp.fromDate(reportDateRange.start))
-          .where('wasteDate',
-              isLessThanOrEqualTo: Timestamp.fromDate(reportDateRange.end))
-          .get();
-      wasteCount = wasteSnapshot.docs.length;
+      final wasteDocs = await BranchQuerySnapshotHelper.getByBranches(
+        baseQuery: FirebaseFirestore.instance
+            .collectionGroup('waste_entries')
+            .where('wasteDate',
+                isGreaterThanOrEqualTo:
+                    Timestamp.fromDate(reportDateRange.start))
+            .where('wasteDate',
+                isLessThanOrEqualTo: Timestamp.fromDate(reportDateRange.end)),
+        branchIds: effectiveBranchIds,
+        isSuperAdmin: userScope.isSuperAdmin,
+        operation: 'analytics PDF waste entries',
+      );
+      wasteCount = wasteDocs.length;
 
-      for (var doc in wasteSnapshot.docs) {
+      for (var doc in wasteDocs) {
         final data = doc.data();
         final loss = (data['estimatedLoss'] ?? 0).toDouble();
         totalWasteCost += loss;
@@ -5762,19 +5799,20 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
 
       double totalPurchases = 0;
       int poCount = 0;
-      final poSnapshot = await FirebaseFirestore.instance
-          .collection('purchase_orders')
-          .where('branchIds',
-              arrayContainsAny: effectiveBranchIds.isEmpty
-                  ? ['dummy']
-                  : effectiveBranchIds.take(10).toList())
-          .where('orderDate',
-              isGreaterThanOrEqualTo: Timestamp.fromDate(reportDateRange.start))
-          .where('orderDate',
-              isLessThanOrEqualTo: Timestamp.fromDate(reportDateRange.end))
-          .get();
-      poCount = poSnapshot.docs.length;
-      for (var doc in poSnapshot.docs) {
+      final poDocs = await BranchQuerySnapshotHelper.getByBranches(
+        baseQuery: FirebaseFirestore.instance
+            .collection('purchase_orders')
+            .where('orderDate',
+                isGreaterThanOrEqualTo:
+                    Timestamp.fromDate(reportDateRange.start))
+            .where('orderDate',
+                isLessThanOrEqualTo: Timestamp.fromDate(reportDateRange.end)),
+        branchIds: effectiveBranchIds,
+        isSuperAdmin: userScope.isSuperAdmin,
+        operation: 'analytics PDF purchase orders',
+      );
+      poCount = poDocs.length;
+      for (var doc in poDocs) {
         final data = doc.data();
         totalPurchases += (data['totalAmount'] ?? 0).toDouble();
       }
@@ -5799,6 +5837,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         orderTypeDistribution: orderTypeCounts,
         cancelledCount: cancelledCount,
         refundedCount: refundedCount,
+        totalAllOrders: orders.length,
         topRiders: topRidersList.isNotEmpty ? topRidersList : null,
         topCustomers: topCustomersList.isNotEmpty ? topCustomersList : null,
         totalInventoryValue: totalInventoryValue,
@@ -5843,6 +5882,18 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       final branchFilter = context.read<BranchFilterService>();
       final effectiveBranchIds =
           branchFilter.getFilterBranchIds(userScope.branchIds);
+
+      if (!userScope.isSuperAdmin && effectiveBranchIds.isEmpty) {
+        if (mounted) Navigator.pop(context);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('No branches assigned to your account.'),
+            ),
+          );
+        }
+        return;
+      }
 
       // Filter by branch with chunking to protect against Firestore arrayContainsAny > 10
       List<QueryDocumentSnapshot<Map<String, dynamic>>> orders = [];
@@ -5975,23 +6026,25 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
             'unknown';
 
         ordersSheet.appendRow([
-          excel_lib.TextCellValue(doc.id),
+          excel_lib.TextCellValue(SpreadsheetSecurity.sanitizeCell(doc.id)),
           excel_lib.TextCellValue(timestamp != null
               ? DateFormat('yyyy-MM-dd HH:mm').format(timestamp.toDate())
               : ''),
-          excel_lib.TextCellValue(data['customerName'] as String? ??
-              data['customer_name'] as String? ??
-              'Unknown'),
-          excel_lib.TextCellValue(_formatOrderTypeForPieLabel(rawType)),
-          excel_lib.TextCellValue((data['status'] as String?) ?? 'unknown'),
-          excel_lib.DoubleCellValue(
-              (data['totalAmount'] as num?)?.toDouble() ?? 0),
-          excel_lib.TextCellValue(
+          excel_lib.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              data['customerName'] as String? ??
+                  data['customer_name'] as String? ??
+                  'Unknown')),
+          excel_lib.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              _formatOrderTypeForPieLabel(rawType))),
+          excel_lib.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              (data['status'] as String?) ?? 'unknown')),
+          excel_lib.DoubleCellValue(_extractOrderTotal(data)),
+          excel_lib.TextCellValue(SpreadsheetSecurity.sanitizeCell(
               // Fix: Firestore stores as 'paymentMethod' (camelCase)
               data['paymentMethod']?.toString() ??
                   data['payment_method']?.toString() ??
                   data['paymentType']?.toString() ??
-                  'N/A'),
+                  'N/A')),
         ]);
       }
 
@@ -6010,7 +6063,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       final itemRevenue = <String, double>{};
       final itemOriginalRevenue = <String, double>{};
       final itemHasDiscount = <String, bool>{};
-      for (var doc in orders) {
+      for (var doc in billableOrders) {
         final data = doc.data();
         final items = List<Map<String, dynamic>>.from(data['items'] ?? []);
         for (var item in items) {
@@ -6044,7 +6097,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         final discount = originalRev - actualRev;
         final hasDiscount = itemHasDiscount[item.key] ?? false;
         itemsSheet.appendRow([
-          excel_lib.TextCellValue(item.key),
+          excel_lib.TextCellValue(SpreadsheetSecurity.sanitizeCell(item.key)),
           excel_lib.IntCellValue(item.value),
           excel_lib.DoubleCellValue(originalRev),
           excel_lib.DoubleCellValue(actualRev),
@@ -6069,13 +6122,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       ]);
 
       // ===== Inventory Sheet =====
-      final ingredientsSnapshot = await FirebaseFirestore.instance
-          .collectionGroup('ingredients')
-          .where('branchIds',
-              arrayContainsAny: effectiveBranchIds.isEmpty
-                  ? ['dummy']
-                  : effectiveBranchIds.take(10).toList())
-          .get();
+      final ingredientDocs = await BranchQuerySnapshotHelper.getByBranches(
+        baseQuery: FirebaseFirestore.instance.collectionGroup('ingredients'),
+        branchIds: effectiveBranchIds,
+        isSuperAdmin: userScope.isSuperAdmin,
+        operation: 'analytics Excel ingredients',
+      );
 
       final inventorySheet = excelFile['Inventory Health'];
       inventorySheet.appendRow([
@@ -6087,7 +6139,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         excel_lib.TextCellValue('Total Value (QAR)'),
         excel_lib.TextCellValue('Status'),
       ]);
-      for (var doc in ingredientsSnapshot.docs) {
+      for (var doc in ingredientDocs) {
         final data = doc.data();
         final name = data['name'] ?? 'Unknown';
         final category = data['category'] ?? '-';
@@ -6101,28 +6153,29 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         else if (stock <= minThreshold) status = 'Low Stock';
 
         inventorySheet.appendRow([
-          excel_lib.TextCellValue(name),
-          excel_lib.TextCellValue(category),
+          excel_lib.TextCellValue(SpreadsheetSecurity.sanitizeCell(name)),
+          excel_lib.TextCellValue(SpreadsheetSecurity.sanitizeCell(category)),
           excel_lib.DoubleCellValue(stock),
           excel_lib.DoubleCellValue(minThreshold),
           excel_lib.DoubleCellValue(cost),
           excel_lib.DoubleCellValue(stock * cost),
-          excel_lib.TextCellValue(status),
+          excel_lib.TextCellValue(SpreadsheetSecurity.sanitizeCell(status)),
         ]);
       }
 
       // ===== Waste Sheet =====
-      final wasteSnapshot = await FirebaseFirestore.instance
-          .collectionGroup('waste_entries')
-          .where('branchIds',
-              arrayContainsAny: effectiveBranchIds.isEmpty
-                  ? ['dummy']
-                  : effectiveBranchIds.take(10).toList())
-          .where('wasteDate',
-              isGreaterThanOrEqualTo: Timestamp.fromDate(reportDateRange.start))
-          .where('wasteDate',
-              isLessThanOrEqualTo: Timestamp.fromDate(reportDateRange.end))
-          .get();
+      final wasteDocs = await BranchQuerySnapshotHelper.getByBranches(
+        baseQuery: FirebaseFirestore.instance
+            .collectionGroup('waste_entries')
+            .where('wasteDate',
+                isGreaterThanOrEqualTo:
+                    Timestamp.fromDate(reportDateRange.start))
+            .where('wasteDate',
+                isLessThanOrEqualTo: Timestamp.fromDate(reportDateRange.end)),
+        branchIds: effectiveBranchIds,
+        isSuperAdmin: userScope.isSuperAdmin,
+        operation: 'analytics Excel waste entries',
+      );
 
       final wasteSheet = excelFile['Waste Logs'];
       wasteSheet.appendRow([
@@ -6133,34 +6186,38 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         excel_lib.TextCellValue('Est. Loss (QAR)'),
         excel_lib.TextCellValue('Recorded By'),
       ]);
-      for (var doc in wasteSnapshot.docs) {
+      for (var doc in wasteDocs) {
         final data = doc.data();
         final wasteDate = (data['wasteDate'] as Timestamp?)?.toDate();
         wasteSheet.appendRow([
           excel_lib.TextCellValue(wasteDate != null
               ? DateFormat('yyyy-MM-dd HH:mm').format(wasteDate)
               : '-'),
-          excel_lib.TextCellValue(data['itemName'] ?? 'Unknown'),
           excel_lib.TextCellValue(
-              '${data['quantity'] ?? 0} ${data['unit'] ?? ''}'),
-          excel_lib.TextCellValue(data['reason'] ?? 'Unknown'),
+              SpreadsheetSecurity.sanitizeCell(data['itemName'] ?? 'Unknown')),
+          excel_lib.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              '${data['quantity'] ?? 0} ${data['unit'] ?? ''}')),
+          excel_lib.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(data['reason'] ?? 'Unknown')),
           excel_lib.DoubleCellValue((data['estimatedLoss'] ?? 0).toDouble()),
-          excel_lib.TextCellValue(data['recordedBy'] ?? 'System'),
+          excel_lib.TextCellValue(
+              SpreadsheetSecurity.sanitizeCell(data['recordedBy'] ?? 'System')),
         ]);
       }
 
       // ===== Purchases Sheet =====
-      final poSnapshot = await FirebaseFirestore.instance
-          .collection('purchase_orders')
-          .where('branchIds',
-              arrayContainsAny: effectiveBranchIds.isEmpty
-                  ? ['dummy']
-                  : effectiveBranchIds.take(10).toList())
-          .where('orderDate',
-              isGreaterThanOrEqualTo: Timestamp.fromDate(reportDateRange.start))
-          .where('orderDate',
-              isLessThanOrEqualTo: Timestamp.fromDate(reportDateRange.end))
-          .get();
+      final poDocs = await BranchQuerySnapshotHelper.getByBranches(
+        baseQuery: FirebaseFirestore.instance
+            .collection('purchase_orders')
+            .where('orderDate',
+                isGreaterThanOrEqualTo:
+                    Timestamp.fromDate(reportDateRange.start))
+            .where('orderDate',
+                isLessThanOrEqualTo: Timestamp.fromDate(reportDateRange.end)),
+        branchIds: effectiveBranchIds,
+        isSuperAdmin: userScope.isSuperAdmin,
+        operation: 'analytics Excel purchase orders',
+      );
 
       final poSheet = excelFile['Purchase Orders'];
       poSheet.appendRow([
@@ -6171,19 +6228,22 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         excel_lib.TextCellValue('Status'),
         excel_lib.TextCellValue('Expected Delivery'),
       ]);
-      for (var doc in poSnapshot.docs) {
+      for (var doc in poDocs) {
         final data = doc.data();
         final orderDate = (data['orderDate'] as Timestamp?)?.toDate();
         final deliveryDate =
             (data['expectedDeliveryDate'] as Timestamp?)?.toDate();
         poSheet.appendRow([
-          excel_lib.TextCellValue(data['poNumber'] as String? ?? '-'),
+          excel_lib.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              data['poNumber'] as String? ?? '-')),
           excel_lib.TextCellValue(orderDate != null
               ? DateFormat('yyyy-MM-dd').format(orderDate)
               : '-'),
-          excel_lib.TextCellValue(data['supplierName'] as String? ?? 'Unknown'),
+          excel_lib.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              data['supplierName'] as String? ?? 'Unknown')),
           excel_lib.DoubleCellValue((data['totalAmount'] ?? 0).toDouble()),
-          excel_lib.TextCellValue(data['status'] as String? ?? 'pending'),
+          excel_lib.TextCellValue(SpreadsheetSecurity.sanitizeCell(
+              data['status'] as String? ?? 'pending')),
           excel_lib.TextCellValue(deliveryDate != null
               ? DateFormat('yyyy-MM-dd').format(deliveryDate)
               : '-'),

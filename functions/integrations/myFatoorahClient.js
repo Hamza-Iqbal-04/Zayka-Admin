@@ -10,15 +10,55 @@ const MYFATOORAH_API_KEY_SECRET = { name: "MYFATOORAH_API_KEY", value: () => pro
 const MYFATOORAH_BASE_URL_SECRET = { name: "MYFATOORAH_BASE_URL", value: () => process.env.MYFATOORAH_BASE_URL || "" };
 const MYFATOORAH_WEBHOOK_SECRET_SECRET = { name: "MYFATOORAH_WEBHOOK_SECRET", value: () => process.env.MYFATOORAH_WEBHOOK_SECRET || "" };
 
+// TODO: Migrate MYFATOORAH_API_KEY, MYFATOORAH_BASE_URL, and MYFATOORAH_WEBHOOK_SECRET
+// to firebase-functions/params defineSecret(...) entries in MYFATOORAH_SECRET_OPTIONS
+// once all three secrets are provisioned in Google Secret Manager for every project.
+// Leaving MYFATOORAH_SECRET_OPTIONS empty avoids deploy crashes when secrets do not exist yet.
 const MYFATOORAH_SECRET_OPTIONS = [];
 const MYFATOORAH_CONFIG_DOC = "_system/myfatoorah_config";
 const DEFAULT_TIMEOUT_MS = 12000;
 const CONFIG_CACHE_TTL_MS = 30000;
+const ALLOWED_MYFATOORAH_HOSTS = new Set([
+    "apitest.myfatoorah.com",
+    "api.myfatoorah.com",
+    "api-qa.myfatoorah.com",
+    "api-sa.myfatoorah.com",
+    "api-ae.myfatoorah.com",
+]);
 
 let _configCache = { loadedAt: 0, data: null };
 
 function cleanStr(value) {
     return value === undefined || value === null ? "" : String(value).trim();
+}
+
+function validateMyFatoorahBaseUrl(rawUrl, environment = "production") {
+    const cleaned = cleanStr(rawUrl).replace(/\/+$/, "");
+    if (!cleaned) {
+        throw new HttpsError("failed-precondition", "MyFatoorah base URL is required.");
+    }
+    let parsed;
+    try {
+        parsed = new URL(cleaned);
+    } catch (_) {
+        throw new HttpsError("invalid-argument", "Invalid MyFatoorah base URL.");
+    }
+    if (parsed.protocol !== "https:") {
+        throw new HttpsError("invalid-argument", "MyFatoorah base URL must use HTTPS.");
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    if (!ALLOWED_MYFATOORAH_HOSTS.has(hostname)) {
+        throw new HttpsError("invalid-argument", `MyFatoorah host is not allowlisted: ${hostname}`);
+    }
+    const isSandboxHost = hostname === "apitest.myfatoorah.com";
+    const isSandboxEnv = cleanStr(environment).toLowerCase() === "sandbox";
+    if (isSandboxEnv !== isSandboxHost) {
+        throw new HttpsError(
+            "invalid-argument",
+            `MyFatoorah environment (${isSandboxEnv ? "sandbox" : "production"}) does not match host (${hostname}).`
+        );
+    }
+    return parsed.origin;
 }
 
 function invalidateMyFatoorahConfigCache() {
@@ -52,7 +92,8 @@ async function loadMyFatoorahConfig() {
         ? "sandbox"
         : "production";
     const defaultUrl = environment === "sandbox" ? "https://apitest.myfatoorah.com" : "https://api-qa.myfatoorah.com";
-    const baseUrl = (envBaseUrl || cleanStr(docData.baseUrl) || defaultUrl).replace(/\/+$/, "");
+    const rawBaseUrl = (envBaseUrl || cleanStr(docData.baseUrl) || defaultUrl).replace(/\/+$/, "");
+    const baseUrl = validateMyFatoorahBaseUrl(rawBaseUrl, environment);
     const webhookSecret = envWebhookSecret || cleanStr(docData.webhookSecret);
     const currency = (cleanStr(docData.currency) || envCurrency || "QAR").toUpperCase();
 
@@ -71,9 +112,10 @@ async function myFatoorahRequest(path, payload) {
     if (!config.apiKey || !config.baseUrl) {
         throw new HttpsError("failed-precondition", "MyFatoorah is not configured.");
     }
+    const safeBaseUrl = validateMyFatoorahBaseUrl(config.baseUrl, config.environment);
 
     try {
-        const response = await axios.post(`${config.baseUrl}${path}`, payload, {
+        const response = await axios.post(`${safeBaseUrl}${path}`, payload, {
             timeout: DEFAULT_TIMEOUT_MS,
             headers: {
                 Authorization: `Bearer ${config.apiKey}`,
@@ -163,7 +205,8 @@ function timingSafeBase64Equal(expectedB64, providedSignature) {
 async function verifyWebhookSignature(req, options = {}) {
     const config = options.secretOverride !== undefined ? { webhookSecret: cleanStr(options.secretOverride) } : await loadMyFatoorahConfig();
     const secret = cleanStr(options.secretOverride !== undefined ? options.secretOverride : config.webhookSecret);
-    const requireSecret = options.requireSecret ?? (process.env.MYFATOORAH_REQUIRE_WEBHOOK_SECRET === "true");
+    const isDevEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+    const requireSecret = options.requireSecret ?? !isDevEmulator;
 
     const signature = cleanStr(
         req?.headers?.["myfatoorah-signature"] ||
@@ -172,10 +215,10 @@ async function verifyWebhookSignature(req, options = {}) {
 
     if (!secret) {
         if (requireSecret) {
-            logger.error("[myFatoorahWebhook] MYFATOORAH_WEBHOOK_SECRET is required but not configured.");
+            logger.error("[myFatoorahWebhook] MYFATOORAH_WEBHOOK_SECRET is required in production but not configured; rejecting webhook.");
             return false;
         }
-        logger.warn("[myFatoorahWebhook] Webhook secret not configured; relying on strict /v2/GetPaymentStatus verification.");
+        logger.warn("[myFatoorahWebhook] Webhook secret not configured (dev/emulator mode); relying on strict /v2/GetPaymentStatus verification.");
         return true;
     }
 
@@ -218,6 +261,8 @@ async function verifyWebhookSignature(req, options = {}) {
 module.exports = {
     MYFATOORAH_SECRET_OPTIONS,
     MYFATOORAH_CONFIG_DOC,
+    ALLOWED_MYFATOORAH_HOSTS,
+    validateMyFatoorahBaseUrl,
     loadMyFatoorahConfig,
     invalidateMyFatoorahConfigCache,
     myFatoorahRequest,
@@ -227,5 +272,6 @@ module.exports = {
         buildSortedFlatSignatureString,
         computeHmacBase64,
         timingSafeBase64Equal,
+        validateMyFatoorahBaseUrl,
     },
 };

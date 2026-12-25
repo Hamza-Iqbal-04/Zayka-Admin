@@ -1162,6 +1162,12 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
         },
         child: ResponsiveLayout(
           mobile: _buildMobileLayout(),
+          tablet: desktopBranchId != null
+              ? RestaurantTimingScreenLarge(
+                  branchId: desktopBranchId,
+                  onChangeBranch: _changeBranch,
+                )
+              : _buildMobileLayout(),
           desktop: desktopBranchId != null
               ? RestaurantTimingScreenLarge(
                   branchId: desktopBranchId,

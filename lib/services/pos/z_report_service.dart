@@ -50,6 +50,10 @@ class ZReportService {
     required String closedBy,
     bool isXReport = false,
     String? zReportNumber,
+    String? companyName,
+    String? branchName,
+    String? taxId,
+    Uint8List? logoBytes,
     String? openingPackNo,
     String? closingPackNo,
     CashDenominationBreakdown? openingDenominations,
@@ -58,6 +62,8 @@ class ZReportService {
     double paidOuts = 0.0,
     double paidIns = 0.0,
     String? managerPinApprovedBy,
+    double? initialBlindCount,
+    int recountCount = 0,
     int voidedItemsCount = 0,
     double voidedItemsTotal = 0.0,
     String? notes,
@@ -69,20 +75,21 @@ class ZReportService {
     final pageFormat = format ?? config.pdfPageFormat;
     final is58 = pageFormat.width < 58.0 * PdfPageFormat.mm;
 
-    Uint8List? logoBytes;
-    try {
-      final logoData = await rootBundle.load('assets/chowking.webp');
-      logoBytes = logoData.buffer.asUint8List();
-    } catch (_) {}
+    Uint8List? effectiveLogoBytes = logoBytes;
+    if (effectiveLogoBytes == null) {
+      try {
+        final logoData = await rootBundle.load('assets/Qore.JPG');
+        effectiveLogoBytes = logoData.buffer.asUint8List();
+      } catch (_) {}
+    }
 
-    final pdf = pw.Document();
     final arabicFont = _cachedArabicFont;
     final regularFont = _cachedRegularFont ?? pw.Font.helvetica();
     final boldFont = _cachedBoldFont ?? pw.Font.helveticaBold();
 
     pw.TextStyle fontStyle({
-      double size = 8.5,
-      bool bold = false,
+      double size = 9.4,
+      bool bold = true,
       PdfColor color = PdfColors.black,
     }) {
       return pw.TextStyle(
@@ -94,12 +101,17 @@ class ZReportService {
       );
     }
 
-    final fontTitle = fontStyle(size: 10.5, bold: true);
-    final fontSubtitle = fontStyle(size: 8.0, bold: true);
-    final fontBody = fontStyle(size: 7.2, bold: false);
-    final fontBold = fontStyle(size: 7.2, bold: true);
-    final fontSmall = fontStyle(size: 6.5, bold: false);
-    final fontSmallBold = fontStyle(size: 6.5, bold: true);
+    // Big, bold, high-contrast thermal typography tuned so a full Z-Report
+    // (including Open/Close denomination breakdown & signature block) stays
+    // cleanly below Windows/thermal drivers' 297mm single-page cutoff.
+    final fontTitle = fontStyle(size: is58 ? 9.8 : 11.2, bold: true);
+    final fontSubtitle = fontStyle(size: is58 ? 7.4 : 8.4, bold: true);
+    final fontBody = fontStyle(size: is58 ? 7.2 : 8.0, bold: true);
+    final fontBold = fontStyle(size: is58 ? 7.4 : 8.2, bold: true);
+    final fontSmall = fontStyle(size: is58 ? 6.6 : 7.3, bold: true);
+    final fontSmallBold = fontStyle(size: is58 ? 6.8 : 7.5, bold: true);
+    final double hMargin = is58 ? 4.0 : 6.0;
+    final double innerWidth = pageFormat.width - (hMargin * 2);
     final currency = AppConstants.currencySymbol.trim();
     final dp = CurrencyFormatter.decimalPlaces;
     String money(double amount) => '$currency ${amount.toStringAsFixed(dp)}';
@@ -110,24 +122,23 @@ class ZReportService {
       bool bold = false,
       PdfColor? color,
     }) {
+      final style = bold ? fontBold : fontBody;
       return pw.Padding(
-        padding: const pw.EdgeInsets.symmetric(vertical: 0.40),
+        padding: const pw.EdgeInsets.symmetric(vertical: 0.25),
         child: pw.Row(
           mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
           crossAxisAlignment: pw.CrossAxisAlignment.start,
           children: [
             pw.Expanded(
-              flex: 6,
-              child: pw.Text(label, style: bold ? fontBold : fontBody),
+              child: pw.Text(label, style: style),
             ),
-            pw.SizedBox(width: 4),
-            pw.Flexible(
-              flex: 5,
+            pw.SizedBox(width: 5),
+            pw.ConstrainedBox(
+              constraints: pw.BoxConstraints(maxWidth: innerWidth * 0.56),
               child: pw.Text(
                 value,
                 textAlign: pw.TextAlign.right,
-                style: (bold ? fontBold : fontBody)
-                    .copyWith(color: color ?? PdfColors.black),
+                style: style.copyWith(color: color ?? PdfColors.black),
               ),
             ),
           ],
@@ -147,55 +158,60 @@ class ZReportService {
         return pw.Column(
           children: [
             row(leftLabel, leftVal),
-            row(rightLabel, rightVal),
+            if (rightLabel.isNotEmpty || rightVal.isNotEmpty)
+              row(rightLabel, rightVal),
           ],
         );
       }
+      pw.Widget halfCell(String label, String val) {
+        return pw.Expanded(
+          child: pw.Row(
+            children: [
+              pw.Expanded(
+                child: pw.Text(label, style: fontSmall, maxLines: 1),
+              ),
+              if (val.isNotEmpty) ...[
+                pw.SizedBox(width: 2),
+                pw.FittedBox(
+                  fit: pw.BoxFit.scaleDown,
+                  alignment: pw.Alignment.centerRight,
+                  child: pw.Text(val, style: fontSmallBold, maxLines: 1),
+                ),
+              ],
+            ],
+          ),
+        );
+      }
+
       return pw.Padding(
-        padding: const pw.EdgeInsets.symmetric(vertical: 0.4),
+        padding: const pw.EdgeInsets.symmetric(vertical: 0.25),
         child: pw.Row(
           children: [
-            pw.Expanded(
-              child: pw.Row(
-                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                children: [
-                  pw.Text(leftLabel, style: fontSmall),
-                  pw.Text(leftVal, style: fontSmallBold),
-                ],
-              ),
-            ),
-            pw.SizedBox(width: 8),
-            pw.Expanded(
-              child: pw.Row(
-                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                children: [
-                  pw.Text(rightLabel, style: fontSmall),
-                  pw.Text(rightVal, style: fontSmallBold),
-                ],
-              ),
-            ),
+            halfCell(leftLabel, leftVal),
+            pw.SizedBox(width: 6),
+            halfCell(rightLabel, rightVal),
           ],
         ),
       );
     }
 
     pw.Widget sectionHeader(String title) => pw.Padding(
-          padding: const pw.EdgeInsets.only(top: 0.8, bottom: 0.8),
+          padding: const pw.EdgeInsets.only(top: 0.5, bottom: 0.4),
           child: pw.Text(title, style: fontBold),
         );
 
     pw.Widget divider({bool dashed = false}) => pw.Padding(
-          padding: const pw.EdgeInsets.symmetric(vertical: 1.15),
+          padding: const pw.EdgeInsets.symmetric(vertical: 1.0),
           child: dashed
               ? pw.Divider(
-                  thickness: 0.5,
-                  height: 0.5,
-                  color: PdfColors.grey700,
+                  thickness: 0.6,
+                  height: 0.6,
+                  color: PdfColors.black,
                   borderStyle: pw.BorderStyle.dashed,
                 )
               : pw.Divider(
-                  thickness: 0.8,
-                  height: 0.8,
+                  thickness: 0.9,
+                  height: 0.9,
                   color: PdfColors.black,
                 ),
         );
@@ -227,7 +243,7 @@ class ZReportService {
           divider(dashed: true),
           for (final entry in entries)
             pw.Padding(
-              padding: const pw.EdgeInsets.symmetric(vertical: 0.4),
+              padding: const pw.EdgeInsets.symmetric(vertical: 0.2),
               child: pw.Row(
                 children: [
                   pw.Expanded(
@@ -247,12 +263,18 @@ class ZReportService {
                   ),
                   pw.Expanded(
                     flex: 4,
-                    child: pw.Text(
-                      entry.value > 0
-                          ? breakdown.lineTotal(entry.key).toStringAsFixed(dp)
-                          : '-',
-                      textAlign: pw.TextAlign.right,
-                      style: entry.value > 0 ? fontSmallBold : fontSmall,
+                    child: pw.Align(
+                      alignment: pw.Alignment.centerRight,
+                      child: pw.FittedBox(
+                        fit: pw.BoxFit.scaleDown,
+                        alignment: pw.Alignment.centerRight,
+                        child: pw.Text(
+                          entry.value > 0
+                              ? breakdown.lineTotal(entry.key).toStringAsFixed(dp)
+                              : '-',
+                          style: entry.value > 0 ? fontSmallBold : fontSmall,
+                        ),
+                      ),
                     ),
                   ),
                 ],
@@ -306,7 +328,7 @@ class ZReportService {
               final openQty = openBreakdown.countFor(key);
               final closeQty = closeBreakdown.countFor(key);
               return pw.Padding(
-                padding: const pw.EdgeInsets.symmetric(vertical: 0.4),
+                padding: const pw.EdgeInsets.symmetric(vertical: 0.2),
                 child: pw.Row(
                   children: [
                     pw.Expanded(
@@ -334,12 +356,18 @@ class ZReportService {
                     ),
                     pw.Expanded(
                       flex: 4,
-                      child: pw.Text(
-                        closeQty > 0
-                            ? closeBreakdown.lineTotal(key).toStringAsFixed(dp)
-                            : '-',
-                        textAlign: pw.TextAlign.right,
-                        style: closeQty > 0 ? fontSmallBold : fontSmall,
+                      child: pw.Align(
+                        alignment: pw.Alignment.centerRight,
+                        child: pw.FittedBox(
+                          fit: pw.BoxFit.scaleDown,
+                          alignment: pw.Alignment.centerRight,
+                          child: pw.Text(
+                            closeQty > 0
+                                ? closeBreakdown.lineTotal(key).toStringAsFixed(dp)
+                                : '-',
+                            style: closeQty > 0 ? fontSmallBold : fontSmall,
+                          ),
+                        ),
                       ),
                     ),
                   ],
@@ -417,35 +445,66 @@ class ZReportService {
     final effectiveMod =
         managerPinApprovedBy ?? session.modApprovedBy ?? session.overriddenBy;
     final effectiveMovements = cashMovements ?? m.cashMovements;
+    final effectiveCompany = (companyName?.trim().isNotEmpty == true)
+        ? companyName!.trim()
+        : (branchName?.trim().isNotEmpty == true
+            ? branchName!.trim()
+            : 'POS Register Report');
+    final effectiveInitialBlind = initialBlindCount ?? session.initialBlindCount;
+    final effectiveRecountCount =
+        recountCount > 0 ? recountCount : session.recountCount;
 
     final totalCollectedPos = m.totalSales;
     final grossItems = m.grossSales > 0 ? m.grossSales : totalCollectedPos;
     final netSales = m.netSales;
 
-    final content = <pw.Widget>[
-      if (logoBytes != null)
+    List<pw.Widget> buildContent() => <pw.Widget>[
+      if (effectiveLogoBytes != null)
         pw.Center(
           child: pw.Container(
-            height: 26,
-            width: 26,
-            margin: const pw.EdgeInsets.only(bottom: 2),
-            child: pw.Image(pw.MemoryImage(logoBytes), fit: pw.BoxFit.contain),
+            height: 22,
+            width: 22,
+            margin: const pw.EdgeInsets.only(bottom: 1.5),
+            child: pw.Image(pw.MemoryImage(effectiveLogoBytes),
+                fit: pw.BoxFit.contain),
           ),
         ),
       pw.Center(
         child: pw.Text(
-          'Ahmed Hassan Bilal Trading & Cont. Co. WLL',
+          effectiveCompany,
           textAlign: pw.TextAlign.center,
-          style: fontSmall,
+          style: fontSmallBold,
         ),
       ),
+      if (branchName != null &&
+          branchName.trim().isNotEmpty &&
+          branchName.trim() != effectiveCompany)
+        pw.Center(
+          child: pw.Text(
+            branchName.trim(),
+            textAlign: pw.TextAlign.center,
+            style: fontSmall,
+          ),
+        ),
+      if (taxId != null && taxId.trim().isNotEmpty)
+        pw.Center(
+          child: pw.Text(
+            'TRN / Tax ID: ${taxId.trim()}',
+            textAlign: pw.TextAlign.center,
+            style: fontSmall,
+          ),
+        ),
       pw.Center(
-        child: pw.Text(
-          isXReport
-              ? 'X-REPORT (MID-SHIFT SNAPSHOT)'
-              : "Z-REPORT & CASHIER'S BREAKDOWN",
-          textAlign: pw.TextAlign.center,
-          style: fontTitle,
+        child: pw.FittedBox(
+          fit: pw.BoxFit.scaleDown,
+          child: pw.Text(
+            isXReport
+                ? 'X-REPORT (MID-SHIFT SNAPSHOT)'
+                : "Z-REPORT & CASHIER'S BREAKDOWN",
+            textAlign: pw.TextAlign.center,
+            maxLines: 1,
+            style: fontTitle,
+          ),
         ),
       ),
       pw.Center(
@@ -494,24 +553,47 @@ class ZReportService {
       row('- Discounts / Comps:', money(m.totalDiscounts),
           color: m.totalDiscounts > 0.009 ? PdfColors.red900 : PdfColors.black),
       row('= Net Sales:', money(netSales), bold: true),
-      pairRow('+ Tax / VAT:', numOnly(m.totalTax), '+ Service:',
-          numOnly(m.totalServiceCharge)),
+      pairRow(
+        '+ Tax / VAT:',
+        numOnly((m.totalExclusiveTax > 0 || m.totalInclusiveTax > 0)
+            ? m.totalExclusiveTax
+            : m.totalTax),
+        '+ Service:',
+        numOnly(m.totalServiceCharge),
+      ),
+      if (m.totalInclusiveTax > 0.009)
+        row('Includes VAT/Tax:', money(m.totalInclusiveTax)),
       pairRow('+ Delivery Fees:', numOnly(m.totalDeliveryFees), 'Tips (Sep.):',
           numOnly(m.totalTips)),
       divider(dashed: true),
       row('TOTAL COLLECTED (POS):', money(totalCollectedPos), bold: true),
       pairRow('Orders:', '${m.totalOrders}', 'Avg Ticket:',
           numOnly(m.averageTicket)),
+      if (m.metricsTruncated)
+        pw.Center(
+          child: pw.Text(
+            '*** WARNING: >5000 ORDERS (TRUNCATED) ***',
+            style: fontSmallBold.copyWith(color: PdfColors.red900),
+          ),
+        ),
       pairRow('Cancelled:', '${m.totalCancelled}', 'Refunded:',
           '${m.totalRefundedOrders}'),
+      if (m.totalPartialDeposits > 0.009 || m.partialOrderCount > 0)
+        row(
+          'Open Partial Deposits (${m.partialOrderCount}):',
+          money(m.totalPartialDeposits),
+        ),
       divider(),
 
       // 2. Tender breakdown (explicit 0.00 lines confirm audit check)
       sectionHeader('PAYMENT TENDERS (POS)'),
       pairRow('Cash:', numOnly(m.totalCashSales), 'Card:',
           numOnly(m.totalCardSales)),
-      pairRow('Online / Web:', numOnly(m.totalOnlineSales), 'Wallet / Pts:',
-          numOnly(m.totalWalletSales)),
+      if (m.totalWalletSales > 0.009)
+        pairRow('Online / Web:', numOnly(m.totalOnlineSales), 'Wallet / Pts:',
+            numOnly(m.totalWalletSales))
+      else
+        pairRow('Online / Web:', numOnly(m.totalOnlineSales), '', ''),
       pairRow('Cash Refund:', '-${numOnly(effectiveCashRefunds)}',
           'Non-Cash Ref:', '-${numOnly(effectiveNonCashRefunds)}'),
 
@@ -614,10 +696,17 @@ class ZReportService {
             mv.type == 'paid_in' ? '+${money(mv.amount)}' : '-${money(mv.amount)}',
           ),
         if (effectiveMovements.length > 6)
-          pw.Text(
-            '+ ${effectiveMovements.length - 6} more movement(s) in Shift History',
-            style: fontSmall,
-          ),
+          (() {
+            final omitted = effectiveMovements.skip(6);
+            final omittedNet = omitted.fold<double>(
+              0.0,
+              (acc, mv) => acc + (mv.type == 'paid_in' ? mv.amount : -mv.amount),
+            );
+            return pw.Text(
+              '+ ${effectiveMovements.length - 6} more movement(s), net ${omittedNet >= 0 ? "+" : ""}${money(omittedNet)} (full log in Shift History)',
+              style: fontSmall,
+            );
+          })(),
       ],
 
       // 7. Denomination breakdowns (compact side-by-side Open / Close table)
@@ -649,6 +738,11 @@ class ZReportService {
         ),
       ],
 
+      if (!isXReport && effectiveRecountCount > 0)
+        row(
+          'Recounts ($effectiveRecountCount) / 1st Blind:',
+          effectiveInitialBlind != null ? money(effectiveInitialBlind) : '-',
+        ),
       divider(),
       pairRow(
         'Post-KOT Voids:',
@@ -665,94 +759,139 @@ class ZReportService {
         ),
       ),
 
-      // 8. Generous physical signature block (no digital drawn signature)
+      // 8. Generous physical signature block (kept together on page breaks)
       divider(),
-      pw.SizedBox(height: 38),
-      pw.Row(
-        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+      pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.stretch,
         children: [
-          pw.Expanded(
-            child: pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.center,
-              children: [
-                pw.Container(height: 0.9, color: PdfColors.black),
-                pw.SizedBox(height: 2.5),
-                pw.Text('Cashier Signature', style: fontSmallBold),
-                pw.Text(
-                  isXReport ? session.openedBy : closedBy,
-                  style: fontSmall,
-                  textAlign: pw.TextAlign.center,
+          pw.SizedBox(height: 28),
+          pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Expanded(
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.center,
+                  children: [
+                    pw.Container(height: 0.9, color: PdfColors.black),
+                    pw.SizedBox(height: 2),
+                    pw.Text('Cashier Signature', style: fontSmallBold),
+                    pw.Text(
+                      isXReport ? session.openedBy : closedBy,
+                      style: fontSmall,
+                      textAlign: pw.TextAlign.center,
+                    ),
+                  ],
                 ),
-              ],
+              ),
+              pw.SizedBox(width: 14),
+              pw.Expanded(
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.center,
+                  children: [
+                    pw.Container(height: 0.9, color: PdfColors.black),
+                    pw.SizedBox(height: 2),
+                    pw.Text('MOD Signature', style: fontSmallBold),
+                    pw.Text(
+                      (effectiveMod != null && effectiveMod.trim().isNotEmpty)
+                          ? effectiveMod.trim()
+                          : 'Manager on Duty',
+                      style: fontSmall,
+                      textAlign: pw.TextAlign.center,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          pw.SizedBox(height: 4),
+          pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Text('Date: ____ / ____ / ______', style: fontSmall),
+              pw.Text('Time: ____ : ____', style: fontSmall),
+            ],
+          ),
+          pw.SizedBox(height: 4),
+          pw.Center(
+            child: pw.Text(
+              isXReport ? '*** END OF X-REPORT ***' : '*** END OF Z-REPORT ***',
+              style: fontSmallBold,
             ),
           ),
-          pw.SizedBox(width: 14),
-          pw.Expanded(
-            child: pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.center,
-              children: [
-                pw.Container(height: 0.9, color: PdfColors.black),
-                pw.SizedBox(height: 2.5),
-                pw.Text('MOD Signature', style: fontSmallBold),
-                pw.Text(
-                  (effectiveMod != null && effectiveMod.trim().isNotEmpty)
-                      ? effectiveMod.trim()
-                      : 'Manager on Duty',
-                  style: fontSmall,
-                  textAlign: pw.TextAlign.center,
-                ),
-              ],
+          pw.SizedBox(height: 1),
+          pw.Center(
+            child: pw.Text(
+              'Powered by QORE ERP',
+              style: fontSmall.copyWith(color: PdfColors.black),
             ),
           ),
         ],
-      ),
-      pw.SizedBox(height: 6),
-      pw.Row(
-        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-        children: [
-          pw.Text('Date: ____ / ____ / ______', style: fontSmall),
-          pw.Text('Time: ____ : ____', style: fontSmall),
-        ],
-      ),
-      pw.SizedBox(height: 6),
-      pw.Center(
-        child: pw.Text(
-          isXReport ? '*** END OF X-REPORT ***' : '*** END OF Z-REPORT ***',
-          style: fontSmallBold,
-        ),
-      ),
-      pw.SizedBox(height: 1.5),
-      pw.Center(
-        child: pw.Text(
-          'Powered by QORE ERP',
-          style: fontSmall.copyWith(color: PdfColors.grey700),
-        ),
       ),
     ];
 
-    if (pageFormat.height.isInfinite) {
-      pdf.addPage(
-        pw.Page(
-          pageFormat: pageFormat,
-          margin: const pw.EdgeInsets.all(5),
-          build: (pw.Context ctx) => pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-            mainAxisSize: pw.MainAxisSize.min,
-            children: content,
+    final pageMargin = pw.EdgeInsets.fromLTRB(hMargin, 4, hMargin, 4);
+
+    Future<Uint8List> renderDocument({required bool paginate}) {
+      final doc = pw.Document();
+      final items = buildContent();
+      if (!paginate && pageFormat.height.isInfinite) {
+        doc.addPage(
+          pw.Page(
+            pageFormat: pageFormat,
+            margin: pageMargin,
+            build: (pw.Context ctx) => pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+              mainAxisSize: pw.MainAxisSize.min,
+              children: items,
+            ),
           ),
-        ),
-      );
-    } else {
-      pdf.addPage(
-        pw.MultiPage(
-          pageFormat: pageFormat,
-          margin: const pw.EdgeInsets.all(5),
-          build: (pw.Context ctx) => content,
-        ),
-      );
+        );
+      } else {
+        final targetFormat = pageFormat.height.isInfinite
+            ? PdfPageFormat(
+                pageFormat.width,
+                280.0 * PdfPageFormat.mm,
+                marginLeft: hMargin,
+                marginRight: hMargin,
+                marginTop: 4,
+                marginBottom: 4,
+              )
+            : pageFormat;
+        doc.addPage(
+          pw.MultiPage(
+            pageFormat: targetFormat,
+            margin: pageMargin,
+            build: (pw.Context ctx) => items,
+          ),
+        );
+      }
+      return doc.save();
     }
 
-    return pdf.save();
+    if (pageFormat.height.isInfinite) {
+      final singlePageBytes = await renderDocument(paginate: false);
+      final heightMm = _extractFirstPageHeightMm(singlePageBytes);
+      // Guard against Windows/thermal driver single-page clipping (~297mm cap):
+      // extreme shifts with many cash movements/notes automatically paginate
+      // across 280mm pages instead of losing the breakdown/signatures.
+      if (heightMm != null && heightMm > 280.0) {
+        return renderDocument(paginate: true);
+      }
+      return singlePageBytes;
+    }
+
+    return renderDocument(paginate: true);
+  }
+
+  static double? _extractFirstPageHeightMm(Uint8List pdfBytes) {
+    final latin = String.fromCharCodes(pdfBytes);
+    final match = RegExp(
+      r'/MediaBox\s*\[\s*[\d.-]+\s+[\d.-]+\s+([\d.]+)\s+([\d.]+)\s*\]',
+    ).firstMatch(latin);
+    if (match == null) return null;
+    final heightPt = double.tryParse(match.group(2) ?? '');
+    if (heightPt == null) return null;
+    return heightPt * 25.4 / 72.0;
   }
 
   /// Print or preview the combined Z-Report / X-Report + Cashier's Breakdown.
@@ -771,6 +910,10 @@ class ZReportService {
     required String closedBy,
     bool isXReport = false,
     String? zReportNumber,
+    String? companyName,
+    String? branchName,
+    String? taxId,
+    Uint8List? logoBytes,
     String? openingPackNo,
     String? closingPackNo,
     CashDenominationBreakdown? openingDenominations,
@@ -779,6 +922,8 @@ class ZReportService {
     double paidOuts = 0.0,
     double paidIns = 0.0,
     String? managerPinApprovedBy,
+    double? initialBlindCount,
+    int recountCount = 0,
     int voidedItemsCount = 0,
     double voidedItemsTotal = 0.0,
     String? notes,
@@ -804,6 +949,10 @@ class ZReportService {
           closedBy: closedBy,
           isXReport: isXReport,
           zReportNumber: zReportNumber,
+          companyName: companyName,
+          branchName: branchName,
+          taxId: taxId,
+          logoBytes: logoBytes,
           openingPackNo: openingPackNo,
           closingPackNo: closingPackNo,
           openingDenominations: openingDenominations,
@@ -812,6 +961,8 @@ class ZReportService {
           paidOuts: paidOuts,
           paidIns: paidIns,
           managerPinApprovedBy: managerPinApprovedBy,
+          initialBlindCount: initialBlindCount,
+          recountCount: recountCount,
           voidedItemsCount: voidedItemsCount,
           voidedItemsTotal: voidedItemsTotal,
           notes: notes,

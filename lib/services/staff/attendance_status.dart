@@ -20,7 +20,9 @@ enum AttendanceStatus {
   dayOff('day_off', 'DAY OFF', Color(0xFF94A3B8), Icons.weekend_rounded),
   scheduled('scheduled', 'SCHEDULED', Color(0xFF38BDF8), Icons.schedule_rounded),
   restaurantClosed('restaurant_closed', 'CLOSED', Color(0xFF64748B), Icons.store_mall_directory_outlined),
-  rejected('rejected', 'REJECTED', Color(0xFF9CA3AF), Icons.cancel_rounded);
+  rejected('rejected', 'REJECTED', Color(0xFF9CA3AF), Icons.cancel_rounded),
+  cancelledLeaveReview('cancelled_leave_review', 'REVIEW REQUIRED', Color(0xFFF97316), Icons.event_busy_rounded),
+  unknown('unknown', 'UNKNOWN', Color(0xFF6B7280), Icons.help_outline_rounded);
 
   final String code;
   final String label;
@@ -29,8 +31,8 @@ enum AttendanceStatus {
 
   const AttendanceStatus(this.code, this.label, this.color, this.icon);
 
-  /// Safe parser from any string or dynamic value with fallback to [present].
-  static AttendanceStatus fromString(dynamic value, {AttendanceStatus fallback = AttendanceStatus.present}) {
+  /// Safe parser from any string or dynamic value with fallback to [unknown].
+  static AttendanceStatus fromString(dynamic value, {AttendanceStatus fallback = AttendanceStatus.unknown}) {
     if (value == null) return fallback;
     final str = value.toString().trim().toLowerCase();
     for (final s in AttendanceStatus.values) {
@@ -42,7 +44,7 @@ enum AttendanceStatus {
   }
 
   /// Alias for [fromString] to support code parsing.
-  static AttendanceStatus fromCode(dynamic value, {AttendanceStatus fallback = AttendanceStatus.present}) =>
+  static AttendanceStatus fromCode(dynamic value, {AttendanceStatus fallback = AttendanceStatus.unknown}) =>
       fromString(value, fallback: fallback);
 
   /// Whether this record belongs to the primary "Present" bucket.
@@ -68,6 +70,8 @@ enum AttendanceStatus {
       case AttendanceStatus.scheduled:
       case AttendanceStatus.restaurantClosed:
       case AttendanceStatus.rejected:
+      case AttendanceStatus.cancelledLeaveReview:
+      case AttendanceStatus.unknown:
         return false;
     }
   }

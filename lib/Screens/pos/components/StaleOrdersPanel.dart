@@ -151,13 +151,7 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
         reason: 'Stale order resolved manually via manager dashboard',
       );
 
-      scaffoldMessenger.showSnackBar(
-        const SnackBar(
-          content: Text('Order resolved successfully.'),
-          backgroundColor: Colors.green,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      /* snackbar suppressed in POS */
     } on OfflineOperationException catch (e) {
       if (context.mounted) {
         showDialog(

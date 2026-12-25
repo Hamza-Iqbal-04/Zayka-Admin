@@ -159,24 +159,30 @@ class _LoginScreenState extends State<LoginScreen> {
       final authService = context.read<AuthService>();
       final error = await authService.signInWithPosPin(pin);
       if (error != null && mounted) {
-        _failedAttempts++;
-        if (_failedAttempts >= AppConstants.maxLoginAttempts) {
-          _lockoutEndTime = DateTime.now().add(
-            AppConstants.loginLockoutDuration,
-          );
-          await _saveRateLimitState();
-          if (!mounted) return;
-          setState(
-            () => _errorMessage =
-                'Too many failed attempts. Locked for ${AppConstants.loginLockoutDuration.inMinutes} minutes.',
-          );
+        // Only penalize failed-attempt lockout for wrong/invalid PIN credentials,
+        // never for transient network, server, or IAM configuration errors.
+        if (authService.lastPinErrorIsCredentialFailure) {
+          _failedAttempts++;
+          if (_failedAttempts >= AppConstants.maxLoginAttempts) {
+            _lockoutEndTime = DateTime.now().add(
+              AppConstants.loginLockoutDuration,
+            );
+            await _saveRateLimitState();
+            if (!mounted) return;
+            setState(
+              () => _errorMessage =
+                  'Too many failed attempts. Locked for ${AppConstants.loginLockoutDuration.inMinutes} minutes.',
+            );
+          } else {
+            await _saveRateLimitState();
+            if (!mounted) return;
+            setState(() {
+              _errorMessage = error;
+              _pinController.clear();
+            });
+          }
         } else {
-          await _saveRateLimitState();
-          if (!mounted) return;
-          setState(() {
-            _errorMessage = error;
-            _pinController.clear();
-          });
+          setState(() => _errorMessage = error);
         }
       } else if (error == null) {
         await _clearRateLimitState();

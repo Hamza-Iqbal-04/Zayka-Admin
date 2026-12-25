@@ -115,7 +115,7 @@ class _KioskDiningOptionScreenState extends State<KioskDiningOptionScreen>
 
                         // Language Toggle
                         Material(
-                          color: const Color(0xFFFFBC0D), // McDonald's Golden Yellow
+                          color: const Color(0xFFC82313), // McDonald's Golden Yellow
                           borderRadius: BorderRadius.circular(16),
                           child: InkWell(
                             onTap: () => kiosk.toggleLanguage(),
@@ -147,10 +147,10 @@ class _KioskDiningOptionScreenState extends State<KioskDiningOptionScreen>
                         padding: const EdgeInsets.symmetric(
                             horizontal: 20, vertical: 8),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFDA291C).withValues(alpha: 0.15),
+                          color: const Color(0xFFC82313).withValues(alpha: 0.15),
                           borderRadius: BorderRadius.circular(30),
                           border: Border.all(
-                              color: const Color(0xFFDA291C), width: 1.5),
+                              color: const Color(0xFFC82313), width: 1.5),
                         ),
                         child: Text(
                           isAr ? 'الخطوة ١ من ٣' : 'STEP 1 OF 3',
@@ -298,7 +298,7 @@ class _KioskDiningOptionScreenState extends State<KioskDiningOptionScreen>
                       gradient: LinearGradient(
                         colors: [
                           Color(0xFFDC2626),
-                          Color(0xFFF59E0B),
+                          Color(0xFFC82313),
                         ],
                       ),
                     ),
@@ -359,14 +359,14 @@ class _DiningChoiceCardState extends State<_DiningChoiceCard> {
             borderRadius: BorderRadius.circular(28),
             border: Border.all(
               color: _isHovered
-                  ? const Color(0xFFFFBC0D)
+                  ? const Color(0xFFC82313)
                   : Colors.transparent,
               width: 3.5,
             ),
             boxShadow: [
               BoxShadow(
                 color: _isHovered
-                    ? const Color(0xFFFFBC0D).withValues(alpha: 0.3)
+                    ? const Color(0xFFC82313).withValues(alpha: 0.3)
                     : Colors.black.withValues(alpha: 0.25),
                 blurRadius: _isHovered ? 36 : 20,
                 offset: const Offset(0, 12),
@@ -384,7 +384,7 @@ class _DiningChoiceCardState extends State<_DiningChoiceCard> {
                       const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                   decoration: BoxDecoration(
                     color: widget.isPrimary
-                        ? const Color(0xFFDA291C)
+                        ? const Color(0xFFC82313)
                         : const Color(0xFF1E1E1E),
                     borderRadius: BorderRadius.circular(20),
                   ),
@@ -407,8 +407,8 @@ class _DiningChoiceCardState extends State<_DiningChoiceCard> {
                 height: 100,
                 decoration: BoxDecoration(
                   color: widget.isPrimary
-                      ? const Color(0xFFDA291C).withValues(alpha: 0.1)
-                      : const Color(0xFFFFBC0D).withValues(alpha: 0.15),
+                      ? const Color(0xFFC82313).withValues(alpha: 0.1)
+                      : const Color(0xFFC82313).withValues(alpha: 0.15),
                   shape: BoxShape.circle,
                 ),
                 child: Center(
@@ -416,8 +416,8 @@ class _DiningChoiceCardState extends State<_DiningChoiceCard> {
                     widget.icon,
                     size: 52,
                     color: widget.isPrimary
-                        ? const Color(0xFFDA291C)
-                        : const Color(0xFFD97706),
+                        ? const Color(0xFFC82313)
+                        : const Color(0xFFC82313),
                   ),
                 ),
               ),
@@ -453,7 +453,7 @@ class _DiningChoiceCardState extends State<_DiningChoiceCard> {
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(vertical: 14),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFFFBC0D), // McDonald's Gold
+                  color: const Color(0xFFC82313), // McDonald's Gold
                   borderRadius: BorderRadius.circular(16),
                 ),
                 child: const Center(

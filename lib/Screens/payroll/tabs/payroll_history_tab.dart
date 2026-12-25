@@ -36,6 +36,7 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
   QuerySnapshot? _lastRunsSnapshot;
   Object? _runsStreamError;
   List<String>? _lastBranchIds;
+  bool? _lastIsSuperAdmin;
   final Map<String, bool> _isDeletingAdj = {};
   String _searchQuery = '';
   String? _selectedRunId;
@@ -61,8 +62,9 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
     super.dispose();
   }
 
-  void _updateStreamIfNeeded(List<String> branchIds) {
+  void _updateStreamIfNeeded(List<String> branchIds, bool isSuperAdmin) {
     if (_lastBranchIds == null ||
+        _lastIsSuperAdmin != isSuperAdmin ||
         _lastBranchIds!.length != branchIds.length ||
         !_lastBranchIds!.every(branchIds.contains)) {
       _runsSub?.cancel();
@@ -70,7 +72,10 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
       _selectedRunId = null;
       _searchQuery = '';
       _runsStreamError = null;
-      _runsStream = _payrollService!.getPayrollRunsStream(branchIds: branchIds);
+      _runsStream = _payrollService!.getPayrollRunsStream(
+        branchIds: branchIds,
+        isSuperAdmin: isSuperAdmin,
+      );
       _runsSub = _runsStream!.listen((snap) {
         // HIGH-3: Guard against setState after dispose
         if (mounted && !_disposed) {
@@ -88,6 +93,7 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
         }
       });
       _lastBranchIds = List.from(branchIds);
+      _lastIsSuperAdmin = isSuperAdmin;
     }
   }
 
@@ -224,7 +230,7 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
                         size: 12, color: colors.danger),
                     const SizedBox(width: 4),
                     Text(
-                      'Below ${CurrencyFormatter.format(1000, null, 0)} Min Wage',
+                      'Below ${CurrencyFormatter.format(config.getConfigForBranch(branchId).minimumWageFloor, null, 0)} Min Wage',
                       style: TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.bold,
@@ -499,9 +505,8 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
   Widget build(BuildContext context) {
     super.build(context);
     final branchFilter = context.watch<BranchFilterService>();
-    final branchIds = branchFilter.getFilterBranchIds(
-      context.watch<UserScopeService>().branchIds,
-    );
+    final userScope = context.watch<UserScopeService>();
+    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
     final config = context.watch<PayrollConfigService>();
     final branchId = branchFilter.selectedBranchId;
     final branchLabel = branchId == null
@@ -510,7 +515,7 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
     final cur = config.getConfigForBranch(branchId).currency;
     final colors = context.appColors;
     // EC-15: update stream only when branchIds actually change
-    _updateStreamIfNeeded(branchIds);
+    _updateStreamIfNeeded(branchIds, userScope.isSuperAdmin);
 
     return StreamBuilder<QuerySnapshot>(
       stream: _runsStream,
@@ -999,8 +1004,9 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
       ),
     );
 
+    final reason = reasonController.text.trim();
+    reasonController.dispose();
     if (confirmed == true && mounted) {
-      final reason = reasonController.text.trim();
       setState(() => _isActionProcessing = true);
       try {
         await (_payrollService ?? PayrollService()).cancelPayrollRun(
@@ -1101,8 +1107,9 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
       ),
     );
 
+    final reason = reasonController.text.trim();
+    reasonController.dispose();
     if (confirmed == true && mounted) {
-      final reason = reasonController.text.trim();
       setState(() => _isActionProcessing = true);
       try {
         await (_payrollService ?? PayrollService()).unlockPayrollRun(
@@ -1323,6 +1330,9 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
                       if (!clean.startsWith('QA') || clean.length != 29) {
                         return 'Must be 29 characters starting with QA';
                       }
+                      if (!PayrollWpsService.isValidIbanChecksum(clean)) {
+                        return 'Invalid IBAN checksum (MOD-97 failed)';
+                      }
                       return null;
                     },
                   ),
@@ -1363,7 +1373,16 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
                   : () async {
                       if (formKey.currentState?.validate() == true) {
                         final estId = estIdController.text.trim();
-                        final bic = selectedBic;
+                        final bic = selectedBic.trim();
+                        if (bic.isEmpty) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Select a valid payer bank BIC before exporting.'),
+                              backgroundColor: Colors.orange,
+                            ),
+                          );
+                          return;
+                        }
                         final iban = ibanController.text
                             .trim()
                             .replaceAll(' ', '')
@@ -1371,14 +1390,23 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
 
                         Navigator.pop(ctx);
 
-                        // Asynchronously persist entered employer credentials via secure Cloud Function
+                        // Persist employer credentials when caller has super-admin access
+                        final messenger = ScaffoldMessenger.of(context);
                         unawaited(
                           AttendanceMutationService().savePayrollEmployerCredentials(
                             employerEstId: estId,
                             payerBankBic: bic,
                             payerIban: iban,
                           ).catchError((err) {
-                            debugPrint('⚠️ [PayrollHistoryTab] Failed to save employer WPS credentials: $err');
+                            debugPrint('⚠️ [PayrollHistoryTab] Employer WPS credentials not updated: $err');
+                            if (mounted) {
+                              messenger.showSnackBar(
+                                const SnackBar(
+                                  content: Text('Exported WPS file. Note: saved default bank credentials can only be updated by a super admin.'),
+                                  backgroundColor: Colors.orange,
+                                ),
+                              );
+                            }
                             return <String, dynamic>{};
                           }),
                         );
@@ -1398,6 +1426,8 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
         ),
       ),
     );
+    estIdController.dispose();
+    ibanController.dispose();
   }
 
   Widget _buildDetailPanel({

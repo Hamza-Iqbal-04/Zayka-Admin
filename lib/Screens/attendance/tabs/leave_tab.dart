@@ -57,7 +57,10 @@ class _LeaveTabState extends State<LeaveTab>
       final branchIds = normalizeBranchIds(widget.branchIds);
       if (_allLeavesSub == null) {
         _allLeavesSub = _leaveService
-            .getLeaveRequestsStream(branchIds: branchIds)
+            .getLeaveRequestsStream(
+              branchIds: branchIds,
+              isSuperAdmin: widget.isSuperAdmin,
+            )
             .listen(
               (data) {
                 if (!_allLeavesCtrl.isClosed) _allLeavesCtrl.add(data);
@@ -74,7 +77,8 @@ class _LeaveTabState extends State<LeaveTab>
   @override
   void didUpdateWidget(covariant LeaveTab oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!sameBranchScope(oldWidget.branchIds, widget.branchIds)) {
+    if (!sameBranchScope(oldWidget.branchIds, widget.branchIds) ||
+        oldWidget.isSuperAdmin != widget.isSuperAdmin) {
       _lastLeaveBranchIds = null;
     }
   }
@@ -97,10 +101,19 @@ class _LeaveTabState extends State<LeaveTab>
     if (_pendingLeavesSub == null || !scopeMatches) {
       _pendingLeavesSub?.cancel();
       _pendingLeavesSub = _leaveService
-          .getPendingLeavesStream(branchIds: branchIds)
+          .getPendingLeavesStream(
+            branchIds: branchIds,
+            isSuperAdmin: widget.isSuperAdmin,
+          )
           .listen(
-            _pendingLeavesCtrl.add,
-            onError: _pendingLeavesCtrl.addError,
+            (data) {
+              if (!_pendingLeavesCtrl.isClosed) _pendingLeavesCtrl.add(data);
+            },
+            onError: (Object err, StackTrace st) {
+              if (!_pendingLeavesCtrl.isClosed) {
+                _pendingLeavesCtrl.addError(err, st);
+              }
+            },
             cancelOnError: false,
           );
     }
@@ -109,18 +122,32 @@ class _LeaveTabState extends State<LeaveTab>
     if ((_subTab == 1 || _allLeavesSub != null) && !scopeMatches) {
       _allLeavesSub?.cancel();
       _allLeavesSub = _leaveService
-          .getLeaveRequestsStream(branchIds: branchIds)
+          .getLeaveRequestsStream(
+            branchIds: branchIds,
+            isSuperAdmin: widget.isSuperAdmin,
+          )
           .listen(
-            _allLeavesCtrl.add,
-            onError: _allLeavesCtrl.addError,
+            (data) {
+              if (!_allLeavesCtrl.isClosed) _allLeavesCtrl.add(data);
+            },
+            onError: (Object err, StackTrace st) {
+              if (!_allLeavesCtrl.isClosed) _allLeavesCtrl.addError(err, st);
+            },
             cancelOnError: false,
           );
     } else if (_subTab == 1 && _allLeavesSub == null) {
       _allLeavesSub = _leaveService
-          .getLeaveRequestsStream(branchIds: branchIds)
+          .getLeaveRequestsStream(
+            branchIds: branchIds,
+            isSuperAdmin: widget.isSuperAdmin,
+          )
           .listen(
-            _allLeavesCtrl.add,
-            onError: _allLeavesCtrl.addError,
+            (data) {
+              if (!_allLeavesCtrl.isClosed) _allLeavesCtrl.add(data);
+            },
+            onError: (Object err, StackTrace st) {
+              if (!_allLeavesCtrl.isClosed) _allLeavesCtrl.addError(err, st);
+            },
             cancelOnError: false,
           );
     }
@@ -181,6 +208,8 @@ class _LeaveTabState extends State<LeaveTab>
                 stream: _pendingLeavesCtrl.stream,
                 leaveService: _leaveService,
                 managerEmail: widget.managerEmail,
+                branchIds: widget.branchIds,
+                isSuperAdmin: widget.isSuperAdmin,
                 primaryColor: primary,
                 showActions: true,
                 emptyMessage: 'No pending leave requests.',
@@ -191,6 +220,8 @@ class _LeaveTabState extends State<LeaveTab>
                 stream: _allLeavesCtrl.stream,
                 leaveService: _leaveService,
                 managerEmail: widget.managerEmail,
+                branchIds: widget.branchIds,
+                isSuperAdmin: widget.isSuperAdmin,
                 primaryColor: primary,
                 showActions: false,
                 emptyMessage: 'No leave requests found.',

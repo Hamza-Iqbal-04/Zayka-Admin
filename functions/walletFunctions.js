@@ -6,6 +6,9 @@ const WALLET_TRANSACTIONS = "wallet_transactions";
 const WALLET_HOLDS = "wallet_holds";
 const WALLET_SETTINGS = "wallet_settings";
 const CONFIG_COLLECTION = "config";
+const AUDIT_LOGS = "audit_logs";
+const APP_NOTIFICATIONS = "app_notifications";
+const MAX_NON_SUPER_ADMIN_ADJUST_POINTS = 10000;
 
 const DEFAULT_SETTINGS = Object.freeze({
     enabled: true,
@@ -28,6 +31,7 @@ const DEFAULT_SETTINGS = Object.freeze({
 });
 
 let WalletHttpsErrorClass = null;
+let WalletFieldValue = null;
 
 function registerWalletFunctions(exports, deps) {
     const {
@@ -46,6 +50,7 @@ function registerWalletFunctions(exports, deps) {
         normalizeIdList,
     } = deps;
     WalletHttpsErrorClass = HttpsError;
+    WalletFieldValue = FieldValue;
 
     const walletRuntimeOptions = Object.freeze({
         region: GCP_LOCATION,
@@ -180,48 +185,7 @@ function registerWalletFunctions(exports, deps) {
     }
 
     async function resolveWalletIdentity(input, actor, { allowCreate = false, requireSelfForCustomer = true } = {}) {
-        const phone = normalizePhone(input.phone || input.customerPhone || input.mobile || input.customer?.phone);
-        const email = normalizeEmail(input.email || input.customerEmail || input.customer?.email);
-        const uid = cleanText(input.uid || input.customerUid || input.userId, 128);
-        const name = cleanText(input.name || input.customerName || input.customer?.name || actor.name || "Customer", 120);
-        const candidate = phone
-            ? { type: "phone", value: phone }
-            : uid
-                ? { type: "uid", value: uid }
-                : email
-                    ? { type: "email", value: email }
-                    : null;
-        if (!candidate) {
-            throw new HttpsError("invalid-argument", "Customer phone, UID, or email is required.", {
-                reason: "wallet_identity_required",
-            });
-        }
-
-        if (actor.kind === "customer" && requireSelfForCustomer) {
-            const actorPhone = normalizePhone(actor.auth.token.phone_number);
-            const actorEmail = normalizeEmail(actor.auth.token.email);
-            const actorUid = actor.auth.uid;
-            const matches = (phone && actorPhone && phone === actorPhone) ||
-                (email && actorEmail && email === actorEmail) ||
-                (uid && uid === actorUid);
-            if (!matches) {
-                throw new HttpsError("permission-denied", "You can only use your own wallet.", {
-                    reason: "wallet_customer_identity_mismatch",
-                });
-            }
-        }
-
-        const walletId = walletIdFor(candidate.type, candidate.value);
-        return {
-            walletId,
-            customerKey: `${candidate.type}:${candidate.value}`,
-            identityType: candidate.type,
-            normalizedPhone: phone,
-            email,
-            uid,
-            displayName: name,
-            allowCreate,
-        };
+        return selectAndVerifyWalletIdentity(input, actor, { allowCreate, requireSelfForCustomer });
     }
 
     async function readAccount(tx, identity, { createIfMissing = false, branchIds = [] } = {}) {
@@ -257,6 +221,11 @@ function registerWalletFunctions(exports, deps) {
                 fallback: current.pointValueMinor,
             });
             const rateChanged = pointValueMinor !== current.pointValueMinor;
+            if (rateChanged && !canBypassBranch(actor.role)) {
+                throw new HttpsError("permission-denied", "Only super admins can change point currency value.", {
+                    reason: "wallet_rate_change_super_admin_only",
+                });
+            }
             const settings = normalizeSettings({
                 ...current,
                 enabled: incoming.enabled === undefined ? current.enabled : incoming.enabled === true,
@@ -291,6 +260,19 @@ function registerWalletFunctions(exports, deps) {
                 updatedByUid: actor.uid,
                 updatedByName: actor.name,
             }, { merge: true });
+            const auditRef = db.collection(AUDIT_LOGS).doc(`wallet_settings_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`);
+            tx.set(auditRef, {
+                action: "wallet_update_settings",
+                resource: `${CONFIG_COLLECTION}/${WALLET_SETTINGS}`,
+                before: current,
+                after: settings,
+                rateChanged,
+                actor: actorSnapshot(actor),
+                actorId: actor.id,
+                actorUid: actor.uid,
+                createdAt: FieldValue.serverTimestamp(),
+                immutable: true,
+            });
             return settings;
         });
         return { ok: true, settings: result };
@@ -306,13 +288,21 @@ function registerWalletFunctions(exports, deps) {
 
     exports.walletGetBalance = onCall(walletRuntimeOptions, async (request) => {
         await requireWalletFeature("walletGetBalance");
-        const actor = await actorFromRequest(request, { action: "wallet_get_balance", allowCustomer: true });
-        const identity = await resolveWalletIdentity(request.data || {}, actor, { requireSelfForCustomer: actor.kind === "customer" });
+        const payload = request.data || {};
+        const branchId = cleanText(payload.branchId, 120);
+        const actor = await actorFromRequest(request, { branchId, action: "wallet_get_balance", allowCustomer: true });
+        if (actor.kind === "staff") {
+            requireWalletSettingsReader(actor, "wallet_get_balance");
+        }
+        const identity = await resolveWalletIdentity(payload, actor, { requireSelfForCustomer: actor.kind === "customer" });
         const settings = (await loadWalletSettings()).settings;
         const accountSnap = await walletAccountRef(identity.walletId).get();
         const account = accountSnap.exists
             ? normalizeAccountData(accountSnap.data() || {}, identity.walletId)
             : emptyAccount(identity, []);
+        if (actor.kind === "staff" && accountSnap.exists) {
+            assertActorCanAccessWalletAccount(actor, account, "wallet_get_balance");
+        }
         return walletBalanceResponse(account, settings);
     });
 
@@ -322,11 +312,22 @@ function registerWalletFunctions(exports, deps) {
         const branchId = cleanText(payload.branchId, 120);
         const actor = await actorFromRequest(request, { branchId, action: "wallet_admin_adjust" });
         requireManager(actor, "wallet_admin_adjust");
+        if (!canBypassBranch(actor.role) && !branchId) {
+            throw new HttpsError("invalid-argument", "Branch ID is required for wallet adjustments.", {
+                reason: "branch_required",
+            });
+        }
         const operationId = requiredOperationId(payload.operationId);
         const pointsDelta = signedInt(payload.pointsDelta, "Point adjustment");
         if (pointsDelta === 0) {
             throw new HttpsError("invalid-argument", "Point adjustment cannot be zero.", {
                 reason: "wallet_adjustment_zero",
+            });
+        }
+        if (!canBypassBranch(actor.role) && Math.abs(pointsDelta) > MAX_NON_SUPER_ADMIN_ADJUST_POINTS) {
+            throw new HttpsError("permission-denied", `Adjustment exceeds per-call limit of ${MAX_NON_SUPER_ADMIN_ADJUST_POINTS} points for non-super-admins.`, {
+                reason: "wallet_adjustment_cap_exceeded",
+                limit: MAX_NON_SUPER_ADMIN_ADJUST_POINTS,
             });
         }
         const reason = cleanText(payload.reason, 500);
@@ -341,11 +342,26 @@ function registerWalletFunctions(exports, deps) {
             const settings = (await loadWalletSettings(tx)).settings;
             const opRef = transactionRef(operationId);
             const existing = await tx.get(opRef);
-            if (existing.exists) return existing.data() || {};
+            if (existing.exists) {
+                const exData = existing.data() || {};
+                if (cleanText(exData.walletId, 180) !== identity.walletId) {
+                    throw new HttpsError("already-exists", "Operation ID already used for a different wallet.", {
+                        reason: "wallet_operation_id_collision",
+                    });
+                }
+                const exBranch = cleanText(exData.branchId, 120);
+                if (exBranch && actor.kind === "staff" && !canBypassBranch(actor.role)) {
+                    assertActorCanAccessBranch(actor, exBranch, "wallet_admin_adjust");
+                }
+                return exData;
+            }
             const account = await readAccount(tx, identity, {
                 createIfMissing: true,
                 branchIds: branchId ? [branchId] : actor.branchIds,
             });
+            if (account.exists) {
+                assertActorCanAccessWalletAccount(actor, account.data, "wallet_admin_adjust");
+            }
             if (account.data.status === "blocked") {
                 throw new HttpsError("failed-precondition", "This wallet is blocked.", {
                     reason: "wallet_blocked",
@@ -400,6 +416,22 @@ function registerWalletFunctions(exports, deps) {
             }
             tx.update(account.ref, accountUpdate);
             tx.set(opRef, transaction);
+            const auditRef = db.collection(AUDIT_LOGS).doc(`wallet_adj_${safeDocId(operationId, "op")}`);
+            tx.set(auditRef, {
+                action: "wallet_admin_adjust_points",
+                operationId: safeDocId(operationId, "wallet_op"),
+                walletId: identity.walletId,
+                branchId,
+                pointsDelta,
+                balanceBefore: account.data.balancePoints,
+                balanceAfter: nextBalance,
+                reason,
+                actor: actorSnapshot(actor),
+                actorId: actor.id,
+                actorUid: actor.uid,
+                createdAt: FieldValue.serverTimestamp(),
+                immutable: true,
+            });
             return transaction;
         });
     });
@@ -432,16 +464,22 @@ function registerWalletFunctions(exports, deps) {
         const limit = Math.min(Math.max(requestedLimit || 50, 1), 100);
         const typeFilter = cleanText(payload.type, 60).toLowerCase();
         const statusFilter = cleanText(payload.status, 60).toLowerCase();
-        const snap = await db.collection(WALLET_TRANSACTIONS)
+        const startAfterDocId = cleanText(payload.startAfterDocId, 180);
+        let listQuery = db.collection(WALLET_TRANSACTIONS)
             .where("walletId", "==", identity.walletId)
-            .orderBy("createdAt", "desc")
-            .limit(200)
-            .get();
+            .orderBy("createdAt", "desc");
+        if (startAfterDocId) {
+            const cursorSnap = await db.collection(WALLET_TRANSACTIONS).doc(startAfterDocId).get();
+            if (cursorSnap.exists && cleanText((cursorSnap.data() || {}).walletId, 180) === identity.walletId) {
+                listQuery = listQuery.startAfter(cursorSnap);
+            }
+        }
+        const snap = await listQuery.limit(200).get();
         const rows = snap.docs
             .map((doc) => ({ id: doc.id, ...(doc.data() || {}) }))
             .filter((row) => !typeFilter || cleanText(row.type, 60).toLowerCase() === typeFilter)
             .filter((row) => !statusFilter || cleanText(row.status, 60).toLowerCase() === statusFilter)
-            .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt))
+            .sort((a, b) => (toMillis(b.createdAt) || safeInt(b.createdAtMs)) - (toMillis(a.createdAt) || safeInt(a.createdAtMs)))
             .slice(0, limit)
             .map((row) => {
                 const safe = safeFirestoreValue(row);
@@ -486,7 +524,19 @@ function registerWalletFunctions(exports, deps) {
             const settings = (await loadWalletSettingsAllowDisabled(tx)).settings;
             const opRef = transactionRef(operationId);
             const existing = await tx.get(opRef);
-            if (existing.exists) return existing.data() || {};
+            if (existing.exists) {
+                const exData = existing.data() || {};
+                if (cleanText(exData.reversalOfTransactionId, 180) !== transactionId) {
+                    throw new HttpsError("already-exists", "Operation ID already used for a different reversal.", {
+                        reason: "wallet_operation_id_collision",
+                    });
+                }
+                const exBranch = cleanText(exData.branchId, 120);
+                if (exBranch && actor.kind === "staff" && !canBypassBranch(actor.role)) {
+                    assertActorCanAccessBranch(actor, exBranch, "wallet_reverse_adjustment");
+                }
+                return exData;
+            }
 
             const originalRef = transactionRef(transactionId);
             const originalSnap = await tx.get(originalRef);
@@ -545,14 +595,14 @@ function registerWalletFunctions(exports, deps) {
                     metadata: {
                         reversalOfTransactionId: transactionId,
                         originalOperationId: cleanText(original.operationId || transactionId, 180),
-                        consumedExpiryLots: JSON.stringify(consumed.consumed || []),
+                        consumedExpiryLots: consumed.consumed || [],
                     },
                 }),
                 reversalOfTransactionId: transactionId,
             };
             tx.update(walletAccountRef(walletId), {
                 balancePoints: nextBalance,
-                availablePoints: nextBalance - account.heldPoints,
+                availablePoints: Math.max(0, nextBalance - account.heldPoints),
                 expiryLots: consumed.lots,
                 nextExpiryAt: nextExpiryDate(consumed.lots) || FieldValue.delete(),
                 lastTransactionAt: FieldValue.serverTimestamp(),
@@ -577,24 +627,71 @@ function registerWalletFunctions(exports, deps) {
         const branchId = cleanText(payload.branchId, 120);
         const actor = await actorFromRequest(request, { branchId, action: "wallet_create_hold", allowCustomer: true });
         requireWalletPaymentActor(actor, "wallet_create_hold");
+        if (actor.kind === "staff" && !branchId && !canBypassBranch(actor.role)) {
+            throw new HttpsError("invalid-argument", "Branch ID is required for staff wallet holds.", {
+                reason: "wallet_branch_required",
+            });
+        }
         const operationId = requiredOperationId(payload.operationId);
         const points = positiveInt(payload.points, "Redeem points");
-        const orderAmountMinor = nonNegativeInt(payload.orderAmountMinor, 0);
+        const clientOrderAmountMinor = nonNegativeInt(payload.orderAmountMinor, 0);
+        const requestedOrderId = cleanText(payload.orderId || payload.orderDraftId, 180);
+        const sourceApp = resolveHoldSourceApp(payload.sourceApp, actor);
         const identity = await resolveWalletIdentity(payload.customer || payload, actor, { requireSelfForCustomer: actor.kind === "customer" });
 
         return db.runTransaction(async (tx) => {
             const settings = (await loadWalletSettings(tx)).settings;
-            assertAppAllowed(settings, actor.kind === "customer" ? (payload.sourceApp || "user_app") : (payload.sourceApp || "pos"));
-            validateRedemptionCaps(points, orderAmountMinor, settings);
+            assertAppAllowed(settings, sourceApp);
             const opRef = transactionRef(operationId);
             const existing = await tx.get(opRef);
-            if (existing.exists) return existing.data() || {};
+            if (existing.exists) {
+                const exData = existing.data() || {};
+                if (cleanText(exData.walletId, 180) !== identity.walletId) {
+                    throw new HttpsError("already-exists", "Operation ID already used for a different wallet.", {
+                        reason: "wallet_operation_id_collision",
+                    });
+                }
+                const exBranch = cleanText(exData.branchId, 120);
+                if (exBranch && actor.kind === "staff" && !canBypassBranch(actor.role)) {
+                    assertActorCanAccessBranch(actor, exBranch, "wallet_create_hold");
+                }
+                return exData;
+            }
+
+            let authoritativeOrderAmountMinor = clientOrderAmountMinor;
+            if (requestedOrderId) {
+                const orderSnap = await tx.get(db.collection("Orders").doc(requestedOrderId));
+                if (orderSnap.exists) {
+                    const orderData = orderSnap.data() || {};
+                    const orderBranch = cleanText(orderData.branchId || firstFrom(orderData.branchIds), 120);
+                    if (branchId && orderBranch && orderBranch !== branchId && (actor.kind !== "staff" || !canBypassBranch(actor.role))) {
+                        throw new HttpsError("permission-denied", "Order does not belong to this branch.", {
+                            reason: "branch_denied",
+                        });
+                    }
+                    if (actor.kind === "customer") {
+                        verifyHoldMatchesOrder({ walletId: identity.walletId, branchId: orderBranch }, orderData, requestedOrderId);
+                    }
+                    const serverTotal = positiveAmount(
+                        orderData.totalAmount ?? orderData.grandTotal ?? orderData.total ?? orderData.amount
+                    );
+                    if (serverTotal > 0) {
+                        const orderCurr = cleanText(orderData.currency || settings.currency || "QAR", 10).toUpperCase();
+                        const divisor = currencyMinorDivisor(orderCurr);
+                        authoritativeOrderAmountMinor = Math.round(serverTotal * divisor);
+                    }
+                }
+            }
+            validateRedemptionCaps(points, authoritativeOrderAmountMinor, settings);
 
             const account = await readAccount(tx, identity, { createIfMissing: false });
             if (!account.exists) {
                 throw new HttpsError("not-found", "Wallet not found for this customer.", {
                     reason: "wallet_not_found",
                 });
+            }
+            if (actor.kind === "staff") {
+                assertActorCanAccessWalletAccount(actor, account.data, "wallet_create_hold");
             }
             if (account.data.status !== "active") {
                 throw new HttpsError("failed-precondition", "This wallet is not active.", {
@@ -609,7 +706,34 @@ function registerWalletFunctions(exports, deps) {
             }
             await assertDailyRedeemLimit(tx, identity.walletId, points, settings);
 
-            const holdId = safeDocId(payload.holdId || operationId, "wallet_hold");
+            const derivedHoldId = safeDocId(operationId, "wallet_hold");
+            const requestedHoldId = payload.holdId ? safeDocId(payload.holdId, "") : "";
+            const holdId = requestedHoldId && requestedHoldId === derivedHoldId ? requestedHoldId : derivedHoldId;
+            const existingHold = await tx.get(holdRef(holdId));
+            if (existingHold.exists) {
+                const existingHoldData = existingHold.data() || {};
+                if (cleanText(existingHoldData.operationId, 220) !== operationId) {
+                    throw new HttpsError("already-exists", "Wallet hold id collides with an existing hold.", {
+                        reason: "wallet_hold_id_collision",
+                    });
+                }
+                return {
+                    ...existingHoldData,
+                    holdId,
+                    points: safeInt(existingHoldData.points),
+                    valueMinor: safeInt(existingHoldData.valueMinor),
+                    expiresAt: existingHoldData.expiresAt ? new Date(toMillis(existingHoldData.expiresAt)).toISOString() : null,
+                };
+            }
+            if (requestedHoldId && requestedHoldId !== holdId) {
+                const customHoldSnap = await tx.get(holdRef(requestedHoldId));
+                if (customHoldSnap.exists && cleanText((customHoldSnap.data() || {}).operationId, 220) !== operationId) {
+                    throw new HttpsError("already-exists", "Requested wallet hold id is already in use.", {
+                        reason: "wallet_hold_id_collision",
+                    });
+                }
+            }
+
             const expiresAt = new Date(Date.now() + settings.holdTtlMinutes * 60 * 1000);
             const valueMinor = pointsToMinor(points, settings);
             const hold = {
@@ -623,8 +747,8 @@ function registerWalletFunctions(exports, deps) {
                 rateVersion: settings.currentRateVersion,
                 pointValueMinor: settings.pointValueMinor,
                 branchId,
-                orderDraftId: cleanText(payload.orderDraftId, 160),
-                sourceApp: cleanText(payload.sourceApp || (actor.kind === "customer" ? "user_app" : "pos"), 60),
+                orderDraftId: cleanText(payload.orderDraftId || payload.orderId, 160),
+                sourceApp,
                 status: "active",
                 createdAt: FieldValue.serverTimestamp(),
                 expiresAt,
@@ -645,7 +769,7 @@ function registerWalletFunctions(exports, deps) {
                 sourceApp: hold.sourceApp,
                 metadata: {
                     orderDraftId: hold.orderDraftId,
-                    orderAmountMinor,
+                    orderAmountMinor: authoritativeOrderAmountMinor,
                 },
             });
             tx.set(holdRef(holdId), hold);
@@ -661,15 +785,24 @@ function registerWalletFunctions(exports, deps) {
     });
 
     exports.walletCaptureRedemption = onCall(walletRuntimeOptions, async (request) => {
-        await requireWalletFeature("walletCaptureRedemption");
+        // Settlement/capture of an existing hold must remain allowed even if finance.wallet
+        // is turned off mid-checkout so customer points are never stranded.
         const payload = request.data || {};
         const actor = await actorFromRequest(request, { branchId: cleanText(payload.branchId, 120), action: "wallet_capture", allowCustomer: true });
         requireWalletPaymentActor(actor, "wallet_capture");
-        return captureHold(payload, actor);
+        const orderId = cleanText(payload.orderId, 180);
+        let orderContext = null;
+        if (orderId) {
+            const orderSnap = await db.collection("Orders").doc(orderId).get();
+            if (orderSnap.exists) {
+                orderContext = { orderId, order: orderSnap.data() || {} };
+            }
+        }
+        return captureHold(payload, actor, { orderContext });
     });
 
     async function captureHold(payload, actor, options = {}) {
-        const { allowExpired = false } = options;
+        const { allowExpired = false, orderContext = null } = options;
         const operationId = requiredOperationId(payload.operationId);
         const holdId = cleanText(payload.holdId, 180);
         if (!holdId) {
@@ -681,7 +814,16 @@ function registerWalletFunctions(exports, deps) {
             const settings = (await loadWalletSettingsAllowDisabled(tx)).settings;
             const opRef = transactionRef(operationId);
             const existing = await tx.get(opRef);
-            if (existing.exists) return existing.data() || {};
+            if (existing.exists) {
+                const exData = existing.data() || {};
+                if (cleanText(exData.holdId, 180) !== holdId) {
+                    throw new HttpsError("already-exists", "Operation ID already used for a different hold.", {
+                        reason: "wallet_operation_id_collision",
+                    });
+                }
+                assertHoldOwnership(exData, actor, "wallet_capture");
+                return exData;
+            }
             const holdSnap = await tx.get(holdRef(holdId));
             if (!holdSnap.exists) {
                 throw new HttpsError("not-found", "Wallet hold was not found.", {
@@ -690,6 +832,9 @@ function registerWalletFunctions(exports, deps) {
             }
             const hold = holdSnap.data() || {};
             assertHoldOwnership(hold, actor, "wallet_capture");
+            if (orderContext && orderContext.order) {
+                verifyHoldMatchesOrder(hold, orderContext.order, orderContext.orderId || payload.orderId || "");
+            }
             if (hold.status === "captured") {
                 return {
                     ok: true,
@@ -754,27 +899,38 @@ function registerWalletFunctions(exports, deps) {
             tx.update(walletAccountRef(hold.walletId), {
                 balancePoints: nextBalance,
                 heldPoints: nextHeld,
-                availablePoints: nextBalance - nextHeld,
+                availablePoints: Math.max(0, nextBalance - nextHeld),
                 expiryLots: consumed.lots,
                 nextExpiryAt: nextExpiryDate(consumed.lots) || FieldValue.delete(),
                 lastTransactionAt: FieldValue.serverTimestamp(),
                 updatedAt: FieldValue.serverTimestamp(),
             });
+            const captureOrderId = cleanText(payload.orderId || hold.orderId, 180);
             tx.update(holdRef(holdId), {
                 status: "captured",
                 capturedAt: FieldValue.serverTimestamp(),
                 captureOperationId: operationId,
-                orderId: cleanText(payload.orderId, 180),
+                orderId: captureOrderId,
                 orderIds: normalizeIdList(payload.orderIds),
                 updatedAt: FieldValue.serverTimestamp(),
             });
+            if (captureOrderId) {
+                const orderRef = db.collection("Orders").doc(captureOrderId);
+                const orderSnap = await tx.get(orderRef);
+                if (orderSnap.exists) {
+                    tx.update(orderRef, {
+                        walletCaptureStatus: "captured",
+                        walletCapturedAt: FieldValue.serverTimestamp(),
+                    });
+                }
+            }
             tx.set(opRef, transaction);
             return transaction;
         });
     }
 
     exports.walletReleaseRedemptionHold = onCall(walletRuntimeOptions, async (request) => {
-        await requireWalletFeature("walletReleaseRedemptionHold");
+        // Allow releasing an in-flight hold even when finance.wallet is disabled mid-hold.
         const payload = request.data || {};
         const actor = await actorFromRequest(request, { branchId: cleanText(payload.branchId, 120), action: "wallet_release_hold", allowCustomer: true });
         requireWalletPaymentActor(actor, "wallet_release_hold");
@@ -793,7 +949,16 @@ function registerWalletFunctions(exports, deps) {
             const settings = (await loadWalletSettingsAllowDisabled(tx)).settings;
             const opRef = transactionRef(operationId);
             const existing = await tx.get(opRef);
-            if (existing.exists) return existing.data() || {};
+            if (existing.exists) {
+                const exData = existing.data() || {};
+                if (cleanText(exData.holdId, 180) !== holdId) {
+                    throw new HttpsError("already-exists", "Operation ID already used for a different hold.", {
+                        reason: "wallet_operation_id_collision",
+                    });
+                }
+                assertHoldOwnership(exData, actor, "wallet_release_hold");
+                return exData;
+            }
             const holdSnap = await tx.get(holdRef(holdId));
             if (!holdSnap.exists) {
                 return { ok: true, status: "missing", holdId };
@@ -808,6 +973,12 @@ function registerWalletFunctions(exports, deps) {
                 ? normalizeAccountData(accountSnap.data() || {}, hold.walletId)
                 : null;
             const points = safeInt(hold.points);
+            const lockedSettings = {
+                ...settings,
+                currency: hold.currency || settings.currency,
+                pointValueMinor: safeInt(hold.pointValueMinor) || settings.pointValueMinor,
+                currentRateVersion: safeInt(hold.rateVersion) || settings.currentRateVersion,
+            };
             const transaction = transactionPayload({
                 operationId,
                 type: "release",
@@ -818,7 +989,7 @@ function registerWalletFunctions(exports, deps) {
                 branchId: cleanText(payload.branchId || hold.branchId, 120),
                 pointsDelta: 0,
                 heldDelta: -points,
-                settings,
+                settings: lockedSettings,
                 holdId,
                 sourceApp: cleanText(hold.sourceApp || payload.sourceApp || "pos", 60),
                 reason: cleanText(payload.reason || status, 300),
@@ -827,7 +998,7 @@ function registerWalletFunctions(exports, deps) {
                 const nextHeld = Math.max(0, account.heldPoints - points);
                 tx.update(walletAccountRef(hold.walletId), {
                     heldPoints: nextHeld,
-                    availablePoints: account.balancePoints - nextHeld,
+                    availablePoints: Math.max(0, account.balancePoints - nextHeld),
                     updatedAt: FieldValue.serverTimestamp(),
                 });
             }
@@ -844,7 +1015,7 @@ function registerWalletFunctions(exports, deps) {
     }
 
     exports.walletRefundTransaction = onCall(walletRuntimeOptions, async (request) => {
-        await requireWalletFeature("walletRefundTransaction");
+        // Allow refunding already-captured holds even if finance.wallet was disabled later.
         const payload = request.data || {};
         const branchId = cleanText(payload.branchId, 120);
         const actor = await actorFromRequest(request, { branchId, action: "wallet_refund" });
@@ -867,7 +1038,16 @@ function registerWalletFunctions(exports, deps) {
             const settings = (await loadWalletSettingsAllowDisabled(tx)).settings;
             const opRef = transactionRef(operationId);
             const existing = await tx.get(opRef);
-            if (existing.exists) return existing.data() || {};
+            if (existing.exists) {
+                const exData = existing.data() || {};
+                if (cleanText(exData.holdId, 180) !== originalHoldId) {
+                    throw new HttpsError("already-exists", "Operation ID already used for a different hold refund.", {
+                        reason: "wallet_operation_id_collision",
+                    });
+                }
+                assertHoldOwnership(exData, actor, "wallet_refund");
+                return exData;
+            }
             const holdSnap = await tx.get(holdRef(originalHoldId));
             if (!holdSnap.exists || (holdSnap.data() || {}).status !== "captured") {
                 throw new HttpsError("failed-precondition", "Only captured wallet payments can be refunded.", {
@@ -878,6 +1058,28 @@ function registerWalletFunctions(exports, deps) {
             assertHoldOwnership(hold, actor, "wallet_refund");
             const alreadyRefunded = safeInt(hold.refundedPoints);
             const capturedPoints = safeInt(hold.points);
+            if (capturedPoints > 0 && alreadyRefunded >= capturedPoints) {
+                return {
+                    ok: true,
+                    status: "already_refunded",
+                    holdId: originalHoldId,
+                    walletId: hold.walletId,
+                    refundedPoints: alreadyRefunded,
+                };
+            }
+            const refundOrderId = cleanText(payload.orderId || hold.orderId, 180);
+            const refundedByOrder = hold.refundedByOrder && typeof hold.refundedByOrder === "object"
+                ? { ...hold.refundedByOrder }
+                : {};
+            if (refundOrderId && safeInt(refundedByOrder[refundOrderId]) > 0 && payload.points !== undefined) {
+                return {
+                    ok: true,
+                    status: "already_refunded_for_order",
+                    holdId: originalHoldId,
+                    orderId: refundOrderId,
+                    refundedPoints: safeInt(refundedByOrder[refundOrderId]),
+                };
+            }
             const requested = payload.points === undefined ? capturedPoints - alreadyRefunded : positiveInt(payload.points, "Refund points");
             if (requested <= 0 || requested + alreadyRefunded > capturedPoints) {
                 throw new HttpsError("failed-precondition", "Refund points exceed the captured wallet payment.", {
@@ -897,8 +1099,31 @@ function registerWalletFunctions(exports, deps) {
                     reason: "wallet_not_found",
                 });
             }
+            let consumedLotsForRefund = [];
+            if (hold.captureOperationId) {
+                const captureTxSnap = await tx.get(transactionRef(hold.captureOperationId));
+                if (captureTxSnap.exists) {
+                    const metaConsumed = captureTxSnap.data()?.metadata?.consumedExpiryLots;
+                    if (Array.isArray(metaConsumed)) {
+                        consumedLotsForRefund = metaConsumed;
+                    }
+                }
+            }
+            const lockedSettings = {
+                ...settings,
+                currency: hold.currency || settings.currency,
+                pointValueMinor: safeInt(hold.pointValueMinor) || settings.pointValueMinor,
+                currentRateVersion: safeInt(hold.rateVersion) || settings.currentRateVersion,
+            };
             const nextBalance = account.data.balancePoints + requested;
-            const lots = addExpiryLot(account.data.expiryLots, operationId, requested, settings);
+            const lots = restoreExpiryLots(
+                account.data.expiryLots,
+                operationId,
+                requested,
+                lockedSettings,
+                consumedLotsForRefund,
+                hold.capturedAt
+            );
             const transaction = transactionPayload({
                 operationId,
                 type: "refund",
@@ -908,23 +1133,27 @@ function registerWalletFunctions(exports, deps) {
                 actor,
                 branchId: branchId || cleanText(hold.branchId, 120),
                 pointsDelta: requested,
-                settings,
+                settings: lockedSettings,
                 holdId: originalHoldId,
                 sourceApp: "admin",
-                orderId: cleanText(payload.orderId || hold.orderId, 180),
+                orderId: refundOrderId,
                 orderIds: normalizeIdList(payload.orderIds || hold.orderIds),
                 reason: cleanText(payload.reason || "Wallet refund", 300),
             });
             tx.update(account.ref, {
                 balancePoints: nextBalance,
-                availablePoints: nextBalance - account.data.heldPoints,
+                availablePoints: Math.max(0, nextBalance - account.data.heldPoints),
                 expiryLots: lots,
                 nextExpiryAt: nextExpiryDate(lots) || FieldValue.delete(),
                 lastTransactionAt: FieldValue.serverTimestamp(),
                 updatedAt: FieldValue.serverTimestamp(),
             });
+            if (refundOrderId) {
+                refundedByOrder[refundOrderId] = safeInt(refundedByOrder[refundOrderId]) + requested;
+            }
             tx.update(holdRef(originalHoldId), {
                 refundedPoints: alreadyRefunded + requested,
+                refundedByOrder,
                 refundOperationIds: FieldValue.arrayUnion(operationId),
                 updatedAt: FieldValue.serverTimestamp(),
             });
@@ -938,27 +1167,46 @@ function registerWalletFunctions(exports, deps) {
         const actor = await actorFromRequest(request, { action: "wallet_diagnostics" });
         requireManager(actor, "wallet_diagnostics");
         const now = new Date();
-        const [activeHolds, expiredHolds, blockedAccounts, recentFailures, pendingCaptureOrders, failedCaptureOrders] = await Promise.all([
-            db.collection(WALLET_HOLDS).where("status", "==", "active").limit(50).get(),
-            db.collection(WALLET_HOLDS).where("status", "==", "active").where("expiresAt", "<=", now).limit(50).get(),
-            db.collection(WALLET_ACCOUNTS).where("status", "==", "blocked").limit(50).get(),
-            db.collection(WALLET_TRANSACTIONS).where("status", "in", ["failed", "rejected"]).limit(50).get().catch(() => ({ docs: [] })),
-            db.collection("Orders").where("walletCaptureStatus", "==", "pending").limit(50).get().catch(() => ({ docs: [] })),
-            db.collection("Orders").where("walletCaptureStatus", "==", "failed").limit(50).get().catch(() => ({ docs: [] })),
+        const errors = [];
+        const safeDiagQuery = async (label, promise) => {
+            try {
+                return await promise;
+            } catch (error) {
+                const msg = cleanText(error?.message || String(error), 240);
+                logger.warn("[Wallet] Diagnostics query failed", { label, error: msg });
+                errors.push({ query: label, error: msg });
+                return { size: 0, docs: [] };
+            }
+        };
+        const [activeHolds, expiredHolds, blockedAccounts, recentFailures, pendingCaptureOrders, failedCaptureOrders, permanentFailureOrders] = await Promise.all([
+            safeDiagQuery("activeHolds", db.collection(WALLET_HOLDS).where("status", "==", "active").limit(50).get()),
+            safeDiagQuery("expiredHolds", db.collection(WALLET_HOLDS).where("status", "==", "active").where("expiresAt", "<=", now).limit(50).get()),
+            safeDiagQuery("blockedAccounts", db.collection(WALLET_ACCOUNTS).where("status", "==", "blocked").limit(50).get()),
+            safeDiagQuery("recentFailures", db.collection(WALLET_TRANSACTIONS).where("status", "in", ["failed", "rejected"]).limit(50).get()),
+            safeDiagQuery("pendingCaptureOrders", db.collection("Orders").where("walletCaptureStatus", "==", "pending").limit(50).get()),
+            safeDiagQuery("failedCaptureOrders", db.collection("Orders").where("walletCaptureStatus", "==", "failed").limit(50).get()),
+            safeDiagQuery("permanentFailureOrders", db.collection("Orders").where("walletCaptureStatus", "==", "permanent_failure").limit(50).get()),
         ]);
         return {
-            activeHolds: activeHolds.size,
-            staleHolds: expiredHolds.size,
-            blockedAccounts: blockedAccounts.size,
-            failedTransactions: recentFailures.size || 0,
-            pendingCaptureOrders: pendingCaptureOrders.size || 0,
-            failedCaptureOrders: failedCaptureOrders.size || 0,
+            activeHolds: activeHolds.size || activeHolds.docs.length,
+            staleHolds: expiredHolds.size || expiredHolds.docs.length,
+            blockedAccounts: blockedAccounts.size || blockedAccounts.docs.length,
+            failedTransactions: recentFailures.size || recentFailures.docs.length,
+            pendingCaptureOrders: pendingCaptureOrders.size || pendingCaptureOrders.docs.length,
+            failedCaptureOrders: failedCaptureOrders.size || failedCaptureOrders.docs.length,
+            permanentFailureOrders: permanentFailureOrders.size || permanentFailureOrders.docs.length,
             staleHoldRows: expiredHolds.docs.map((doc) => ({ id: doc.id, ...safeFirestoreValue(doc.data()) })),
             pendingCaptureRows: pendingCaptureOrders.docs.map((doc) => ({
                 id: doc.id,
                 walletHoldIds: walletHoldIdsFromOrder(doc.data() || {}),
                 walletCaptureStatus: cleanText((doc.data() || {}).walletCaptureStatus, 40),
             })),
+            permanentFailureRows: permanentFailureOrders.docs.map((doc) => ({
+                id: doc.id,
+                walletHoldIds: walletHoldIdsFromOrder(doc.data() || {}),
+                walletCaptureLastError: cleanText((doc.data() || {}).walletCaptureLastError, 240),
+            })),
+            errors,
         };
     });
 
@@ -971,7 +1219,6 @@ function registerWalletFunctions(exports, deps) {
             const data = after.data() || {};
             if (!walletHoldIdsFromOrder(data).length) return null;
             if (cleanText(data.walletCaptureStatus, 40) === "captured" && !isRefundedOrder(data) && !isCancelledOrder(data)) return null;
-            if (!(await safeFeatureEnabled("onWalletPaidOrderWritten"))) return null;
             return settleWalletOrder(after.ref, orderId, data, "order_trigger");
         }
     );
@@ -979,8 +1226,7 @@ function registerWalletFunctions(exports, deps) {
     exports.walletHoldCleanupSweep = onSchedule(
         walletScheduleOptions("every 10 minutes"),
         async () => {
-            if (!(await safeFeatureEnabled("walletHoldCleanupSweep"))) return null;
-            const now = new Date();
+            const now = new Date(Date.now() - 2 * 60 * 1000);
             const snap = await db.collection(WALLET_HOLDS)
                 .where("status", "==", "active")
                 .where("expiresAt", "<=", now)
@@ -989,11 +1235,29 @@ function registerWalletFunctions(exports, deps) {
             let released = 0;
             for (const doc of snap.docs) {
                 try {
-                    const linkedOrders = await db.collection("Orders")
-                        .where("walletHoldIds", "array-contains", doc.id)
-                        .limit(5)
-                        .get();
-                    const paidLinkedOrder = linkedOrders.docs.find((orderDoc) => isPaidOrder(orderDoc.data() || {}) && !isRefundedOrder(orderDoc.data() || {}));
+                    const holdData = doc.data() || {};
+                    const [byArray, bySingle, byCaptureArray, directOrderSnap] = await Promise.all([
+                        db.collection("Orders").where("walletHoldIds", "array-contains", doc.id).limit(5).get(),
+                        db.collection("Orders").where("walletHoldId", "==", doc.id).limit(5).get().catch(() => ({ docs: [] })),
+                        db.collection("Orders").where("walletCaptureHoldIds", "array-contains", doc.id).limit(5).get().catch(() => ({ docs: [] })),
+                        holdData.orderId
+                            ? db.collection("Orders").doc(cleanText(holdData.orderId, 180)).get().catch(() => null)
+                            : Promise.resolve(null),
+                    ]);
+                    const candidateDocs = new Map();
+                    for (const orderSnap of [...byArray.docs, ...bySingle.docs, ...byCaptureArray.docs]) {
+                        candidateDocs.set(orderSnap.id, orderSnap);
+                    }
+                    if (directOrderSnap && directOrderSnap.exists) {
+                        candidateDocs.set(directOrderSnap.id, directOrderSnap);
+                    }
+                    const paidLinkedOrder = [...candidateDocs.values()].find((orderDoc) => {
+                        const orderData = orderDoc.data() || {};
+                        return walletHoldIdsFromOrder(orderData).includes(doc.id) &&
+                            isPaidOrder(orderData) &&
+                            !isRefundedOrder(orderData) &&
+                            !isCancelledOrder(orderData);
+                    });
                     if (paidLinkedOrder) {
                         await settleWalletOrder(paidLinkedOrder.ref, paidLinkedOrder.id, paidLinkedOrder.data() || {}, "hold_cleanup");
                         continue;
@@ -1016,7 +1280,6 @@ function registerWalletFunctions(exports, deps) {
     exports.walletPendingCaptureSweep = onSchedule(
         walletScheduleOptions("every 15 minutes"),
         async () => {
-            if (!(await safeFeatureEnabled("walletPendingCaptureSweep"))) return null;
             const snapshots = await Promise.all([
                 db.collection("Orders").where("walletCaptureStatus", "==", "pending").limit(50).get(),
                 db.collection("Orders").where("walletCaptureStatus", "==", "failed").limit(50).get(),
@@ -1174,7 +1437,7 @@ function registerWalletFunctions(exports, deps) {
                     orderId,
                     orderIds: [orderId],
                     sourceApp: "pos",
-                }, actor, { allowExpired: true });
+                }, actor, { allowExpired: true, orderContext: { orderId, order } });
                 operations.push(operationId);
             } catch (error) {
                 failures.push({
@@ -1203,6 +1466,32 @@ function registerWalletFunctions(exports, deps) {
             update.walletCaptureOperationIds = FieldValue.arrayUnion(...operations);
         }
         await orderRef.set(update, { merge: true });
+        if (failures.length && nextFailureStatus === "permanent_failure") {
+            const alertMessage = `Wallet capture permanently failed for order ${orderId} after ${nextAttempts} attempts: ${failures[0].message}`;
+            logger.error("[Wallet] Permanent capture failure", { orderId, branchId, failures });
+            await Promise.allSettled([
+                db.collection(AUDIT_LOGS).add({
+                    action: "wallet_capture_permanent_failure",
+                    orderId,
+                    branchId,
+                    holdIds,
+                    attempts: nextAttempts,
+                    failures,
+                    createdAt: FieldValue.serverTimestamp(),
+                    immutable: true,
+                }),
+                db.collection(APP_NOTIFICATIONS).add({
+                    type: "wallet_capture_permanent_failure",
+                    severity: "critical",
+                    title: "Wallet Capture Permanent Failure",
+                    message: alertMessage,
+                    orderId,
+                    branchId,
+                    read: false,
+                    createdAt: FieldValue.serverTimestamp(),
+                }),
+            ]);
+        }
         return { orderId, status: update.walletCaptureStatus, operations, failures };
     }
 
@@ -1215,19 +1504,51 @@ function registerWalletFunctions(exports, deps) {
 
     async function assertDailyRedeemLimit(tx, walletId, points, settings) {
         if (!settings.maxDailyRedeemPoints) return;
-        const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
-        const snap = await tx.get(
-            db.collection(WALLET_TRANSACTIONS)
-                .where("walletId", "==", walletId)
-                .where("type", "==", "capture")
-                .where("createdAt", ">=", since)
-                .limit(100)
+        const nowMs = Date.now();
+        const since = new Date(nowMs - 24 * 60 * 60 * 1000);
+        const [captureSnap, refundSnap, activeHoldSnap] = await Promise.all([
+            tx.get(
+                db.collection(WALLET_TRANSACTIONS)
+                    .where("walletId", "==", walletId)
+                    .where("type", "==", "capture")
+                    .where("createdAt", ">=", since)
+                    .limit(250)
+            ),
+            tx.get(
+                db.collection(WALLET_TRANSACTIONS)
+                    .where("walletId", "==", walletId)
+                    .where("type", "==", "refund")
+                    .where("createdAt", ">=", since)
+                    .limit(250)
+            ),
+            tx.get(
+                db.collection(WALLET_HOLDS)
+                    .where("walletId", "==", walletId)
+                    .where("status", "==", "active")
+                    .limit(250)
+            ),
+        ]);
+        const capturedPoints = captureSnap.docs.reduce(
+            (sum, doc) => sum + Math.abs(safeInt((doc.data() || {}).pointsDelta)),
+            0
         );
-        const used = snap.docs.reduce((sum, doc) => sum + Math.abs(safeInt((doc.data() || {}).pointsDelta)), 0);
+        const refundedPoints = refundSnap.docs.reduce(
+            (sum, doc) => sum + Math.max(0, safeInt((doc.data() || {}).pointsDelta)),
+            0
+        );
+        const heldPoints = activeHoldSnap.docs.reduce((sum, doc) => {
+            const data = doc.data() || {};
+            const expMs = toMillis(data.expiresAt);
+            if (expMs > 0 && expMs <= nowMs) return sum;
+            return sum + Math.max(0, safeInt(data.points));
+        }, 0);
+        const used = Math.max(0, capturedPoints - refundedPoints) + heldPoints;
         if (used + points > settings.maxDailyRedeemPoints) {
             throw new HttpsError("failed-precondition", "Daily wallet redemption limit reached.", {
                 reason: "wallet_daily_limit_reached",
                 used,
+                capturedPoints,
+                heldPoints,
                 requested: points,
                 limit: settings.maxDailyRedeemPoints,
             });
@@ -1242,6 +1563,7 @@ function registerWalletFunctions(exports, deps) {
             const nowMs = Date.now();
             const lots = Array.isArray(account.expiryLots) ? account.expiryLots : [];
             let expired = 0;
+            const expiredLotIds = [];
             const remainingLots = [];
             for (const lot of lots) {
                 const points = safeInt(lot.pointsRemaining);
@@ -1249,6 +1571,7 @@ function registerWalletFunctions(exports, deps) {
                 const expiresAt = toMillis(lot.expiresAt);
                 if (expiresAt > 0 && expiresAt <= nowMs) {
                     expired += points;
+                    expiredLotIds.push(cleanText(lot.lotId || `${lot.sourceOperationId}_${expiresAt}`, 180));
                 } else {
                     remainingLots.push(lot);
                 }
@@ -1257,19 +1580,35 @@ function registerWalletFunctions(exports, deps) {
                 tx.update(accountRef, { nextExpiryAt: nextExpiryDate(remainingLots) || FieldValue.delete() });
                 return { points: 0 };
             }
+            expiredLotIds.sort();
+            const lotKeyHash = crypto.createHash("sha256").update(expiredLotIds.join("|")).digest("hex").slice(0, 12);
+            const operationId = `wallet_expiry_${accountRef.id}_${new Date(nowMs).toISOString().slice(0, 10)}_${lotKeyHash}`;
+            const opRef = transactionRef(operationId);
+            const existingOp = await tx.get(opRef);
+            if (existingOp.exists) {
+                return { points: 0, alreadyExpired: true, operationId };
+            }
             const expirableAvailable = Math.max(0, account.balancePoints - account.heldPoints);
             const pointsToExpire = Math.min(expired, expirableAvailable);
-            const operationId = `wallet_expiry_${accountRef.id}_${new Date().toISOString().slice(0, 10)}`;
+            const deferredHeldPoints = expired - pointsToExpire;
+            if (deferredHeldPoints > 0) {
+                remainingLots.push({
+                    lotId: `held_deferred_${new Date(nowMs).toISOString().slice(0, 10)}`,
+                    sourceOperationId: operationId,
+                    pointsRemaining: deferredHeldPoints,
+                    expiresAt: new Date(nowMs),
+                });
+            }
             const nextBalance = account.balancePoints - pointsToExpire;
             tx.update(accountRef, {
                 balancePoints: nextBalance,
-                availablePoints: nextBalance - account.heldPoints,
+                availablePoints: Math.max(0, nextBalance - account.heldPoints),
                 expiryLots: remainingLots,
                 nextExpiryAt: nextExpiryDate(remainingLots) || FieldValue.delete(),
                 lastTransactionAt: FieldValue.serverTimestamp(),
                 updatedAt: FieldValue.serverTimestamp(),
             });
-            tx.set(transactionRef(operationId), transactionPayload({
+            tx.set(opRef, transactionPayload({
                 operationId,
                 type: "expiry",
                 status: "applied",
@@ -1280,19 +1619,20 @@ function registerWalletFunctions(exports, deps) {
                 settings,
                 sourceApp: "system",
                 reason: "points_expired",
+                metadata: { expiredLotIds },
             }), { merge: false });
-            return { points: pointsToExpire };
+            return { points: pointsToExpire, operationId };
         });
     }
 }
 
 function canBypassBranch(role) {
-    return ["dev_admin", "super_admin", "superadmin"].includes(role);
+    return ["dev_admin", "devadmin", "developer", "super_admin", "superadmin", "owner", "master"].includes(role);
 }
 
 function canManageWallet(actor) {
     const role = actor.role || "";
-    if (["dev_admin", "super_admin", "superadmin", "branch_admin", "branchadmin", "branch_manager", "branchmanager", "manager"].includes(role)) {
+    if (["dev_admin", "devadmin", "developer", "super_admin", "superadmin", "admin", "owner", "master", "branch_admin", "branchadmin", "branch_manager", "branchmanager", "manager"].includes(role)) {
         return true;
     }
     return hasPermission(actor.permissions, ["canManageWallet", "wallet", "finance.wallet"]);
@@ -1332,7 +1672,9 @@ function assertHoldOwnership(hold = {}, actor = {}, action = "wallet_hold_action
         const role = cleanText(actor.role, 80);
         if (["super_admin", "superadmin", "dev_admin"].includes(role)) return;
         const holdBranch = cleanText(hold.branchId, 120);
-        if (!holdBranch) return;
+        if (!holdBranch) {
+            throw new ErrorWithReason("Wallet hold is missing branch assignment.", "branch_denied", "permission-denied", { action });
+        }
         const actorBranches = new Set(normalizeUnique(actor.branchIds));
         if (actorBranches.has(holdBranch)) return;
         throw new ErrorWithReason("You do not have access to this branch wallet hold.", "branch_denied", "permission-denied", { action });
@@ -1347,7 +1689,7 @@ function assertHoldOwnership(hold = {}, actor = {}, action = "wallet_hold_action
         const actorPhone = normalizePhone(actor.phone || actor.auth?.token?.phone_number);
         if (actorPhone) candidateWallets.push(walletIdFor("phone", actorPhone));
         const actorEmail = normalizeEmail(actor.email || actor.auth?.token?.email);
-        if (actorEmail) candidateWallets.push(walletIdFor("email", actorEmail));
+        if (actorEmail && actor.auth?.token?.email_verified === true) candidateWallets.push(walletIdFor("email", actorEmail));
 
         if (hold.walletId && candidateWallets.includes(hold.walletId)) return;
         throw new ErrorWithReason("You do not have permission to act on another customer's wallet hold.", "wallet_hold_permission_denied", "permission-denied", { action });
@@ -1358,10 +1700,108 @@ function assertHoldOwnership(hold = {}, actor = {}, action = "wallet_hold_action
 function assertActorCanAccessWalletAccount(actor, account, action) {
     if (actor.kind !== "staff" || canBypassBranch(actor.role || "")) return;
     const accountBranches = normalizeUnique(account.branchIds);
-    if (!accountBranches.length) return;
+    if (!accountBranches.length) {
+        throw new ErrorWithReason("Wallet account has no branch assignment.", "branch_denied", "permission-denied", { action });
+    }
     const actorBranches = new Set(normalizeUnique(actor.branchIds));
     if (accountBranches.some((branchId) => actorBranches.has(branchId))) return;
     throw new ErrorWithReason("You do not have access to this wallet.", "branch_denied", "permission-denied");
+}
+
+function selectAndVerifyWalletIdentity(input = {}, actor = {}, { allowCreate = false, requireSelfForCustomer = true } = {}) {
+    const phone = normalizePhone(input.phone || input.customerPhone || input.mobile || input.customer?.phone);
+    const email = normalizeEmail(input.email || input.customerEmail || input.customer?.email);
+    const uid = cleanText(input.uid || input.customerUid || input.userId, 128);
+    const name = cleanText(input.name || input.customerName || input.customer?.name || actor.name || "Customer", 120);
+    const candidate = phone
+        ? { type: "phone", value: phone }
+        : uid
+            ? { type: "uid", value: uid }
+            : email
+                ? { type: "email", value: email }
+                : null;
+    if (!candidate) {
+        throw new ErrorWithReason("Customer phone, UID, or email is required.", "wallet_identity_required", "invalid-argument");
+    }
+
+    if (actor.kind === "customer" && requireSelfForCustomer) {
+        const token = actor.auth?.token || {};
+        const actorPhone = normalizePhone(token.phone_number);
+        const actorEmail = normalizeEmail(token.email);
+        const actorUid = cleanText(actor.auth?.uid || actor.uid, 128);
+        let matches = false;
+        if (candidate.type === "phone") {
+            matches = Boolean(actorPhone && candidate.value === actorPhone);
+        } else if (candidate.type === "uid") {
+            matches = Boolean(actorUid && candidate.value === actorUid);
+        } else if (candidate.type === "email") {
+            matches = Boolean(actorEmail && token.email_verified === true && candidate.value === actorEmail);
+        }
+        if (!matches) {
+            throw new ErrorWithReason("You can only use your own wallet.", "wallet_customer_identity_mismatch", "permission-denied");
+        }
+    }
+
+    const walletId = walletIdFor(candidate.type, candidate.value);
+    return {
+        walletId,
+        customerKey: `${candidate.type}:${candidate.value}`,
+        identityType: candidate.type,
+        normalizedPhone: phone,
+        email,
+        uid,
+        displayName: name,
+        allowCreate,
+    };
+}
+
+function verifyHoldMatchesOrder(hold = {}, order = {}, orderId = "") {
+    const holdBranch = cleanText(hold.branchId, 120);
+    const orderBranch = cleanText(order.branchId || firstFrom(order.branchIds), 120);
+    if (holdBranch && orderBranch && holdBranch !== orderBranch) {
+        throw new ErrorWithReason("Wallet hold branch does not match order branch.", "wallet_hold_branch_mismatch", "permission-denied");
+    }
+
+    const holdDraftId = cleanText(hold.orderDraftId, 160);
+    if (holdDraftId) {
+        const orderDraftCandidates = [
+            cleanText(order.orderDraftId, 160),
+            cleanText(order.draftId, 160),
+            cleanText(order.clientOrderId, 160),
+            cleanText(orderId, 160),
+        ].filter(Boolean);
+        if (orderDraftCandidates.length && !orderDraftCandidates.includes(holdDraftId)) {
+            throw new ErrorWithReason("Wallet hold does not belong to this order draft.", "wallet_hold_order_draft_mismatch", "permission-denied");
+        }
+    }
+
+    const holdWalletId = cleanText(hold.walletId, 200);
+    const orderWalletCandidates = new Set();
+    const orderPhone = normalizePhone(order.customerPhone || order.phone || order.customer?.phone);
+    if (orderPhone) orderWalletCandidates.add(walletIdFor("phone", orderPhone));
+    for (const rawUid of [order.customerUid, order.userId, order.uid, order.customerId, order.customer?.uid]) {
+        const cleanedUid = cleanText(rawUid, 128);
+        if (cleanedUid) orderWalletCandidates.add(walletIdFor("uid", cleanedUid));
+    }
+    const orderEmail = normalizeEmail(order.customerEmail || order.email || order.customer?.email);
+    if (orderEmail) orderWalletCandidates.add(walletIdFor("email", orderEmail));
+
+    if (orderWalletCandidates.size > 0 && holdWalletId && !orderWalletCandidates.has(holdWalletId)) {
+        throw new ErrorWithReason("Wallet hold customer does not match order customer.", "wallet_hold_customer_mismatch", "permission-denied");
+    }
+}
+
+function resolveHoldSourceApp(rawSourceApp, actor = {}) {
+    const normalized = cleanText(rawSourceApp || "", 60).toLowerCase();
+    const key = normalized === "user" ? "user_app" : normalized;
+    if (actor.kind === "customer") {
+        if (!key) return "user_app";
+        if (key === "user_app" || key === "qr") return key;
+        throw new ErrorWithReason("Customers cannot redeem using this source app.", "wallet_source_app_denied", "permission-denied");
+    }
+    if (!key) return "pos";
+    if (["pos", "admin", "user_app", "qr"].includes(key)) return key;
+    throw new ErrorWithReason("Invalid wallet source app.", "wallet_source_app_invalid", "invalid-argument");
 }
 
 function canReverseManualCredit(transaction = {}) {
@@ -1411,7 +1851,10 @@ function validateRedemptionCaps(points, orderAmountMinor, settings) {
     if (settings.maxRedeemPointsPerOrder && points > settings.maxRedeemPointsPerOrder) {
         throw new ErrorWithReason("Wallet redemption exceeds the per-order limit.", "wallet_order_limit_exceeded");
     }
-    if (orderAmountMinor > 0 && settings.maxRedeemPercent < 100) {
+    if (settings.maxRedeemPercent < 100) {
+        if (orderAmountMinor <= 0) {
+            throw new ErrorWithReason("Order amount is required when maximum redemption percentage is below 100%.", "wallet_order_amount_required", "invalid-argument");
+        }
         const maxValueMinor = Math.floor((orderAmountMinor * settings.maxRedeemPercent) / 100);
         if (pointsToMinor(points, settings) > maxValueMinor) {
             throw new ErrorWithReason("Wallet redemption exceeds the allowed percentage for this order.", "wallet_percent_limit_exceeded");
@@ -1537,11 +1980,58 @@ function consumeExpiryLots(lots, points) {
         }
         const take = Math.min(lot.pointsRemaining, remaining);
         remaining -= take;
-        consumed.push({ lotId: lot.lotId, points: take });
+        consumed.push({ lotId: lot.lotId, points: take, expiresAt: lot.expiresAt || null });
         const left = lot.pointsRemaining - take;
         if (left > 0) next.push({ ...lot, pointsRemaining: left });
     }
     return { lots: compactLots(next), consumed, remaining };
+}
+
+function restoreExpiryLots(lots, operationId, points, settings, consumedLots = [], fallbackCapturedAt = null) {
+    const next = Array.isArray(lots) ? lots.map(normalizeLot).filter((lot) => lot.pointsRemaining > 0) : [];
+    if (!Array.isArray(consumedLots) || consumedLots.length === 0) {
+        if (settings.expiryEnabled && settings.expiryDays > 0) {
+            const baseMs = toMillis(fallbackCapturedAt) || Date.now();
+            next.push({
+                lotId: safeDocId(`lot_${operationId}`, "lot"),
+                sourceOperationId: operationId,
+                pointsRemaining: points,
+                createdAt: new Date(),
+                expiresAt: new Date(baseMs + settings.expiryDays * 24 * 60 * 60 * 1000),
+            });
+        }
+        return compactLots(next);
+    }
+
+    let remaining = points;
+    consumedLots.forEach((entry, index) => {
+        if (remaining <= 0) return;
+        const restorePoints = Math.min(safeInt(entry?.points), remaining);
+        if (restorePoints <= 0) return;
+        remaining -= restorePoints;
+        const originalExpiresAt = entry?.expiresAt || null;
+        if (originalExpiresAt || (settings.expiryEnabled && settings.expiryDays > 0)) {
+            const fallbackBaseMs = toMillis(fallbackCapturedAt) || Date.now();
+            next.push({
+                lotId: safeDocId(`lot_${operationId}_${index}`, "lot"),
+                sourceOperationId: operationId,
+                pointsRemaining: restorePoints,
+                createdAt: new Date(),
+                expiresAt: originalExpiresAt || new Date(fallbackBaseMs + settings.expiryDays * 24 * 60 * 60 * 1000),
+            });
+        }
+    });
+    if (remaining > 0 && settings.expiryEnabled && settings.expiryDays > 0) {
+        const fallbackBaseMs = toMillis(fallbackCapturedAt) || Date.now();
+        next.push({
+            lotId: safeDocId(`lot_${operationId}_rem`, "lot"),
+            sourceOperationId: operationId,
+            pointsRemaining: remaining,
+            createdAt: new Date(),
+            expiresAt: new Date(fallbackBaseMs + settings.expiryDays * 24 * 60 * 60 * 1000),
+        });
+    }
+    return compactLots(next);
 }
 
 function compactLots(lots) {
@@ -1591,6 +2081,7 @@ function transactionPayload({
         customerName: cleanText(account.displayName, 120),
         customerPhone: normalizePhone(account.normalizedPhone),
         customerEmail: normalizeEmail(account.email),
+        linkedUid: cleanText(account.linkedUid || account.uid || "", 128),
         pointsDelta,
         heldDelta,
         valueMinor,
@@ -1608,7 +2099,10 @@ function transactionPayload({
         actor: actorSnapshot(actor),
         actorId: actor.id,
         actorUid: actor.uid,
-        createdAt: new Date(),
+        createdAt: WalletFieldValue && typeof WalletFieldValue.serverTimestamp === "function"
+            ? WalletFieldValue.serverTimestamp()
+            : new Date(),
+        createdAtMs: Date.now(),
     };
 }
 
@@ -1634,6 +2128,11 @@ function systemActor() {
         branchIds: [],
         permissions: {},
     };
+}
+
+function currencyMinorDivisor(currency = "QAR") {
+    const code = cleanText(currency || "QAR", 10).toUpperCase();
+    return ["KWD", "BHD", "OMR", "JOD", "TND"].includes(code) ? 1000 : 100;
 }
 
 function pointsToMinor(points, settings) {
@@ -1666,9 +2165,11 @@ function walletHoldIdsFromOrder(order = {}) {
     };
     visit(order.walletHoldIds);
     visit(order.walletCaptureHoldIds);
+    visit(order.walletPendingHoldIds);
     visit(order.walletHoldId);
     visit(order.paymentParts);
     visit(order.payments);
+    visit(order.splits);
     visit(order.payment);
     return [...ids].sort();
 }
@@ -1678,7 +2179,14 @@ function isPaidOrder(order = {}) {
     return order.isPaid === true ||
         paymentStatus === "paid" ||
         paymentStatus === "settled" ||
-        safeInt(order.paidAmount || order.amountPaid || order.collectedAmount) > 0;
+        positiveAmount(order.paidAmount) > 0 ||
+        positiveAmount(order.amountPaid) > 0 ||
+        positiveAmount(order.collectedAmount) > 0;
+}
+
+function positiveAmount(value) {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 function isCancelledOrder(order = {}) {
@@ -1809,14 +2317,22 @@ module.exports = {
         normalizeSettings,
         walletIdFor,
         consumeExpiryLots,
+        restoreExpiryLots,
         addExpiryLot,
+        currencyMinorDivisor,
         pointsToMinor,
         normalizePhone,
         normalizeEmail,
         walletHoldIdsFromOrder,
         isPaidOrder,
+        positiveAmount,
         canReverseManualCredit,
         assertHoldOwnership,
+        assertActorCanAccessWalletAccount,
+        selectAndVerifyWalletIdentity,
+        verifyHoldMatchesOrder,
+        resolveHoldSourceApp,
+        validateRedemptionCaps,
         canUsePos,
     },
 };

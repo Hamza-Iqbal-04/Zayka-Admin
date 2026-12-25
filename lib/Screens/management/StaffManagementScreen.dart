@@ -147,6 +147,7 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
 
     return ResponsiveLayout(
       mobile: _buildMobileLayout(context, userScope, branchFilter),
+      tablet: const StaffManagementScreenLarge(),
       desktop: const StaffManagementScreenLarge(),
     );
   }

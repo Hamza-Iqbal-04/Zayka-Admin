@@ -105,7 +105,7 @@ class QrTokenService {
       return {'id': snap.docs.first.id, ...snap.docs.first.data()};
     } catch (e) {
       debugPrint('🔴 QrTokenService.getActiveToken error: $e');
-      return null;
+      rethrow;
     }
   }
 
@@ -235,7 +235,8 @@ class QrTokenService {
       final snap = await _firestore
           .collection('qr_service_requests')
           .where('sessionId', isEqualTo: cleanSessionId)
-          .where('status', whereIn: ['pending', 'acknowledged']).get();
+          .where('status',
+              whereIn: ['pending', 'acknowledged', 'open', 'in_progress']).get();
       await _resolveRequestDocs(
         snap.docs,
         staffEmail: staffEmail,
@@ -258,7 +259,8 @@ class QrTokenService {
         .collection('qr_service_requests')
         .where('branchIds', arrayContains: cleanBranchId)
         .where('tableId', isEqualTo: cleanTableId)
-        .where('status', whereIn: ['pending', 'acknowledged']).get();
+        .where('status',
+            whereIn: ['pending', 'acknowledged', 'open', 'in_progress']).get();
     await _resolveRequestDocs(
       snap.docs,
       staffEmail: staffEmail,
@@ -268,6 +270,12 @@ class QrTokenService {
 
   /// Maximum Firestore batch size (Firestore limit is 500).
   static const int _maxBatchSize = 499;
+  static const Set<String> _resolvableStatuses = {
+    'pending',
+    'acknowledged',
+    'open',
+    'in_progress',
+  };
 
   Future<void> _resolveRequestDocs(
     List<QueryDocumentSnapshot<Map<String, dynamic>>> docs, {
@@ -275,9 +283,17 @@ class QrTokenService {
     required String resolution,
   }) async {
     if (docs.isEmpty) return;
+    final actionableDocs = docs.where((doc) {
+      final status = (doc.data()['status'] ?? '').toString().trim();
+      return status.isEmpty || _resolvableStatuses.contains(status);
+    }).toList(growable: false);
+    if (actionableDocs.isEmpty) return;
     // Chunk into Firestore-safe batches to avoid the 500-write limit.
-    for (var i = 0; i < docs.length; i += _maxBatchSize) {
-      final chunk = docs.sublist(i, min(i + _maxBatchSize, docs.length));
+    for (var i = 0; i < actionableDocs.length; i += _maxBatchSize) {
+      final chunk = actionableDocs.sublist(
+        i,
+        min(i + _maxBatchSize, actionableDocs.length),
+      );
       for (final doc in chunk) {
         try {
           await _serviceRequestAction(

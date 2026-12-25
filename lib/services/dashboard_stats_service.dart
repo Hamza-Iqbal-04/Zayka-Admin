@@ -14,26 +14,42 @@ class DashboardStatsService {
     required List<String> branchIds,
     required String dateStr,
   }) {
-    if (branchIds.isEmpty) {
-      return _streamDoc('all_$dateStr', branchId: 'all', dateStr: dateStr);
+    final cleanIds = branchIds
+        .map((b) => b.trim())
+        .where((b) {
+          if (b.isEmpty) return false;
+          final lower = b.toLowerCase();
+          return lower != 'all' &&
+              lower != '*' &&
+              lower != '__all_branches__';
+        })
+        .toSet()
+        .toList();
+
+    if (cleanIds.isEmpty) {
+      return _streamDoc('all_$dateStr', branchId: 'all', dateStr: dateStr)
+          .shareReplay(maxSize: 1);
     }
 
-    if (branchIds.length == 1) {
-      final bId = branchIds.first;
+    if (cleanIds.length == 1) {
+      final bId = cleanIds.first;
       final docId = 'branch_${bId}_$dateStr';
-      return _streamDoc(docId, branchId: bId, dateStr: dateStr);
+      return _streamDoc(docId, branchId: bId, dateStr: dateStr)
+          .shareReplay(maxSize: 1);
     }
 
-    // Multiple branches: combine streams for each branch
-    final streams = branchIds.map((bId) {
+    // Multiple branches: combine streams with per-branch error isolation so
+    // one missing/restricted branch doc never blanks out All Branches.
+    final streams = cleanIds.map((bId) {
       final docId = 'branch_${bId}_$dateStr';
-      return _streamDoc(docId, branchId: bId, dateStr: dateStr);
+      return _streamDoc(docId, branchId: bId, dateStr: dateStr)
+          .onErrorReturn(DashboardStatsModel.empty(branchId: bId, dateStr: dateStr));
     }).toList();
 
     return Rx.combineLatest<DashboardStatsModel, DashboardStatsModel>(
       streams,
       (list) => DashboardStatsModel.merge(list),
-    );
+    ).shareReplay(maxSize: 1);
   }
 
   Stream<DashboardStatsModel> _streamDoc(String docId, {required String branchId, required String dateStr}) {

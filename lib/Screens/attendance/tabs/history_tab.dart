@@ -7,6 +7,7 @@ import 'package:file_saver/file_saver.dart';
 import 'package:flutter/material.dart';
 
 import '../../../Widgets/TimeUtils.dart';
+import '../../../utils/spreadsheet_security.dart';
 import '../../../Widgets/large_kpi_card.dart';
 import '../../../services/staff/hr_safety.dart';
 import '../../../services/staff/staff_service.dart';
@@ -56,6 +57,7 @@ class _HistoryTabState extends State<HistoryTab>
     with AutomaticKeepAliveClientMixin {
   static const int _kHistoryPageSize = 50;
   bool _exportingCsv = false;
+  bool _rangeLoaded = false;
   int _loadedCount = _kHistoryPageSize;
   List<Map<String, dynamic>>? _latestFilteredRecords;
 
@@ -63,13 +65,23 @@ class _HistoryTabState extends State<HistoryTab>
   bool get wantKeepAlive => true;
 
   @override
+  void initState() {
+    super.initState();
+    _rangeLoaded = widget.initialHistorySnapshot != null;
+  }
+
+  @override
   void didUpdateWidget(covariant HistoryTab oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.startDate != widget.startDate ||
+    final rangeChanged = oldWidget.startDate != widget.startDate ||
         oldWidget.endDate != widget.endDate ||
-        oldWidget.statusFilter != widget.statusFilter ||
-        oldWidget.branchIds != widget.branchIds) {
+        !sameBranchScope(oldWidget.branchIds, widget.branchIds);
+    if (rangeChanged || oldWidget.statusFilter != widget.statusFilter) {
       _loadedCount = _kHistoryPageSize;
+    }
+    if (rangeChanged) {
+      _latestFilteredRecords = null;
+      _rangeLoaded = widget.initialHistorySnapshot != null;
     }
   }
 
@@ -112,20 +124,25 @@ class _HistoryTabState extends State<HistoryTab>
                   },
                 ),
               ];
+              final canExport = !_exportingCsv && _rangeLoaded;
               final exportControls = Tooltip(
-                message: 'Download Attendance Report (CSV)',
+                message: _rangeLoaded
+                    ? 'Download Attendance Report (CSV)'
+                    : 'Waiting for selected date range to load…',
                 child: Material(
                   color: Colors.transparent,
                   child: InkWell(
-                    onTap: _exportingCsv ? null : _downloadCsv,
+                    onTap: canExport ? _downloadCsv : null,
                     borderRadius: BorderRadius.circular(10),
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                       decoration: BoxDecoration(
-                        color: widget.primaryColor.withValues(alpha: 0.1),
+                        color: widget.primaryColor
+                            .withValues(alpha: canExport ? 0.1 : 0.04),
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
-                          color: widget.primaryColor.withValues(alpha: 0.3),
+                          color: widget.primaryColor
+                              .withValues(alpha: canExport ? 0.3 : 0.15),
                         ),
                       ),
                       child: Row(
@@ -142,14 +159,16 @@ class _HistoryTabState extends State<HistoryTab>
                                 )
                               : Icon(
                                   Icons.download_rounded,
-                                  color: widget.primaryColor,
+                                  color: widget.primaryColor
+                                      .withValues(alpha: canExport ? 1.0 : 0.45),
                                   size: 20,
                                 ),
                           const SizedBox(width: 8),
                           Text(
                             'Download Report',
                             style: TextStyle(
-                              color: widget.primaryColor,
+                              color: widget.primaryColor
+                                  .withValues(alpha: canExport ? 1.0 : 0.45),
                               fontWeight: FontWeight.w600,
                               fontSize: 13,
                             ),
@@ -192,6 +211,13 @@ class _HistoryTabState extends State<HistoryTab>
             initialData: widget.initialHistorySnapshot,
             builder: (context, snap) {
               if (snap.hasError) {
+                if (_rangeLoaded) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted && _rangeLoaded) {
+                      setState(() => _rangeLoaded = false);
+                    }
+                  });
+                }
                 return const AttendanceStateView(
                   icon: Icons.error_outline,
                   title: 'Unable to load attendance history',
@@ -208,9 +234,17 @@ class _HistoryTabState extends State<HistoryTab>
                   showLoader: true,
                 );
               }
+              if (!_rangeLoaded) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted && !_rangeLoaded) {
+                    setState(() => _rangeLoaded = true);
+                  }
+                });
+              }
               var records = recordsFromAttendanceSnapshot(
                 snap.data!,
                 _effectiveFilterBranchIds,
+                isSuperAdmin: widget.isSuperAdmin,
               );
 
               if (widget.statusFilter != null) {
@@ -348,7 +382,11 @@ class _HistoryTabState extends State<HistoryTab>
           return;
         }
 
-        records = recordsFromAttendanceSnapshot(snap, _effectiveFilterBranchIds);
+        records = recordsFromAttendanceSnapshot(
+          snap,
+          _effectiveFilterBranchIds,
+          isSuperAdmin: widget.isSuperAdmin,
+        );
         if (widget.statusFilter != null) {
           records.removeWhere((r) => r['status'] != widget.statusFilter);
         }
@@ -399,14 +437,18 @@ class _HistoryTabState extends State<HistoryTab>
         final int breakMin = extractAttendanceBreakMinutes(r);
 
         rows.add([
-          HrSafety.text(r['staffName']),
-          HrSafety.text(r['staffEmail']),
-          HrSafety.text(r['date']),
-          HrSafety.text(r['scheduledStart']),
-          HrSafety.text(r['scheduledEnd']),
-          ci != null ? fmtAttendanceTime(TimeUtils.getRestaurantTime(ci)) : '',
-          co != null ? fmtAttendanceTime(TimeUtils.getRestaurantTime(co)) : '',
-          statusLabel,
+          SpreadsheetSecurity.sanitizeCell(HrSafety.text(r['staffName'])),
+          SpreadsheetSecurity.sanitizeCell(HrSafety.text(r['staffEmail'])),
+          SpreadsheetSecurity.sanitizeCell(HrSafety.text(r['date'])),
+          SpreadsheetSecurity.sanitizeCell(HrSafety.text(r['scheduledStart'])),
+          SpreadsheetSecurity.sanitizeCell(HrSafety.text(r['scheduledEnd'])),
+          SpreadsheetSecurity.sanitizeCell(
+            ci != null ? fmtAttendanceTime(TimeUtils.getRestaurantTime(ci)) : '',
+          ),
+          SpreadsheetSecurity.sanitizeCell(
+            co != null ? fmtAttendanceTime(TimeUtils.getRestaurantTime(co)) : '',
+          ),
+          SpreadsheetSecurity.sanitizeCell(statusLabel),
           totalH > 0 ? totalH.toStringAsFixed(2) : '0.00',
           HrSafety.integer(breakMin),
           HrSafety.integer(r['lateMinutes']),

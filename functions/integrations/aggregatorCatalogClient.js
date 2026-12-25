@@ -421,6 +421,101 @@ async function pushSnoonuCatalog({
 }
 
 /**
+ * Build and validate Talabat promotion payload from a coupon document.
+ *
+ * Explicitly validates:
+ * - non-empty coupon code
+ * - type is strictly 'fixed' (or alias 'flat') or 'percentage'
+ * - value > 0 (and <= 100 for percentage)
+ * - valid date ordering when both start and end are provided
+ * Maps max_discount, maxUses, and maxUsesPerUser when positive and records
+ * any vendor-schema compatibility warnings.
+ */
+function buildTalabatPromotionPayload(coupon = {}, targetVendorId = "") {
+    const vendorId = toStr(targetVendorId);
+    if (!vendorId) {
+        throw new AggregatorApiError("Talabat vendorId or storeId is required", "validation", 400, false);
+    }
+
+    const code = toStr(coupon.code).toUpperCase();
+    if (!code) {
+        throw new AggregatorApiError("Coupon code is required", "validation", 400, false);
+    }
+
+    const rawType = toStr(coupon.type).toLowerCase();
+    let type = null;
+    if (rawType === "fixed" || rawType === "flat") {
+        type = "AMOUNT";
+    } else if (rawType === "percentage") {
+        type = "PERCENTAGE";
+    } else {
+        throw new AggregatorApiError(
+            `Unsupported coupon type "${rawType || "unknown"}". Expected "fixed" or "percentage".`,
+            "validation",
+            400,
+            false
+        );
+    }
+
+    const rawValue = coupon.value !== undefined && coupon.value !== null ? coupon.value : coupon.discount;
+    const value = Number(rawValue);
+    if (!Number.isFinite(value) || value <= 0) {
+        throw new AggregatorApiError("Coupon value must be a finite number greater than 0", "validation", 400, false);
+    }
+    if (type === "PERCENTAGE" && value > 100) {
+        throw new AggregatorApiError("Percentage coupon value cannot exceed 100", "validation", 400, false);
+    }
+
+    const minBasketValue = toPositiveNumber(coupon.min_subtotal ?? coupon.minOrderValue);
+    const maxDiscount = toPositiveNumber(coupon.max_discount ?? coupon.maxDiscount);
+    const maxUses = Math.floor(toPositiveNumber(coupon.maxUses ?? coupon.max_uses));
+    const maxUsesPerUser = Math.floor(toPositiveNumber(coupon.maxUsesPerUser ?? coupon.max_uses_per_user));
+
+    const toIso = (val, fallbackMs = null) => {
+        if (val !== null && val !== undefined && val !== "") {
+            const d = new Date(typeof val.toDate === "function" ? val.toDate() : val);
+            if (Number.isNaN(d.getTime())) {
+                throw new AggregatorApiError("Invalid coupon date value", "validation", 400, false);
+            }
+            return d.toISOString();
+        }
+        return fallbackMs !== null ? new Date(fallbackMs).toISOString() : null;
+    };
+
+    const startDate = toIso(coupon.valid_from ?? coupon.startDate, Date.now());
+    const endDate = toIso(coupon.valid_until ?? coupon.endDate, Date.now() + 30 * 86400000);
+    if (new Date(startDate).getTime() > new Date(endDate).getTime()) {
+        throw new AggregatorApiError("Coupon valid_from must be before valid_until", "validation", 400, false);
+    }
+
+    const payload = {
+        code,
+        type,
+        value,
+        minimum_order_value: minBasketValue,
+        start_time: startDate,
+        end_time: endDate,
+        is_active: coupon.active !== undefined ? coupon.active !== false : coupon.isActive !== false,
+        vendor_ids: [vendorId],
+    };
+
+    const warnings = [];
+    if (maxDiscount > 0) {
+        payload.max_discount_amount = maxDiscount;
+    }
+    if (maxUses > 0) {
+        payload.usage_limit = maxUses;
+        warnings.push("usage_limit mapped from maxUses; verify Talabat tenant promotion schema support.");
+    }
+    if (maxUsesPerUser > 0) {
+        payload.usage_limit_per_customer = maxUsesPerUser;
+        warnings.push("usage_limit_per_customer mapped from maxUsesPerUser; verify Talabat tenant promotion schema support.");
+    }
+
+    return { payload, code, warnings };
+}
+
+/**
  * Push promotion / coupon to Talabat.
  */
 async function pushTalabatPromotion({
@@ -434,33 +529,12 @@ async function pushTalabatPromotion({
     baseUrlOverride = "",
     authMode = "",
 }) {
+    const targetVendorId = toStr(vendorId || storeId);
+    const { payload, code, warnings } = buildTalabatPromotionPayload(coupon, targetVendorId);
+
     const baseUrl = resolveAggregatorBaseUrl("talabat", environment, baseUrlOverride);
     let auth = await getTalabatAccessToken({ apiKey, apiSecret, baseUrl, authMode });
     const axiosInstance = createAxiosInstance(baseUrl);
-
-    const targetVendorId = toStr(vendorId || storeId);
-    if (!targetVendorId) {
-        throw new AggregatorApiError("Talabat vendorId or storeId is required", "validation", 400, false);
-    }
-
-    const code = toStr(coupon.code).toUpperCase();
-    const type = toStr(coupon.type).toLowerCase() === "fixed" ? "AMOUNT" : "PERCENTAGE";
-    const value = toPositiveNumber(coupon.value);
-    const minBasketValue = toPositiveNumber(coupon.min_subtotal);
-
-    const startDate = coupon.valid_from ? new Date(coupon.valid_from.toDate ? coupon.valid_from.toDate() : coupon.valid_from).toISOString() : new Date().toISOString();
-    const endDate = coupon.valid_until ? new Date(coupon.valid_until.toDate ? coupon.valid_until.toDate() : coupon.valid_until).toISOString() : new Date(Date.now() + 30 * 86400000).toISOString();
-
-    const payload = {
-        code,
-        type,
-        value,
-        minimum_order_value: minBasketValue,
-        start_time: startDate,
-        end_time: endDate,
-        is_active: coupon.active !== false,
-        vendor_ids: [targetVendorId],
-    };
 
     const endpoint = chainId
         ? `/v2/chains/${encodeURIComponent(chainId)}/vendors/${encodeURIComponent(targetVendorId)}/promotions`
@@ -490,6 +564,7 @@ async function pushTalabatPromotion({
         aggregator: "talabat",
         vendorId: targetVendorId,
         couponCode: code,
+        warnings,
         message: `Promotion ${code} pushed to Talabat`,
     };
 }
@@ -498,6 +573,7 @@ module.exports = {
     buildTalabatCatalogPayload,
     buildKeetaCatalogPayload,
     buildSnoonuCatalogPayload,
+    buildTalabatPromotionPayload,
     pushTalabatCatalog,
     pushKeetaCatalog,
     pushSnoonuCatalog,

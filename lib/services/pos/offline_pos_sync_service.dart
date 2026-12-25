@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../constants.dart';
 import '../inventory/inventory_service.dart';
+import '../wallet/wallet_pos_payment_settlement.dart';
 import 'offline_pos_storage_queue.dart';
 import 'pos_deduplication_service.dart';
 import 'pos_firestore_mutation_service.dart';
@@ -21,11 +22,13 @@ class OfflinePosSyncService extends ChangeNotifier {
   bool _isReconciling = false;
   DateTime? _lastRunAt;
   int _lastSyncedCount = 0;
+  int _heldVaultOrderCount = 0;
   Map<String, Duration> _oldestPendingAgeByBranch = const {};
 
   bool get isReconciling => _isReconciling;
   DateTime? get lastRunAt => _lastRunAt;
   int get lastSyncedCount => _lastSyncedCount;
+  int get heldVaultOrderCount => _heldVaultOrderCount;
   Map<String, Duration> get oldestPendingAgeByBranch => _oldestPendingAgeByBranch;
 
   void scheduleReconcile({
@@ -122,7 +125,19 @@ class OfflinePosSyncService extends ChangeNotifier {
               .get();
           for (final doc in failedSnap.docs) {
             final retries = (doc.data()['retryCount'] as num?)?.toInt() ?? 0;
-            if (retries >= 5) continue;
+            if (retries >= 5) {
+              try {
+                await doc.reference.set({
+                  'syncStatus': 'dead_letter',
+                  'status': 'dead_letter',
+                  'updatedAt': FieldValue.serverTimestamp(),
+                }, SetOptions(merge: true));
+              } catch (e) {
+                debugPrint(
+                    'Offline dead_letter transition failed for ${doc.id}: $e');
+              }
+              continue;
+            }
             docsById[doc.id] = doc;
             final createdMs = _operationSortMs(doc.data());
             if (createdMs > 0) {
@@ -137,7 +152,7 @@ class OfflinePosSyncService extends ChangeNotifier {
         }
       }
 
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final nowMs = TimeUtils.nowQatar().millisecondsSinceEpoch;
       _oldestPendingAgeByBranch = oldestPendingMsByBranch.map(
         (branch, oldestMs) => MapEntry(
           branch,
@@ -196,7 +211,7 @@ class OfflinePosSyncService extends ChangeNotifier {
     } catch (error) {
       debugPrint('Offline POS reconcile failed: $error');
     } finally {
-      _lastRunAt = DateTime.now();
+      _lastRunAt = TimeUtils.nowQatar();
       _lastSyncedCount = synced;
       _isReconciling = false;
       notifyListeners();
@@ -208,6 +223,7 @@ class OfflinePosSyncService extends ChangeNotifier {
     required String performedBy,
   }) async {
     var cleaned = 0;
+    var held = 0;
     try {
       final vaultOrders = await OfflinePosStorageQueue.getPendingOrders();
       for (final queued in vaultOrders) {
@@ -224,12 +240,14 @@ class OfflinePosSyncService extends ChangeNotifier {
 
         // Cashier manual verification: orders are held in the vault so the cashier
         // explicitly verifies and confirms each ticket via the recovery popup.
+        held++;
         debugPrint(
             '📋 [OfflinePosSyncService] Holding vault order ${queued.localVaultId} for cashier manual verification.');
       }
     } catch (e) {
       debugPrint('⚠️ [OfflinePosSyncService] Error in vault reconcile: $e');
     }
+    _heldVaultOrderCount = held;
     return cleaned;
   }
 
@@ -243,29 +261,50 @@ class OfflinePosSyncService extends ChangeNotifier {
     final needsNumberById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
     final pendingById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
 
+    const pageSize = 200;
+    const maxPages = 5;
     for (var i = 0; i < branchList.length; i += 10) {
       final chunk = branchList.sublist(
         i,
         i + 10 > branchList.length ? branchList.length : i + 10,
       );
-      final needsNumberSnap = await _db
-          .collection(AppConstants.collectionOrders)
-          .where('branchIds', arrayContainsAny: chunk)
-          .where('requiresOrderNumberReconciliation', isEqualTo: true)
-          .limit(200)
-          .get();
-      for (final doc in needsNumberSnap.docs) {
-        needsNumberById[doc.id] = doc;
+
+      DocumentSnapshot<Map<String, dynamic>>? needsCursor;
+      for (var page = 0; page < maxPages; page++) {
+        Query<Map<String, dynamic>> q = _db
+            .collection(AppConstants.collectionOrders)
+            .where('branchIds', arrayContainsAny: chunk)
+            .where('requiresOrderNumberReconciliation', isEqualTo: true)
+            .limit(pageSize);
+        if (needsCursor != null) {
+          q = q.startAfterDocument(needsCursor);
+        }
+        final needsNumberSnap = await q.get();
+        if (needsNumberSnap.docs.isEmpty) break;
+        for (final doc in needsNumberSnap.docs) {
+          needsNumberById[doc.id] = doc;
+        }
+        needsCursor = needsNumberSnap.docs.last;
+        if (needsNumberSnap.docs.length < pageSize) break;
       }
 
-      final pendingSnap = await _db
-          .collection(AppConstants.collectionOrders)
-          .where('branchIds', arrayContainsAny: chunk)
-          .where('offlineSyncStatus', isEqualTo: 'pending_upload')
-          .limit(200)
-          .get();
-      for (final doc in pendingSnap.docs) {
-        pendingById[doc.id] = doc;
+      DocumentSnapshot<Map<String, dynamic>>? pendingCursor;
+      for (var page = 0; page < maxPages; page++) {
+        Query<Map<String, dynamic>> q = _db
+            .collection(AppConstants.collectionOrders)
+            .where('branchIds', arrayContainsAny: chunk)
+            .where('offlineSyncStatus', isEqualTo: 'pending_upload')
+            .limit(pageSize);
+        if (pendingCursor != null) {
+          q = q.startAfterDocument(pendingCursor);
+        }
+        final pendingSnap = await q.get();
+        if (pendingSnap.docs.isEmpty) break;
+        for (final doc in pendingSnap.docs) {
+          pendingById[doc.id] = doc;
+        }
+        pendingCursor = pendingSnap.docs.last;
+        if (pendingSnap.docs.length < pageSize) break;
       }
     }
 
@@ -296,6 +335,27 @@ class OfflinePosSyncService extends ChangeNotifier {
       final orderBranchIds = _stringList(data['branchIds']);
       if (orderBranchIds.isEmpty ||
           !orderBranchIds.any(allowedBranches.contains)) {
+        continue;
+      }
+      final rawStatus = data['status']?.toString().trim().toLowerCase() ?? '';
+      final paymentStatus =
+          data['paymentStatus']?.toString().trim().toLowerCase() ?? '';
+      if (PosOrderLifecycle.isCancelled(data) ||
+          rawStatus == AppConstants.statusRefunded ||
+          paymentStatus == PosOrderLifecycle.paymentRefunded) {
+        // Clear pending_upload so cancelled/refunded orders do not loop on every sync cycle.
+        try {
+          await doc.reference.update({
+            'offlineSyncStatus': 'synced',
+            'offlineUpdated': false,
+            'offlineSyncSkipReason': 'order_cancelled_or_refunded',
+            'offlineSyncedAt': FieldValue.serverTimestamp(),
+            'offlineSyncedBy': performedBy,
+          });
+          synced++;
+        } catch (error) {
+          debugPrint('Offline POS cancelled marker clear failed ${doc.id}: $error');
+        }
         continue;
       }
       try {
@@ -363,6 +423,12 @@ class OfflinePosSyncService extends ChangeNotifier {
       }
     }
 
+    final opPayload = operationData['payload'] is Map
+        ? Map<String, dynamic>.from(operationData['payload'] as Map)
+        : const <String, dynamic>{};
+    final opRegisterSessionId =
+        opPayload['registerSessionId']?.toString().trim() ?? '';
+
     for (final orderId in orderIds) {
       final orderRef =
           _db.collection(AppConstants.collectionOrders).doc(orderId);
@@ -372,7 +438,9 @@ class OfflinePosSyncService extends ChangeNotifier {
       final orderBranchIds = _stringList(data['branchIds']);
       final branchId =
           orderBranchIds.isNotEmpty ? orderBranchIds.first : branchIds.first;
-      if ((type == 'order_create' || type == 'order_append') &&
+      if ((type == 'order_create' ||
+              type == 'order_append' ||
+              type == 'payment_finalize') &&
           _needsOfficialOrderNumber(data)) {
         await _assignOrderNumber(
           orderRef: orderRef,
@@ -380,13 +448,35 @@ class OfflinePosSyncService extends ChangeNotifier {
           performedBy: performedBy,
         );
       }
+      if (type == 'payment_finalize') {
+        final holdIds = WalletPosPaymentSettlement.holdIdsFromOrderData(data);
+        final captureStatus =
+            (data['walletCaptureStatus'] ?? '').toString().trim().toLowerCase();
+        if (holdIds.isNotEmpty &&
+            captureStatus != 'captured' &&
+            branchId.isNotEmpty) {
+          WalletPosPaymentSettlement().captureOrderWalletHoldsEventually(
+            orderId: orderId,
+            branchId: branchId,
+            holdIds: holdIds,
+            source: 'offline_pos_sync',
+          );
+        }
+      }
       await _reconcileTableForOrder(orderRef, performedBy);
       await _deductInventoryIfReady(orderRef, performedBy);
+      final existingRegId = data['registerSessionId']?.toString().trim() ?? '';
       await orderRef.update({
         'offlineSyncStatus': 'synced',
         'offlineUpdated': false,
         'offlineSyncedAt': FieldValue.serverTimestamp(),
         'offlineSyncedBy': performedBy,
+        if (type == 'payment_finalize')
+          'requiresOfflinePaymentReconciliation': FieldValue.delete(),
+        if (type == 'payment_finalize' &&
+            opRegisterSessionId.isNotEmpty &&
+            existingRegId.isEmpty)
+          'registerSessionId': opRegisterSessionId,
       });
     }
 
@@ -416,25 +506,38 @@ class OfflinePosSyncService extends ChangeNotifier {
           data['requiresManagerReview'] == true) {
         return 'order_already_flagged:$orderId';
       }
+      final rawStatus = data['status']?.toString().trim().toLowerCase() ?? '';
+      final rawPaymentStatus =
+          data['paymentStatus']?.toString().trim().toLowerCase() ?? '';
+      final isCancelledOrRefunded = PosOrderLifecycle.isCancelled(data) ||
+          rawStatus == AppConstants.statusRefunded ||
+          rawPaymentStatus == PosOrderLifecycle.paymentRefunded;
+      if ((type == 'order_create' ||
+              type == 'order_append' ||
+              type == 'kds_transition' ||
+              type == 'kds_transition_fallback') &&
+          isCancelledOrRefunded) {
+        return 'order_cancelled:$orderId';
+      }
       if (type == 'payment_finalize') {
-        final paymentStatus =
-            data['paymentStatus']?.toString().trim().toLowerCase() ?? '';
+        final paymentStatus = rawPaymentStatus;
         final paid = PosOrderLifecycle.paidAmountFromData(data);
         final isPartial = paymentStatus == 'partial' || paid > 0.0;
         if (!PosOrderLifecycle.isPaymentCaptured(data) && !isPartial) {
           return 'payment_not_captured:$orderId';
         }
         final total = PosOrderLifecycle.totalAmountFromData(data);
-        final excess = paid - total;
+        final paymentChange =
+            (data['paymentChange'] as num?)?.toDouble() ?? 0.0;
+        final netPaid = (paid - (paymentChange > 0 ? paymentChange : 0.0))
+            .clamp(0.0, double.infinity);
+        final excess = netPaid - total;
         if (excess > 0.01) {
           final paymentMethod = data['paymentMethod']?.toString();
           final isCash = AppConstants.isCashPayment(paymentMethod);
           final tip = (data['tipAmount'] as num?)?.toDouble() ?? 0.0;
           if (!isCash && tip <= 0.0) {
-            // If not cash and no explicit tip recorded, permit minor rounding errors (e.g., up to $2.00) 
-            // or standard tips up to 30% of the bill, flagging only major card payment anomalies.
-            final isAnomalousOverpayment = excess > 50.0 || (total > 0 && excess / total > 0.3);
-            if (isAnomalousOverpayment) {
+            if (excess > 0.05) {
               return 'payment_over_applied:$orderId';
             }
           }
@@ -488,8 +591,8 @@ class OfflinePosSyncService extends ChangeNotifier {
     final nextRetry = currentRetryCount + 1;
     final terminal = nextRetry >= 5;
     await operationRef.set({
-      'syncStatus': terminal ? 'failed' : 'pending',
-      'status': terminal ? 'failed' : 'pending',
+      'syncStatus': terminal ? 'dead_letter' : 'pending',
+      'status': terminal ? 'dead_letter' : 'pending',
       'lastError': error.toString(),
       'retryCount': FieldValue.increment(1),
       'attempts': FieldValue.increment(1),
@@ -571,14 +674,20 @@ class OfflinePosSyncService extends ChangeNotifier {
 
     final tableName =
         data['tableName']?.toString() ?? data['tableNumber']?.toString();
-    final activeSnap = await _db
-        .collection(AppConstants.collectionOrders)
-        .where('branchIds', arrayContains: branchId)
-        .where('Order_type', isEqualTo: AppConstants.orderTypeDineIn)
-        .where('tableId', isEqualTo: tableId)
-        .limit(100)
-        .get();
-    final active = activeSnap.docs.where((doc) {
+    final dineInDocsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+    for (final typeVariant in const [AppConstants.orderTypeDineIn, 'Dine-In']) {
+      final snapVariant = await _db
+          .collection(AppConstants.collectionOrders)
+          .where('branchIds', arrayContains: branchId)
+          .where('Order_type', isEqualTo: typeVariant)
+          .where('tableId', isEqualTo: tableId)
+          .limit(100)
+          .get();
+      for (final doc in snapVariant.docs) {
+        dineInDocsById[doc.id] = doc;
+      }
+    }
+    final active = dineInDocsById.values.where((doc) {
       return PosOrderLifecycle.isActiveDineInTableOccupant(
         doc.data(),
         tableId: tableId,
@@ -685,42 +794,85 @@ class OfflinePosSyncService extends ChangeNotifier {
       'inventoryDeductionStatus': 'pending',
       'inventoryDeductionPendingAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
-    await _db
+    final outboxRef = _db
         .collection(PosFirestoreMutationService.inventoryOutboxCollection)
-        .doc(orderRef.id)
-        .set({
-      'orderId': orderRef.id,
-      'branchIds': branchIds,
-      'action': 'deduct',
-      'status': 'pending',
-      'attempts': 0,
-      'recordedBy': performedBy,
-      'createdAt': FieldValue.serverTimestamp(),
-      'updatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
+        .doc(orderRef.id);
+    final existingOutbox = await outboxRef.get();
+    if (!existingOutbox.exists) {
+      await outboxRef.set({
+        'orderId': orderRef.id,
+        'branchIds': branchIds,
+        'action': 'deduct',
+        'status': 'pending',
+        'attempts': 0,
+        'recordedBy': performedBy,
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } else {
+      final outboxData = existingOutbox.data() ?? const <String, dynamic>{};
+      final outboxStatus =
+          outboxData['status']?.toString().trim().toLowerCase() ?? '';
+      final existingAttempts = (outboxData['attempts'] as num?)?.toInt() ?? 0;
+      final isCompleted = outboxStatus == 'completed' ||
+          outboxStatus == 'done' ||
+          outboxStatus == 'synced';
+      if (!isCompleted && existingAttempts == 0) {
+        await outboxRef.set({
+          'orderId': orderRef.id,
+          'branchIds': branchIds,
+          'action': 'deduct',
+          'recordedBy': performedBy,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      }
+    }
+    bool outboxTimedOut = false;
+    bool allowClientFallback = false;
     try {
       await FirebaseFunctions.instanceFor(region: 'us-central1')
           .httpsCallable('posProcessInventoryOutboxNow')
-          .call({'orderId': orderRef.id}).timeout(const Duration(seconds: 8));
+          .call({'orderId': orderRef.id}).timeout(const Duration(seconds: 15));
+    } on TimeoutException catch (e) {
+      outboxTimedOut = true;
+      debugPrint('posProcessInventoryOutboxNow still running (timeout) for ${orderRef.id}: $e');
+    } on FirebaseFunctionsException catch (fe) {
+      if (fe.code == 'not-found' || fe.code == 'unimplemented') {
+        allowClientFallback = true;
+      } else {
+        outboxTimedOut = true; // Defer to scheduled server outbox sweep.
+      }
+      debugPrint(
+        'posProcessInventoryOutboxNow error (${fe.code}) for ${orderRef.id}: ${fe.message}',
+      );
     } catch (e) {
-      debugPrint('posProcessInventoryOutboxNow sync fallback for ${orderRef.id}: $e');
+      outboxTimedOut = true; // Defer to server outbox sweep rather than double-deducting.
+      debugPrint('posProcessInventoryOutboxNow deferred for ${orderRef.id}: $e');
     }
     var fresh = await orderRef.get();
     var deducted = fresh.data()?['inventoryDeducted'] == true;
-    if (!deducted) {
-      await _inventoryService.deductForOrder(
-        orderId: orderRef.id,
-        branchIds: branchIds,
-        recordedBy: performedBy,
-      );
-      fresh = await orderRef.get();
-      deducted = fresh.data()?['inventoryDeducted'] == true;
+    if (!deducted && allowClientFallback && !outboxTimedOut) {
+      // Only fall back to client deduction when server outbox callable is unavailable.
+      final latestOutbox = await outboxRef.get();
+      final latestStatus =
+          (latestOutbox.data()?['status'] ?? '').toString().trim().toLowerCase();
+      if (latestStatus != 'processing' && latestStatus != 'completed') {
+        await _inventoryService.deductForOrder(
+          orderId: orderRef.id,
+          branchIds: branchIds,
+          recordedBy: performedBy,
+        );
+        fresh = await orderRef.get();
+        deducted = fresh.data()?['inventoryDeducted'] == true;
+      }
     }
     await orderRef.set({
-      'inventoryDeductionStatus': deducted ? 'synced' : 'pending_review',
+      'inventoryDeductionStatus': deducted
+          ? 'synced'
+          : (outboxTimedOut ? 'pending' : 'pending_review'),
       'inventoryDeductionSyncedAt':
           deducted ? FieldValue.serverTimestamp() : FieldValue.delete(),
-      if (!deducted) 'requiresInventoryReview': true,
+      if (!deducted && !outboxTimedOut) 'requiresInventoryReview': true,
     }, SetOptions(merge: true));
   }
 
@@ -751,6 +903,7 @@ class OfflinePosSyncService extends ChangeNotifier {
 
       for (final doc in docsToRecompute) {
         final data = doc.data();
+        if (data['closedAt'] != null) continue; // Closed registers are immutable to client recompute
         final openedAt = _timestampToDate(data['openedAt']);
         if (openedAt == null) continue;
         final metrics = await _registerService.computeSessionMetrics(
@@ -760,22 +913,39 @@ class OfflinePosSyncService extends ChangeNotifier {
         );
         final openingBalance =
             (data['openingBalance'] as num?)?.toDouble() ?? 0.0;
+        // Subtract ONLY cash refunds from till expected cash (never card/online/wallet/aggregator refunds).
         final expectedBalance = openingBalance +
             metrics.totalCashSales +
             metrics.totalPaidIns -
             metrics.totalCashDrops -
             metrics.totalPaidOuts -
-            metrics.totalRefunds;
+            metrics.totalCashRefunds;
         await doc.reference.set({
           'totalOrders': metrics.totalOrders,
           'totalCancelled': metrics.totalCancelled,
           'totalCashSales': metrics.totalCashSales,
           'totalCardSales': metrics.totalCardSales,
           'totalOnlineSales': metrics.totalOnlineSales,
+          'totalWalletSales': metrics.totalWalletSales,
           'totalRefunds': metrics.totalRefunds,
+          'totalCashRefunds': metrics.totalCashRefunds,
+          'totalNonCashRefunds': metrics.totalNonCashRefunds,
           'totalCashDrops': metrics.totalCashDrops,
           'totalPaidOuts': metrics.totalPaidOuts,
           'totalPaidIns': metrics.totalPaidIns,
+          'totalPartialDeposits': metrics.totalPartialDeposits,
+          'partialOrderCount': metrics.partialOrderCount,
+          'grossSales': metrics.grossSales,
+          'totalDiscounts': metrics.totalDiscounts,
+          'totalTax': metrics.totalTax,
+          'totalExclusiveTax': metrics.totalExclusiveTax,
+          'totalInclusiveTax': metrics.totalInclusiveTax,
+          'totalServiceCharge': metrics.totalServiceCharge,
+          'totalDeliveryFees': metrics.totalDeliveryFees,
+          'totalTips': metrics.totalTips,
+          'aggregatorSales': metrics.aggregatorSales,
+          'channelBreakdown': metrics.channelBreakdown,
+          'metricsTruncated': metrics.metricsTruncated,
           'expectedBalance': double.parse(expectedBalance.toStringAsFixed(2)),
           'lastRecomputedAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true));

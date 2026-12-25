@@ -49,7 +49,8 @@ void main() {
 
       expect(AttendanceRowModel.matchesBranches(record, ['b']), isTrue);
       expect(AttendanceRowModel.matchesBranches(record, ['c']), isFalse);
-      expect(AttendanceRowModel.matchesBranches(record, const []), isTrue);
+      expect(AttendanceRowModel.matchesBranches(record, const []), isFalse);
+      expect(AttendanceRowModel.matchesBranches(record, const [], isSuperAdmin: true), isTrue);
     });
 
     test('marks missing date or staff id as malformed', () {

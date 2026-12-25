@@ -239,10 +239,13 @@ class PosOrderQueryService {
     }
     for (final branchChunk in branchChunks) {
       // All orders created from the start of today's shift forward (includes
-      // settled/completed orders and keeps latest orders flowing past midnight/shift rollover)
+      // settled/completed orders and keeps latest orders flowing past midnight/shift rollover),
+      // bounded cleanly to newest 500 per chunk.
       queries.add(
         applyBranchFilter(ordersRef, branchChunk)
-            .where('timestamp', isGreaterThanOrEqualTo: startOfShift),
+            .where('timestamp', isGreaterThanOrEqualTo: startOfShift)
+            .orderBy('timestamp', descending: true)
+            .limit(500),
       );
     }
 
@@ -342,32 +345,38 @@ class PosOrderQueryService {
     for (final branchId in cleanBranchIds) {
       for (final statusChunk in activeStatusChunks) {
         // Q1: Active orders within the selected date range (including statusServed
-        // from dateStart forward).
+        // from dateStart forward), capped to newest 350 per chunk.
         queries.add(
           ordersRef
               .where('branchIds', arrayContains: branchId)
               .where('status', whereIn: statusChunk)
-              .where('timestamp', isGreaterThanOrEqualTo: startTs),
+              .where('timestamp', isGreaterThanOrEqualTo: startTs)
+              .orderBy('timestamp', descending: true)
+              .limit(350),
         );
-        // Q1_stale: Bounded safety net catching unresolved older orders (< dateStart)
-        // so stuck tables/orders remain visible and resolvable without unbounded reads.
+        // Q1_stale: Bounded, deterministic safety net catching unresolved older
+        // orders (< dateStart) so stuck tables/orders remain visible and resolvable.
         queries.add(
           ordersRef
               .where('branchIds', arrayContains: branchId)
               .where('status', whereIn: statusChunk)
               .where('timestamp', isLessThan: startTs)
+              .orderBy('timestamp', descending: true)
               .limit(150),
         );
       }
 
       // Q2: Cancelled, Paid, Collected, PickedUp, Delivered, Completed orders from
-      // the selected date range (history & recall; served is already covered by Q1).
+      // the selected date range (history & recall; served is already covered by Q1),
+      // capped to newest 200 per chunk.
       for (final statusChunk in historyStatusChunks) {
         queries.add(
           ordersRef
               .where('branchIds', arrayContains: branchId)
               .where('status', whereIn: statusChunk)
-              .where('timestamp', isGreaterThanOrEqualTo: startTs),
+              .where('timestamp', isGreaterThanOrEqualTo: startTs)
+              .orderBy('timestamp', descending: true)
+              .limit(200),
         );
       }
     }

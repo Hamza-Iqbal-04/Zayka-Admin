@@ -124,7 +124,7 @@ class AnalyticsCacheService extends ChangeNotifier {
         if (cached.coversRange(dateRange)) {
           final sliced = cached.orders.where((doc) {
             final dt = _extractOrderDate(doc.data());
-            if (dt == null) return true;
+            if (dt == null) return false;
             return !dt.isBefore(dateRange.start) && dt.isBefore(dateRange.end);
           }).toList(growable: false);
           _touchLru(entry.key, cached);
@@ -179,31 +179,69 @@ class AnalyticsCacheService extends ChangeNotifier {
       final queryStart = dateRange.start;
       final queryEndExclusive = dateRange.end; // Already +1 day bounded by caller
 
-      Query<Map<String, dynamic>> ordersQuery = FirebaseFirestore.instance
-          .collection('Orders')
-          .where('timestamp', isGreaterThanOrEqualTo: queryStart)
-          .where('timestamp', isLessThan: queryEndExclusive);
-
-      if (!isSuperAdmin &&
-          sortedBranches.isNotEmpty &&
-          sortedBranches.length <= 10) {
-        ordersQuery = ordersQuery.where(
-          'branchIds',
-          arrayContainsAny: sortedBranches,
+      if (!isSuperAdmin && sortedBranches.isEmpty) {
+        final fetchedAt = DateTime.now();
+        final entry = _CachedOrdersEntry(
+          orders: const [],
+          range: dateRange,
+          branchIds: sortedBranches,
+          isSuperAdmin: isSuperAdmin,
+          fetchedAt: fetchedAt,
         );
+        _touchLru(entryKey, entry);
+        _activateEntry(entry, dateRange, const []);
+        error = null;
+        return;
       }
 
-      final snapshot = await ordersQuery.get();
+      final baseQuery = FirebaseFirestore.instance
+          .collection('Orders')
+          .where('timestamp', isGreaterThanOrEqualTo: queryStart)
+          .where('timestamp', isLessThan: queryEndExclusive)
+          .orderBy('timestamp', descending: true)
+          .limit(5000);
+
+      final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      if (sortedBranches.isEmpty) {
+        final snapshot = await baseQuery.get();
+        for (final doc in snapshot.docs) {
+          docsById[doc.id] = doc;
+        }
+      } else {
+        for (var i = 0; i < sortedBranches.length; i += 10) {
+          final chunk = sortedBranches.sublist(
+            i,
+            (i + 10).clamp(0, sortedBranches.length),
+          );
+          final chunkQuery = chunk.length == 1
+              ? baseQuery.where('branchIds', arrayContains: chunk.first)
+              : baseQuery.where('branchIds', arrayContainsAny: chunk);
+          final snapshot = await chunkQuery.get();
+          for (final doc in snapshot.docs) {
+            docsById[doc.id] = doc;
+          }
+        }
+      }
+
+      final docs = docsById.values.toList()
+        ..sort((a, b) {
+          final dtA = _extractOrderDate(a.data());
+          final dtB = _extractOrderDate(b.data());
+          if (dtA == null && dtB == null) return 0;
+          if (dtA == null) return 1;
+          if (dtB == null) return -1;
+          return dtB.compareTo(dtA);
+        });
       final fetchedAt = DateTime.now();
       final entry = _CachedOrdersEntry(
-        orders: snapshot.docs,
+        orders: docs,
         range: dateRange,
         branchIds: sortedBranches,
         isSuperAdmin: isSuperAdmin,
         fetchedAt: fetchedAt,
       );
       _touchLru(entryKey, entry);
-      _activateEntry(entry, dateRange, snapshot.docs);
+      _activateEntry(entry, dateRange, docs);
       error = null;
     } catch (e) {
       error = e.toString();

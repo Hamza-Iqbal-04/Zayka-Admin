@@ -14,18 +14,15 @@ import '../../constants.dart';
 import '../../main.dart';
 import '../../services/core/dashboard_theme_service.dart';
 import '../../Widgets/BusinessPerformancePanel.dart';
-import '../../services/inventory/inventory_service.dart';
-import '../../Models/IngredientModel.dart';
 import '../../Widgets/ai/morning_briefing_card.dart';
 import '../../services/ai/ai_insights_service.dart';
 import '../../Widgets/ai/anomaly_alerts_banner.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/LargeScreenSafeSection.dart';
-import '../../services/analytics/profit_loss_service.dart';
+import '../../services/analytics/dashboard_summary_service.dart';
 import '../../services/aggregators/aggregator_service.dart';
 import '../../services/expenses/expense_service.dart';
-import '../../services/staff/staff_service.dart';
 import '../../Models/expense_model.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/feature_access_matrix.dart';
@@ -292,16 +289,18 @@ class DashboardScreenLarge extends StatefulWidget {
 
 class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     with WidgetsBindingObserver {
-  // Cached streams & futures
+  // Cached streams & SWR snapshots (CQRS read models — ~2 reads total)
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>? _ordersStream;
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>? _expensesStream;
-  Stream<List<IngredientModel>>? _ingredientsStream;
-  Stream<int>? _clockedInStaffStream;
-  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>?
-      _pendingTransfersStream;
+  Stream<BranchDashboardLiveSummary>? _liveSummaryStream;
+  Stream<BranchMonthlyPnlSummary>? _monthlyPnlStream;
+  Future<int>? _pendingTransfersCountFallback;
+  String _pendingTransfersFallbackScopeKey = '';
+  String _lastOperatingDateKey = '';
+  BranchDashboardLiveSummary? _cachedLiveSummary;
+  BranchMonthlyPnlSummary? _cachedMonthlyPnl;
   Stream<List<AggregatorConfig>>? _aggregatorConfigsStream;
   Stream<DashboardStatsModel>? _dashboardStatsStream;
-  Future<ProfitLossSnapshot>? _pnlFuture;
   _DashboardLargeTab _selectedTab = _DashboardLargeTab.overview;
   _DashboardDateRange _selectedDateRange = _DashboardDateRange.today;
   bool _resumeRefreshing = false;
@@ -309,6 +308,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
   // Auto-recovery timer: resets streams when a Firestore error occurs
   Timer? _streamErrorRecoveryTimer;
   Timer? _minuteRefreshTimer;
+  final ValueNotifier<int> _clockTick = ValueNotifier<int>(0);
 
   // Cached best seller memoization
   String? _cachedBestSeller;
@@ -320,6 +320,8 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
   List<String> _lastFilterBranchIds = [];
   bool _lastIsSuperAdmin = false;
   DateTime? _lastPnlDate;
+  String _lastLiveSummaryScopeKey = '';
+  String _lastMonthlyPnlScopeKey = '';
   _DashboardDateRange? _lastDateRange;
   _DashboardAccess? _lastAccess;
   // Track account identity so a login change forces full stream recreation
@@ -329,8 +331,29 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // Notify only lightweight clock/freshness listeners — never rebuild the
+    // entire 4,000-line dashboard tree every minute. Also detect 06:00 AM QAT
+    // operating-day rollover so wall-mounted screens never stay stuck on yesterday.
+    _lastOperatingDateKey =
+        DateFormat('yyyy-MM-dd').format(_dateWindow(_selectedDateRange).start);
     _minuteRefreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      _clockTick.value++;
+      final currentDayKey =
+          DateFormat('yyyy-MM-dd').format(_dateWindow(_selectedDateRange).start);
+      if (currentDayKey != _lastOperatingDateKey) {
+        _lastOperatingDateKey = currentDayKey;
+        setState(() {
+          _ordersStream = null;
+          _expensesStream = null;
+          _dashboardStatsStream = null;
+          _lastDateRange = null;
+          _cachedBestSeller = null;
+          _cachedBestSellerDocCount = -1;
+          _cachedBestSellerFirstId = null;
+        });
+        _updateStreamsAndFutures(context);
+      }
     });
   }
 
@@ -353,6 +376,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     _resumeRefreshTimer?.cancel();
     _streamErrorRecoveryTimer?.cancel();
     _minuteRefreshTimer?.cancel();
+    _clockTick.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -373,7 +397,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     if (!mounted) return;
     setState(() {
       _resumeRefreshing = true;
-      _pnlFuture = null; // Reset only Future-based caches since streams auto-recover
+      _pendingTransfersCountFallback = null;
     });
     _resumeRefreshTimer = Timer(const Duration(seconds: 3), () {
       if (!mounted) return;
@@ -392,11 +416,10 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       setState(() {
         _ordersStream = null;
         _expensesStream = null;
-        _ingredientsStream = null;
-        _clockedInStaffStream = null;
-        _pendingTransfersStream = null;
+        _liveSummaryStream = null;
+        _monthlyPnlStream = null;
+        _pendingTransfersCountFallback = null;
         _dashboardStatsStream = null;
-        _pnlFuture = null;
         _lastPnlDate = null;
         _lastDateRange = null;
       });
@@ -407,12 +430,15 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
   void _resetDashboardRuntimeCaches() {
     _ordersStream = null;
     _expensesStream = null;
-    _ingredientsStream = null;
-    _clockedInStaffStream = null;
-    _pendingTransfersStream = null;
+    _liveSummaryStream = null;
+    _monthlyPnlStream = null;
+    _pendingTransfersCountFallback = null;
+    _cachedLiveSummary = null;
+    _cachedMonthlyPnl = null;
+    _lastLiveSummaryScopeKey = '';
+    _lastMonthlyPnlScopeKey = '';
     _aggregatorConfigsStream = null;
     _dashboardStatsStream = null;
-    _pnlFuture = null;
     _cachedBestSeller = null;
     _cachedBestSellerDocCount = -1;
     _cachedBestSellerFirstId = null;
@@ -497,59 +523,96 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       _lastIsSuperAdmin = currentIsSuperAdmin;
       _lastUserIdentifier = currentUserIdentifier;
       _lastDateRange = _selectedDateRange;
+      _lastOperatingDateKey = dateStr;
+      // Clear best-seller memo whenever branch scope or date range changes
+      // so identical doc counts/first IDs never leak stale labels across views.
+      _cachedBestSeller = null;
+      _cachedBestSellerDocCount = -1;
+      _cachedBestSellerFirstId = null;
     }
 
-    if (access.stockManagement &&
-        (_ingredientsStream == null || branchesChanged || accessChanged)) {
-      _ingredientsStream = _getIngredientsStream(context);
-    } else if (!access.stockManagement) {
-      _ingredientsStream = null;
-    }
-
-    if (access.attendance &&
-        (_clockedInStaffStream == null || branchesChanged || accessChanged)) {
-      _clockedInStaffStream = _getClockedInStaffStream(context);
-    } else if (!access.attendance) {
-      _clockedInStaffStream = null;
-    }
-
-    if (access.centralKitchen &&
-        (_pendingTransfersStream == null || branchesChanged || accessChanged)) {
-      _pendingTransfersStream = _getPendingTransferDocsStream(
-        currentFilterBranchIds.isEmpty
-            ? currentBranchIds
-            : currentFilterBranchIds,
-        currentIsSuperAdmin,
-      );
-    } else if (!access.centralKitchen) {
-      _pendingTransfersStream = null;
+    final summaryBranchIds = currentFilterBranchIds.isEmpty
+        ? currentBranchIds
+        : currentFilterBranchIds;
+    final needsLiveSummary =
+        access.stockManagement || access.attendance || access.centralKitchen || access.expenses;
+    final liveScopeKey = DashboardSummaryService.scopeKey(summaryBranchIds);
+    if (needsLiveSummary &&
+        (_liveSummaryStream == null || branchesChanged || accessChanged)) {
+      if (branchesChanged) {
+        _cachedLiveSummary = null;
+      }
+      _lastLiveSummaryScopeKey = liveScopeKey;
+      _liveSummaryStream =
+          DashboardSummaryService().streamLiveSummary(summaryBranchIds);
+      _pendingTransfersCountFallback = summaryBranchIds.isNotEmpty
+          ? DashboardSummaryService()
+              .fetchPendingTransfersCountFallback(summaryBranchIds)
+          : null;
+      _pendingTransfersFallbackScopeKey = liveScopeKey;
+      if (summaryBranchIds.isNotEmpty) {
+        final requestedScope = liveScopeKey;
+        unawaited(
+          DashboardSummaryService.loadCachedLiveSummary(summaryBranchIds)
+              .then((cached) {
+            if (mounted &&
+                cached != null &&
+                _lastLiveSummaryScopeKey == requestedScope &&
+                _cachedLiveSummary == null) {
+              setState(() => _cachedLiveSummary = cached);
+            }
+          }),
+        );
+      }
+    } else if (!needsLiveSummary) {
+      _liveSummaryStream = null;
+      _cachedLiveSummary = null;
+      _lastLiveSummaryScopeKey = '';
     }
 
     if (_aggregatorConfigsStream == null || accessChanged) {
       _aggregatorConfigsStream = AggregatorService().streamConfigs();
     }
 
-    // P&L Future caching: check if branch changed OR if the month changed
+    // Monthly P&L summary read model (1 doc per branch, 0 client writes!)
     final pnlMonthChanged = _lastPnlDate == null ||
         _lastPnlDate!.year != currentPnlDate.year ||
         _lastPnlDate!.month != currentPnlDate.month;
+    final monthKey = DateFormat('yyyy-MM').format(currentPnlDate);
+    final pnlScopeKey = '${liveScopeKey}_$monthKey';
 
     if (access.financeReport &&
-        (_pnlFuture == null ||
+        (_monthlyPnlStream == null ||
             branchesChanged ||
             pnlMonthChanged ||
             accessChanged)) {
-      _pnlFuture = ProfitLossService().getPnLSnapshot(
-        currentFilterBranchIds.isEmpty
-            ? currentBranchIds
-            : currentFilterBranchIds,
-        currentPnlDate,
-        now,
-        useCache: true,
+      if (branchesChanged || pnlMonthChanged) {
+        _cachedMonthlyPnl = null;
+      }
+      _lastMonthlyPnlScopeKey = pnlScopeKey;
+      _monthlyPnlStream = DashboardSummaryService().streamMonthlyPnlSummary(
+        branchIds: summaryBranchIds,
+        monthKey: monthKey,
       );
+      if (summaryBranchIds.isNotEmpty) {
+        final requestedPnlKey = pnlScopeKey;
+        unawaited(
+          DashboardSummaryService.loadCachedPnlSummary(summaryBranchIds, monthKey)
+              .then((cached) {
+            if (mounted &&
+                cached != null &&
+                _lastMonthlyPnlScopeKey == requestedPnlKey &&
+                _cachedMonthlyPnl == null) {
+              setState(() => _cachedMonthlyPnl = cached);
+            }
+          }),
+        );
+      }
       _lastPnlDate = currentPnlDate;
     } else if (!access.financeReport) {
-      _pnlFuture = null;
+      _monthlyPnlStream = null;
+      _cachedMonthlyPnl = null;
+      _lastMonthlyPnlScopeKey = '';
     }
 
     _lastAccess = access;
@@ -631,7 +694,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         .collection(AppConstants.collectionExpenses)
         .where('startDate', isLessThan: Timestamp.fromDate(window.end))
         .orderBy('startDate', descending: true)
-        .limit(600);
+        .limit(400);
     return BranchQuerySnapshotHelper.streamByBranches(
       baseQuery: base,
       branchIds:
@@ -645,52 +708,6 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
             _dateValue(b.data()['startDate'])?.millisecondsSinceEpoch ?? 0;
         return bTs.compareTo(aTs);
       },
-    ).map((snapshot) => snapshot.docs);
-  }
-
-  Stream<List<IngredientModel>> _getIngredientsStream(BuildContext context) {
-    final userScope = Provider.of<UserScopeService>(context, listen: false);
-    final branchFilter =
-        Provider.of<BranchFilterService>(context, listen: false);
-    final filterBranchIds =
-        branchFilter.getFilterBranchIds(userScope.branchIds);
-    return InventoryService().streamIngredients(
-      filterBranchIds.isEmpty ? userScope.branchIds : filterBranchIds,
-      isSuperAdmin: userScope.isSuperAdmin,
-    );
-  }
-
-  Stream<int> _getClockedInStaffStream(BuildContext context) {
-    final userScope = Provider.of<UserScopeService>(context, listen: false);
-    final branchFilter =
-        Provider.of<BranchFilterService>(context, listen: false);
-    final filterBranchIds =
-        branchFilter.getFilterBranchIds(userScope.branchIds);
-    final selectedBranchId =
-        branchFilter.selectedBranchId == BranchFilterService.allBranchesValue
-            ? null
-            : branchFilter.selectedBranchId;
-    return StaffService().getClockedInTodayCount(
-      selectedBranchId: selectedBranchId,
-      branchIds:
-          filterBranchIds.isEmpty ? userScope.branchIds : filterBranchIds,
-    );
-  }
-
-  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
-      _getPendingTransferDocsStream(
-    List<String> branchIds,
-    bool isSuperAdmin,
-  ) {
-    final base = FirebaseFirestore.instance
-        .collection(AppConstants.collectionStockTransfers)
-        .where('status', isEqualTo: AppConstants.transferStatusPending)
-        .limit(100);
-    return BranchQuerySnapshotHelper.streamByBranches(
-      baseQuery: base,
-      branchIds: branchIds,
-      isSuperAdmin: isSuperAdmin,
-      operation: 'Dashboard pending stock transfers',
     ).map((snapshot) => snapshot.docs);
   }
 
@@ -1157,6 +1174,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                       showSalesStats: access.salesReport,
                       showInventoryAlerts: false,
                       showMarginStats: access.financeReport,
+                      periodLabel: _dateWindow(_selectedDateRange).label,
                     ),
                     premiumShadow,
                     24,
@@ -1203,8 +1221,16 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                       compact: ResponsiveHelper.isCompactWithinLarge(context),
                     ),
                     const SizedBox(height: 14),
-                    _buildGroupedOrdersActivity(context, primary, isDark,
-                        cardBg, glassBorder, premiumShadow, orderState),
+                    _buildGroupedOrdersActivity(
+                      context,
+                      primary,
+                      isDark,
+                      cardBg,
+                      glassBorder,
+                      premiumShadow,
+                      orderState,
+                      aggregatorConfigs,
+                    ),
                   ],
                 ),
               ),
@@ -1232,11 +1258,14 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
           setState(() {
             _ordersStream = null;
             _expensesStream = null;
+            _liveSummaryStream = null;
+            _monthlyPnlStream = null;
+            _pendingTransfersCountFallback = null;
             _dashboardStatsStream = null;
-            _pnlFuture = null;
             _lastPnlDate = null;
             _lastDateRange = null;
           });
+          _updateStreamsAndFutures(context);
         },
       );
     }
@@ -1275,11 +1304,14 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         setState(() {
           _ordersStream = null;
           _expensesStream = null;
+          _liveSummaryStream = null;
+          _monthlyPnlStream = null;
+          _pendingTransfersCountFallback = null;
           _dashboardStatsStream = null;
-          _pnlFuture = null;
           _lastPnlDate = null;
           _lastDateRange = null;
         });
+        _updateStreamsAndFutures(context);
       },
       childBuilder: () {
         return Column(
@@ -1532,26 +1564,21 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       userScope.branchIds,
     );
 
-    final ingredientsStream =
-        includeOperationsLogistics && access.stockManagement
-            ? _ingredientsStream
+    final liveSummaryStream =
+        (includeOperationsLogistics || includeSalesRevenue)
+            ? _liveSummaryStream
             : null;
-    final clockedInStream = includeOperationsLogistics && access.attendance
-        ? _clockedInStaffStream
-        : null;
-    final ckTransfersStream =
-        includeOperationsLogistics && access.centralKitchen
-            ? _pendingTransfersStream
-            : null;
-    final pnlFuture =
-        includeSalesRevenue && access.financeReport ? _pnlFuture : null;
+    final monthlyPnlStream =
+        includeSalesRevenue && access.financeReport ? _monthlyPnlStream : null;
 
     final docs = orderState.docs;
     final isLoading = orderState.isLoading;
     final hasOrderError = orderState.hasError;
     final dateWindow = _dateWindow(_selectedDateRange);
     final windowLabel = dateWindow.shortLabel;
-    final hasStatsData = stats != null && (stats.orderCount > 0 || docs.isEmpty);
+    final hasStatsData = stats != null &&
+        !hasOrderError &&
+        (stats.orderCount > 0 || (!isLoading && docs.isEmpty));
     final totalOrders = hasStatsData ? stats.orderCount : docs.length;
     final revenue = hasStatsData
         ? stats.totalRevenue
@@ -1860,74 +1887,96 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                   );
                 },
               ),
-            if (pnlFuture != null) ...[
-              FutureBuilder<ProfitLossSnapshot>(
-                future: pnlFuture,
+            if (monthlyPnlStream != null) ...[
+              StreamBuilder<BranchMonthlyPnlSummary>(
+                stream: monthlyPnlStream,
+                initialData: _cachedMonthlyPnl,
                 builder: (context, snap) {
-                  final isPnlLoading =
-                      snap.connectionState == ConnectionState.waiting;
-                  final data = snap.data;
-                  final unavailable =
-                      snap.hasError || (!isPnlLoading && data == null);
+                  final noBranches = effectiveBranchIds.isEmpty;
+                  final data = snap.hasData ? snap.data : _cachedMonthlyPnl;
+                  final isPnlLoading = !noBranches &&
+                      snap.connectionState == ConnectionState.waiting &&
+                      data == null;
+                  final hasDoc = !noBranches && data != null && data.exists;
+                  final unavailable = snap.hasError && !hasDoc;
                   final profit = data?.netProfit ?? 0.0;
-                  return _safeKpiCard(
-                    source: 'DashboardScreenLarge.kpi.netProfit',
-                    title: 'Net Profit (MTD)',
-                    icon: Icons.account_balance_wallet_outlined,
-                    color: unavailable
-                        ? Colors.grey
-                        : (profit >= 0 ? Colors.teal : Colors.red),
-                    isDark: isDark,
-                    cardBg: cardBg,
-                    glassBorder: glassBorder,
-                    premiumShadow: premiumShadow,
-                    builder: () => _PremiumKpiCard(
+                  return ValueListenableBuilder<int>(
+                    valueListenable: _clockTick,
+                    builder: (_, __, ___) => _safeKpiCard(
+                      source: 'DashboardScreenLarge.kpi.netProfit',
                       title: 'Net Profit (MTD)',
-                      value: unavailable
-                          ? '--'
-                          : (isPnlLoading
-                              ? '...'
-                              : CurrencyFormatter.format(profit)),
                       icon: Icons.account_balance_wallet_outlined,
                       color: unavailable
                           ? Colors.grey
-                          : (profit >= 0 ? Colors.teal : Colors.red),
-                      badge: unavailable
-                          ? 'Unavailable'
-                          : (isPnlLoading ? null : 'This Month'),
-                      subtitle: isPnlLoading || data == null
-                          ? null
-                          : 'After COGS + ${CurrencyFormatter.format(data.totalOperatingExpenses + data.totalLabourCost)} expenses',
-                      onTap: () =>
-                          _openDashboardTarget(context, AppTab.reportFinance),
+                          : (!hasDoc
+                              ? Colors.blueGrey
+                              : (profit >= 0 ? Colors.teal : Colors.red)),
                       isDark: isDark,
                       cardBg: cardBg,
                       glassBorder: glassBorder,
                       premiumShadow: premiumShadow,
+                      builder: () => _PremiumKpiCard(
+                        title: 'Net Profit (MTD)',
+                        value: unavailable
+                            ? '--'
+                            : (isPnlLoading
+                                ? '...'
+                                : (hasDoc
+                                    ? CurrencyFormatter.format(profit)
+                                    : '--')),
+                        icon: Icons.account_balance_wallet_outlined,
+                        color: unavailable
+                            ? Colors.grey
+                            : (!hasDoc
+                                ? Colors.blueGrey
+                                : (profit >= 0 ? Colors.teal : Colors.red)),
+                        badge: unavailable
+                            ? 'Unavailable'
+                            : (noBranches
+                                ? 'No branch'
+                                : (!hasDoc
+                                    ? 'Syncing'
+                                    : DashboardSummaryService.formatFreshness(
+                                        data.updatedAt))),
+                        subtitle: noBranches
+                            ? 'Select a branch to view rollup'
+                            : (!hasDoc
+                                ? 'Server rollup runs every 30m'
+                                : 'After COGS + ${CurrencyFormatter.format(data.totalOperatingExpenses + data.totalLabourCost)} expenses'),
+                        onTap: () =>
+                            _openDashboardTarget(context, AppTab.reportFinance),
+                        isDark: isDark,
+                        cardBg: cardBg,
+                        glassBorder: glassBorder,
+                        premiumShadow: premiumShadow,
+                      ),
                     ),
                   );
                 },
               ),
-              FutureBuilder<ProfitLossSnapshot>(
-                future: pnlFuture,
+              StreamBuilder<BranchMonthlyPnlSummary>(
+                stream: monthlyPnlStream,
+                initialData: _cachedMonthlyPnl,
                 builder: (context, snap) {
-                  final isPnlLoading =
-                      snap.connectionState == ConnectionState.waiting;
-                  final data = snap.data;
-                  final unavailable =
-                      snap.hasError || (!isPnlLoading && data == null);
+                  final noBranches = effectiveBranchIds.isEmpty;
+                  final data = snap.hasData ? snap.data : _cachedMonthlyPnl;
+                  final isPnlLoading = !noBranches &&
+                      snap.connectionState == ConnectionState.waiting &&
+                          data == null;
+                  final hasDoc = !noBranches && data != null && data.exists;
+                  final unavailable = snap.hasError && !hasDoc;
                   final fcPct = data?.foodCostPct ?? 0.0;
                   final isHealthy = fcPct > 0 && fcPct <= 35;
                   final costTitle = '${strings.stock} Cost (MTD)';
                   return _safeKpiCard(
                     source: 'DashboardScreenLarge.kpi.foodCost',
                     title: costTitle,
-                    icon: industry.isFood ? Icons.restaurant_menu_outlined : Icons.inventory_2_outlined,
-                    color: isPnlLoading
-                        ? Colors.grey
-                        : unavailable
-                            ? Colors.grey
-                            : (isHealthy ? Colors.teal : Colors.orange),
+                    icon: industry.isFood
+                        ? Icons.restaurant_menu_outlined
+                        : Icons.inventory_2_outlined,
+                    color: (!hasDoc || isPnlLoading || unavailable)
+                        ? Colors.blueGrey
+                        : (isHealthy ? Colors.teal : Colors.orange),
                     isDark: isDark,
                     cardBg: cardBg,
                     glassBorder: glassBorder,
@@ -1938,16 +1987,20 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                           ? '--'
                           : (isPnlLoading
                               ? '...'
-                              : '${fcPct.toStringAsFixed(1)}%'),
-                      icon: industry.isFood ? Icons.restaurant_menu_outlined : Icons.inventory_2_outlined,
-                      color: isPnlLoading
-                          ? Colors.grey
-                          : unavailable
-                              ? Colors.grey
-                              : (isHealthy ? Colors.teal : Colors.orange),
+                              : (hasDoc
+                                  ? '${fcPct.toStringAsFixed(1)}%'
+                                  : '--')),
+                      icon: industry.isFood
+                          ? Icons.restaurant_menu_outlined
+                          : Icons.inventory_2_outlined,
+                      color: (!hasDoc || isPnlLoading || unavailable)
+                          ? Colors.blueGrey
+                          : (isHealthy ? Colors.teal : Colors.orange),
                       badge: unavailable
                           ? 'Unavailable'
-                          : (isPnlLoading ? null : 'Cost of Goods'),
+                          : (noBranches
+                              ? 'No branch'
+                              : (!hasDoc ? 'Syncing' : 'Cost of Goods')),
                       onTap: () =>
                           _openDashboardTarget(context, AppTab.reportFinance),
                       isDark: isDark,
@@ -1962,135 +2015,176 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
           ];
 
           final operationsCards = <Widget>[
-            if (clockedInStream != null)
-              StreamBuilder<int>(
-                stream: clockedInStream,
-                builder: (context, snap) {
-                  final hasError = snap.hasError;
-                  if (hasError) _scheduleStreamErrorRecovery();
-                  final count = snap.hasData ? (snap.data ?? 0) : 0;
-                  return _safeKpiCard(
-                    source: 'DashboardScreenLarge.kpi.clockedInStaff',
-                    title: 'Clocked-In Staff',
-                    icon: Icons.badge_outlined,
-                    color: Colors.indigo,
-                    isDark: isDark,
-                    cardBg: cardBg,
-                    glassBorder: glassBorder,
-                    premiumShadow: premiumShadow,
-                    builder: () => _PremiumKpiCard(
+            if (includeOperationsLogistics &&
+                liveSummaryStream != null &&
+                (access.attendance ||
+                    access.stockManagement ||
+                    access.centralKitchen)) ...[
+              if (access.attendance)
+                StreamBuilder<BranchDashboardLiveSummary>(
+                  stream: liveSummaryStream,
+                  initialData: _cachedLiveSummary,
+                  builder: (context, snap) {
+                    final noBranches = effectiveBranchIds.isEmpty;
+                    final summary = snap.hasData ? snap.data : _cachedLiveSummary;
+                    final hasDoc =
+                        !noBranches && summary != null && summary.exists;
+                    final hasError = snap.hasError && !hasDoc;
+                    final count = summary?.clockedInStaffCount ?? 0;
+                    return _safeKpiCard(
+                      source: 'DashboardScreenLarge.kpi.clockedInStaff',
                       title: 'Clocked-In Staff',
-                      value: hasError
-                          ? '--'
-                          : (!snap.hasData ? '...' : count.toString()),
                       icon: Icons.badge_outlined,
                       color: Colors.indigo,
-                      badge: hasError
-                          ? 'Unavailable'
-                          : (!snap.hasData ? null : 'On shift'),
-                      onTap: () => _openClockedInStaff(context, userScope),
                       isDark: isDark,
                       cardBg: cardBg,
                       glassBorder: glassBorder,
                       premiumShadow: premiumShadow,
-                    ),
-                  );
-                },
-              ),
-            if (ingredientsStream != null)
-              StreamBuilder<List<IngredientModel>>(
-                stream: ingredientsStream,
-                builder: (context, snap) {
-                  final hasError = snap.hasError;
-                  if (hasError) _scheduleStreamErrorRecovery();
-                  final count = _safeDashboardValue<int>(
-                    'overview.lowStockAlerts',
-                    0,
-                    () {
-                      if (!snap.hasData || snap.data == null) return 0;
-                      return snap.data!
-                          .where((ing) =>
-                              ing.isLowStockInAnyBranch(effectiveBranchIds) ||
-                              ing.isOutOfStockInAnyBranch(effectiveBranchIds))
-                          .length;
-                    },
-                  );
-                  final alertTitle = 'Low ${strings.inventoryItems} Alerts';
-                  return _safeKpiCard(
-                    source: 'DashboardScreenLarge.kpi.lowStockAlerts',
-                    title: alertTitle,
-                    icon: Icons.warning_amber_rounded,
-                    color: count > 0 ? Colors.redAccent : Colors.grey,
-                    isDark: isDark,
-                    cardBg: cardBg,
-                    glassBorder: glassBorder,
-                    premiumShadow: premiumShadow,
-                    builder: () => _PremiumKpiCard(
+                      builder: () => _PremiumKpiCard(
+                        title: 'Clocked-In Staff',
+                        value: (hasError || noBranches)
+                            ? '--'
+                            : (!hasDoc &&
+                                    snap.connectionState ==
+                                        ConnectionState.waiting
+                                ? '...'
+                                : count.toString()),
+                        icon: Icons.badge_outlined,
+                        color: Colors.indigo,
+                        badge: hasError
+                            ? 'Unavailable'
+                            : (noBranches
+                                ? 'No branch'
+                                : (hasDoc
+                                    ? 'On shift'
+                                    : 'Syncing')),
+                        onTap: () => _openClockedInStaff(context, userScope),
+                        isDark: isDark,
+                        cardBg: cardBg,
+                        glassBorder: glassBorder,
+                        premiumShadow: premiumShadow,
+                      ),
+                    );
+                  },
+                ),
+              if (access.stockManagement)
+                StreamBuilder<BranchDashboardLiveSummary>(
+                  stream: liveSummaryStream,
+                  initialData: _cachedLiveSummary,
+                  builder: (context, snap) {
+                    final noBranches = effectiveBranchIds.isEmpty;
+                    final summary = snap.hasData ? snap.data : _cachedLiveSummary;
+                    final hasDoc =
+                        !noBranches && summary != null && summary.exists;
+                    final hasError = snap.hasError && !hasDoc;
+                    final count = summary?.lowStockAlertCount ?? 0;
+                    final alertTitle = 'Low ${strings.inventoryItems} Alerts';
+                    return _safeKpiCard(
+                      source: 'DashboardScreenLarge.kpi.lowStockAlerts',
                       title: alertTitle,
-                      value: hasError
-                          ? '--'
-                          : (!snap.hasData ? '...' : count.toString()),
                       icon: Icons.warning_amber_rounded,
                       color: count > 0 ? Colors.redAccent : Colors.grey,
-                      badge: hasError
-                          ? 'Unavailable'
-                          : (!snap.hasData ? null : (count > 0 ? 'Needs refill' : 'Stock OK')),
-                      onTap: () =>
-                          _openDashboardTarget(context, AppTab.inventory),
                       isDark: isDark,
                       cardBg: cardBg,
                       glassBorder: glassBorder,
                       premiumShadow: premiumShadow,
-                    ),
-                  );
-                },
-              ),
-            if (ckTransfersStream != null)
-              StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
-                stream: ckTransfersStream,
-                builder: (context, snap) {
-                  final hasError = snap.hasError;
-                  if (hasError) _scheduleStreamErrorRecovery();
-                  final count = _safeDashboardValue<int>(
-                    'overview.pendingTransfers',
-                    0,
-                    () => snap.hasData && snap.data != null
-                        ? snap.data!
-                            .where((doc) =>
-                                SafeFirestoreValue.text(doc.data()['status']) ==
-                                AppConstants.transferStatusPending)
-                            .length
-                        : 0,
-                  );
-                  return _safeKpiCard(
-                    source: 'DashboardScreenLarge.kpi.pendingTransfers',
-                    title: 'Pending Transfers',
-                    icon: Icons.factory_outlined,
-                    color: Colors.brown,
-                    isDark: isDark,
-                    cardBg: cardBg,
-                    glassBorder: glassBorder,
-                    premiumShadow: premiumShadow,
-                    builder: () => _PremiumKpiCard(
-                      title: 'Pending Transfers',
-                      value: hasError
-                          ? '--'
-                          : (!snap.hasData ? '...' : count.toString()),
-                      icon: Icons.factory_outlined,
-                      color: Colors.brown,
-                      badge: hasError
-                          ? 'Unavailable'
-                          : (!snap.hasData ? null : 'Action needed'),
-                      onTap: () =>
-                          _openDashboardTarget(context, AppTab.centralKitchen),
-                      isDark: isDark,
-                      cardBg: cardBg,
-                      glassBorder: glassBorder,
-                      premiumShadow: premiumShadow,
-                    ),
-                  );
-                },
-              ),
+                      builder: () => _PremiumKpiCard(
+                        title: alertTitle,
+                        value: (hasError || noBranches)
+                            ? '--'
+                            : (!hasDoc &&
+                                    snap.connectionState ==
+                                        ConnectionState.waiting
+                                ? '...'
+                                : count.toString()),
+                        icon: Icons.warning_amber_rounded,
+                        color: count > 0 ? Colors.redAccent : Colors.grey,
+                        badge: hasError
+                            ? 'Unavailable'
+                            : (noBranches
+                                ? 'No branch'
+                                : (!hasDoc
+                                    ? 'Syncing'
+                                    : (count > 0 ? 'Needs refill' : 'Stock OK'))),
+                        onTap: () =>
+                            _openDashboardTarget(context, AppTab.inventory),
+                        isDark: isDark,
+                        cardBg: cardBg,
+                        glassBorder: glassBorder,
+                        premiumShadow: premiumShadow,
+                      ),
+                    );
+                  },
+                ),
+              if (access.centralKitchen)
+                StreamBuilder<BranchDashboardLiveSummary>(
+                  stream: liveSummaryStream,
+                  initialData: _cachedLiveSummary,
+                  builder: (context, snap) {
+                    final noBranches = effectiveBranchIds.isEmpty;
+                    final summary = snap.hasData ? snap.data : _cachedLiveSummary;
+                    final hasDoc =
+                        !noBranches && summary != null && summary.exists;
+                    final hasError = snap.hasError && !hasDoc;
+                    final fallbackScope =
+                        DashboardSummaryService.scopeKey(effectiveBranchIds);
+                    final fallbackFuture = (!noBranches &&
+                            !hasDoc &&
+                            _pendingTransfersFallbackScopeKey == fallbackScope)
+                        ? _pendingTransfersCountFallback
+                        : null;
+                    Widget buildCard(int count, String badge) => _safeKpiCard(
+                          source: 'DashboardScreenLarge.kpi.pendingTransfers',
+                          title: 'Pending Transfers',
+                          icon: Icons.factory_outlined,
+                          color: Colors.brown,
+                          isDark: isDark,
+                          cardBg: cardBg,
+                          glassBorder: glassBorder,
+                          premiumShadow: premiumShadow,
+                          builder: () => _PremiumKpiCard(
+                            title: 'Pending Transfers',
+                            value: (hasError || noBranches) ? '--' : count.toString(),
+                            icon: Icons.factory_outlined,
+                            color: Colors.brown,
+                            badge: hasError
+                                ? 'Unavailable'
+                                : (noBranches ? 'No branch' : badge),
+                            onTap: () => _openDashboardTarget(
+                                context, AppTab.centralKitchen),
+                            isDark: isDark,
+                            cardBg: cardBg,
+                            glassBorder: glassBorder,
+                            premiumShadow: premiumShadow,
+                          ),
+                        );
+
+                    if (noBranches) {
+                      return buildCard(0, 'No branch');
+                    }
+                    if (hasDoc) {
+                      return buildCard(
+                        summary.pendingTransferCount,
+                        summary.pendingTransferCount > 0
+                            ? 'Action needed'
+                            : 'All clear',
+                      );
+                    }
+                    return FutureBuilder<int>(
+                      future: fallbackFuture,
+                      builder: (context, countSnap) {
+                        final count = countSnap.data ?? 0;
+                        return buildCard(
+                          count,
+                          countSnap.hasData
+                              ? (count > 0 ? 'Action needed' : 'All clear')
+                              : '...',
+                        );
+                      },
+                    );
+                  },
+                ),
+            ],
           ];
 
           final shouldMergeGroups = mergeGroups &&
@@ -2314,7 +2408,9 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
           final hourlyCount = <int, int>{};
           final hourlyRevenue = <int, double>{};
 
-          final hasStatsData = stats != null && (stats.orderCount > 0 || docs.isEmpty);
+          final hasStatsData = stats != null &&
+              !orderState.hasError &&
+              (stats.orderCount > 0 || (!orderState.isLoading && docs.isEmpty));
           if (orderState.isLoading && !hasStatsData) {
             return const QoreChartSkeleton(height: 310);
           }
@@ -2323,9 +2419,11 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
             totalOrdersLabel = 'orders';
             totalRevenue = stats.totalRevenue;
             for (final h in stats.hourlyData) {
-              final hourInt = int.tryParse(h.hour) ?? 0;
-              hourlyRevenue[hourInt] = h.revenue;
-              hourlyCount[hourInt] = h.orderCount;
+              final hourInt =
+                  (int.tryParse(h.hour.split(':').first.trim()) ?? 0)
+                      .clamp(0, 23);
+              hourlyRevenue[hourInt] = (hourlyRevenue[hourInt] ?? 0) + h.revenue;
+              hourlyCount[hourInt] = (hourlyCount[hourInt] ?? 0) + h.orderCount;
             }
           } else if (!orderState.hasError && !orderState.isLoading) {
             final revenueDocs = docs
@@ -2807,6 +2905,16 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     return '${entry.key} x$qty';
   }
 
+  double _expenseShareFactor(Map<String, dynamic> data) {
+    final raw = data['branchIds'];
+    if (raw is! Iterable) return 1.0;
+    final unique = raw
+        .map((b) => b.toString().trim())
+        .where((b) => b.isNotEmpty && b.toLowerCase() != 'all')
+        .toSet();
+    return unique.length > 1 ? 1.0 / unique.length : 1.0;
+  }
+
   double _expenseTotalForWindow(
     List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
     _DashboardDateWindow window,
@@ -2816,16 +2924,24 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       try {
         final expense = ExpenseModel.fromFirestore(doc);
         if (ExpenseService.isCancelledOrVoided(expense)) continue;
+        final share = _expenseShareFactor(doc.data());
         final payments = expense.paymentHistory;
         final hasPaymentHistory = payments.isNotEmpty;
         if (hasPaymentHistory) {
           for (final payment in payments) {
             if (_isWithin(payment.paidAt, window)) {
-              total += payment.amount;
+              total += payment.amount * share;
             }
           }
+        } else if (expense.isRecurring) {
+          final startedBeforeEnd = expense.startDate.isBefore(window.end);
+          final notEndedBeforeStart = expense.endDate == null ||
+              !expense.endDate!.isBefore(window.start);
+          if (startedBeforeEnd && notEndedBeforeStart) {
+            total += expense.amount * share;
+          }
         } else if (_isWithin(expense.startDate, window)) {
-          total += expense.amount;
+          total += expense.amount * share;
         }
       } catch (error) {
         debugPrint('Dashboard expense calculation skipped bad row: $error');
@@ -3289,111 +3405,108 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     Color glassBorder,
     List<BoxShadow> premiumShadow,
     _DashboardOrderState orderState,
+    List<AggregatorConfig> configs,
   ) {
-    return StreamBuilder<List<AggregatorConfig>>(
-      stream: _aggregatorConfigsStream,
-      builder: (context, configSnapshot) {
-        final configs = configSnapshot.data ?? const <AggregatorConfig>[];
-        final groups = _buildOrderTypeGroups(orderState.docs, configs);
+    final groups = _buildOrderTypeGroups(orderState.docs, configs);
 
-        return Container(
-          decoration: BoxDecoration(
-            color: cardBg,
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: glassBorder),
-            boxShadow: premiumShadow,
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Builder(
-            builder: (context) {
-              if (orderState.isLoading) {
-                return const Padding(
-                  padding: EdgeInsets.all(20),
-                  child: QoreListCardSkeleton(count: 4, padding: EdgeInsets.zero),
-                );
-              }
+    return Container(
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Builder(
+        builder: (context) {
+          if (orderState.isLoading) {
+            return const Padding(
+              padding: EdgeInsets.all(20),
+              child: QoreListCardSkeleton(count: 4, padding: EdgeInsets.zero),
+            );
+          }
 
-              if (orderState.hasError) {
-                return _buildDashboardMessageCard(
+          if (orderState.hasError) {
+            return _buildDashboardMessageCard(
+              context,
+              icon: Icons.cloud_off_rounded,
+              title: 'Orders could not refresh',
+              message: 'Please check the connection and try again.',
+              color: Colors.orange,
+              cardBg: Colors.transparent,
+              glassBorder: Colors.transparent,
+              premiumShadow: const [],
+              innerOnly: true,
+            );
+          }
+
+          if (groups.isEmpty) {
+            return _buildDashboardMessageCard(
+              context,
+              icon: Icons.receipt_long_outlined,
+              title: 'No orders in this range',
+              message: 'Order activity will group here by type.',
+              color: primary,
+              cardBg: Colors.transparent,
+              glassBorder: Colors.transparent,
+              premiumShadow: const [],
+              innerOnly: true,
+            );
+          }
+
+          return Column(
+            children: [
+              for (int index = 0; index < groups.length; index++)
+                _buildOrderTypeGroupSection(
                   context,
-                  icon: Icons.cloud_off_rounded,
-                  title: 'Orders could not refresh',
-                  message: 'Please check the connection and try again.',
-                  color: Colors.orange,
-                  cardBg: Colors.transparent,
-                  glassBorder: Colors.transparent,
-                  premiumShadow: const [],
-                  innerOnly: true,
-                );
-              }
-
-              if (groups.isEmpty) {
-                return _buildDashboardMessageCard(
-                  context,
-                  icon: Icons.receipt_long_outlined,
-                  title: 'No orders in this range',
-                  message: 'Order activity will group here by type.',
-                  color: primary,
-                  cardBg: Colors.transparent,
-                  glassBorder: Colors.transparent,
-                  premiumShadow: const [],
-                  innerOnly: true,
-                );
-              }
-
-              return Column(
-                children: [
-                  for (int index = 0; index < groups.length; index++)
-                    _buildOrderTypeGroupSection(
-                      context,
-                      groups[index],
-                      primary,
-                      isDark,
-                      glassBorder,
-                      showTopBorder: index > 0,
-                    ),
-                  Container(
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? primary.withValues(alpha: 0.03)
-                          : const Color(0xFFF9FAFB),
-                      border: Border(top: BorderSide(color: glassBorder)),
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 24, vertical: 14),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Showing 5 per group · ${orderState.docs.length} orders total',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: Theme.of(context)
-                                .textTheme
-                                .bodyMedium
-                                ?.color
-                                ?.withValues(alpha: 0.65),
-                          ),
+                  groups[index],
+                  primary,
+                  isDark,
+                  glassBorder,
+                  showTopBorder: index > 0,
+                ),
+              Container(
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? primary.withValues(alpha: 0.03)
+                      : const Color(0xFFF9FAFB),
+                  border: Border(top: BorderSide(color: glassBorder)),
+                ),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        'Showing 5 per group · ${orderState.docs.length} orders total',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.color
+                              ?.withValues(alpha: 0.65),
                         ),
-                        TextButton.icon(
-                          onPressed: () =>
-                              _openDashboardTarget(context, AppTab.orders),
-                          icon:
-                              const Icon(Icons.arrow_forward_rounded, size: 16),
-                          label: const Text('View All',
-                              style: TextStyle(fontWeight: FontWeight.bold)),
-                          style: TextButton.styleFrom(foregroundColor: primary),
-                        ),
-                      ],
+                      ),
                     ),
-                  ),
-                ],
-              );
-            },
-          ),
-        );
-      },
+                    TextButton.icon(
+                      onPressed: () =>
+                          _openDashboardTarget(context, AppTab.orders),
+                      icon: const Icon(Icons.arrow_forward_rounded, size: 16),
+                      label: const Text('View All',
+                          style: TextStyle(fontWeight: FontWeight.bold)),
+                      style: TextButton.styleFrom(foregroundColor: primary),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -3408,7 +3521,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     final total = group.orders.fold<double>(
       0,
       (amount, doc) => AppConstants.isRevenueOrder(doc.data())
-          ? amount + _doubleValue(doc.data()['totalAmount'])
+          ? amount + OrderService.orderRevenueAmount(doc.data())
           : amount,
     );
     final visibleRows = group.orders.take(5).toList();
@@ -3709,11 +3822,12 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         OrderNumberHelper.getDisplayNumber(data, orderId: orderId);
     final rawCustomer = SafeFirestoreValue.text(data['customerName']);
     final customer = rawCustomer.isEmpty ? 'Guest' : rawCustomer;
-    final rawStatus = SafeFirestoreValue.text(data['status']);
+    final rawStatus =
+        SafeFirestoreValue.text(data['status'] ?? data['orderStatus']);
     final status = rawStatus.isEmpty ? 'pending' : rawStatus;
     final rawOrderType = SafeFirestoreValue.text(data['Order_type'] ?? data['orderType']);
     final orderType = rawOrderType.isEmpty ? 'delivery' : rawOrderType;
-    final amount = SafeFirestoreValue.number(data['totalAmount']);
+    final amount = OrderService.orderRevenueAmount(data);
 
     final statusColor = _getStatusColor(status, orderType: orderType);
     final typeIcon = _getOrderTypeIcon(orderType);
@@ -3827,6 +3941,8 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                       ),
                       child: Text(
                         AppConstants.getStatusDisplayText(status, orderType: orderType).toUpperCase(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.w800,
@@ -3964,12 +4080,16 @@ class _DashboardInlineNotice extends StatelessWidget {
         children: [
           Icon(Icons.info_outline_rounded, size: 14, color: color),
           const SizedBox(width: 6),
-          Text(
-            text,
-            style: TextStyle(
-              color: color,
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
+          Flexible(
+            child: Text(
+              text,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: color,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ],

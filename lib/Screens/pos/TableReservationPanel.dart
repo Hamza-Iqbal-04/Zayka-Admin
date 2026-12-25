@@ -377,13 +377,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       unawaited(_loadTables(branchId));
       if (!mounted) return;
       final successColor = context.appColors.success;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Reservation created for $customerName at $timeLabel.'),
-          behavior: SnackBarBehavior.floating,
-          backgroundColor: successColor,
-        ),
-      );
+      /* snackbar suppressed in POS */
     } catch (e) {
       debugPrint('TableReservationPanel: create reservation failed: $e');
       if (mounted) {
@@ -1235,26 +1229,13 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       picked.minute,
     );
     if (!candidate.isAfter(now)) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(
-          content: Text('Please pick a future time for this date.'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      /* snackbar suppressed in POS */
       return;
     }
     if (_selectedTableId != null && _selectedTableId!.isNotEmpty) {
       final availability = _tableAvailabilityFor(_selectedTableId!, candidate);
       if (!availability.available) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(
-            content: Text(
-              availability.reason ??
-                  'Selected table is not available at ${ReservationTimeSlots.formatSlot(candidate)}.',
-            ),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        /* snackbar suppressed in POS */
       }
     }
     setState(() => _selectedTimeSlot = candidate);
@@ -1972,15 +1953,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       _selectedTableName = null;
     });
     if (notify) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            availability.reason ??
-                'That table was just booked. Please choose another slot.',
-          ),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      /* snackbar suppressed in POS */
     }
   }
 
@@ -2444,13 +2417,7 @@ class _ReservationCardState extends State<_ReservationCard> {
         );
         if (result != null && mounted) {
           widget.onRefreshTables();
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(result.message),
-              behavior: SnackBarBehavior.floating,
-              backgroundColor: context.appColors.success,
-            ),
-          );
+          /* snackbar suppressed in POS */
           widget.onSeatReservation(reservation);
         }
       } catch (e) {
@@ -2544,13 +2511,7 @@ class _ReservationCardState extends State<_ReservationCard> {
       if (result != null) {
         widget.onRefreshTables();
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(result.message),
-              behavior: SnackBarBehavior.floating,
-              backgroundColor: context.appColors.success,
-            ),
-          );
+          /* snackbar suppressed in POS */
         }
       }
     } catch (e) {
@@ -2824,13 +2785,7 @@ class _ReservationCardState extends State<_ReservationCard> {
         );
         widget.onRefreshTables();
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(result.message),
-              backgroundColor: Colors.orange[800],
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
+          /* snackbar suppressed in POS */
         }
       } catch (e) {
         if (mounted) {
@@ -3114,13 +3069,7 @@ class _ReservationCardState extends State<_ReservationCard> {
       );
       widget.onRefreshTables();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(result.message),
-            behavior: SnackBarBehavior.floating,
-            backgroundColor: context.appColors.success,
-          ),
-        );
+        /* snackbar suppressed in POS */
       }
     } catch (e) {
       if (mounted) {
@@ -3170,13 +3119,7 @@ class _ReservationCardState extends State<_ReservationCard> {
           );
           widget.onRefreshTables();
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(result.message),
-                backgroundColor: Colors.orange[800],
-                behavior: SnackBarBehavior.floating,
-              ),
-            );
+            /* snackbar suppressed in POS */
           }
         } catch (e) {
           if (mounted) {
@@ -3215,12 +3158,7 @@ class _ReservationCardState extends State<_ReservationCard> {
           return;
         }
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(result.message),
-            backgroundColor: Colors.green,
-          ),
-        );
+        /* snackbar suppressed in POS */
         widget.onRefreshTables();
         widget.onSeatReservation(
           reservation.copyWith(

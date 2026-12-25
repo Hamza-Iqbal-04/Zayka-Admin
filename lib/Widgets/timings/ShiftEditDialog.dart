@@ -38,6 +38,18 @@ class _ShiftEditDialogState extends State<ShiftEditDialog> {
     _is24Hours = widget.initialData['is24Hours'] == true;
   }
 
+  bool _crossesMidnight() {
+    if (_is24Hours) return false;
+    int toMinutes(String hhmm) {
+      final parts = hhmm.split(':');
+      final h = parts.isNotEmpty ? (int.tryParse(parts[0]) ?? 0) : 0;
+      final m = parts.length > 1 ? (int.tryParse(parts[1]) ?? 0) : 0;
+      return h * 60 + m;
+    }
+
+    return toMinutes(_close) < toMinutes(_open);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -127,6 +139,25 @@ class _ShiftEditDialogState extends State<ShiftEditDialog> {
                       glassBorder,
                       primary,
                       theme),
+                  if (_crossesMidnight())
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: Row(
+                        children: [
+                          Icon(Icons.nights_stay_outlined,
+                              size: 14, color: primary),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Crosses midnight (+1 day)',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: primary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                 ],
                 if (_errorMsg != null)
                   Padding(
@@ -262,36 +293,39 @@ class _ShiftEditDialogState extends State<ShiftEditDialog> {
   Widget _buildTimePicker(String label, String value, Function(String) onChanged,
       Color bg, Color border, Color primary, ThemeData theme) {
     return InkWell(
-      onTap: () async {
-        final parts = value.split(':');
-        final parsedHour =
-            parts.isNotEmpty ? (int.tryParse(parts[0]) ?? 9) : 9;
-        final parsedMinute =
-            parts.length > 1 ? (int.tryParse(parts[1]) ?? 0) : 0;
-        final time = await showTimePicker(
-          context: context,
-          initialTime: TimeOfDay(
-            hour: parsedHour.clamp(0, 23),
-            minute: parsedMinute.clamp(0, 59),
-          ),
-          builder: (context, child) {
-            return Theme(
-              data: Theme.of(context).copyWith(
-                timePickerTheme: TimePickerThemeData(
-                  dayPeriodBorderSide: BorderSide(color: primary),
-                  dialHandColor: primary,
+      onTap: _isValidating
+          ? null
+          : () async {
+              final parts = value.split(':');
+              final parsedHour =
+                  parts.isNotEmpty ? (int.tryParse(parts[0]) ?? 9) : 9;
+              final parsedMinute =
+                  parts.length > 1 ? (int.tryParse(parts[1]) ?? 0) : 0;
+              final time = await showTimePicker(
+                context: context,
+                initialTime: TimeOfDay(
+                  hour: parsedHour.clamp(0, 23),
+                  minute: parsedMinute.clamp(0, 59),
                 ),
-              ),
-              child: child!,
-            );
-          },
-        );
-        if (time != null) {
-          final h = time.hour.toString().padLeft(2, '0');
-          final m = time.minute.toString().padLeft(2, '0');
-          onChanged('$h:$m');
-        }
-      },
+                builder: (context, child) {
+                  return Theme(
+                    data: Theme.of(context).copyWith(
+                      timePickerTheme: TimePickerThemeData(
+                        dayPeriodBorderSide: BorderSide(color: primary),
+                        dialHandColor: primary,
+                      ),
+                    ),
+                    child: child!,
+                  );
+                },
+              );
+              if (!mounted) return;
+              if (time != null) {
+                final h = time.hour.toString().padLeft(2, '0');
+                final m = time.minute.toString().padLeft(2, '0');
+                onChanged('$h:$m');
+              }
+            },
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
@@ -337,9 +371,15 @@ class _ShiftEditDialogState extends State<ShiftEditDialog> {
                 fontWeight: FontWeight.bold)),
         Row(
           children: [
-            _buildRoundBtn(Icons.remove, () {
-              if (value > min) onChanged(value - 1);
-            }, theme, isDark),
+            _buildRoundBtn(
+                Icons.remove,
+                _isValidating
+                    ? null
+                    : () {
+                        if (value > min) onChanged(value - 1);
+                      },
+                theme,
+                isDark),
             SizedBox(
               width: 48,
               child: Text(
@@ -351,7 +391,8 @@ class _ShiftEditDialogState extends State<ShiftEditDialog> {
                     fontWeight: FontWeight.w600),
               ),
             ),
-            _buildRoundBtn(Icons.add, () => onChanged(value + 1), theme, isDark),
+            _buildRoundBtn(
+                Icons.add, _isValidating ? null : () => onChanged(value + 1), theme, isDark),
           ],
         ),
       ],
@@ -359,7 +400,7 @@ class _ShiftEditDialogState extends State<ShiftEditDialog> {
   }
 
   Widget _buildRoundBtn(
-      IconData icon, VoidCallback onTap, ThemeData theme, bool isDark) {
+      IconData icon, VoidCallback? onTap, ThemeData theme, bool isDark) {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(20),

@@ -17,7 +17,8 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
   final TextEditingController _hexController = TextEditingController();
 
   final List<Color> _presetColors = [
-    const Color(0xFF4A148C), // Default Deep Purple (Qore Admin default)
+    AppThemeColors.defaultPrimary, // Default Brand Red (Chowking)
+    const Color(0xFF4A148C), // Deep Purple
     const Color(0xFF8AB4F8),
     Colors.deepOrange,
     Colors.orange,

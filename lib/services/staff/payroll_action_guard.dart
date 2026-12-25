@@ -27,7 +27,9 @@ class PayrollActionGuard {
   }) {
     final normalizedRole =
         role.trim().toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '_');
-    if (normalizedRole == 'admin' ||
+    if (normalizedRole == 'super_admin' ||
+        normalizedRole == 'superadmin' ||
+        normalizedRole == 'admin' ||
         normalizedRole == 'owner' ||
         normalizedRole == 'manager' ||
         normalizedRole == 'branch_admin' ||
@@ -46,6 +48,7 @@ class PayrollActionGuard {
   static PayrollGuardResult checkBranchScope({
     required Iterable<String> requestedBranchIds,
     required Iterable<String> allowedBranchIds,
+    bool isSuperAdmin = false,
   }) {
     final requested = _normalize(requestedBranchIds);
     if (requested.isEmpty) {
@@ -54,8 +57,14 @@ class PayrollActionGuard {
         reason: 'payroll_branch_missing',
       );
     }
+    if (isSuperAdmin) return PayrollGuardResult.allowed();
     final allowed = _normalize(allowedBranchIds);
-    if (allowed.isEmpty) return PayrollGuardResult.allowed();
+    if (allowed.isEmpty) {
+      return PayrollGuardResult.blocked(
+        'No branches are assigned to your account. Contact an administrator.',
+        reason: 'payroll_branch_denied',
+      );
+    }
     final allowedSet = allowed.toSet();
     if (requested.every(allowedSet.contains)) {
       return PayrollGuardResult.allowed();

@@ -146,20 +146,34 @@ class PosOrderLifecycle {
     return normalizeOrderStage(data['status']?.toString());
   }
 
+  static double get _epsilon =>
+      PosMoney.globalDecimalPlaces == 3 ? 0.001 : 0.01;
+
   static String paymentStatusFromData(Map<String, dynamic> data) {
+    final explicit = data['paymentStatus']?.toString().toLowerCase().trim();
+    final normalizedStatus = AppConstants.normalizeStatus(
+      data['status']?.toString(),
+    ).toLowerCase();
+
+    // H2: Refunded state must win BEFORE any partial-balance check so a
+    // refunded order is never misclassified as partially paid.
+    if (explicit == paymentRefunded ||
+        normalizedStatus == AppConstants.statusRefunded) {
+      return paymentRefunded;
+    }
+
     // Financial Invariant: If an order has a non-zero paid amount and the total exceeds
-    // the paid amount by more than 1 cent (e.g. after adding an add-on round or partial payment),
-    // the order has an unpaid outstanding balance and is considered partially paid.
+    // the paid amount by more than one minor unit (e.g. after adding an add-on round
+    // or partial payment), the order has an unpaid outstanding balance and is
+    // considered partially paid.
     final total = totalAmountFromData(data);
     final paid = paidAmountFromData(data);
-    if (paid > 0 && total > paid + 0.01) {
+    if (paid > 0 && total > paid + _epsilon) {
       return paymentPartial;
     }
 
-    final explicit = data['paymentStatus']?.toString().toLowerCase();
     if (explicit == paymentPaid ||
         explicit == paymentUnpaid ||
-        explicit == paymentRefunded ||
         explicit == paymentPartial) {
       return explicit!;
     }
@@ -168,15 +182,9 @@ class PosOrderLifecycle {
       return paymentPaid;
     }
 
-    final normalizedStatus = AppConstants.normalizeStatus(
-      data['status']?.toString(),
-    );
     if (normalizedStatus == AppConstants.statusPaid ||
         normalizedStatus == AppConstants.statusCollected) {
       return paymentPaid;
-    }
-    if (normalizedStatus == AppConstants.statusRefunded) {
-      return paymentRefunded;
     }
     return paymentUnpaid;
   }
@@ -216,10 +224,19 @@ class PosOrderLifecycle {
 
   static double outstandingAmount(Map<String, dynamic> data) {
     if (isPaymentCaptured(data)) return 0.0;
-    
-    // Explicit override if display status is paid but paymentStatus hasn't synced
-    final stage = stageFromData(data);
-    if (stage == AppConstants.statusPaid || stage == AppConstants.statusCollected) return 0.0;
+
+    // Explicit override if display status is paid/collected but paymentStatus hasn't synced
+    final normalizedStatus = AppConstants.normalizeStatus(
+      data['status']?.toString(),
+    ).toLowerCase();
+    if (normalizedStatus == AppConstants.statusPaid ||
+        normalizedStatus == AppConstants.statusCollected) {
+      return 0.0;
+    }
+
+    final total = PosMoney.fromDouble(totalAmountFromData(data));
+    final paid = PosMoney.fromDouble(paidAmountFromData(data));
+    final computedDue = (total - paid).clampZero();
 
     final explicitBalance = _firstPositive([
       data['balanceDue'],
@@ -227,12 +244,24 @@ class PosOrderLifecycle {
       data['outstandingAmount'],
       data['amountDue'],
     ]);
-    if (explicitBalance > 0) return PosMoney.fromDouble(explicitBalance).toDouble();
+    if (explicitBalance > 0) {
+      final explicitMoney = PosMoney.fromDouble(explicitBalance);
+      // Never under-collect below (total - paid) if a stored balanceDue went
+      // stale or suffered rounding drift — otherwise the payment is mistakenly
+      // classified as "partial" right after paying the full requested amount.
+      if (computedDue.isPositive &&
+          computedDue.toDouble() > explicitMoney.toDouble() + _epsilon) {
+        return computedDue.toDouble();
+      }
+      // Also clamp overstated explicit balanceDue back to computedDue when
+      // payments have already reduced the real balance.
+      if (explicitMoney.toDouble() > computedDue.toDouble() + _epsilon) {
+        return computedDue.isPositive ? computedDue.toDouble() : 0.0;
+      }
+      return explicitMoney.toDouble();
+    }
 
-    final total = PosMoney.fromDouble(totalAmountFromData(data));
-    final paid = PosMoney.fromDouble(paidAmountFromData(data));
-    final due = total - paid;
-    return due.isPositive ? due.toDouble() : 0.0;
+    return computedDue.isPositive ? computedDue.toDouble() : 0.0;
   }
 
   static double totalAmountFromData(Map<String, dynamic> data) {
@@ -245,7 +274,67 @@ class PosOrderLifecycle {
     ]);
   }
 
+  static bool _isExcludedPaymentStatus(dynamic rawStatus) {
+    final pStatus = (rawStatus ?? '').toString().trim().toLowerCase();
+    return pStatus == 'failed' ||
+        pStatus == 'cancelled' ||
+        pStatus == 'canceled' ||
+        pStatus == 'void' ||
+        pStatus == 'voided' ||
+        pStatus == 'refunded';
+  }
+
+  static PosMoney _appliedMoneyFromEntry(Map entry) {
+    final appliedRaw = entry['appliedAmount'];
+    if (appliedRaw != null) {
+      final applied = _money(appliedRaw);
+      return PosMoney.fromDouble(applied);
+    }
+    final amount = _money(entry['amount']);
+    final change = _money(entry['change']);
+    final net = amount - change;
+    return PosMoney.fromDouble(net > 0 ? net : 0.0);
+  }
+
   static double paidAmountFromData(Map<String, dynamic> data) {
+    // H9: When payments[] contains valid non-failed/non-refunded entries,
+    // compute the authoritative net sum from payments[] instead of blindly
+    // returning potentially stale explicit receivedAmount/paidAmount fields.
+    final payments = data['payments'];
+    if (payments is Iterable) {
+      var sum = PosMoney.zero();
+      var hasValidEntry = false;
+
+      void visitPayment(dynamic raw) {
+        if (raw is! Map) return;
+        if (_isExcludedPaymentStatus(raw['status'])) return;
+        final nestedSplits = raw['splits'];
+        final nestedPayments = raw['payments'];
+        if (nestedSplits is Iterable && nestedSplits.isNotEmpty) {
+          for (final child in nestedSplits) {
+            visitPayment(child);
+          }
+          return;
+        }
+        if (nestedPayments is Iterable && nestedPayments.isNotEmpty) {
+          for (final child in nestedPayments) {
+            visitPayment(child);
+          }
+          return;
+        }
+        final applied = _appliedMoneyFromEntry(raw);
+        if (applied.isPositive) {
+          hasValidEntry = true;
+          sum += applied;
+        }
+      }
+
+      for (final payment in payments) {
+        visitPayment(payment);
+      }
+      if (hasValidEntry) return sum.toDouble();
+    }
+
     final explicit = _firstPositive([
       data['paidAmount'],
       data['amountPaid'],
@@ -254,41 +343,15 @@ class PosOrderLifecycle {
     ]);
     if (explicit > 0) return PosMoney.fromDouble(explicit).toDouble();
 
-    final payments = data['payments'];
-    if (payments is Iterable) {
-      var sum = PosMoney.zero();
-      for (final payment in payments) {
-        if (payment is Map) {
-          final pStatus = (payment['status'] ?? '').toString().trim().toLowerCase();
-          if (pStatus == 'failed' ||
-              pStatus == 'cancelled' ||
-              pStatus == 'canceled' ||
-              pStatus == 'voided' ||
-              pStatus == 'refunded') {
-            continue;
-          }
-          sum += PosMoney.fromDouble(
-            _money(payment['appliedAmount'] ?? payment['amount']),
-          );
-        }
-      }
-      if (sum.isPositive) return sum.toDouble();
-    }
-
     final history = data['paymentHistory'];
     if (history is Iterable) {
       var sum = PosMoney.zero();
       for (final payment in history) {
         if (payment is Map) {
-          final pStatus = (payment['status'] ?? '').toString().trim().toLowerCase();
-          if (pStatus == 'failed' ||
-              pStatus == 'cancelled' ||
-              pStatus == 'canceled' ||
-              pStatus == 'voided' ||
-              pStatus == 'refunded') {
+          if (_isExcludedPaymentStatus(payment['status'])) {
             continue;
           }
-          sum += PosMoney.fromDouble(_money(payment['amount']));
+          sum += _appliedMoneyFromEntry(payment);
         }
       }
       return sum.toDouble();
@@ -310,13 +373,18 @@ class PosOrderLifecycle {
     return legacy.isEmpty ? const <String>[] : <String>[legacy];
   }
 
-  static bool shouldFinalizeOnPayment(Map<String, dynamic> data) {
+  static bool shouldFinalizeOnPayment(
+    Map<String, dynamic> data, {
+    bool isFullyPaid = true,
+  }) {
+    if (!isFullyPaid) return false;
     final rawStatus = data['status']?.toString().trim().toLowerCase() ?? '';
     final normalizedStatus =
         AppConstants.normalizeStatus(data['status']?.toString()).toLowerCase();
     final orderType = orderTypeFromData(data);
 
-    if (orderType == AppConstants.orderTypeDelivery) {
+    if (orderType == AppConstants.orderTypeDelivery ||
+        AggregatorService.isKnownAggregatorSource(orderType)) {
       // For delivery orders:
       // Mid-flight payment at pending/preparing/prepared/rider_assigned/pickedUp
       // must NEVER finalize/close the order! Only when the food has physically
@@ -515,17 +583,63 @@ class PosOrderLifecycle {
     }
   }
 
+  static bool isKioskOrder(Map<String, dynamic> data) {
+    final source = data['source']?.toString().trim().toLowerCase() ?? '';
+    final orderSource =
+        data['orderSource']?.toString().trim().toLowerCase() ?? '';
+    return source == AppConstants.orderSourceKiosk ||
+        orderSource == AppConstants.orderSourceKiosk;
+  }
+
+  /// Returns true when a kiosk order is still awaiting full cashier payment
+  /// and MUST be held back from the Kitchen Display System (KDS).
+  static bool isUnpaidKioskOrder(Map<String, dynamic> data) {
+    if (isCancelled(data) || isCompleted(data)) return false;
+    if (data['kioskUnpaid'] == true) return true;
+    if (!isKioskOrder(data)) return false;
+    return !isPaymentCaptured(data);
+  }
+
+  /// Returns true when a full payment on a pending kiosk order should
+  /// automatically release the order from the cashier queue into `preparing`.
+  static bool shouldMoveKioskOrderToPreparingOnPayment(
+    Map<String, dynamic> data, {
+    required bool isFullyPaid,
+    required bool shouldFinalize,
+  }) {
+    if (!isFullyPaid || shouldFinalize) return false;
+    if (!isKioskOrder(data) && data['kioskUnpaid'] != true) return false;
+    if (isCancelled(data) || isCompleted(data)) return false;
+    final stage = stageFromData(data);
+    return stage == AppConstants.statusPending;
+  }
+
+  static bool isQrOrder(Map<String, dynamic> data) {
+    final source = data['source']?.toString().trim().toLowerCase() ?? '';
+    final orderSource =
+        data['orderSource']?.toString().trim().toLowerCase() ?? '';
+    if (source == AppConstants.orderSourceQr ||
+        source == 'qr' ||
+        orderSource == AppConstants.orderSourceQr ||
+        orderSource == 'qr') {
+      return true;
+    }
+    if (data['hasQrItems'] == true) {
+      return true;
+    }
+    final qrSessionId = data['qrSessionId']?.toString().trim() ?? '';
+    return qrSessionId.isNotEmpty;
+  }
+
   static bool isPosOrder(Map<String, dynamic> data) {
     final source = data['source']?.toString().toLowerCase();
-    final orderSource = data['orderSource']?.toString().toLowerCase();
-    return source == 'pos' ||
-        source == 'qr_table' ||
-        orderSource == 'qr_table' ||
-        data['qrSessionId'] != null ||
-        data['posOrder'] == true;
+    return source == 'pos' || isQrOrder(data) || data['posOrder'] == true;
   }
 
   static bool requiresChefDecision(Map<String, dynamic> data) {
+    // Kiosk orders stay strictly `pending` until the cashier takes payment and
+    // releases them to `preparing` — never trigger kitchen auto-accept timers.
+    if (isKioskOrder(data) || isUnpaidKioskOrder(data)) return false;
     final isAggregator = data['isAggregatorOrder'] == true ||
         data['isAggregator'] == true ||
         data['aggregatorName'] != null;
@@ -534,6 +648,10 @@ class PosOrderLifecycle {
   }
 
   static DateTime? kitchenResponseDeadlineFromData(Map<String, dynamic> data) {
+    // Kiosk orders must never receive an auto-accept deadline.
+    if (isKioskOrder(data) || isUnpaidKioskOrder(data)) return null;
+    if (data['autoAcceptEnabled'] == false) return null;
+
     final raw = data['autoAcceptDeadline'] ?? data['kitchenResponseDeadline'];
     if (raw != null) {
       if (raw is Timestamp) return raw.toDate();
@@ -704,6 +822,11 @@ class PosOrderLifecycle {
     Map<String, dynamic> data, {
     DateTime? now,
   }) {
+    if (isKioskOrder(data) ||
+        isUnpaidKioskOrder(data) ||
+        data['autoAcceptEnabled'] == false) {
+      return false;
+    }
     if (!isDueForKitchen(data, now: now)) {
       return false;
     }
@@ -1059,21 +1182,42 @@ class PosOrderLifecycle {
     var online = PosMoney.zero();
     var wallet = PosMoney.zero();
 
+    void visitTender(dynamic t) {
+      if (t is! Map) return;
+      if (_isExcludedPaymentStatus(t['status'])) return;
+      final nestedSplits = t['splits'];
+      final nestedPayments = t['payments'];
+      if (nestedSplits is Iterable && nestedSplits.isNotEmpty) {
+        for (final child in nestedSplits) {
+          visitTender(child);
+        }
+        return;
+      }
+      if (nestedPayments is Iterable && nestedPayments.isNotEmpty) {
+        for (final child in nestedPayments) {
+          visitTender(child);
+        }
+        return;
+      }
+      final method =
+          (t['method'] ?? t['paymentMethod'] ?? 'cash').toString().toLowerCase();
+      final applied = _appliedMoneyFromEntry(t);
+      if (!applied.isPositive) return;
+      if (method.contains('cash')) {
+        cash += applied;
+      } else if (method.contains('card')) {
+        card += applied;
+      } else if (method.contains('wallet')) {
+        wallet += applied;
+      } else {
+        online += applied;
+      }
+    }
+
     final tenders = data['tenders'] ?? data['payments'];
     if (tenders is Iterable) {
       for (final t in tenders) {
-        if (t is! Map) continue;
-        final method = (t['method'] ?? 'cash').toString().toLowerCase();
-        final applied = PosMoney.fromDouble(_money(t['appliedAmount'] ?? t['amount']));
-        if (method.contains('cash')) {
-          cash += applied;
-        } else if (method.contains('card')) {
-          card += applied;
-        } else if (method.contains('wallet')) {
-          wallet += applied;
-        } else {
-          online += applied;
-        }
+        visitTender(t);
       }
     }
     return {

@@ -13,6 +13,7 @@ class StaleSessionsBanner extends StatelessWidget {
   final Stream<List<Map<String, dynamic>>> staleStream;
   final List<Map<String, dynamic>>? initialStaleSnapshot;
   final List<String> filterBranchIds;
+  final bool isSuperAdmin;
   final StaffService staffService;
   final String managerEmail;
   final Color primaryColor;
@@ -23,6 +24,7 @@ class StaleSessionsBanner extends StatelessWidget {
     required this.staleStream,
     this.initialStaleSnapshot,
     required this.filterBranchIds,
+    this.isSuperAdmin = false,
     required this.staffService,
     required this.managerEmail,
     required this.primaryColor,
@@ -72,7 +74,11 @@ class StaleSessionsBanner extends StatelessWidget {
         }
 
         final sessions = (snap.data ?? [])
-            .where((record) => AttendanceRowModel.matchesBranches(record, filterBranchIds))
+            .where((record) => AttendanceRowModel.matchesBranches(
+                  record,
+                  filterBranchIds,
+                  isSuperAdmin: isSuperAdmin,
+                ))
             .toList();
 
         if (sessions.isEmpty) return const SizedBox.shrink();
@@ -117,7 +123,7 @@ class StaleSessionsBanner extends StatelessWidget {
                   Expanded(
                     child: Text(
                       'These employees clocked in on a previous day but never clocked out. '
-                      'Force closing will record their clock-out as the scheduled shift end or now.',
+                      'Force closing will record their clock-out at the current time — use Regularize if you need to adjust the time.',
                       style: TextStyle(
                         fontSize: 11,
                         color: Color(0xFF7F1D1D),
@@ -184,7 +190,7 @@ class _StaleSessionCardState extends State<StaleSessionCard> {
         ),
         content: Text(
           'Are you sure you want to force-close the stale session for $staffName from $sessionDate?\n\n'
-          'Clock-out will be recorded as the scheduled shift end time, or the current time if no schedule exists.',
+          'Clock-out will be recorded at the current time. Use Regularize if you need to set a different clock-out time.',
         ),
         actions: [
           TextButton(
@@ -202,7 +208,7 @@ class _StaleSessionCardState extends State<StaleSessionCard> {
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (!mounted || confirmed != true) return;
 
     setState(() => _closing = true);
     try {
@@ -250,74 +256,100 @@ class _StaleSessionCardState extends State<StaleSessionCard> {
     final clockIn = HrSafety.date(widget.record['clockIn']);
     final clockInStr = clockIn != null ? fmtAttendanceTime(clockIn) : '?';
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: theme.brightness == Brightness.dark
-            ? const Color(0xFF303134)
-            : Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFEF4444).withValues(alpha: 0.3)),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: const Color(0xFFEF4444).withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: const Icon(
-              Icons.history_toggle_off_rounded,
-              color: Color(0xFFEF4444),
-              size: 20,
-            ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isNarrow = constraints.maxWidth < 520;
+        final iconBox = Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            color: const Color(0xFFEF4444).withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(8),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 13,
-                    color: theme.textTheme.bodyLarge?.color,
-                  ),
-                ),
-                Text(
-                  '$email  •  Session from $date  •  Clocked in at $clockInStr',
-                  style: TextStyle(fontSize: 11, color: theme.hintColor),
-                ),
-              ],
-            ),
+          child: const Icon(
+            Icons.history_toggle_off_rounded,
+            color: Color(0xFFEF4444),
+            size: 20,
           ),
-          if (_closing)
-            const SizedBox(
-              width: 20,
-              height: 20,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          else
-            ElevatedButton(
-              onPressed: _forceClose,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFEF4444),
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                textStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.w900),
-                elevation: 0,
+        );
+        final details = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              name,
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 13,
+                color: theme.textTheme.bodyLarge?.color,
               ),
-              child: const Text('FORCE CLOSE'),
+              overflow: TextOverflow.ellipsis,
             ),
-        ],
-      ),
+            Text(
+              '$email  •  Session from $date  •  Clocked in at $clockInStr',
+              style: TextStyle(fontSize: 11, color: theme.hintColor),
+            ),
+          ],
+        );
+        final action = _closing
+            ? const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : ElevatedButton(
+                onPressed: _forceClose,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFEF4444),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  textStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.w900),
+                  elevation: 0,
+                ),
+                child: const Text('FORCE CLOSE'),
+              );
+
+        return Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: theme.brightness == Brightness.dark
+                ? const Color(0xFF303134)
+                : Colors.white,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: const Color(0xFFEF4444).withValues(alpha: 0.3)),
+          ),
+          child: isNarrow
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        iconBox,
+                        const SizedBox(width: 12),
+                        Expanded(child: details),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: action,
+                    ),
+                  ],
+                )
+              : Row(
+                  children: [
+                    iconBox,
+                    const SizedBox(width: 12),
+                    Expanded(child: details),
+                    const SizedBox(width: 12),
+                    action,
+                  ],
+                ),
+        );
+      },
     );
   }
 }

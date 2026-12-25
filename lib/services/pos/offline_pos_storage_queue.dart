@@ -126,15 +126,29 @@ class QueuedOfflineOrder {
 /// Survives browser closures, tab refreshes, PC crashes, and sudden power cuts.
 class OfflinePosStorageQueue {
   static const String storageKey = 'offline_pos_order_vault_v1';
+  static const String quarantineStorageKey =
+      'offline_pos_order_vault_quarantine_v1';
   static const String deviceIdKey = 'zayka_pos_terminal_device_id_v1';
   static const String _vaultKeyPrefsKey = 'zayka_pos_terminal_vault_key_v2';
   static const String _storageSalt = 'ZaykaPosOfflineOrderVaultHmacSalt_2026';
+  static const int _warnOrderCountThreshold = 50;
+  static const int _warnByteSizeThreshold = 1536 * 1024; // 1.5 MB
+  static const String _storageFullMessage =
+      'Offline storage is full — reconnect to sync queued orders before taking more.';
   static const _uuid = Uuid();
 
   static String? _cachedDeviceId;
   static List<int>? _cachedVaultKey;
   static String? _cachedVaultKeyRaw;
+  static int _quarantinedCount = 0;
+  static String? _lastVaultWarning;
   static Future<void> _vaultLock = Future<void>.value();
+
+  /// Count of undecryptable/corrupted raw entries preserved in quarantine.
+  static int get quarantinedCount => _quarantinedCount;
+
+  /// Latest vault integrity or quota warning surfaced for UI/diagnostics.
+  static String? get lastVaultWarning => _lastVaultWarning;
 
   static Future<T> _synchronized<T>(Future<T> Function() action) {
     final prev = _vaultLock;
@@ -157,8 +171,10 @@ class OfflinePosStorageQueue {
     return prefs;
   }
 
-  static Future<List<int>> _getOrCreateVaultKey(
-      SharedPreferences prefs) async {
+  static Future<List<int>?> _getVaultKey(
+    SharedPreferences prefs, {
+    required bool createIfMissing,
+  }) async {
     final existing = prefs.getString(_vaultKeyPrefsKey);
     if (existing != null &&
         existing.isNotEmpty &&
@@ -177,6 +193,24 @@ class OfflinePosStorageQueue {
         }
       } catch (_) {}
     }
+
+    final existingEntries = prefs.getStringList(storageKey) ?? const <String>[];
+    if (existingEntries.isNotEmpty) {
+      final quarantinedExisting =
+          prefs.getStringList(quarantineStorageKey) ?? const <String>[];
+      _quarantinedCount = quarantinedExisting.length;
+      final warning = existing != null && existing.isNotEmpty
+          ? 'Vault key corrupted while ${existingEntries.length} queued offline order(s) exist. Preserving existing raw entries untouched.'
+          : 'Vault key missing while ${existingEntries.length} queued offline order(s) exist. Preserving existing raw entries untouched.';
+      _lastVaultWarning = warning;
+      debugPrint('🚨 [OfflinePosVault] $warning');
+      return null;
+    }
+
+    if (!createIfMissing) {
+      return null;
+    }
+
     final random = Random.secure();
     final keyBytes = List<int>.generate(32, (_) => random.nextInt(256));
     final encoded = base64Encode(keyBytes);
@@ -184,6 +218,81 @@ class OfflinePosStorageQueue {
     _cachedVaultKeyRaw = encoded;
     _cachedVaultKey = keyBytes;
     return keyBytes;
+  }
+
+  static Future<void> _quarantineEntries(
+    SharedPreferences prefs,
+    List<String> entries,
+    String reason,
+  ) async {
+    if (entries.isEmpty) return;
+    final existingQuarantine =
+        List<String>.from(prefs.getStringList(quarantineStorageKey) ?? const []);
+    final seen = existingQuarantine.toSet();
+    for (final raw in entries) {
+      if (seen.add(raw)) {
+        existingQuarantine.add(raw);
+      }
+    }
+    bool ok;
+    try {
+      ok = await prefs.setStringList(quarantineStorageKey, existingQuarantine);
+    } catch (e) {
+      _lastVaultWarning = _storageFullMessage;
+      debugPrint('🚨 [OfflinePosVault] Failed to write quarantine storage: $e');
+      throw StateError(_storageFullMessage);
+    }
+    if (!ok) {
+      _lastVaultWarning = _storageFullMessage;
+      debugPrint('🚨 [OfflinePosVault] Failed to persist quarantine storage.');
+      throw StateError(_storageFullMessage);
+    }
+    _quarantinedCount = existingQuarantine.length;
+    _lastVaultWarning = reason;
+    debugPrint(
+      '🚨 [OfflinePosVault] Quarantined ${entries.length} undecryptable vault entry(ies) '
+      '(total quarantined: $_quarantinedCount). Reason: $reason',
+    );
+  }
+
+  static int _estimateStorageBytes(List<String> entries) {
+    var total = 0;
+    for (final entry in entries) {
+      total += utf8.encode(entry).length;
+    }
+    return total;
+  }
+
+  static void _checkQuotaWarning(List<String> entries) {
+    final approxBytes = _estimateStorageBytes(entries);
+    if (entries.length >= _warnOrderCountThreshold ||
+        approxBytes >= _warnByteSizeThreshold) {
+      final kb = (approxBytes / 1024).toStringAsFixed(1);
+      final warning =
+          'Offline vault approaching storage quota (${entries.length} orders, $kb KB). Reconnect to sync soon.';
+      _lastVaultWarning = warning;
+      debugPrint('⚠️ [OfflinePosVault] $warning');
+    }
+  }
+
+  static Future<void> _writeVaultList(
+    SharedPreferences prefs,
+    List<String> entries,
+  ) async {
+    _checkQuotaWarning(entries);
+    bool ok;
+    try {
+      ok = await prefs.setStringList(storageKey, entries);
+    } catch (e) {
+      _lastVaultWarning = _storageFullMessage;
+      debugPrint('🚨 [OfflinePosVault] setStringList failed: $e');
+      throw StateError(_storageFullMessage);
+    }
+    if (!ok) {
+      _lastVaultWarning = _storageFullMessage;
+      debugPrint('🚨 [OfflinePosVault] setStringList returned false.');
+      throw StateError(_storageFullMessage);
+    }
   }
 
   /// Retrieves or generates a persistent device UUID for this physical terminal
@@ -293,7 +402,10 @@ class OfflinePosStorageQueue {
       try {
         final prefs = await _freshPrefs();
         final list = prefs.getStringList(storageKey) ?? [];
+        _quarantinedCount =
+            (prefs.getStringList(quarantineStorageKey) ?? const []).length;
         final orders = <QueuedOfflineOrder>[];
+        var unreadableCount = 0;
 
         for (final raw in list) {
           final unsealed = await _unsealPayload(raw, prefs);
@@ -306,9 +418,18 @@ class OfflinePosStorageQueue {
                 orders.add(order);
               }
             } catch (e) {
+              unreadableCount++;
               debugPrint('⚠️ [OfflinePosVault] Error parsing vault entry: $e');
             }
+          } else {
+            unreadableCount++;
           }
+        }
+
+        if (unreadableCount > 0) {
+          _lastVaultWarning =
+              'Detected $unreadableCount unreadable offline vault entry(ies). Raw entries were preserved untouched.';
+          debugPrint('🚨 [OfflinePosVault] $_lastVaultWarning');
         }
 
         // Sort by creation time (FIFO)
@@ -328,20 +449,34 @@ class OfflinePosStorageQueue {
         final prefs = await _freshPrefs();
         final list = prefs.getStringList(storageKey) ?? [];
         final retained = <String>[];
+        final toQuarantine = <String>[];
         for (final raw in list) {
           final unsealed = await _unsealPayload(raw, prefs);
-          if (unsealed == null) continue; // prune corrupted/tampered
+          if (unsealed == null) {
+            toQuarantine.add(raw);
+            continue;
+          }
           try {
             final map = jsonDecode(unsealed) as Map<String, dynamic>;
             if (map['localVaultId'] != localVaultId) {
               retained.add(raw);
             }
-          } catch (_) {}
+          } catch (_) {
+            toQuarantine.add(raw);
+          }
         }
-        await prefs.setStringList(storageKey, retained);
+        if (toQuarantine.isNotEmpty) {
+          await _quarantineEntries(
+            prefs,
+            toQuarantine,
+            'Moved ${toQuarantine.length} undecryptable entry(ies) to quarantine during removeOrder($localVaultId).',
+          );
+        }
+        await _writeVaultList(prefs, retained);
         debugPrint('🗑️ [OfflinePosVault] Removed synced order $localVaultId from vault');
       } catch (e) {
         debugPrint('⚠️ [OfflinePosVault] Error removing order: $e');
+        rethrow;
       }
     });
   }
@@ -356,6 +491,11 @@ class OfflinePosStorageQueue {
     return _synchronized(() async {
       final prefs = await _freshPrefs();
       await prefs.remove(storageKey);
+      _quarantinedCount =
+          (prefs.getStringList(quarantineStorageKey) ?? const []).length;
+      if (_quarantinedCount == 0) {
+        _lastVaultWarning = null;
+      }
     });
   }
 
@@ -366,21 +506,35 @@ class OfflinePosStorageQueue {
       final prefs = await _freshPrefs();
       final list = prefs.getStringList(storageKey) ?? [];
       final retained = <String>[];
+      final toQuarantine = <String>[];
       for (final raw in list) {
         final unsealed = await _unsealPayload(raw, prefs);
-        if (unsealed == null) continue;
+        if (unsealed == null) {
+          toQuarantine.add(raw);
+          continue;
+        }
         try {
           final map = jsonDecode(unsealed) as Map<String, dynamic>;
           if (map['localVaultId'] != order.localVaultId) {
             retained.add(raw);
           }
-        } catch (_) {}
+        } catch (_) {
+          toQuarantine.add(raw);
+        }
       }
 
       final encodable = _makeEncodable(order.toMap());
       final jsonStr = jsonEncode(encodable);
-      retained.add(await _sealPayload(jsonStr, prefs));
-      await prefs.setStringList(storageKey, retained);
+      final sealed = await _sealPayload(jsonStr, prefs);
+      if (toQuarantine.isNotEmpty) {
+        await _quarantineEntries(
+          prefs,
+          toQuarantine,
+          'Moved ${toQuarantine.length} undecryptable entry(ies) to quarantine during saveOrder(${order.localVaultId}).',
+        );
+      }
+      retained.add(sealed);
+      await _writeVaultList(prefs, retained);
     });
   }
 
@@ -414,7 +568,13 @@ class OfflinePosStorageQueue {
     String jsonStr,
     SharedPreferences prefs,
   ) async {
-    final key = await _getOrCreateVaultKey(prefs);
+    final key = await _getVaultKey(prefs, createIfMissing: true);
+    if (key == null) {
+      throw StateError(
+        _lastVaultWarning ??
+            'Offline vault key is missing or corrupted — existing queued entries preserved untouched.',
+      );
+    }
     final random = Random.secure();
     final nonce = List<int>.generate(16, (_) => random.nextInt(256));
     final nonceB64 = base64Encode(nonce);
@@ -444,7 +604,8 @@ class OfflinePosStorageQueue {
           final b64 = decoded['payload']?.toString() ?? '';
           final sig = decoded['sig']?.toString() ?? '';
           if (nonceB64.isEmpty || b64.isEmpty || sig.isEmpty) return null;
-          final key = await _getOrCreateVaultKey(prefs);
+          final key = await _getVaultKey(prefs, createIfMissing: false);
+          if (key == null) return null;
           final expectedSig = Hmac(sha256, key)
               .convert(utf8.encode('$nonceB64|$b64'))
               .toString();

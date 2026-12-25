@@ -88,7 +88,8 @@ void main() {
       expect(AttendanceRowModel.matchesBranches(record1, ['branch_1']), isTrue);
       expect(AttendanceRowModel.matchesBranches(record2, ['branch_1']), isFalse);
       expect(AttendanceRowModel.matchesBranches(record3, ['branch_1', 'branch_2']), isFalse);
-      expect(AttendanceRowModel.matchesBranches(record3, []), isTrue); // SuperAdmin / all
+      expect(AttendanceRowModel.matchesBranches(record3, []), isFalse); // fail-closed when not super admin
+      expect(AttendanceRowModel.matchesBranches(record3, [], isSuperAdmin: true), isTrue); // SuperAdmin / all
     });
   });
 }

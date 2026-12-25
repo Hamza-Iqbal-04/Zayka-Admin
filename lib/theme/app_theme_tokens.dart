@@ -40,7 +40,7 @@ class AppThemeColors extends ThemeExtension<AppThemeColors> {
 
   Color get buttonText => onPrimary;
 
-  static const Color defaultPrimary = Color(0xFF8AB4F8);
+  static const Color defaultPrimary = Color(0xFFC82313);
 
   static Color normalizePrimary(Color color) {
     return color.withValues(alpha: 1);

@@ -37,6 +37,12 @@ const {
 
 const { resolveCredentials } = require("./integrations/aggregatorOrderIngestion");
 const { lookupCallableStaffData } = require("./staffLookup");
+const { isActiveStaff, hasAssignedBranchAccess } = require("./posRoleAccess");
+const {
+    PROMOTION_PERMISSION_KEYS,
+    normalizeCouponDoc,
+    evaluateCouponEligibility,
+} = require("./promotionsBackend");
 
 const db = admin.firestore();
 const FieldValue = admin.firestore.FieldValue;
@@ -68,16 +74,30 @@ async function _assertStaffUser(request, actionName = "aggregatorAction") {
 
 function _isSuperAdmin(staffData) {
     const role = String(staffData?.role || "").toLowerCase().replace(/[\s_-]/g, "");
-    return role === "superadmin" || role === "devadmin";
+    return ["superadmin", "devadmin", "developer", "developeradmin", "master", "owner", "admin"].includes(role);
+}
+
+function _canManagePromotions(staffData) {
+    if (!isActiveStaff(staffData)) return false;
+    const role = String(staffData?.role || staffData?.roleNormalized || staffData?.staffType || "")
+        .toLowerCase()
+        .replace(/[\s_-]/g, "");
+    if ([
+        "superadmin", "devadmin", "developer", "developeradmin", "master", "owner", "admin",
+        "branchadmin", "branchmanager", "manager",
+    ].includes(role)) {
+        return true;
+    }
+    const rawPerms = staffData?.permissions;
+    const perms = rawPerms && typeof rawPerms === "object"
+        ? (rawPerms.permissions && typeof rawPerms.permissions === "object" ? rawPerms.permissions : rawPerms)
+        : {};
+    return PROMOTION_PERMISSION_KEYS.some((key) => perms[key] === true);
 }
 
 function _assertBranchAccess(staffData, branchId) {
     if (!branchId || _isSuperAdmin(staffData)) return;
-    const branchIds = Array.isArray(staffData?.branchIds)
-        ? staffData.branchIds.map(String)
-        : (staffData?.branchId ? [String(staffData.branchId)] : []);
-    if (branchIds.includes("*") || branchIds.includes("all")) return;
-    if (branchIds.length === 0 || !branchIds.includes(String(branchId))) {
+    if (!hasAssignedBranchAccess(staffData, [branchId])) {
         throw new HttpsError("permission-denied", `Staff member does not have access to branch ${branchId}`);
     }
 }
@@ -487,7 +507,7 @@ async function handlePushMenuCatalogToAggregators(request) {
     // 1. Fetch active menu items and categories
     const [itemsSnap, categoriesSnap] = await Promise.all([
         db.collection("menu_items").get(),
-        db.collection("categories").get(),
+        db.collection("menu_categories").get(),
     ]);
 
     const menuItems = itemsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -576,7 +596,15 @@ async function handlePushMenuCatalogToAggregators(request) {
 
 async function handlePushCouponToAggregator(request) {
     const staff = await _assertStaffUser(request, "pushCouponToAggregator");
-    const { couponId, branchId, aggregatorId = "talabat" } = request.data || {};
+    if (!_canManagePromotions(staff.data)) {
+        throw new HttpsError(
+            "permission-denied",
+            "Promotion management permission is required to push coupons to aggregators."
+        );
+    }
+
+    const { couponId, branchId } = request.data || {};
+    const aggregatorId = String(request.data?.aggregatorId || "talabat").toLowerCase().trim();
 
     if (!couponId) {
         throw new HttpsError("invalid-argument", "couponId is required");
@@ -588,20 +616,35 @@ async function handlePushCouponToAggregator(request) {
 
     const initiatedBy = staff.data?.email || staff.data?.name || staff.id || "staff";
 
-    // 1. Fetch coupon
+    // 1. Fetch and validate coupon eligibility before pushing externally
     const couponSnap = await db.collection("coupons").doc(couponId).get();
     if (!couponSnap.exists) {
         throw new HttpsError("not-found", `Coupon ${couponId} not found`);
     }
-    const couponData = { id: couponSnap.id, ...couponSnap.data() };
+    const rawCoupon = { id: couponSnap.id, ...couponSnap.data() };
+    const normalizedCoupon = normalizeCouponDoc(rawCoupon, couponSnap.id);
 
-    // 2. Fetch aggregator config
-    const aggSnap = await db.collection("aggregators").doc(aggregatorId).get();
-    if (!aggSnap.exists) {
+    const eligibility = evaluateCouponEligibility(normalizedCoupon, {
+        now: new Date(),
+        branchId,
+        channel: aggregatorId,
+        skipStartCheck: true,
+        skipMinSubtotal: true,
+        skipUsageLimits: true,
+    });
+    if (!eligibility.eligible) {
+        throw new HttpsError(
+            "failed-precondition",
+            `Coupon cannot be pushed to ${aggregatorId}: ${eligibility.message}`,
+            { reason: eligibility.reason }
+        );
+    }
+
+    // 2. Load aggregator config via canonical source lookup
+    const config = await _loadAggregatorBySource(aggregatorId);
+    if (!config) {
         throw new HttpsError("not-found", `Aggregator ${aggregatorId} not found`);
     }
-    let config = { id: aggregatorId, ...aggSnap.data() };
-    config = await resolveCredentials(config);
     const orderApi = config.orderApiConfig || {};
     const vendorId = orderApi.branchStoreIds?.[branchId] || orderApi.storeId;
 
@@ -617,9 +660,22 @@ async function handlePushCouponToAggregator(request) {
                 apiSecret: orderApi.apiSecret,
                 chainId: orderApi.chainId,
                 vendorId: vendorId,
-                coupon: couponData,
+                coupon: {
+                    ...rawCoupon,
+                    code: normalizedCoupon.code,
+                    type: normalizedCoupon.type,
+                    value: normalizedCoupon.value,
+                    min_subtotal: normalizedCoupon.minSubtotal,
+                    max_discount: normalizedCoupon.maxDiscount,
+                    valid_from: normalizedCoupon.validFrom,
+                    valid_until: normalizedCoupon.validUntil,
+                    active: normalizedCoupon.active,
+                    maxUses: normalizedCoupon.maxUses,
+                    maxUsesPerUser: normalizedCoupon.maxUsesPerUser,
+                },
                 environment: orderApi.environment || "sandbox",
                 baseUrlOverride: orderApi.baseUrl || "",
+                authMode: orderApi.authMode || "",
             });
         } else {
             throw new HttpsError("unimplemented", `Promotion push is not supported for ${aggregatorId}`);
@@ -630,6 +686,10 @@ async function handlePushCouponToAggregator(request) {
     } catch (err) {
         const errRes = { success: false, aggregator: aggregatorId, error: err.message || String(err) };
         await _writeSyncLog(aggregatorId, "push_promotion", branchId, errRes, initiatedBy);
+        if (err instanceof HttpsError) throw err;
+        if (err?.code === "validation") {
+            throw new HttpsError("invalid-argument", err.message || String(err));
+        }
         throw new HttpsError("internal", err.message || String(err));
     }
 }
@@ -758,7 +818,7 @@ async function handleSyncMenuItemToAggregators(request) {
                         if (channelPrices) {
                             const [allItemsSnap, catsSnap] = await Promise.all([
                                 db.collection("menu_items").get(),
-                                db.collection("categories").get(),
+                                db.collection("menu_categories").get(),
                             ]);
                             const allItems = allItemsSnap.docs.map((d) => (d.id === itemId ? targetItem : { id: d.id, ...d.data() }));
                             const categories = catsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -1057,5 +1117,6 @@ module.exports = {
     __private: {
         _assertBranchAccess,
         _isSuperAdmin,
+        _canManagePromotions,
     },
 };

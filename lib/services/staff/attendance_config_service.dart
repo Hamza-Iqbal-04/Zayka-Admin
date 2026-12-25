@@ -30,27 +30,54 @@ class AttendanceConfigService extends ChangeNotifier {
   int maxHoursPerDay = 16;
   bool allowUnscheduled = true;
   bool isLoaded = false;
+  String? _loadError;
+  String? get loadError => _loadError;
 
   static const String _docPath = 'attendance_config';
-  static const String _docId = 'default';
+  static const String _defaultDocId = 'default';
+  String _activeDocId = _defaultDocId;
+  String get activeConfigDocId => _activeDocId;
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
-  /// Call once the user has authenticated. Starts real-time sync with attendance_config document.
-  Future<void> load() async {
+  /// Call once the user has authenticated. Starts real-time sync with branch
+  /// override `attendance_config/{branchId}` (falling back to `default`).
+  Future<void> load({String? branchId}) async {
+    _loadError = null;
+    final cleanBranch = (branchId ?? '').trim();
+    _activeDocId = cleanBranch.isNotEmpty ? cleanBranch : _defaultDocId;
     try {
       _subscription?.cancel();
-      _subscription = _db.collection(_docPath).doc(_docId).snapshots().listen(
-        _onSnapshot,
+      _subscription = _db.collection(_docPath).doc(_activeDocId).snapshots().listen(
+        (snap) async {
+          if (!snap.exists && _activeDocId != _defaultDocId) {
+            try {
+              final defaultSnap = await _db.collection(_docPath).doc(_defaultDocId).get();
+              _onSnapshot(defaultSnap);
+              return;
+            } catch (e) {
+              _loadError = e.toString();
+              debugPrint('⛔ AttendanceConfigService default fallback error: $e');
+              notifyListeners();
+              return;
+            }
+          }
+          _onSnapshot(snap);
+        },
         onError: (e) {
-          debugPrint('⛔ Ignored AttendanceConfigService listener error: $e');
+          _loadError = e.toString();
+          debugPrint('⛔ AttendanceConfigService listener error: $e');
+          notifyListeners();
         },
       );
     } catch (e) {
-      debugPrint('⛔ Ignored AttendanceConfigService load error: $e');
+      _loadError = e.toString();
+      debugPrint('⛔ AttendanceConfigService load error: $e');
+      notifyListeners();
     }
   }
 
   void _onSnapshot(DocumentSnapshot snap) {
+    _loadError = null;
     if (!snap.exists) {
       _setDefaultsInMemory();
       isLoaded = true;
@@ -70,7 +97,7 @@ class AttendanceConfigService extends ChangeNotifier {
     veryLateThresholdMinutes =
         HrSafety.integer(d['very_late_threshold_minutes'], fallback: 60);
     if (veryLateThresholdMinutes <= 0) veryLateThresholdMinutes = 60;
-    maxHoursPerDay = HrSafety.integer(d['max_hours_per_day'], fallback: 16);
+    maxHoursPerDay = HrSafety.integer(d['max_hours_per_day'], fallback: 16).clamp(8, 24);
     allowUnscheduled = d['allow_unscheduled'] is bool
         ? d['allow_unscheduled'] as bool
         : (d['allow_unscheduled_clock_in'] is bool
@@ -114,6 +141,7 @@ class AttendanceConfigService extends ChangeNotifier {
     int? veryLateThresholdMinutes,
     int? maxHoursPerDay,
     bool? allowUnscheduled,
+    String? branchId,
   }) async {
     final nextGrace = gracePeriodMinutes ?? this.gracePeriodMinutes;
     final nextEarly = earlyArrivalMinutes ?? this.earlyArrivalMinutes;
@@ -122,7 +150,7 @@ class AttendanceConfigService extends ChangeNotifier {
         autoAbsentAfterMinutes ?? this.autoAbsentAfterMinutes;
     final nextVeryLate =
         veryLateThresholdMinutes ?? this.veryLateThresholdMinutes;
-    final nextMaxHours = maxHoursPerDay ?? this.maxHoursPerDay;
+    final nextMaxHours = (maxHoursPerDay ?? this.maxHoursPerDay).clamp(8, 24);
     AttendanceActionGuard.validateConfig(
       gracePeriodMinutes: nextGrace,
       earlyArrivalMinutes: nextEarly,
@@ -149,16 +177,19 @@ class AttendanceConfigService extends ChangeNotifier {
       updates['very_late_threshold_minutes'] = veryLateThresholdMinutes;
     }
     if (maxHoursPerDay != null) {
-      updates['max_hours_per_day'] = maxHoursPerDay;
+      updates['max_hours_per_day'] = nextMaxHours;
     }
     if (allowUnscheduled != null) {
       updates['allow_unscheduled'] = allowUnscheduled;
     }
     updates['updatedAt'] = FieldValue.serverTimestamp();
 
+    final targetDocId = (branchId != null && branchId.trim().isNotEmpty)
+        ? branchId.trim()
+        : _activeDocId;
     await _db
         .collection(_docPath)
-        .doc(_docId)
+        .doc(targetDocId)
         .set(updates, SetOptions(merge: true));
   }
 

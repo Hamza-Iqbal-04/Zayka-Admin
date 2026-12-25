@@ -1376,6 +1376,30 @@ class __DeliveryDetailsDialogContentState
                   ),
                   child: Row(
                     children: [
+                      if (widget.pos.customerName != 'Walk-in Customer' ||
+                          (widget.pos.customerPhone ?? '').trim().isNotEmpty ||
+                          (widget.pos.deliveryAddress ?? '').trim().isNotEmpty) ...[
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.red,
+                            side: BorderSide(color: Colors.red.withValues(alpha: 0.4)),
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          onPressed: () {
+                            widget.pos.clearCustomer(includeDeliveryDetails: true);
+                            Navigator.pop(context);
+                          },
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                          label: const Text(
+                            'Clear',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                      ],
                       Expanded(
                         child: OutlinedButton(
                           style: OutlinedButton.styleFrom(

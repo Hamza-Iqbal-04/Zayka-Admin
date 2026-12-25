@@ -4,6 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   isValidPosPin,
+  isValidEmail,
+  classifyPinAuthError,
   computePinLookup,
   createSaltedPinSecret,
   verifySaltedPinSecret,
@@ -88,4 +90,26 @@ test('canManageTargetStaff enforces self, branch scope, and super_admin boundary
     }),
     false
   );
+});
+
+test('isValidEmail and classifyPinAuthError map IAM signBlob and transient errors cleanly', () => {
+  assert.equal(isValidEmail('cashier@chowking.qa'), true);
+  assert.equal(isValidEmail('not-an-email'), false);
+  assert.equal(isValidEmail(''), false);
+
+  const signBlobErr = classifyPinAuthError(
+    new Error("Permission 'iam.serviceAccounts.signBlob' denied on resource")
+  );
+  assert.equal(signBlobErr.code, 'failed-precondition');
+  assert.equal(signBlobErr.reason, 'custom_token_signing_failed');
+  assert.doesNotMatch(signBlobErr.message, /^internal$/i);
+
+  const transientErr = classifyPinAuthError({ code: 'unavailable', message: 'Backend timeout' });
+  assert.equal(transientErr.code, 'unavailable');
+  assert.equal(transientErr.reason, 'transient_backend_error');
+
+  const unknownErr = classifyPinAuthError(new Error('boom'));
+  assert.equal(unknownErr.code, 'internal');
+  assert.equal(unknownErr.reason, 'unexpected_pin_error');
+  assert.doesNotMatch(unknownErr.message, /^internal$/i);
 });

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../Screens/core/ConnectionUtils.dart';
 import '../../constants.dart';
 import 'offline_pos_storage_queue.dart';
 import 'pos_firestore_mutation_service.dart';
@@ -64,24 +65,50 @@ class PosCollisionCheckResult {
 /// when a cashier switches devices after a crash or power cut.
 class PosDeduplicationService {
   final FirebaseFirestore? _customDb;
+  final Future<bool> Function()? _connectivityChecker;
   FirebaseFirestore get _db => _customDb ?? FirebaseFirestore.instance;
 
-  PosDeduplicationService({FirebaseFirestore? firestore})
-      : _customDb = firestore;
+  PosDeduplicationService({
+    FirebaseFirestore? firestore,
+    Future<bool> Function()? connectivityChecker,
+  })  : _customDb = firestore,
+        _connectivityChecker = connectivityChecker;
 
   static final PosDeduplicationService instance = PosDeduplicationService();
 
+  Future<bool> _hasInternet() async {
+    try {
+      final checker = _connectivityChecker;
+      if (checker != null) return await checker();
+      return await ConnectionUtils.hasInternetConnection();
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Inspects a single offline vault order against Firestore state for collisions
   Future<PosCollisionCheckResult> checkOrderCollision(
-    QueuedOfflineOrder queuedOrder,
-  ) async {
+    QueuedOfflineOrder queuedOrder, {
+    bool? assumeOnline,
+  }) async {
     try {
       final branchId = queuedOrder.branchId.trim();
       if (branchId.isEmpty) {
         return PosCollisionCheckResult(
           queuedOrder: queuedOrder,
-          collisionType: PosCollisionType.none,
-          message: 'Branch unspecified; cannot perform cloud collision check.',
+          collisionType: PosCollisionType.staleRebootReview,
+          message:
+              'Branch is missing on this queued order. Confirm branch before uploading.',
+        );
+      }
+
+      final online = assumeOnline ?? await _hasInternet();
+      if (!online) {
+        return PosCollisionCheckResult(
+          queuedOrder: queuedOrder,
+          collisionType: PosCollisionType.staleRebootReview,
+          message:
+              'Offline — cloud duplicate check skipped. Reconnect to verify and upload.',
         );
       }
 
@@ -93,12 +120,18 @@ class PosDeduplicationService {
         final opDoc = await _db
             .collection(PosFirestoreMutationService.operationsCollection)
             .doc(opId)
-            .get();
-        final opStatus = opDoc.data()?['status']?.toString().toLowerCase();
+            .get()
+            .timeout(const Duration(seconds: 6));
+        final opData = opDoc.data();
+        final opStatus = opData?['status']?.toString().toLowerCase();
         if (opDoc.exists && (opStatus == 'completed' || opStatus == 'synced')) {
           return PosCollisionCheckResult(
             queuedOrder: queuedOrder,
             collisionType: PosCollisionType.alreadyUploaded,
+            matchedCloudOrderId:
+                (opData?['orderIds'] is List && (opData!['orderIds'] as List).isNotEmpty)
+                    ? (opData['orderIds'] as List).first.toString()
+                    : null,
             message: 'Order was already uploaded and confirmed by server.',
           );
         }
@@ -112,7 +145,8 @@ class PosDeduplicationService {
           .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(windowStart))
           .orderBy('timestamp', descending: true)
           .limit(100)
-          .get();
+          .get()
+          .timeout(const Duration(seconds: 6));
 
       final candidates = querySnapshot.docs;
 
@@ -215,15 +249,30 @@ class PosDeduplicationService {
   /// Evaluates all pending vault orders in batch
   Future<List<PosCollisionCheckResult>> checkAllPending({
     String? branchId,
+    bool? assumeOnline,
   }) async {
-    final pending = await OfflinePosStorageQueue.getPendingOrders(branchId: branchId);
+    final normalizedBranch = branchId?.trim();
+    final pending = await OfflinePosStorageQueue.getPendingOrders(
+      branchId: (normalizedBranch == null || normalizedBranch.isEmpty)
+          ? null
+          : normalizedBranch,
+    );
+    if (pending.isEmpty) return const <PosCollisionCheckResult>[];
+
+    final online = assumeOnline ?? await _hasInternet();
     final results = <PosCollisionCheckResult>[];
 
     for (final order in pending) {
-      final check = await checkOrderCollision(order);
+      final check = await checkOrderCollision(order, assumeOnline: online);
       if (check.isAlreadyUploaded) {
-        // Idempotent duplicate: silently clean from local storage
-        await OfflinePosStorageQueue.removeOrder(order.localVaultId);
+        // Idempotent duplicate: safely clean from local storage
+        try {
+          await OfflinePosStorageQueue.removeOrder(order.localVaultId);
+        } catch (removeErr) {
+          debugPrint(
+            '⚠️ [PosDeduplicationService] Could not prune already-uploaded vault order ${order.localVaultId}: $removeErr',
+          );
+        }
       } else {
         results.add(check);
       }
@@ -232,24 +281,85 @@ class PosDeduplicationService {
     return results;
   }
 
-  /// Discards a duplicate order from local storage
+  /// Discards a duplicate order from local storage (idempotent)
   Future<void> discardDuplicate(QueuedOfflineOrder order) async {
-    await OfflinePosStorageQueue.removeOrder(order.localVaultId);
-    debugPrint('🗑️ [PosDeduplicationService] Cashier confirmed duplicate. Safely purged ${order.localVaultId}');
+    final id = order.localVaultId.trim();
+    if (id.isEmpty) return;
+    await OfflinePosStorageQueue.removeOrder(id);
+    debugPrint('🗑️ [PosDeduplicationService] Cashier confirmed duplicate. Safely purged $id');
   }
 
-  /// Force-pushes an order from vault to kitchen/cloud
+  Future<PosSubmitResult?> _findCompletedOperationOnServer(
+    String operationId,
+  ) async {
+    if (operationId.isEmpty) return null;
+    try {
+      final opSnap = await _db
+          .collection(PosFirestoreMutationService.operationsCollection)
+          .doc(operationId)
+          .get()
+          .timeout(const Duration(seconds: 5));
+      if (!opSnap.exists) return null;
+      final opData = opSnap.data() ?? const <String, dynamic>{};
+      final status = (opData['status'] ?? opData['syncStatus'] ?? '')
+          .toString()
+          .toLowerCase();
+      if (status != 'completed' && status != 'synced') return null;
+
+      final orderIds = (opData['orderIds'] is List)
+          ? (opData['orderIds'] as List)
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList(growable: false)
+          : const <String>[];
+      final primaryId = orderIds.isNotEmpty ? orderIds.first : '';
+      return PosSubmitResult(
+        orderId: primaryId.isNotEmpty ? primaryId : operationId,
+        orderIds: orderIds.isNotEmpty ? orderIds : <String>[operationId],
+        offlineQueued: false,
+        appended: opData['type']?.toString() == 'order_append',
+        addOnRound: 1,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Force-pushes an order from vault to kitchen/cloud idempotently.
   Future<PosSubmitResult> forcePushOrder({
     required QueuedOfflineOrder order,
     required PosMutationActor actor,
     bool markForcePushed = true,
   }) async {
+    final online = await _hasInternet();
+    if (!online) {
+      throw StateError(
+        'No internet connection. Reconnect before uploading offline orders to the cloud.',
+      );
+    }
+
     final rehydrated = OfflinePosStorageQueue.rehydratePayload(order.orderPayload);
     final payload = rehydrated is Map<String, dynamic>
         ? Map<String, dynamic>.from(rehydrated)
         : Map<String, dynamic>.from(order.orderPayload);
+
+    final effectiveBranchId = order.branchId.trim().isNotEmpty
+        ? order.branchId.trim()
+        : (payload['branchId']?.toString().trim().isNotEmpty == true
+            ? payload['branchId'].toString().trim()
+            : actor.branchIds.firstWhere(
+                (b) => b.trim().isNotEmpty,
+                orElse: () => '',
+              ));
+    if (effectiveBranchId.isEmpty) {
+      throw StateError(
+        'Missing branch ID for this offline order. Select a branch and try again.',
+      );
+    }
+
     payload['offlineVaultId'] = order.localVaultId;
     payload['originalOfflineCreatedAt'] = order.createdAt.toIso8601String();
+    payload['branchId'] = effectiveBranchId;
     if (markForcePushed) {
       payload['forceResyncedAfterCrash'] = true;
     }
@@ -259,14 +369,46 @@ class PosDeduplicationService {
             ? payload['orderOperationId'].toString().trim()
             : 'op_vault_${order.localVaultId}');
 
-    final result = await PosFirestoreMutationService.instance.submitOrder(
-      orderData: payload,
-      branchId: order.branchId,
-      existingOrderIds: order.existingOrderIds,
-      operationId: preservedOpId,
-      actor: actor,
-      allowOfflineQueuing: false, // Must be online to reconcile
-    );
+    // Idempotency pre-check: if a previous attempt already committed on server,
+    // prune local vault and report success rather than returning a false error.
+    final alreadyCommitted = await _findCompletedOperationOnServer(preservedOpId);
+    if (alreadyCommitted != null) {
+      try {
+        await OfflinePosStorageQueue.removeOrder(order.localVaultId);
+      } catch (vaultErr) {
+        debugPrint(
+          '⚠️ [PosDeduplicationService] Order already on server, failed to prune vault ${order.localVaultId}: $vaultErr',
+        );
+      }
+      return alreadyCommitted;
+    }
+
+    PosSubmitResult result;
+    try {
+      result = await PosFirestoreMutationService.instance.submitOrder(
+        orderData: payload,
+        branchId: effectiveBranchId,
+        existingOrderIds: order.existingOrderIds,
+        operationId: preservedOpId,
+        actor: actor,
+        allowOfflineQueuing: false, // Must be online to reconcile
+      );
+    } catch (submitErr) {
+      // If the response timed out or dropped AFTER the server committed the
+      // write, verify once against the operation ledger before surfacing an error.
+      final postCheck = await _findCompletedOperationOnServer(preservedOpId);
+      if (postCheck != null) {
+        try {
+          await OfflinePosStorageQueue.removeOrder(order.localVaultId);
+        } catch (vaultErr) {
+          debugPrint(
+            '⚠️ [PosDeduplicationService] Order committed after timeout, failed to prune vault ${order.localVaultId}: $vaultErr',
+          );
+        }
+        return postCheck;
+      }
+      rethrow;
+    }
 
     if (result.offlineQueued || result.orderId.trim().isEmpty) {
       throw StateError(
@@ -274,8 +416,16 @@ class PosDeduplicationService {
       );
     }
 
-    // Remove from vault only after verified online submission
-    await OfflinePosStorageQueue.removeOrder(order.localVaultId);
+    // Remove from vault only after verified online submission.
+    // Do NOT throw back to UI if cloud submission succeeded and only local
+    // cleanup hit a hiccup (otherwise the cashier may re-enter a duplicate!).
+    try {
+      await OfflinePosStorageQueue.removeOrder(order.localVaultId);
+    } catch (vaultErr) {
+      debugPrint(
+        '⚠️ [PosDeduplicationService] Order ${result.orderId} uploaded, but vault cleanup failed for ${order.localVaultId}: $vaultErr',
+      );
+    }
     return result;
   }
 

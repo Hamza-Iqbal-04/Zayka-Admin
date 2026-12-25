@@ -152,7 +152,7 @@ void main() {
         computedAt: DateTime(2026, 9, 21),
         qid: '29012345678',
         bankName: 'QNBAQAQA',
-        iban: 'QA55QNBA000000001111222233334',
+        iban: 'QA32QNBA000000001111222233334',
       );
 
       final summary2 = PayrollSummary(
@@ -187,7 +187,7 @@ void main() {
         computedAt: DateTime(2026, 9, 21),
         qid: '29387654321',
         bankName: 'CBQAQAQA',
-        iban: 'QA99CBQA000000009999888877776',
+        iban: 'QA34CBQA000000009999888877776',
       );
 
       final run = PayrollRun(
@@ -219,8 +219,8 @@ void main() {
       );
 
       expect(sif.contains('EDR,12345678,QNBAQAQA,QA00QNBA000000009876543210123,2026-09,8572.12,2,'), true);
-      expect(sif.contains('SDR,29012345678,Ahmed Mansoor,QNBAQAQA,QA55QNBA000000001111222233334,M,26,6000.00,6000.00,0.00,0.00,0.00,PAID'), true);
-      expect(sif.contains('SDR,29387654321,Rashid Khan,CBQAQAQA,QA99CBQA000000009999888877776,M,26,2572.12,2500.00,0.00,72.12,0.00,PAID'), true);
+      expect(sif.contains('SDR,29012345678,Ahmed Mansoor,QNBAQAQA,QA32QNBA000000001111222233334,M,26,6000.00,6000.00,0.00,0.00,0.00,PENDING'), true);
+      expect(sif.contains('SDR,29387654321,Rashid Khan,CBQAQAQA,QA34CBQA000000009999888877776,M,26,2572.12,2500.00,0.00,72.12,0.00,PENDING'), true);
 
       // CSV generation
       final csv = PayrollWpsService.generateWpsCsvContent(

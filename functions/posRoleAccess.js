@@ -5,6 +5,37 @@ const POS_ROLE_ALIASES = new Set([
   'pos_user',
   'pos_operator',
   'pos_cashier',
+  'pos_staff',
+  'cashier_staff',
+  'counter',
+  'counter_staff',
+  'pos',
+]);
+
+const KITCHEN_ROLE_ALIASES = new Set([
+  'chef',
+  'kitchen',
+  'kitchen_staff',
+  'kitchenstaff',
+  'cook',
+  'kds',
+  'kds_staff',
+  'kds_user',
+  'head_chef',
+  'sous_chef',
+  'line_cook',
+]);
+
+const SUPER_ADMIN_ROLES = new Set([
+  'super_admin',
+  'superadmin',
+  'dev_admin',
+  'devadmin',
+  'developer',
+  'developer_admin',
+  'master',
+  'owner',
+  'admin',
 ]);
 
 function normalizeRoleKey(value) {
@@ -18,13 +49,17 @@ function isPosRole(value) {
   return POS_ROLE_ALIASES.has(normalizeRoleKey(value));
 }
 
+function isKitchenRole(value) {
+  return KITCHEN_ROLE_ALIASES.has(normalizeRoleKey(value));
+}
+
 function hasPosPermission(permissions) {
   const source = permissions && typeof permissions === 'object'
     ? (permissions.permissions && typeof permissions.permissions === 'object'
       ? permissions.permissions
       : permissions)
     : {};
-  return ['canManagePOS', 'pos', 'cashier', 'sales'].some((key) => source[key] === true);
+  return ['canManagePOS', 'canAccessPOS', 'canUsePOS', 'pos', 'cashier', 'sales'].some((key) => source[key] === true);
 }
 
 function hasPermission(permissions, keys) {
@@ -59,22 +94,21 @@ function staffBranchIds(staffData = {}) {
 function canManagePosOrderDelivery(staffData = {}) {
   if (!isActiveStaff(staffData)) return false;
   const role = normalizeRoleKey(staffData.role || staffData.roleNormalized || staffData.staffType);
-  if ([
-    'super_admin', 'superadmin', 'admin',
+  if (SUPER_ADMIN_ROLES.has(role) || [
     'branch_admin', 'branchadmin', 'branch_manager', 'branchmanager', 'manager',
-  ].includes(role) || isPosRole(role)) {
+  ].includes(role) || isPosRole(role) || isKitchenRole(role)) {
     return true;
   }
   return hasPermission(staffData.permissions, [
-    'canManageOrders', 'orders', 'order',
-    'canManagePOS', 'pos', 'cashier', 'sales',
-    'canViewKitchenDisplay', 'kds', 'kitchen', 'kitchenDisplay',
+    'canManageOrders', 'canViewOrders', 'orders', 'order',
+    'canManagePOS', 'canAccessPOS', 'canUsePOS', 'pos', 'cashier', 'sales',
+    'canViewKitchenDisplay', 'canManageKDS', 'canManageKitchenDisplay', 'canAccessKDS', 'kds', 'kitchen', 'kitchenDisplay',
   ]);
 }
 
 function hasAssignedBranchAccess(staffData = {}, targetBranchIds = []) {
   const role = normalizeRoleKey(staffData.role || staffData.roleNormalized || staffData.staffType);
-  if (['super_admin', 'superadmin'].includes(role)) return true;
+  if (SUPER_ADMIN_ROLES.has(role)) return true;
   const targets = new Set(targetBranchIds
     .map((value) => String(value ?? '').trim())
     .filter(Boolean));
@@ -86,6 +120,7 @@ function hasAssignedBranchAccess(staffData = {}, targetBranchIds = []) {
 
 module.exports = {
   isPosRole,
+  isKitchenRole,
   hasPosPermission,
   staffBranchIds,
   isActiveStaff,
