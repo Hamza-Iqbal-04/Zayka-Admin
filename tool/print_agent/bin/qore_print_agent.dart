@@ -5,7 +5,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 const int kAgentPort = 18888;
-const String kAgentVersion = '2.1.0';
+const String kAgentVersion = '2.2.0';
 const String kServiceName = 'QoreHardware';
 
 void _log(String line) {
@@ -147,11 +147,13 @@ void _handleRequest(HttpRequest request) async {
       final body = await utf8.decodeStream(request);
       final jsonMap = jsonDecode(body) as Map<String, dynamic>;
       final printerName = (jsonMap['printer'] as String? ?? '').trim();
+      final hostOverride = (jsonMap['host'] as String? ?? '').trim();
+      final tcpPortOverride = (jsonMap['tcpPort'] as num?)?.toInt();
       final pin = (jsonMap['pin'] as num?)?.toInt() ?? 0;
       final pulseBothPins = jsonMap['pulseBothPins'] == true;
       final pinByte = pin == 1 ? 0x01 : 0x00;
 
-      if (printerName.isEmpty) {
+      if (printerName.isEmpty && hostOverride.isEmpty) {
         _sendJson(response, {'status': 'error', 'message': 'Missing printer'}, status: HttpStatus.badRequest);
         return;
       }
@@ -160,7 +162,12 @@ void _handleRequest(HttpRequest request) async {
         pinByte: pinByte,
         pulseBothPins: pulseBothPins,
       );
-      final result = await _openCashDrawerRobust(printerName, payload);
+      final result = await _openCashDrawerRobust(
+        printerName,
+        payload,
+        hostOverride: hostOverride.isEmpty ? null : hostOverride,
+        tcpPortOverride: tcpPortOverride,
+      );
       final success = result['success'] == true;
       _sendJson(
         response,
@@ -171,6 +178,45 @@ void _handleRequest(HttpRequest request) async {
         },
         status: success ? HttpStatus.ok : HttpStatus.internalServerError,
       );
+      return;
+    }
+
+    if (request.method == 'POST' && path == '/cash-drawer-status') {
+      final body = await utf8.decodeStream(request);
+      final jsonMap = body.trim().isEmpty
+          ? <String, dynamic>{}
+          : jsonDecode(body) as Map<String, dynamic>;
+      final printerName = (jsonMap['printer'] as String? ?? '').trim();
+      final hostOverride = (jsonMap['host'] as String? ?? '').trim();
+      final tcpPortOverride = (jsonMap['tcpPort'] as num?)?.toInt();
+      final baudRate = (jsonMap['baudRate'] as num?)?.toInt() ?? 9600;
+      final invertLogic = jsonMap['invertLogic'] == true;
+      final rawTimeout = (jsonMap['timeoutMs'] as num?)?.toInt() ?? 1200;
+      final timeoutMs = rawTimeout.clamp(300, 4000);
+
+      if (printerName.isEmpty && hostOverride.isEmpty) {
+        _sendJson(
+          response,
+          {
+            'status': 'ok',
+            'supported': false,
+            'transport': 'none',
+            'reason': 'missing_printer',
+            'message': 'No Receipt Printer configured.',
+          },
+        );
+        return;
+      }
+
+      final result = await _queryCashDrawerStatus(
+        printerName: printerName,
+        hostOverride: hostOverride.isEmpty ? null : hostOverride,
+        tcpPortOverride: tcpPortOverride,
+        baudRate: baudRate,
+        invertLogic: invertLogic,
+        timeoutMs: timeoutMs,
+      );
+      _sendJson(response, {'status': 'ok', ...result});
       return;
     }
 
@@ -485,64 +531,262 @@ Uint8List _buildCashDrawerKickBytes({
   ]);
 }
 
+final Map<String, ({DateTime cachedAt, Map<String, dynamic> info})>
+    _printerPortCache = {};
+const Duration _printerPortCacheTtl = Duration(seconds: 30);
+
+Future<Map<String, dynamic>> _resolvePrinterPortInfo(String printerName) async {
+  final cleanName = printerName.trim();
+  if (cleanName.isEmpty || !Platform.isWindows) {
+    return const {};
+  }
+
+  final cached = _printerPortCache[cleanName];
+  if (cached != null &&
+      DateTime.now().difference(cached.cachedAt) < _printerPortCacheTtl) {
+    return cached.info;
+  }
+
+  try {
+    final safePrinter = cleanName.replaceAll("'", "''");
+    final res = await Process.run('powershell', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "\$p = Get-CimInstance Win32_Printer -Filter \"Name='$safePrinter'\" | Select-Object -First 1 PortName; "
+          "if (\$p) { \$port = \$p.PortName; \$tcp = Get-CimInstance Win32_TCPIPPrinterPort -Filter \"Name='\$port'\" -ErrorAction SilentlyContinue | Select-Object -First 1 HostAddress,PortNumber; "
+          "@{ port = \$port; host = \$tcp.HostAddress; tcpPort = \$tcp.PortNumber } | ConvertTo-Json -Compress }",
+    ]).timeout(const Duration(seconds: 3));
+
+    if (res.exitCode == 0 && (res.stdout as String).trim().isNotEmpty) {
+      final decoded = jsonDecode((res.stdout as String).trim());
+      if (decoded is Map) {
+        final resolvedPort = decoded['port']?.toString().trim();
+        var resolvedHostIp = decoded['host']?.toString().trim();
+        if ((resolvedHostIp == null || resolvedHostIp.isEmpty) &&
+            resolvedPort != null &&
+            resolvedPort.toUpperCase().startsWith('IP_')) {
+          resolvedHostIp = resolvedPort.substring(3).trim();
+        }
+        final tcpPort = (decoded['tcpPort'] as num?)?.toInt() ?? 9100;
+        final info = <String, dynamic>{
+          if (resolvedPort != null && resolvedPort.isNotEmpty)
+            'port': resolvedPort,
+          if (resolvedHostIp != null && resolvedHostIp.isNotEmpty)
+            'host': resolvedHostIp,
+          'tcpPort': tcpPort > 0 ? tcpPort : 9100,
+        };
+        _printerPortCache[cleanName] = (cachedAt: DateTime.now(), info: info);
+        return info;
+      }
+    }
+  } catch (e) {
+    _log('Port lookup failed for "$cleanName": $e');
+  }
+  return const {};
+}
+
+Map<String, dynamic> _parseDrawerStatusByte({
+  required int statusByte,
+  required String transport,
+  required bool invertLogic,
+}) {
+  // ESC/POS DLE EOT 1 framing bits: bit 7=0, bit 4=1, bit 1=1, bit 0=0 -> (byte & 0x93) == 0x12
+  if ((statusByte & 0x93) != 0x12) {
+    return {
+      'supported': false,
+      'transport': transport,
+      'rawByte': statusByte,
+      'reason': 'invalid_status_byte',
+      'message':
+          'Printer responded with unrecognized status byte (0x${statusByte.toRadixString(16).toUpperCase().padLeft(2, '0')}). Using Software Reminder.',
+    };
+  }
+  final pin3High = (statusByte & 0x04) != 0;
+  final drawerOpen = invertLogic ? !pin3High : pin3High;
+  return {
+    'supported': true,
+    'transport': transport,
+    'drawerOpen': drawerOpen,
+    'pin3High': pin3High,
+    'rawByte': statusByte,
+    'message': drawerOpen ? 'Drawer is open.' : 'Drawer is closed.',
+  };
+}
+
+Future<Map<String, dynamic>> _queryCashDrawerStatus({
+  required String printerName,
+  String? hostOverride,
+  int? tcpPortOverride,
+  int baudRate = 9600,
+  bool invertLogic = false,
+  int timeoutMs = 1200,
+}) async {
+  // DLE EOT 1 (Transmit real-time printer status including DK pin 3)
+  final query = Uint8List.fromList([0x10, 0x04, 0x01]);
+  final timeout = Duration(milliseconds: timeoutMs);
+
+  final portInfo = (hostOverride != null && hostOverride.isNotEmpty)
+      ? <String, dynamic>{
+          'host': hostOverride,
+          'tcpPort': (tcpPortOverride != null && tcpPortOverride > 0)
+              ? tcpPortOverride
+              : 9100,
+        }
+      : await _resolvePrinterPortInfo(printerName);
+
+  final resolvedPort = portInfo['port']?.toString().trim();
+  final resolvedHost = portInfo['host']?.toString().trim();
+  final resolvedTcpPort = (tcpPortOverride != null && tcpPortOverride > 0)
+      ? tcpPortOverride
+      : ((portInfo['tcpPort'] as num?)?.toInt() ?? 9100);
+
+  // 1. Direct LAN/TCP:9100 bidirectional status check
+  if (resolvedHost != null && resolvedHost.isNotEmpty) {
+    Socket? socket;
+    try {
+      socket = await Socket.connect(
+        resolvedHost,
+        resolvedTcpPort,
+        timeout: timeout,
+      );
+      final completer = Completer<int?>();
+      final sub = socket.listen(
+        (chunk) {
+          if (chunk.isNotEmpty && !completer.isCompleted) {
+            completer.complete(chunk.first);
+          }
+        },
+        onError: (_) {
+          if (!completer.isCompleted) completer.complete(null);
+        },
+        onDone: () {
+          if (!completer.isCompleted) completer.complete(null);
+        },
+        cancelOnError: true,
+      );
+      socket.add(query);
+      await socket.flush();
+      final statusByte = await completer.future.timeout(
+        timeout,
+        onTimeout: () => null,
+      );
+      await sub.cancel();
+      if (statusByte == null) {
+        return {
+          'supported': false,
+          'transport': 'tcp_direct',
+          'reason': 'no_status_response',
+          'message':
+              'Printer at $resolvedHost:$resolvedTcpPort did not reply to ESC/POS status query. Using Software Reminder.',
+        };
+      }
+      return _parseDrawerStatusByte(
+        statusByte: statusByte,
+        transport: 'tcp_direct',
+        invertLogic: invertLogic,
+      );
+    } catch (e) {
+      _log('TCP drawer status query failed ($resolvedHost:$resolvedTcpPort): $e');
+      return {
+        'supported': false,
+        'transport': 'tcp_direct',
+        'reason': 'tcp_unreachable',
+        'message':
+            'Could not reach printer at $resolvedHost:$resolvedTcpPort for sensor check.',
+      };
+    } finally {
+      try {
+        await socket?.close();
+      } catch (_) {}
+    }
+  }
+
+  // 2. Direct Serial/COM port bidirectional status check
+  if (Platform.isWindows &&
+      resolvedPort != null &&
+      RegExp(r'^COM\d{1,3}:?$', caseSensitive: false).hasMatch(resolvedPort)) {
+    final cleanPort = resolvedPort.replaceAll(':', '').toUpperCase();
+    final statusByte = _queryByteFromSerialPort(
+      port: cleanPort,
+      baudRate: baudRate,
+      requestBytes: query,
+      timeoutMs: timeoutMs,
+    );
+    if (statusByte == null) {
+      return {
+        'supported': false,
+        'transport': 'serial_com',
+        'reason': 'no_status_response',
+        'message':
+            'Printer on $cleanPort did not reply to ESC/POS status query. Using Software Reminder.',
+      };
+    }
+    return _parseDrawerStatusByte(
+      statusByte: statusByte,
+      transport: 'serial_com',
+      invertLogic: invertLogic,
+    );
+  }
+
+  // 3. USB / Windows spooler (write-only)
+  return {
+    'supported': false,
+    'transport': 'winspool_usb',
+    'reason': 'one_way_usb_spooler',
+    'message':
+        'USB Windows spooler is one-way and cannot read the drawer sensor. Using Software Reminder.',
+  };
+}
+
 Future<Map<String, dynamic>> _openCashDrawerRobust(
   String printerName,
-  Uint8List bytes,
-) async {
-  // 1. Check if printer uses a network TCP/IP port: direct TCP:9100 bypasses Windows spooler
-  //    completely even when paper is out or an old receipt job is stuck in queue.
+  Uint8List bytes, {
+  String? hostOverride,
+  int? tcpPortOverride,
+}) async {
+  // 1. Check if printer uses a network TCP/IP port (or explicit LAN IP override):
+  //    direct TCP:9100 bypasses Windows spooler even when paper is out or queue is stuck.
   String? resolvedPort;
   String? resolvedHostIp;
-  if (Platform.isWindows) {
+  var resolvedTcpPort = (tcpPortOverride != null && tcpPortOverride > 0)
+      ? tcpPortOverride
+      : 9100;
+  if (hostOverride != null && hostOverride.trim().isNotEmpty) {
+    resolvedHostIp = hostOverride.trim();
+  } else if (Platform.isWindows && printerName.trim().isNotEmpty) {
+    final info = await _resolvePrinterPortInfo(printerName);
+    resolvedPort = info['port']?.toString().trim();
+    resolvedHostIp = info['host']?.toString().trim();
+    final infoPort = (info['tcpPort'] as num?)?.toInt();
+    if (infoPort != null && infoPort > 0 && tcpPortOverride == null) {
+      resolvedTcpPort = infoPort;
+    }
+  }
+
+  if (resolvedHostIp != null && resolvedHostIp.isNotEmpty) {
     try {
-      final safePrinter = printerName.replaceAll("'", "''");
-      final res = await Process.run('powershell', [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        "\$p = Get-CimInstance Win32_Printer -Filter \"Name='$safePrinter'\" | Select-Object -First 1 PortName; "
-            "if (\$p) { \$port = \$p.PortName; \$tcp = Get-CimInstance Win32_TCPIPPrinterPort -Filter \"Name='\$port'\" -ErrorAction SilentlyContinue | Select-Object -First 1 HostAddress,PortNumber; "
-            "@{ port = \$port; host = \$tcp.HostAddress; tcpPort = \$tcp.PortNumber } | ConvertTo-Json -Compress }",
-      ]).timeout(const Duration(seconds: 3));
-      if (res.exitCode == 0 && (res.stdout as String).trim().isNotEmpty) {
-        final info = jsonDecode((res.stdout as String).trim());
-        if (info is Map) {
-          resolvedPort = info['port']?.toString().trim();
-          resolvedHostIp = info['host']?.toString().trim();
-          if ((resolvedHostIp == null || resolvedHostIp.isEmpty) &&
-              resolvedPort != null &&
-              resolvedPort.toUpperCase().startsWith('IP_')) {
-            resolvedHostIp = resolvedPort.substring(3).trim();
-          }
-          final tcpPort = (info['tcpPort'] as num?)?.toInt() ?? 9100;
-          if (resolvedHostIp != null && resolvedHostIp.isNotEmpty) {
-            try {
-              final socket = await Socket.connect(
-                resolvedHostIp,
-                tcpPort > 0 ? tcpPort : 9100,
-                timeout: const Duration(seconds: 2),
-              );
-              socket.add(bytes);
-              await socket.flush();
-              await socket.close();
-              _log('Cash drawer kicked directly via TCP $resolvedHostIp:$tcpPort');
-              return {
-                'success': true,
-                'method': 'tcp_direct',
-              };
-            } catch (tcpErr) {
-              _log('TCP drawer kick failed ($resolvedHostIp:$tcpPort): $tcpErr');
-            }
-          }
-        }
-      }
-    } catch (e) {
-      _log('Port lookup before drawer kick failed: $e');
+      final socket = await Socket.connect(
+        resolvedHostIp,
+        resolvedTcpPort,
+        timeout: const Duration(seconds: 2),
+      );
+      socket.add(bytes);
+      await socket.flush();
+      await socket.close();
+      _log('Cash drawer kicked directly via TCP $resolvedHostIp:$resolvedTcpPort');
+      return {
+        'success': true,
+        'method': 'tcp_direct',
+      };
+    } catch (tcpErr) {
+      _log('TCP drawer kick failed ($resolvedHostIp:$resolvedTcpPort): $tcpErr');
     }
   }
 
   // 2. Try standard winspool.drv RAW write (with un-pause safeguard)
-  final spoolerOk = await _sendRawBytesToPrinter(printerName, bytes);
+  final spoolerOk = printerName.trim().isNotEmpty &&
+      await _sendRawBytesToPrinter(printerName, bytes);
   if (spoolerOk) {
     return {
       'success': true,
@@ -910,8 +1154,128 @@ typedef _WriteFileDart = int Function(
   Pointer<Void> lpOverlapped,
 );
 
+typedef _ReadFileNative = Int32 Function(
+  IntPtr hFile,
+  Pointer<Uint8> lpBuffer,
+  Uint32 nNumberOfBytesToRead,
+  Pointer<Uint32> lpNumberOfBytesRead,
+  Pointer<Void> lpOverlapped,
+);
+typedef _ReadFileDart = int Function(
+  int hFile,
+  Pointer<Uint8> lpBuffer,
+  int nNumberOfBytesToRead,
+  Pointer<Uint32> lpNumberOfBytesRead,
+  Pointer<Void> lpOverlapped,
+);
+
 typedef _CloseHandleNative = Int32 Function(IntPtr hObject);
 typedef _CloseHandleDart = int Function(int hObject);
+
+int? _queryByteFromSerialPort({
+  required String port,
+  required int baudRate,
+  required Uint8List requestBytes,
+  int timeoutMs = 800,
+}) {
+  if (!Platform.isWindows) return null;
+  try {
+    final kernel32 = DynamicLibrary.open('kernel32.dll');
+    final getProcessHeap = kernel32
+        .lookupFunction<_GetProcessHeapNative, _GetProcessHeapDart>('GetProcessHeap');
+    final heapAlloc =
+        kernel32.lookupFunction<_HeapAllocNative, _HeapAllocDart>('HeapAlloc');
+    final heapFree =
+        kernel32.lookupFunction<_HeapFreeNative, _HeapFreeDart>('HeapFree');
+    final createFileW = kernel32
+        .lookupFunction<_CreateFileWNative, _CreateFileWDart>('CreateFileW');
+    final getCommState = kernel32
+        .lookupFunction<_GetCommStateNative, _GetCommStateDart>('GetCommState');
+    final setCommState = kernel32
+        .lookupFunction<_SetCommStateNative, _SetCommStateDart>('SetCommState');
+    final setCommTimeouts =
+        kernel32.lookupFunction<_SetCommTimeoutsNative, _SetCommTimeoutsDart>(
+            'SetCommTimeouts');
+    final writeFile =
+        kernel32.lookupFunction<_WriteFileNative, _WriteFileDart>('WriteFile');
+    final readFile =
+        kernel32.lookupFunction<_ReadFileNative, _ReadFileDart>('ReadFile');
+    final closeHandle = kernel32
+        .lookupFunction<_CloseHandleNative, _CloseHandleDart>('CloseHandle');
+
+    final heap = getProcessHeap();
+    final pathStr = r'\\.\' + port;
+    final pathUnits = pathStr.codeUnits;
+    final pathPtr = heapAlloc(heap, 8, (pathUnits.length + 1) * 2).cast<Uint16>();
+    final dcbPtr = heapAlloc(heap, 8, sizeOf<_Dcb>()).cast<_Dcb>();
+    final timeoutsPtr =
+        heapAlloc(heap, 8, sizeOf<_CommTimeouts>()).cast<_CommTimeouts>();
+    final writeBufPtr = heapAlloc(heap, 8, requestBytes.length).cast<Uint8>();
+    final readBufPtr = heapAlloc(heap, 8, 1).cast<Uint8>();
+    final writtenPtr = heapAlloc(heap, 8, 4).cast<Uint32>();
+    final readPtr = heapAlloc(heap, 8, 4).cast<Uint32>();
+
+    int handle = -1;
+    try {
+      for (int i = 0; i < pathUnits.length; i++) {
+        pathPtr[i] = pathUnits[i];
+      }
+      pathPtr[pathUnits.length] = 0;
+
+      handle = createFileW(pathPtr, 0xC0000000, 0, nullptr, 3, 0, 0);
+      if (handle == -1 || handle == 0) {
+        _log('Serial status open failed for $port (handle=$handle)');
+        return null;
+      }
+
+      dcbPtr.ref.dcbLength = sizeOf<_Dcb>();
+      if (getCommState(handle, dcbPtr) == 0) return null;
+      dcbPtr.ref.baudRate = baudRate;
+      dcbPtr.ref.byteSize = 8;
+      dcbPtr.ref.parity = 0;
+      dcbPtr.ref.stopBits = 0;
+      dcbPtr.ref.flags = (dcbPtr.ref.flags | 0x0001) & ~0x0002;
+      if (setCommState(handle, dcbPtr) == 0) return null;
+
+      timeoutsPtr.ref
+        ..readIntervalTimeout = 50
+        ..readTotalTimeoutMultiplier = 10
+        ..readTotalTimeoutConstant = timeoutMs.clamp(200, 3000)
+        ..writeTotalTimeoutMultiplier = 10
+        ..writeTotalTimeoutConstant = 500;
+      setCommTimeouts(handle, timeoutsPtr);
+
+      writeBufPtr.asTypedList(requestBytes.length).setAll(0, requestBytes);
+      final writeOk = writeFile(
+            handle,
+            writeBufPtr,
+            requestBytes.length,
+            writtenPtr,
+            nullptr,
+          ) !=
+          0;
+      if (!writeOk || writtenPtr.value != requestBytes.length) return null;
+
+      final readOk = readFile(handle, readBufPtr, 1, readPtr, nullptr) != 0;
+      if (!readOk || readPtr.value < 1) return null;
+      return readBufPtr.value;
+    } finally {
+      if (handle != -1 && handle != 0) {
+        closeHandle(handle);
+      }
+      heapFree(heap, 0, pathPtr.cast());
+      heapFree(heap, 0, dcbPtr.cast());
+      heapFree(heap, 0, timeoutsPtr.cast());
+      heapFree(heap, 0, writeBufPtr.cast());
+      heapFree(heap, 0, readBufPtr.cast());
+      heapFree(heap, 0, writtenPtr.cast());
+      heapFree(heap, 0, readPtr.cast());
+    }
+  } catch (e) {
+    _log('Serial status exception for $port: $e');
+    return null;
+  }
+}
 
 bool _sendBytesToSerialPort({
   required String port,

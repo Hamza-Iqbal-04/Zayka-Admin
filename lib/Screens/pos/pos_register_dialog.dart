@@ -1074,7 +1074,12 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
             ? widget.session.branchIds.first
             : '';
         unawaited(
-          config.kickCashDrawerWithRetry().then((kickResult) {
+          config
+              .kickCashDrawerWithRetry(
+                markNeedsClose: false,
+                reason: 'register_close',
+              )
+              .then((kickResult) {
             if (branchId.isEmpty) return;
             unawaited(
               widget.registerService.logCashDrawerEvent(

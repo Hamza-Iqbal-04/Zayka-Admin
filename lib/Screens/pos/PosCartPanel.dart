@@ -28,6 +28,7 @@ import '../../services/print/printer_config_service.dart';
 import '../../Widgets/pos_touch_keyboard.dart';
 import 'pos_payment_dialog.dart';
 import 'components/BulkOrderDialog.dart';
+import 'components/cash_drawer_close_guard.dart';
 import 'components/delivery_details_modal.dart';
 import 'force_clear_pin_dialog.dart';
 import '../../services/core/industry_context_service.dart';
@@ -4318,6 +4319,19 @@ class _FloorPlanTable extends StatelessWidget {
 
                           // Close Floor Plan Dialog before opening Payment Dialog
                           Navigator.pop(context);
+
+                          final drawerClosed = await CashDrawerCloseGuard
+                              .ensureClosedBeforePayment(
+                            navContext,
+                            actionLabel: 'starting the next payment',
+                            branchId: paymentBranchIds.isNotEmpty
+                                ? paymentBranchIds.first
+                                : posService.activeBranchId,
+                            registerSessionId: posService.registerSessionId,
+                          );
+                          if (!drawerClosed || !navContext.mounted) {
+                            return;
+                          }
 
                           String? completedOrderId;
                           final criticalLease = navContext

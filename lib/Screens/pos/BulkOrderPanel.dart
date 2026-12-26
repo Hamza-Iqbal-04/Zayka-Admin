@@ -18,6 +18,7 @@ import '../../services/core/app_feature_service.dart';
 import '../../Models/IngredientModel.dart';
 import '../management/table_data_utils.dart';
 import 'components/BulkOrderDialog.dart';
+import 'components/cash_drawer_close_guard.dart';
 import '../../services/pos/bulk_order_model.dart';
 import '../../services/pos/bulk_order_service.dart';
 import '../../services/pos/reservation_model.dart';
@@ -4629,6 +4630,13 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
       final userScope = context.read<UserScopeService>();
       final appFeature = context.read<AppFeatureService>();
       final branchFilter = context.read<BranchFilterService>();
+      final drawerClosed = await CashDrawerCloseGuard.ensureClosedBeforePayment(
+        context,
+        actionLabel: 'collecting payment',
+        branchId: widget.branchId,
+        registerSessionId: posService.registerSessionId,
+      );
+      if (!drawerClosed || !mounted) return;
       payment = await showDialog<PosPayment>(
         context: context,
         barrierDismissible: false,

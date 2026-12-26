@@ -33,6 +33,7 @@ import '../../Widgets/PrintingService.dart';
 import '../core/ConnectionUtils.dart';
 import 'PosProductTile.dart';
 import 'PosCartPanel.dart';
+import 'components/cash_drawer_close_guard.dart';
 import '../settings/PrinterSettingsDialog.dart';
 import 'pos_payment_dialog.dart';
 import 'pos_register_dialog.dart';
@@ -3463,11 +3464,15 @@ class _PosScreenState extends State<PosScreen> {
           /* snackbar suppressed in POS */
         }
 
+        // Option A: respect configured KOT printer toggles even for
+        // direct-to-preparing POS orders (POS Auto-Accept OFF).
         final isDirectPreparing = !PosOrderSettingsService.instance
             .resolveForBranch(activeBranchId)
             .autoAcceptEnabled;
+        final shouldPrintDirectKot = printerConfig.autoPrintKotOnAccept ||
+            printerConfig.autoPrintKotOnPosSubmit;
         if (printerConfig.autoPrintKotOnPosSubmit ||
-            isDirectPreparing) {
+            (isDirectPreparing && shouldPrintDirectKot)) {
           unawaited(_printKotForOrder(orderId, expectedRound: addOnRound));
         }
       }
@@ -3505,6 +3510,18 @@ class _PosScreenState extends State<PosScreen> {
       }
 
       final pos = context.read<PosService>();
+
+      // ── CASH DRAWER CLOSE GUARD: Prompt before starting next payment
+      // when enabled in Printer Settings (physical sensor + USB fallback). ──
+      final drawerClosed = await CashDrawerCloseGuard.ensureClosedBeforePayment(
+        context,
+        actionLabel: 'starting the next payment',
+        branchId: activeBranchId,
+        registerSessionId: _currentRegisterSession?.id,
+      );
+      if (!drawerClosed || !mounted || !context.mounted) {
+        return;
+      }
 
       if (pos.orderType == PosOrderType.dineIn && pos.selectedTableId == null) {
         if (mounted) {
@@ -3635,9 +3652,12 @@ class _PosScreenState extends State<PosScreen> {
         !PosOrderSettingsService.instance
             .resolveForBranch(activeBranchId)
             .autoAcceptEnabled;
+    final shouldPrintDirectKot = printerConfig.autoPrintKotOnAccept ||
+        printerConfig.autoPrintKotOnPosSubmit;
     if (printerConfig.autoPrintReceiptOnPayment) {
       unawaited(_printReceiptWithSnackBar(orderId));
-    } else if (isDirectPreparing || printerConfig.autoPrintKotOnPosSubmit) {
+    } else if (printerConfig.autoPrintKotOnPosSubmit ||
+        (isDirectPreparing && shouldPrintDirectKot)) {
       unawaited(_printKotForOrder(orderId));
     }
   }
@@ -3673,13 +3693,17 @@ class _PosScreenState extends State<PosScreen> {
         final isPreparing =
             AppConstants.normalizeStatus(data['status']?.toString()) ==
                 AppConstants.statusPreparing;
+        final kotPrintConfig = PrinterConfigService.instance;
+        final shouldPrintDirectKot = kotPrintConfig.autoPrintKotOnAccept ||
+            kotPrintConfig.autoPrintKotOnPosSubmit;
         final isDirectPosPreparing = isPreparing &&
             PosOrderLifecycle.isPosOrder(data) &&
-            (data['acceptedBy']?.toString() == 'pos_auto_accept' ||
-                data['isAutoAccepted'] == true ||
-                PrinterConfigService.instance.autoPrintKotOnPosSubmit);
+            (kotPrintConfig.autoPrintKotOnPosSubmit ||
+                ((data['acceptedBy']?.toString() == 'pos_auto_accept' ||
+                        data['isAutoAccepted'] == true) &&
+                    shouldPrintDirectKot));
         final isKioskPreparing = isPreparing &&
-            PrinterConfigService.instance.autoPrintKotOnAccept &&
+            kotPrintConfig.autoPrintKotOnAccept &&
             PosOrderLifecycle.isKioskOrder(data);
         if (mounted && (isKioskPreparing || isDirectPosPreparing)) {
           unawaited(PrintingService.printKOT(context, orderDoc));

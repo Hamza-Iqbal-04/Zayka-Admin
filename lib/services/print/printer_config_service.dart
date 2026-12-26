@@ -23,6 +23,56 @@ class SerialPortInfo {
   const SerialPortInfo({required this.port, required this.label});
 }
 
+enum CashDrawerCloseCheckMode {
+  auto,
+  physical,
+  software,
+}
+
+class CashDrawerStatusResult {
+  final bool supported;
+  final bool? isOpen; // null when unsupported or unknown
+  final String transport; // tcp_direct | serial_com | winspool_usb | offline | legacy_agent | none
+  final int? rawByte;
+  final bool? pin3High;
+  final String? reason;
+  final String message;
+
+  const CashDrawerStatusResult({
+    required this.supported,
+    required this.isOpen,
+    required this.transport,
+    this.rawByte,
+    this.pin3High,
+    this.reason,
+    required this.message,
+  });
+
+  factory CashDrawerStatusResult.fromAgentJson(Map<String, dynamic> body) {
+    final supported = body['supported'] == true;
+    final rawByte = (body['rawByte'] as num?)?.toInt();
+    final pin3High = body['pin3High'] is bool ? body['pin3High'] as bool : null;
+    final drawerOpen =
+        body['drawerOpen'] is bool ? body['drawerOpen'] as bool : null;
+    final transport = (body['transport'] ?? 'unknown').toString();
+    final reason = body['reason']?.toString();
+    final message = (body['message']?.toString().trim().isNotEmpty ?? false)
+        ? body['message'].toString().trim()
+        : (supported
+            ? (drawerOpen == true ? 'Drawer is open.' : 'Drawer is closed.')
+            : 'Drawer sensor status unavailable.');
+    return CashDrawerStatusResult(
+      supported: supported && drawerOpen != null,
+      isOpen: supported ? drawerOpen : null,
+      transport: transport,
+      rawByte: rawByte,
+      pin3High: pin3High,
+      reason: reason,
+      message: message,
+    );
+  }
+}
+
 class CashDrawerKickResult {
   final bool success;
   final String message;
@@ -63,6 +113,14 @@ class PrinterConfigService extends ChangeNotifier {
       'printer_config_auto_kick_drawer_register';
   static const String _keyDrawerPin =
       'printer_config_drawer_pin';
+  static const String _keyRequireDrawerClose =
+      'printer_config_require_drawer_close';
+  static const String _keyDrawerCloseCheckMode =
+      'printer_config_drawer_close_check_mode';
+  static const String _keyDrawerSensorInvert =
+      'printer_config_drawer_sensor_invert';
+  static const String _keyDrawerPrinterHostOverride =
+      'printer_config_drawer_printer_host_override';
   static const String _keyVfdEnabled = 'printer_config_vfd_enabled';
   static const String _keyVfdPort = 'printer_config_vfd_port';
   static const String _keyVfdBaudRate = 'printer_config_vfd_baud_rate';
@@ -88,6 +146,14 @@ class PrinterConfigService extends ChangeNotifier {
   bool _autoKickDrawerOnPayment = true;
   bool _autoKickDrawerOnRegister = true;
   int _drawerPin = 0; // 0 = Pin 2 (Standard ESC/POS), 1 = Pin 5
+  bool _requireDrawerCloseBeforePayment = false;
+  CashDrawerCloseCheckMode _drawerCloseCheckMode =
+      CashDrawerCloseCheckMode.auto;
+  bool _drawerSensorInvertPolarity = false;
+  String? _drawerPrinterHostOverride;
+  bool _drawerNeedsClose = false;
+  DateTime? _lastDrawerOpenedAt;
+  String? _lastDrawerOpenReason;
   bool _vfdEnabled = false;
   String? _vfdPort;
   int _vfdBaudRate = 9600;
@@ -108,6 +174,7 @@ class PrinterConfigService extends ChangeNotifier {
   bool _isAgentConnected = false;
   List<String> _agentPrinters = [];
   final Map<String, bool> _agentPrinterOnlineStatus = {};
+  bool _disposed = false;
   Timer? _agentHealthTimer;
   Future<bool>? _activeAgentCheck;
   int _connectedHealthTicks = 0;
@@ -138,6 +205,13 @@ class PrinterConfigService extends ChangeNotifier {
   bool get autoKickDrawerOnPayment => _autoKickDrawerOnPayment;
   bool get autoKickDrawerOnRegister => _autoKickDrawerOnRegister;
   int get drawerPin => _drawerPin;
+  bool get requireDrawerCloseBeforePayment => _requireDrawerCloseBeforePayment;
+  CashDrawerCloseCheckMode get drawerCloseCheckMode => _drawerCloseCheckMode;
+  bool get drawerSensorInvertPolarity => _drawerSensorInvertPolarity;
+  String? get drawerPrinterHostOverride => _drawerPrinterHostOverride;
+  bool get drawerNeedsClose => _drawerNeedsClose;
+  DateTime? get lastDrawerOpenedAt => _lastDrawerOpenedAt;
+  String? get lastDrawerOpenReason => _lastDrawerOpenReason;
   bool get vfdEnabled => _vfdEnabled;
   String? get vfdPort => _vfdPort;
   int get vfdBaudRate => _vfdBaudRate;
@@ -277,6 +351,23 @@ class PrinterConfigService extends ChangeNotifier {
       _autoKickDrawerOnRegister =
           _prefs?.getBool(_keyAutoKickDrawerRegister) ?? true;
       _drawerPin = _prefs?.getInt(_keyDrawerPin) ?? 0;
+      _requireDrawerCloseBeforePayment =
+          _prefs?.getBool(_keyRequireDrawerClose) ?? false;
+      final savedDrawerMode =
+          (_prefs?.getString(_keyDrawerCloseCheckMode) ?? 'auto')
+              .trim()
+              .toLowerCase();
+      _drawerCloseCheckMode = switch (savedDrawerMode) {
+        'physical' => CashDrawerCloseCheckMode.physical,
+        'software' => CashDrawerCloseCheckMode.software,
+        _ => CashDrawerCloseCheckMode.auto,
+      };
+      _drawerSensorInvertPolarity =
+          _prefs?.getBool(_keyDrawerSensorInvert) ?? false;
+      final savedHost =
+          _prefs?.getString(_keyDrawerPrinterHostOverride)?.trim();
+      _drawerPrinterHostOverride =
+          (savedHost != null && savedHost.isNotEmpty) ? savedHost : null;
       _vfdEnabled = _prefs?.getBool(_keyVfdEnabled) ?? false;
       _vfdPort = _prefs?.getString(_keyVfdPort);
       _vfdBaudRate = _prefs?.getInt(_keyVfdBaudRate) ?? 9600;
@@ -289,6 +380,7 @@ class PrinterConfigService extends ChangeNotifier {
       _isLoaded = true;
       notifyListeners();
       unawaited(checkAgentHealth().then((connected) {
+        if (_disposed) return;
         if (connected) {
           unawaited(refreshAgentPrinters());
         } else if (!kIsWeb) {
@@ -305,11 +397,13 @@ class PrinterConfigService extends ChangeNotifier {
   /// Schedules adaptive health polling: reconnects quickly (3s) when offline
   /// and polls gently (10s) once connected, never clearing saved settings.
   void _scheduleNextHealthCheck() {
+    if (_disposed) return;
     _agentHealthTimer?.cancel();
     final delay = _isAgentConnected
         ? const Duration(seconds: 10)
         : const Duration(seconds: 3);
     _agentHealthTimer = Timer(delay, () async {
+      if (_disposed) return;
       await checkAgentHealth();
       _scheduleNextHealthCheck();
     });
@@ -349,6 +443,7 @@ class PrinterConfigService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _agentHealthTimer?.cancel();
     _vfdDebounceTimer?.cancel();
     _vfdWelcomeResetTimer?.cancel();
@@ -498,11 +593,15 @@ class PrinterConfigService extends ChangeNotifier {
     String? printerName,
     int? pinOverride,
     bool pulseBothPins = false,
+    bool markNeedsClose = true,
+    String? reason,
   }) async {
     final result = await kickCashDrawerWithRetry(
       printerName: printerName,
       pinOverride: pinOverride,
       pulseBothPins: pulseBothPins,
+      markNeedsClose: markNeedsClose,
+      reason: reason,
     );
     return result.success;
   }
@@ -514,17 +613,23 @@ class PrinterConfigService extends ChangeNotifier {
     String? printerName,
     int? pinOverride,
     bool pulseBothPins = false,
+    bool markNeedsClose = true,
+    String? reason,
   }) async {
     final result = await kickCashDrawerDetailed(
       printerName: printerName,
       pinOverride: pinOverride,
       pulseBothPins: pulseBothPins,
+      markNeedsClose: markNeedsClose,
+      reason: reason,
     );
     if (!result.success && !pulseBothPins && _shouldRetryDrawerBothPins(result)) {
       return kickCashDrawerDetailed(
         printerName: printerName,
         pinOverride: pinOverride,
         pulseBothPins: true,
+        markNeedsClose: markNeedsClose,
+        reason: reason,
       );
     }
     return result;
@@ -549,17 +654,38 @@ class PrinterConfigService extends ChangeNotifier {
     if (!includesCash || cashAmount <= 0.005 || !_autoKickDrawerOnPayment) {
       return null;
     }
-    final result = await kickCashDrawerWithRetry(printerName: printerName);
+    final result = await kickCashDrawerWithRetry(
+      printerName: printerName,
+      markNeedsClose: true,
+      reason: 'cash_payment',
+    );
     if (onAttempted != null) {
       await onAttempted(result);
     }
     return result;
   }
 
+  void markDrawerNeedsClose({String? reason}) {
+    _drawerNeedsClose = true;
+    _lastDrawerOpenedAt = DateTime.now();
+    _lastDrawerOpenReason = reason;
+    notifyListeners();
+  }
+
+  void acknowledgeDrawerClosed() {
+    if (!_drawerNeedsClose && _lastDrawerOpenReason == null) return;
+    _drawerNeedsClose = false;
+    _lastDrawerOpenedAt = null;
+    _lastDrawerOpenReason = null;
+    notifyListeners();
+  }
+
   Future<CashDrawerKickResult> kickCashDrawerDetailed({
     String? printerName,
     int? pinOverride,
     bool pulseBothPins = false,
+    bool markNeedsClose = true,
+    String? reason,
   }) async {
     if (!_isAgentConnected) {
       await ensureAgentConnected();
@@ -571,7 +697,9 @@ class PrinterConfigService extends ChangeNotifier {
     if ((target == null || target.isEmpty) && _agentPrinters.length == 1) {
       target = _agentPrinters.first.trim();
     }
-    if (target == null || target.isEmpty) {
+    final hostOverride = _drawerPrinterHostOverride?.trim();
+    if ((target == null || target.isEmpty) &&
+        (hostOverride == null || hostOverride.isEmpty)) {
       debugPrint(
           '⚠️ [PrinterConfigService] No receipt printer configured for cash drawer kick');
       return const CashDrawerKickResult(
@@ -589,8 +717,10 @@ class PrinterConfigService extends ChangeNotifier {
             Uri.parse('$kDefaultAgentUrl/open-cash-drawer'),
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({
-              'printer': target,
+              'printer': target ?? '',
               'pin': pin,
+              if (hostOverride != null && hostOverride.isNotEmpty)
+                'host': hostOverride,
               if (pulseBothPins) 'pulseBothPins': true,
             }),
           )
@@ -610,12 +740,15 @@ class PrinterConfigService extends ChangeNotifier {
           (body['status']?.toString().toLowerCase() != 'error');
       if (ok) {
         final method = body['method']?.toString();
+        if (markNeedsClose) {
+          markDrawerNeedsClose(reason: reason ?? 'manual_kick');
+        }
         debugPrint(
-            '⚡ [PrinterConfigService] Cash drawer kicked on $target (Pin ${pin == 1 ? 5 : 2}, method=${method ?? 'raw'})');
+            '⚡ [PrinterConfigService] Cash drawer kicked on ${target ?? hostOverride} (Pin ${pin == 1 ? 5 : 2}, method=${method ?? 'raw'})');
         return CashDrawerKickResult(
           success: true,
           message: 'Cash drawer opened.',
-          printerName: target,
+          printerName: target ?? hostOverride,
           method: method,
         );
       }
@@ -627,8 +760,8 @@ class PrinterConfigService extends ChangeNotifier {
         success: false,
         message: (detail != null && detail.isNotEmpty)
             ? detail
-            : 'Printer "$target" rejected drawer pulse (status ${response.statusCode}).',
-        printerName: target,
+            : 'Printer "${target ?? hostOverride}" rejected drawer pulse (status ${response.statusCode}).',
+        printerName: target ?? hostOverride,
       );
     } catch (e) {
       debugPrint('⚠️ [PrinterConfigService] Cash drawer error: $e');
@@ -636,7 +769,89 @@ class PrinterConfigService extends ChangeNotifier {
         success: false,
         message:
             'Could not reach QoreHardware print agent on $kDefaultAgentUrl. Ensure QoreHardware is running.',
-        printerName: target,
+        printerName: target ?? hostOverride,
+      );
+    }
+  }
+
+  /// Queries physical cash drawer open/closed status via QoreHardware v2.2.0
+  /// (`POST /cash-drawer-status`). Returns `supported: false` cleanly when
+  /// connected via one-way USB spooler, older agent (404), or offline.
+  Future<CashDrawerStatusResult> checkCashDrawerStatus({
+    String? printerName,
+    int timeoutMs = 1200,
+  }) async {
+    String? target = printerName?.trim();
+    if (target == null || target.isEmpty) {
+      target = resolveAgentPrinterName(PrinterSlot.receipt)?.trim();
+    }
+    if ((target == null || target.isEmpty) && _agentPrinters.length == 1) {
+      target = _agentPrinters.first.trim();
+    }
+    final hostOverride = _drawerPrinterHostOverride?.trim();
+    if ((target == null || target.isEmpty) &&
+        (hostOverride == null || hostOverride.isEmpty)) {
+      return const CashDrawerStatusResult(
+        supported: false,
+        isOpen: null,
+        transport: 'none',
+        reason: 'missing_printer',
+        message: 'No Receipt Printer configured.',
+      );
+    }
+
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$kDefaultAgentUrl/cash-drawer-status'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'printer': target ?? '',
+              if (hostOverride != null && hostOverride.isNotEmpty)
+                'host': hostOverride,
+              'invertLogic': _drawerSensorInvertPolarity,
+              'timeoutMs': timeoutMs,
+            }),
+          )
+          .timeout(const Duration(seconds: 2));
+
+      if (response.statusCode == 404) {
+        return const CashDrawerStatusResult(
+          supported: false,
+          isOpen: null,
+          transport: 'legacy_agent',
+          reason: 'legacy_agent',
+          message:
+              'Installed QoreHardware version is older than v2.2.0. Update QoreHardware or use Software Reminder mode.',
+        );
+      }
+      if (response.statusCode != 200) {
+        return CashDrawerStatusResult(
+          supported: false,
+          isOpen: null,
+          transport: 'agent_error',
+          reason: 'http_${response.statusCode}',
+          message:
+              'Drawer sensor check returned HTTP ${response.statusCode}. Falling back to Software Reminder.',
+        );
+      }
+
+      final decoded = jsonDecode(response.body);
+      final body = decoded is Map<String, dynamic>
+          ? decoded
+          : (decoded is Map
+              ? decoded.map((k, v) => MapEntry(k.toString(), v))
+              : <String, dynamic>{});
+      return CashDrawerStatusResult.fromAgentJson(body);
+    } catch (e) {
+      debugPrint('⚠️ [PrinterConfigService] Drawer status check error: $e');
+      return const CashDrawerStatusResult(
+        supported: false,
+        isOpen: null,
+        transport: 'offline',
+        reason: 'agent_unreachable',
+        message:
+            'Could not reach QoreHardware for physical sensor check. Using Software Reminder.',
       );
     }
   }
@@ -683,7 +898,7 @@ class PrinterConfigService extends ChangeNotifier {
   }
 
   Future<void> refreshPrinters() async {
-    if (_isLoadingPrinters) return;
+    if (_disposed || _isLoadingPrinters) return;
     _isLoadingPrinters = true;
     notifyListeners();
     try {
@@ -701,7 +916,9 @@ class PrinterConfigService extends ChangeNotifier {
       }
     } finally {
       _isLoadingPrinters = false;
-      notifyListeners();
+      if (!_disposed) {
+        notifyListeners();
+      }
     }
   }
 
@@ -867,6 +1084,46 @@ class PrinterConfigService extends ChangeNotifier {
     _prefs ??= await SharedPreferences.getInstance();
     _drawerPin = pin;
     await _prefs?.setInt(_keyDrawerPin, pin);
+    notifyListeners();
+  }
+
+  Future<void> setRequireDrawerCloseBeforePayment(bool value) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _requireDrawerCloseBeforePayment = value;
+    await _prefs?.setBool(_keyRequireDrawerClose, value);
+    if (!value) {
+      _drawerNeedsClose = false;
+      _lastDrawerOpenedAt = null;
+      _lastDrawerOpenReason = null;
+    }
+    notifyListeners();
+  }
+
+  Future<void> setDrawerCloseCheckMode(CashDrawerCloseCheckMode mode) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _drawerCloseCheckMode = mode;
+    await _prefs?.setString(_keyDrawerCloseCheckMode, mode.name);
+    notifyListeners();
+  }
+
+  Future<void> setDrawerSensorInvertPolarity(bool value) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _drawerSensorInvertPolarity = value;
+    await _prefs?.setBool(_keyDrawerSensorInvert, value);
+    notifyListeners();
+  }
+
+  Future<void> setDrawerPrinterHostOverride(String? host) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    final clean = host?.trim();
+    _drawerPrinterHostOverride =
+        (clean != null && clean.isNotEmpty) ? clean : null;
+    if (_drawerPrinterHostOverride != null) {
+      await _prefs?.setString(
+          _keyDrawerPrinterHostOverride, _drawerPrinterHostOverride!);
+    } else {
+      await _prefs?.remove(_keyDrawerPrinterHostOverride);
+    }
     notifyListeners();
   }
 

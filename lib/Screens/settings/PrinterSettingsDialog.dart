@@ -6,6 +6,7 @@ import '../../services/print/printer_config_service.dart';
 import '../../Widgets/PrintingService.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/responsive_helper.dart';
+import '../pos/components/cash_drawer_close_guard.dart';
 
 class PrinterSettingsDialog extends StatefulWidget {
   const PrinterSettingsDialog({super.key});
@@ -30,10 +31,13 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
   bool _testingReceipt = false;
   bool _testingKitchen = false;
   bool _testingCashDrawer = false;
+  bool _checkingDrawerStatus = false;
+  CashDrawerStatusResult? _lastDrawerStatusResult;
   bool _testingVfd = false;
   bool _checkingAgent = false;
   late final TextEditingController _vfdWelcome1Controller;
   late final TextEditingController _vfdWelcome2Controller;
+  late final TextEditingController _drawerHostController;
 
   @override
   void initState() {
@@ -43,6 +47,8 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
         TextEditingController(text: cfg.vfdWelcomeLine1);
     _vfdWelcome2Controller =
         TextEditingController(text: cfg.vfdWelcomeLine2);
+    _drawerHostController =
+        TextEditingController(text: cfg.drawerPrinterHostOverride ?? '');
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final svc = context.read<PrinterConfigService>();
       svc.refreshPrinters();
@@ -55,6 +61,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
   void dispose() {
     _vfdWelcome1Controller.dispose();
     _vfdWelcome2Controller.dispose();
+    _drawerHostController.dispose();
     super.dispose();
   }
 
@@ -1351,7 +1358,10 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                         setState(() => _testingCashDrawer = true);
                         try {
                           final result =
-                              await printerService.kickCashDrawerWithRetry();
+                              await printerService.kickCashDrawerWithRetry(
+                            markNeedsClose: false,
+                            reason: 'test_drawer',
+                          );
                           if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
@@ -1511,6 +1521,216 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
               ),
             ],
           ),
+
+          const Divider(height: 20),
+
+          // Close-drawer guard before next payment
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: printerService.requireDrawerCloseBeforePayment,
+            activeColor: colors.primary,
+            title: Text(
+              'Require drawer closed before next payment',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: colors.textPrimary,
+              ),
+            ),
+            subtitle: Text(
+              'Blocks starting the next payment until the drawer is closed (physical sensor on LAN/COM, manual popup on USB)',
+              style: TextStyle(fontSize: 11, color: colors.textSecondary),
+            ),
+            onChanged: (val) =>
+                printerService.setRequireDrawerCloseBeforePayment(val),
+          ),
+
+          if (printerService.requireDrawerCloseBeforePayment) ...[
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Detection Mode',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: colors.textPrimary,
+                        ),
+                      ),
+                      Text(
+                        'Auto polls LAN/COM sensor first and falls back to Software Reminder on USB',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: colors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                DropdownButton<CashDrawerCloseCheckMode>(
+                  value: printerService.drawerCloseCheckMode,
+                  dropdownColor: colors.surfaceRaised,
+                  underline: const SizedBox(),
+                  items: const [
+                    DropdownMenuItem(
+                      value: CashDrawerCloseCheckMode.auto,
+                      child: Text('Auto (Sensor + Fallback)'),
+                    ),
+                    DropdownMenuItem(
+                      value: CashDrawerCloseCheckMode.physical,
+                      child: Text('Physical Sensor Only'),
+                    ),
+                    DropdownMenuItem(
+                      value: CashDrawerCloseCheckMode.software,
+                      child: Text('Software Reminder Only'),
+                    ),
+                  ],
+                  onChanged: (val) {
+                    if (val != null) {
+                      printerService.setDrawerCloseCheckMode(val);
+                    }
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _drawerHostController,
+                    style: TextStyle(fontSize: 12, color: colors.textPrimary),
+                    decoration: InputDecoration(
+                      labelText: 'Printer LAN IP Override (optional)',
+                      hintText: 'Leave blank to auto-detect (e.g. 192.168.1.50)',
+                      isDense: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onSubmitted: (val) =>
+                        printerService.setDrawerPrinterHostOverride(val),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: () {
+                    printerService.setDrawerPrinterHostOverride(
+                      _drawerHostController.text,
+                    );
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Saved drawer printer IP override.'),
+                        duration: Duration(seconds: 2),
+                      ),
+                    );
+                  },
+                  child: const Text('Save'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: printerService.drawerSensorInvertPolarity,
+              activeColor: colors.primary,
+              title: Text(
+                'Invert drawer sensor polarity',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: colors.textPrimary,
+                ),
+              ),
+              subtitle: Text(
+                'Enable only if Check Status shows Open when the drawer is shut',
+                style: TextStyle(fontSize: 11, color: colors.textSecondary),
+              ),
+              onChanged: (val) =>
+                  printerService.setDrawerSensorInvertPolarity(val),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                OutlinedButton.icon(
+                  icon: _checkingDrawerStatus
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.sensors_rounded, size: 16),
+                  label: const Text('Check Status'),
+                  onPressed: _checkingDrawerStatus
+                      ? null
+                      : () async {
+                          await printerService.setDrawerPrinterHostOverride(
+                            _drawerHostController.text,
+                          );
+                          setState(() => _checkingDrawerStatus = true);
+                          try {
+                            final status =
+                                await printerService.checkCashDrawerStatus();
+                            if (mounted) {
+                              setState(() => _lastDrawerStatusResult = status);
+                            }
+                          } finally {
+                            if (mounted) {
+                              setState(() => _checkingDrawerStatus = false);
+                            }
+                          }
+                        },
+                ),
+                if (_lastDrawerStatusResult != null)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: (_lastDrawerStatusResult!.supported
+                              ? (_lastDrawerStatusResult!.isOpen == true
+                                  ? Colors.red
+                                  : Colors.green)
+                              : Colors.amber)
+                          .withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: (_lastDrawerStatusResult!.supported
+                                ? (_lastDrawerStatusResult!.isOpen == true
+                                    ? Colors.red
+                                    : Colors.green)
+                                : Colors.amber)
+                            .withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Text(
+                      CashDrawerCloseGuard.describeStatus(
+                        _lastDrawerStatusResult!,
+                      ),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: _lastDrawerStatusResult!.supported
+                            ? (_lastDrawerStatusResult!.isOpen == true
+                                ? Colors.red.shade700
+                                : Colors.green.shade700)
+                            : Colors.amber.shade900,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
     );

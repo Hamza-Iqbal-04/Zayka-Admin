@@ -32,6 +32,7 @@ import '../../../../services/inventory/inventory_service.dart';
 import '../core/ConnectionUtils.dart';
 import 'pos_payment_dialog.dart';
 import 'force_clear_pin_dialog.dart';
+import 'components/cash_drawer_close_guard.dart';
 import '../../Widgets/pos_touch_keyboard.dart';
 
 bool _isDeliveryOrderPaymentCaptured(Map<String, dynamic> data) =>
@@ -3152,6 +3153,14 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         : userScope.branchIds;
     final primaryBranchId =
         effectiveBranchIds.isNotEmpty ? effectiveBranchIds.first : '';
+
+    final drawerClosed = await CashDrawerCloseGuard.ensureClosedBeforePayment(
+      context,
+      actionLabel: 'collecting payment',
+      branchId: primaryBranchId,
+      registerSessionId: posService.registerSessionId,
+    );
+    if (!drawerClosed || !mounted) return;
 
     // Open payment dialog in returnPaymentOnly mode
     final PosPayment? payment = await showDialog<PosPayment>(
