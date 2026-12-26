@@ -568,6 +568,70 @@ function lowCpuOptions(ctx, overrides = {}) {
     };
 }
 
+let _recoveredTaskOAuthClient = null;
+function getRecoveredTaskOAuthClient() {
+    if (!_recoveredTaskOAuthClient) {
+        const { OAuth2Client } = require("google-auth-library");
+        _recoveredTaskOAuthClient = new OAuth2Client();
+    }
+    return _recoveredTaskOAuthClient;
+}
+
+async function verifyRecoveredTaskAuth(ctx, req, res, functionName) {
+    if (req.method !== "POST") {
+        res.status(405).json({ error: "method_not_allowed" });
+        return false;
+    }
+    const authHeader = String(req.headers?.authorization || req.get?.("authorization") || "").trim();
+    if (!authHeader.startsWith("Bearer ")) {
+        if (process.env.FUNCTIONS_EMULATOR === "true") {
+            ctx.logger?.warn?.(`[DEV] ${functionName} called without auth in emulator`);
+            return true;
+        }
+        ctx.logger?.error?.(`🔒 SECURITY: Unauthorized access attempt to ${functionName}`, {
+            ip: req.ip || req.headers?.["x-forwarded-for"],
+        });
+        res.status(401).json({ error: "unauthorized" });
+        return false;
+    }
+    const token = authHeader.substring(7).trim();
+    if (token.split(".").length !== 3) {
+        res.status(401).json({ error: "invalid_token_format" });
+        return false;
+    }
+    if (process.env.FUNCTIONS_EMULATOR === "true") {
+        return true;
+    }
+    try {
+        const location = ctx.GCP_LOCATION;
+        const expectedAudience = `https://${location}-${ctx.GCP_PROJECT_ID}.cloudfunctions.net/${functionName}`;
+        const expectedEmail = String(
+            process.env.SERVICE_ACCOUNT_EMAIL || `${ctx.GCP_PROJECT_ID}@appspot.gserviceaccount.com`
+        ).trim().toLowerCase();
+        const ticket = await getRecoveredTaskOAuthClient().verifyIdToken({
+            idToken: token,
+            audience: expectedAudience,
+        });
+        const payload = ticket.getPayload() || {};
+        const tokenEmail = String(payload.email || "").trim().toLowerCase();
+        if (payload.email_verified !== true || (expectedEmail && tokenEmail !== expectedEmail)) {
+            ctx.logger?.error?.(`🔒 SECURITY: OIDC identity mismatch for ${functionName}`, {
+                tokenEmail,
+                emailVerified: payload.email_verified === true,
+            });
+            res.status(403).json({ error: "forbidden" });
+            return false;
+        }
+        return true;
+    } catch (err) {
+        ctx.logger?.error?.(`🔒 SECURITY: OIDC verification failed for ${functionName}`, {
+            error: err?.message || String(err),
+        });
+        res.status(401).json({ error: "unauthorized" });
+        return false;
+    }
+}
+
 async function enqueueHttpTask(ctx, functionName, body, delaySeconds = 0) {
     const client = getRecoveredCloudTasksClient();
     const queueName = process.env.RECOVERED_FUNCTIONS_QUEUE_NAME || process.env.ASSIGNMENT_QUEUE_NAME || "assignment-timeout-queue";
@@ -2581,6 +2645,9 @@ function registerRecoveredFunctions(exports, ctx) {
     });
 
     exports.processReportExportJob = ctx.onRequest({ region: ctx.GCP_LOCATION, maxInstances: 2, timeoutSeconds: 540, memory: "1GiB" }, async (req, res) => {
+        if (!(await verifyRecoveredTaskAuth(ctx, req, res, "processReportExportJob"))) {
+            return;
+        }
         if (!(await ctx.serverFunctionFeatureEnabled("processReportExportJob"))) {
             res.status(200).json({ skipped: true, reason: "reports_disabled" });
             return;
@@ -2595,6 +2662,9 @@ function registerRecoveredFunctions(exports, ctx) {
     });
 
     exports.processBranchStatusTransitionTask = ctx.onRequest(lowCpuOptions(ctx), async (req, res) => {
+        if (!(await verifyRecoveredTaskAuth(ctx, req, res, "processBranchStatusTransitionTask"))) {
+            return;
+        }
         if (!(await ctx.serverFunctionFeatureEnabled("processBranchStatusTransitionTask"))) {
             res.status(200).json({ skipped: true });
             return;
@@ -2660,6 +2730,9 @@ function registerRecoveredFunctions(exports, ctx) {
     );
 
     exports.processOrderInventoryDeductionTask = ctx.onRequest(lowCpuOptions(ctx, { timeoutSeconds: 300, memory: "1GiB" }), async (req, res) => {
+        if (!(await verifyRecoveredTaskAuth(ctx, req, res, "processOrderInventoryDeductionTask"))) {
+            return;
+        }
         const orderId = cleanString(req.body?.orderId || req.query?.orderId, 180);
         const operationId = cleanString(req.body?.operationId || req.query?.operationId, 180);
         if (!orderId || !operationId) {

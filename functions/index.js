@@ -3822,7 +3822,16 @@ function resolveKitchenAutoAcceptDelaySeconds(data) {
     return seconds > 0 ? seconds : 0;
 }
 
-function validateTaskAuth(req, res, handlerName) {
+let _taskOAuthClient = null;
+function getTaskOAuthClient() {
+    if (!_taskOAuthClient) {
+        const { OAuth2Client } = require('google-auth-library');
+        _taskOAuthClient = new OAuth2Client();
+    }
+    return _taskOAuthClient;
+}
+
+async function validateTaskAuth(req, res, handlerName, expectedAudience) {
     const authHeader = req.headers.authorization || '';
 
     if (!authHeader.startsWith('Bearer ')) {
@@ -3842,7 +3851,7 @@ function validateTaskAuth(req, res, handlerName) {
         return false;
     }
 
-    const token = authHeader.substring(7);
+    const token = authHeader.substring(7).trim();
     if (token.split('.').length !== 3) {
         logger.error(`🔒 SECURITY: Invalid token format for ${handlerName}`);
         res.status(401).json({
@@ -3852,8 +3861,47 @@ function validateTaskAuth(req, res, handlerName) {
         return false;
     }
 
-    logger.log(`✅ ${handlerName} request authenticated via OIDC token`);
-    return true;
+    if (process.env.FUNCTIONS_EMULATOR === 'true') {
+        logger.warn(`⚠️ [DEV] Skipping OIDC signature verification for ${handlerName} in emulator`);
+        return true;
+    }
+
+    try {
+        const client = getTaskOAuthClient();
+        const ticket = await client.verifyIdToken({
+            idToken: token,
+            audience: expectedAudience || undefined,
+        });
+        const payload = ticket.getPayload() || {};
+        const expectedEmail = String(SERVICE_ACCOUNT_EMAIL || '').trim().toLowerCase();
+        const tokenEmail = String(payload.email || '').trim().toLowerCase();
+
+        if (payload.email_verified !== true || (expectedEmail && tokenEmail !== expectedEmail)) {
+            logger.error(`🔒 SECURITY: OIDC identity mismatch for ${handlerName}`, {
+                tokenEmail,
+                emailVerified: payload.email_verified === true,
+                ip: req.ip || req.headers['x-forwarded-for'],
+            });
+            res.status(403).json({
+                error: 'Forbidden',
+                message: 'Invalid task service account identity'
+            });
+            return false;
+        }
+
+        logger.log(`✅ ${handlerName} request cryptographically verified via OIDC token`);
+        return true;
+    } catch (err) {
+        logger.error(`🔒 SECURITY: OIDC signature verification failed for ${handlerName}`, {
+            error: err?.message || String(err),
+            ip: req.ip || req.headers['x-forwarded-for'],
+        });
+        res.status(401).json({
+            error: 'Unauthorized',
+            message: 'Invalid or expired authentication token'
+        });
+        return false;
+    }
 }
 
 async function scheduleKitchenResponseTimeoutTask(orderId, data) {
@@ -5571,7 +5619,7 @@ exports.processKitchenResponseTask = onRequest({ region: GCP_LOCATION }, async (
         validationErrors.push(`Unexpected fields: ${unexpectedFields.join(', ')}`);
     }
 
-    if (!validateTaskAuth(req, res, 'processKitchenResponseTask')) {
+    if (!(await validateTaskAuth(req, res, 'processKitchenResponseTask', KITCHEN_TASK_HANDLER_URL))) {
         return;
     }
 
@@ -5701,7 +5749,7 @@ exports.processAssignmentTask = onRequest(_processAssignmentTaskOpts, async (req
     // ===============================================================
     // SECURITY: OIDC Token Verification (BUG FIX #9: Use shared helper)
     // ===============================================================
-    if (!validateTaskAuth(req, res, 'processAssignmentTask')) {
+    if (!(await validateTaskAuth(req, res, 'processAssignmentTask', TASK_HANDLER_URL))) {
         return; // Response already sent by validateTaskAuth
     }
 
