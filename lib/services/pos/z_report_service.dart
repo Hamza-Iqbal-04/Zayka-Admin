@@ -49,6 +49,7 @@ class ZReportService {
     required double variance,
     required String closedBy,
     bool isXReport = false,
+    bool isOpeningReport = false,
     String? zReportNumber,
     String? companyName,
     String? branchName,
@@ -458,7 +459,168 @@ class ZReportService {
     final grossItems = m.grossSales > 0 ? m.grossSales : totalCollectedPos;
     final netSales = m.netSales;
 
-    List<pw.Widget> buildContent() => <pw.Widget>[
+    List<pw.Widget> buildOpeningContent() => <pw.Widget>[
+          if (effectiveLogoBytes != null)
+            pw.Center(
+              child: pw.Container(
+                height: 24,
+                width: 24,
+                margin: const pw.EdgeInsets.only(bottom: 2),
+                child: pw.Image(pw.MemoryImage(effectiveLogoBytes),
+                    fit: pw.BoxFit.contain),
+              ),
+            ),
+          pw.Center(
+            child: pw.Text(
+              effectiveCompany,
+              textAlign: pw.TextAlign.center,
+              style: fontSmallBold,
+            ),
+          ),
+          if (branchName != null &&
+              branchName.trim().isNotEmpty &&
+              branchName.trim() != effectiveCompany)
+            pw.Center(
+              child: pw.Text(
+                branchName.trim(),
+                textAlign: pw.TextAlign.center,
+                style: fontSmall,
+              ),
+            ),
+          if (taxId != null && taxId.trim().isNotEmpty)
+            pw.Center(
+              child: pw.Text(
+                'TRN / Tax ID: ${taxId.trim()}',
+                textAlign: pw.TextAlign.center,
+                style: fontSmall,
+              ),
+            ),
+          pw.SizedBox(height: 1),
+          pw.Center(
+            child: pw.FittedBox(
+              fit: pw.BoxFit.scaleDown,
+              child: pw.Text(
+                'OPENING Z-RECEIPT',
+                textAlign: pw.TextAlign.center,
+                maxLines: 1,
+                style: fontTitle,
+              ),
+            ),
+          ),
+          pw.Center(
+            child: pw.Text(
+              'إيصال افتتاح الصندوق',
+              style: fontSmall,
+            ),
+          ),
+          pw.SizedBox(height: 1),
+          pw.Center(
+            child: pw.Text(
+              'Shift: ${session.id}  •  ${DateFormat('yyyy-MM-dd').format(openedAt)}',
+              style: fontSubtitle,
+              textAlign: pw.TextAlign.center,
+            ),
+          ),
+          divider(),
+          row('Opened By:', session.openedBy),
+          row('Opened At:', DateFormat('dd/MM/yyyy HH:mm').format(openedAt)),
+          if (effectiveOpenPack.isNotEmpty)
+            row('Pack No:', effectiveOpenPack, bold: true),
+          row(
+            'Count Mode:',
+            (effectiveOpenDenoms != null && !effectiveOpenDenoms.isEmpty)
+                ? 'QAR Notes / Coins'
+                : 'Total Float Entry',
+          ),
+          if (effectiveOpenDenoms != null && !effectiveOpenDenoms.isEmpty) ...[
+            divider(),
+            buildDenomTable('OPENING FLOAT BREAKDOWN', effectiveOpenDenoms),
+          ],
+          divider(),
+          row('TOTAL OPENING FLOAT:', money(session.openingBalance), bold: true),
+          if (notes != null && notes.trim().isNotEmpty) ...[
+            divider(dashed: true),
+            pw.Padding(
+              padding: const pw.EdgeInsets.only(top: 1),
+              child: pw.Text(
+                'Notes: ${notes.trim()}',
+                style: fontSmall,
+                maxLines: 3,
+              ),
+            ),
+          ],
+          divider(),
+          pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+            children: [
+              pw.SizedBox(height: 28),
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Expanded(
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.center,
+                      children: [
+                        pw.Container(height: 0.9, color: PdfColors.black),
+                        pw.SizedBox(height: 2),
+                        pw.Text('Cashier Signature', style: fontSmallBold),
+                        pw.Text(
+                          session.openedBy,
+                          style: fontSmall,
+                          textAlign: pw.TextAlign.center,
+                        ),
+                      ],
+                    ),
+                  ),
+                  pw.SizedBox(width: 14),
+                  pw.Expanded(
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.center,
+                      children: [
+                        pw.Container(height: 0.9, color: PdfColors.black),
+                        pw.SizedBox(height: 2),
+                        pw.Text('MOD Signature', style: fontSmallBold),
+                        pw.Text(
+                          (effectiveMod != null && effectiveMod.trim().isNotEmpty)
+                              ? effectiveMod.trim()
+                              : 'Manager on Duty',
+                          style: fontSmall,
+                          textAlign: pw.TextAlign.center,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              pw.SizedBox(height: 4),
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Text('Date: ____ / ____ / ______', style: fontSmall),
+                  pw.Text('Time: ____ : ____', style: fontSmall),
+                ],
+              ),
+              pw.SizedBox(height: 4),
+              pw.Center(
+                child: pw.Text(
+                  '*** END OF OPENING Z-RECEIPT ***',
+                  style: fontSmallBold,
+                ),
+              ),
+              pw.SizedBox(height: 1),
+              pw.Center(
+                child: pw.Text(
+                  'Powered by QORE ERP',
+                  style: fontSmall.copyWith(color: PdfColors.black),
+                ),
+              ),
+            ],
+          ),
+        ];
+
+    List<pw.Widget> buildContent() => isOpeningReport
+        ? buildOpeningContent()
+        : <pw.Widget>[
       if (effectiveLogoBytes != null)
         pw.Center(
           child: pw.Container(
@@ -909,6 +1071,7 @@ class ZReportService {
     required double variance,
     required String closedBy,
     bool isXReport = false,
+    bool isOpeningReport = false,
     String? zReportNumber,
     String? companyName,
     String? branchName,
@@ -934,7 +1097,9 @@ class ZReportService {
       await config.checkAgentHealth();
     }
 
-    final prefix = isXReport ? 'XReport' : 'ZReport';
+    final prefix = isOpeningReport
+        ? 'OpeningZReceipt'
+        : (isXReport ? 'XReport' : 'ZReport');
     final idTag = (zReportNumber ?? session.id)
         .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
     final jobName = '${prefix}_$idTag.pdf';
@@ -948,6 +1113,7 @@ class ZReportService {
           variance: variance,
           closedBy: closedBy,
           isXReport: isXReport,
+          isOpeningReport: isOpeningReport,
           zReportNumber: zReportNumber,
           companyName: companyName,
           branchName: branchName,

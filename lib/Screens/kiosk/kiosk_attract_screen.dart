@@ -146,12 +146,27 @@ class _KioskAttractScreenState extends State<KioskAttractScreen> {
     }
   }
 
+  List<List<KioskShowcaseSlide>> _pairSlides(List<KioskShowcaseSlide> slides) {
+    if (slides.isEmpty) return const [];
+    if (slides.length == 1) return [slides];
+    final pairs = <List<KioskShowcaseSlide>>[];
+    for (var i = 0; i < slides.length; i += 2) {
+      if (i + 1 < slides.length) {
+        pairs.add([slides[i], slides[i + 1]]);
+      } else {
+        // Loop-pair odd last slide with the first item so every slide shows 2 images.
+        pairs.add([slides[i], slides[0]]);
+      }
+    }
+    return pairs;
+  }
+
   @override
   Widget build(BuildContext context) {
     final kiosk = context.watch<CustomerKioskProvider>();
     final isAr = kiosk.isArabic;
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final hPad = screenWidth < 700 ? 18.0 : 32.0;
+    final size = MediaQuery.sizeOf(context);
+    final hPad = size.width < 700 ? 18.0 : 32.0;
 
     return Directionality(
       textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
@@ -159,20 +174,25 @@ class _KioskAttractScreenState extends State<KioskAttractScreen> {
         color: KioskBrandTheme.creamCanvas,
         child: SafeArea(
           child: Padding(
-            padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 20),
+            padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 22),
             child: Column(
               children: [
-                // ── Top Brand & Language Header ──
+                // ── Top Utility Bar (Clock & Language Toggle) ──
                 _buildHeader(kiosk, isAr),
 
-                const SizedBox(height: 16),
+                SizedBox(height: size.height < 760 ? 10 : 18),
 
-                // ── Full-Height Dynamic Moving Offers Carousel ──
+                // ── Prominent Centered Chowking Logo + Tagline ──
+                _buildBrandHero(isAr, size),
+
+                // ── Compact 2-Up Offers Carousel ──
                 Expanded(
-                  child: _buildOffersCarousel(kiosk, isAr),
+                  child: Center(
+                    child: _buildOffersCarousel(kiosk, isAr, size),
+                  ),
                 ),
 
-                const SizedBox(height: 20),
+                const SizedBox(height: 18),
 
                 // ── Single Clean Order CTA Dock ──
                 _buildOrderDock(kiosk, isAr),
@@ -187,23 +207,7 @@ class _KioskAttractScreenState extends State<KioskAttractScreen> {
   Widget _buildHeader(CustomerKioskProvider kiosk, bool isAr) {
     return Row(
       children: [
-        // Chowking Logo (5-tap secret manager panel trigger preserved)
-        GestureDetector(
-          onTap: _handleLogoTap,
-          behavior: HitTestBehavior.opaque,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ChowkingBrandLogo(
-                settings: widget.settings,
-                height: 52,
-                showWordmark: true,
-              ),
-            ],
-          ),
-        ),
-        const Spacer(),
-        if (_timeString.isNotEmpty) ...[
+        if (_timeString.isNotEmpty)
           Text(
             '$_timeString  ·  $_dateString',
             style: const TextStyle(
@@ -212,8 +216,7 @@ class _KioskAttractScreenState extends State<KioskAttractScreen> {
               fontWeight: FontWeight.w600,
             ),
           ),
-          const SizedBox(width: 16),
-        ],
+        const Spacer(),
         Container(
           decoration: BoxDecoration(
             color: KioskBrandTheme.surfaceMuted,
@@ -240,7 +243,58 @@ class _KioskAttractScreenState extends State<KioskAttractScreen> {
     );
   }
 
-  Widget _buildOffersCarousel(CustomerKioskProvider kiosk, bool isAr) {
+  Widget _buildBrandHero(bool isAr, Size size) {
+    final logoHeight = size.height < 720
+        ? 82.0
+        : (size.width >= 700 || size.height >= 900 ? 112.0 : 92.0);
+    final taglineSize = size.width < 520 ? 13.0 : 15.5;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // Chowking Logo (5-tap secret manager panel trigger preserved)
+        GestureDetector(
+          key: const Key('kiosk_welcome_logo'),
+          onTap: _handleLogoTap,
+          behavior: HitTestBehavior.opaque,
+          child: ChowkingBrandLogo(
+            settings: widget.settings,
+            height: logoHeight,
+            showWordmark: true,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 7),
+          decoration: BoxDecoration(
+            color: KioskBrandTheme.surfaceWhite,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: KioskBrandTheme.borderSubtle),
+          ),
+          child: Text(
+            isAr
+                ? 'اطلب من هنا  ·  ادفع عند الكاشير  ·  يُحضّر طازجاً لك'
+                : 'Order here  ·  Pay at the cashier  ·  Freshly prepared for you',
+            key: const Key('kiosk_welcome_tagline'),
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: KioskBrandTheme.textSecondary,
+              fontSize: taglineSize,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.1,
+            ),
+          ),
+        ),
+        SizedBox(height: size.height < 760 ? 12 : 18),
+      ],
+    );
+  }
+
+  Widget _buildOffersCarousel(
+    CustomerKioskProvider kiosk,
+    bool isAr,
+    Size size,
+  ) {
     return StreamBuilder<List<KioskShowcaseSlide>>(
       stream: _slidesStream,
       builder: (context, snapshot) {
@@ -251,65 +305,93 @@ class _KioskAttractScreenState extends State<KioskAttractScreen> {
           return _buildBrandedFallbackHero(kiosk, isAr);
         }
 
-        if (_slideCount != slides.length) {
-          _slideCount = slides.length;
+        final pages = _pairSlides(slides);
+        if (_slideCount != pages.length) {
+          _slideCount = pages.length;
           if (_currentSlide >= _slideCount) {
             _currentSlide = 0;
           }
         }
 
-        return Column(
-          children: [
-            Expanded(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(28),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: KioskBrandTheme.surfaceWhite,
-                    border: Border.all(color: KioskBrandTheme.borderSubtle),
-                    borderRadius: BorderRadius.circular(28),
-                  ),
-                  child: PageView.builder(
-                    controller: _pageController,
-                    itemCount: slides.length,
-                    onPageChanged: (index) {
-                      setState(() => _currentSlide = index);
-                      _startCarouselTimer();
-                    },
-                    itemBuilder: (context, index) {
-                      final slide = slides[index];
-                      return _OfferCarouselSlide(
-                        slide: slide,
-                        isAr: isAr,
-                        onTap: () => _startOrder(kiosk),
+        // Smaller, balanced showcase height so photos don't dominate/zoom on tall tablets
+        final maxCardHeight = (size.height * 0.44).clamp(240.0, 400.0);
+        final cardGap = size.width < 520 ? 10.0 : 18.0;
+
+        return ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1080),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                height: maxCardHeight,
+                child: PageView.builder(
+                  controller: _pageController,
+                  itemCount: pages.length,
+                  onPageChanged: (index) {
+                    setState(() => _currentSlide = index);
+                    _startCarouselTimer();
+                  },
+                  itemBuilder: (context, index) {
+                    final pair = pages[index];
+                    if (pair.length == 1) {
+                      return Center(
+                        child: FractionallySizedBox(
+                          widthFactor: 0.5,
+                          child: _OfferCarouselCard(
+                            slide: pair[0],
+                            isAr: isAr,
+                            onTap: () => _startOrder(kiosk),
+                          ),
+                        ),
                       );
-                    },
-                  ),
+                    }
+                    // Always 2 images side-by-side on all screen sizes
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: _OfferCarouselCard(
+                            slide: pair[0],
+                            isAr: isAr,
+                            onTap: () => _startOrder(kiosk),
+                          ),
+                        ),
+                        SizedBox(width: cardGap),
+                        Expanded(
+                          child: _OfferCarouselCard(
+                            slide: pair[1],
+                            isAr: isAr,
+                            onTap: () => _startOrder(kiosk),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ),
-            ),
-            if (slides.length > 1) ...[
-              const SizedBox(height: 12),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: List.generate(slides.length, (idx) {
-                  final active = idx == _currentSlide;
-                  return AnimatedContainer(
-                    duration: const Duration(milliseconds: 220),
-                    margin: const EdgeInsets.symmetric(horizontal: 4),
-                    width: active ? 28 : 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: active
-                          ? KioskBrandTheme.primaryRed
-                          : KioskBrandTheme.borderSubtle,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  );
-                }),
-              ),
+              if (pages.length > 1) ...[
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: List.generate(pages.length, (idx) {
+                    final active = idx == _currentSlide;
+                    return AnimatedContainer(
+                      duration: const Duration(milliseconds: 220),
+                      margin: const EdgeInsets.symmetric(horizontal: 4),
+                      width: active ? 28 : 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: active
+                            ? KioskBrandTheme.primaryRed
+                            : KioskBrandTheme.borderSubtle,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    );
+                  }),
+                ),
+              ],
             ],
-          ],
+          ),
         );
       },
     );
@@ -366,93 +448,76 @@ class _KioskAttractScreenState extends State<KioskAttractScreen> {
   Widget _buildOrderDock(CustomerKioskProvider kiosk, bool isAr) {
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 920),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+      child: Row(
         children: [
-          Row(
-            children: [
-              if (widget.settings.allowAccessibilityMode) ...[
-                Material(
-                  color: kiosk.isAccessibilityMode
-                      ? KioskBrandTheme.primaryRedTint
-                      : KioskBrandTheme.surfaceWhite,
-                  borderRadius: BorderRadius.circular(18),
-                  child: InkWell(
+          if (widget.settings.allowAccessibilityMode) ...[
+            Material(
+              color: kiosk.isAccessibilityMode
+                  ? KioskBrandTheme.primaryRedTint
+                  : KioskBrandTheme.surfaceWhite,
+              borderRadius: BorderRadius.circular(18),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(18),
+                onTap: () => kiosk.toggleAccessibilityMode(),
+                child: Container(
+                  height: 74,
+                  width: 74,
+                  decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(18),
-                    onTap: () => kiosk.toggleAccessibilityMode(),
-                    child: Container(
-                      height: 74,
-                      width: 74,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(
-                          color: kiosk.isAccessibilityMode
-                              ? KioskBrandTheme.primaryRed
-                              : KioskBrandTheme.borderSubtle,
-                          width: kiosk.isAccessibilityMode ? 2 : 1,
-                        ),
-                      ),
-                      child: Icon(
-                        Icons.accessible_forward_rounded,
-                        size: 30,
-                        color: kiosk.isAccessibilityMode
-                            ? KioskBrandTheme.primaryRed
-                            : KioskBrandTheme.textSecondary,
-                      ),
+                    border: Border.all(
+                      color: kiosk.isAccessibilityMode
+                          ? KioskBrandTheme.primaryRed
+                          : KioskBrandTheme.borderSubtle,
+                      width: kiosk.isAccessibilityMode ? 2 : 1,
                     ),
                   ),
-                ),
-                const SizedBox(width: 14),
-              ],
-              Expanded(
-                child: SizedBox(
-                  height: 74,
-                  child: ElevatedButton(
-                    key: const Key('kiosk_start_order_button'),
-                    onPressed: () => _startOrder(kiosk),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: KioskBrandTheme.primaryRed,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          isAr ? 'اطلب الآن' : 'ORDER NOW',
-                          style: const TextStyle(
-                            fontSize: 24,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 1.0,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Icon(
-                          isAr
-                              ? Icons.arrow_back_rounded
-                              : Icons.arrow_forward_rounded,
-                          size: 28,
-                        ),
-                      ],
-                    ),
+                  child: Icon(
+                    Icons.accessible_forward_rounded,
+                    size: 30,
+                    color: kiosk.isAccessibilityMode
+                        ? KioskBrandTheme.primaryRed
+                        : KioskBrandTheme.textSecondary,
                   ),
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text(
-            isAr
-                ? 'اطلب من هنا  ·  ادفع عند الكاشير  ·  يُحضّر طازجاً لك'
-                : 'Order here  ·  Pay at the cashier  ·  Freshly prepared for you',
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: KioskBrandTheme.textSecondary,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
+            ),
+            const SizedBox(width: 14),
+          ],
+          Expanded(
+            child: SizedBox(
+              height: 74,
+              child: ElevatedButton(
+                key: const Key('kiosk_start_order_button'),
+                onPressed: () => _startOrder(kiosk),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: KioskBrandTheme.primaryRed,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      isAr ? 'اطلب الآن' : 'ORDER NOW',
+                      style: const TextStyle(
+                        fontSize: 24,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 1.0,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Icon(
+                      isAr
+                          ? Icons.arrow_back_rounded
+                          : Icons.arrow_forward_rounded,
+                      size: 28,
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
         ],
@@ -461,12 +526,12 @@ class _KioskAttractScreenState extends State<KioskAttractScreen> {
   }
 }
 
-class _OfferCarouselSlide extends StatelessWidget {
+class _OfferCarouselCard extends StatelessWidget {
   final KioskShowcaseSlide slide;
   final bool isAr;
   final VoidCallback onTap;
 
-  const _OfferCarouselSlide({
+  const _OfferCarouselCard({
     required this.slide,
     required this.isAr,
     required this.onTap,
@@ -480,136 +545,157 @@ class _OfferCarouselSlide extends StatelessWidget {
     final isOffer = slide.type == KioskShowcaseSlideType.combo ||
         slide.type == KioskShowcaseSlideType.promo;
 
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          KioskImageCacheManager.cachedImage(
-            url: slide.imageUrl,
-            fit: BoxFit.cover,
-          ),
-          // Clean bottom scrim only — preserves appetizing food photography
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            height: 220,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 300;
+        return GestureDetector(
+          onTap: onTap,
+          behavior: HitTestBehavior.opaque,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(22),
             child: DecoratedBox(
               decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Colors.transparent,
-                    Colors.black.withValues(alpha: 0.72),
-                  ],
-                ),
+                color: KioskBrandTheme.surfaceWhite,
+                border: Border.all(color: KioskBrandTheme.borderSubtle),
+                borderRadius: BorderRadius.circular(22),
               ),
-            ),
-          ),
-          Positioned(
-            left: 28,
-            right: 28,
-            bottom: 24,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 5),
-                        decoration: BoxDecoration(
-                          color: isOffer
-                              ? KioskBrandTheme.primaryRed
-                              : KioskBrandTheme.primaryRed,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          badge,
-                          style: TextStyle(
-                            color: isOffer
-                                ? KioskBrandTheme.textPrimary
-                                : Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 0.8,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Text(
-                        title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 30,
-                          fontWeight: FontWeight.w900,
-                          height: 1.1,
-                        ),
-                      ),
-                      if (subtitle.trim().isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        Text(
-                          subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.86),
-                            fontSize: 15,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
-                    ],
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  KioskImageCacheManager.cachedImage(
+                    url: slide.imageUrl,
+                    fit: BoxFit.cover,
                   ),
-                ),
-                if (slide.priceLabel != null) ...[
-                  const SizedBox(width: 16),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 18, vertical: 10),
-                    decoration: BoxDecoration(
-                      color: KioskBrandTheme.surfaceWhite,
-                      borderRadius: BorderRadius.circular(14),
+                  // Clean bottom scrim preserving appetizing food photography
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: compact ? 130 : 155,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.transparent,
+                            Colors.black.withValues(alpha: 0.78),
+                          ],
+                        ),
+                      ),
                     ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
+                  ),
+                  Positioned(
+                    left: compact ? 12 : 18,
+                    right: compact ? 12 : 18,
+                    bottom: compact ? 12 : 16,
+                    child: Row(
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
-                        if (slide.originalPriceLabel != null)
-                          Text(
-                            slide.originalPriceLabel!,
-                            style: const TextStyle(
-                              color: KioskBrandTheme.textMuted,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              decoration: TextDecoration.lineThrough,
-                            ),
-                          ),
-                        Text(
-                          slide.priceLabel!,
-                          style: const TextStyle(
-                            color: KioskBrandTheme.primaryRed,
-                            fontSize: 22,
-                            fontWeight: FontWeight.w900,
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: compact ? 8 : 10,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: isOffer
+                                      ? KioskBrandTheme.accentGold
+                                      : KioskBrandTheme.primaryRed,
+                                  borderRadius: BorderRadius.circular(7),
+                                ),
+                                child: Text(
+                                  badge,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: isOffer
+                                        ? KioskBrandTheme.textPrimary
+                                        : Colors.white,
+                                    fontSize: compact ? 10 : 11,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.6,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: compact ? 15 : 20,
+                                  fontWeight: FontWeight.w900,
+                                  height: 1.12,
+                                ),
+                              ),
+                              if (!compact && subtitle.trim().isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  subtitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white.withValues(alpha: 0.86),
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
+                        if (slide.priceLabel != null) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: compact ? 8 : 12,
+                              vertical: compact ? 5 : 7,
+                            ),
+                            decoration: BoxDecoration(
+                              color: KioskBrandTheme.surfaceWhite,
+                              borderRadius: BorderRadius.circular(11),
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                if (slide.originalPriceLabel != null)
+                                  Text(
+                                    slide.originalPriceLabel!,
+                                    style: TextStyle(
+                                      color: KioskBrandTheme.textMuted,
+                                      fontSize: compact ? 10 : 11,
+                                      fontWeight: FontWeight.w600,
+                                      decoration: TextDecoration.lineThrough,
+                                    ),
+                                  ),
+                                Text(
+                                  slide.priceLabel!,
+                                  style: TextStyle(
+                                    color: KioskBrandTheme.primaryRed,
+                                    fontSize: compact ? 13 : 17,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
                 ],
-              ],
+              ),
             ),
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

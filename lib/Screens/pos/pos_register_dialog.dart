@@ -36,6 +36,8 @@ class PosRegisterOpeningDialog extends StatefulWidget {
   final PosRegisterSession? staleSession;
   final String? staleCheckWarning;
   final bool requireManagerPinForForceClose;
+  final bool autoPrintOnOpen;
+  final String? companyName;
 
   const PosRegisterOpeningDialog({
     super.key,
@@ -46,6 +48,8 @@ class PosRegisterOpeningDialog extends StatefulWidget {
     this.staleSession,
     this.staleCheckWarning,
     this.requireManagerPinForForceClose = false,
+    this.autoPrintOnOpen = true,
+    this.companyName,
   });
 
   @override
@@ -75,6 +79,9 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
   bool _hasAttemptedSubmit = false;
   bool _drawerOpenedForSession = false;
   bool _isKickingDrawer = false;
+  bool _isPrintingOpeningSlip = false;
+  bool? _printSucceeded;
+  String? _printStatusMessage;
   String? _forceCloseError;
 
   @override
@@ -144,6 +151,13 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
   Widget build(BuildContext context) {
     final colors = context.appColors;
     if (_succeeded) {
+      final openedSession = _resultSession;
+      final openFloat = openedSession?.openingBalance ??
+          (double.tryParse(_balanceController.text.trim()) ?? 0);
+      final openPack = openedSession?.openingPackNo ??
+          (_packNoController.text.trim().isNotEmpty
+              ? _packNoController.text.trim()
+              : 'Cash fund');
       return PopScope(
         canPop: false,
         child: Dialog(
@@ -152,8 +166,8 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
               borderRadius: BorderRadius.circular(24),
               side: BorderSide(color: colors.border)),
           child: Container(
-            width: 400,
-            padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 32),
+            width: 430,
+            padding: const EdgeInsets.symmetric(vertical: 34, horizontal: 28),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -163,8 +177,8 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                     curve: Curves.elasticOut,
                   ),
                   child: Container(
-                    width: 80,
-                    height: 80,
+                    width: 76,
+                    height: 76,
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
                         colors: [Colors.green.shade400, Colors.green.shade700],
@@ -174,21 +188,123 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                       shape: BoxShape.circle,
                     ),
                     child: const Icon(Icons.check_rounded,
-                        color: Colors.white, size: 48),
+                        color: Colors.white, size: 44),
                   ),
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 18),
                 Text(
                   'Register Opened!',
                   style: TextStyle(
-                      fontSize: 22,
+                      fontSize: 21,
                       fontWeight: FontWeight.w900,
                       color: colors.textPrimary),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 Text(
-                  'Opening float: ${CurrencyFormatter.format(double.tryParse(_balanceController.text.trim()) ?? 0)}',
-                  style: TextStyle(fontSize: 14, color: colors.textSecondary),
+                  'Opening float: ${CurrencyFormatter.format(openFloat)} • $openPack',
+                  style: TextStyle(fontSize: 13.5, color: colors.textSecondary),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 14),
+                if (_isPrintingOpeningSlip || _printStatusMessage != null) ...[
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: _isPrintingOpeningSlip
+                          ? colors.surfaceSubtle
+                          : (_printSucceeded == true
+                              ? Colors.green.withValues(alpha: 0.12)
+                              : Colors.orange.withValues(alpha: 0.14)),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: _isPrintingOpeningSlip
+                            ? colors.border
+                            : (_printSucceeded == true
+                                ? Colors.green.withValues(alpha: 0.45)
+                                : Colors.orange.withValues(alpha: 0.5)),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (_isPrintingOpeningSlip)
+                          const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        else
+                          Icon(
+                            _printSucceeded == true
+                                ? Icons.check_circle_outline_rounded
+                                : Icons.print_disabled_rounded,
+                            size: 16,
+                            color: _printSucceeded == true
+                                ? Colors.green.shade700
+                                : Colors.orange.shade800,
+                          ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            _isPrintingOpeningSlip
+                                ? 'Sending Opening Z-Receipt to printer...'
+                                : (_printStatusMessage ?? ''),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: _isPrintingOpeningSlip
+                                  ? colors.textSecondary
+                                  : (_printSucceeded == true
+                                      ? Colors.green.shade800
+                                      : Colors.orange.shade900),
+                            ),
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                ] else
+                  const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed:
+                            (_isPrintingOpeningSlip || openedSession == null)
+                                ? null
+                                : () => _printOpeningZReceipt(
+                                      session: openedSession,
+                                      isManual: true,
+                                    ),
+                        icon: const Icon(Icons.print, size: 16),
+                        label: Text(
+                          _isPrintingOpeningSlip
+                              ? 'Printing...'
+                              : (_printSucceeded == true
+                                  ? 'Reprint Opening Z'
+                                  : 'Print Opening Z'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: ElevatedButton(
+                        onPressed: () {
+                          if (mounted && Navigator.canPop(context)) {
+                            Navigator.pop(context, _resultSession);
+                          }
+                        },
+                        style: AppFormStyles.primaryButton(context),
+                        child: const Text('Done'),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -751,11 +867,19 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
         }
 
         _resultSession = session;
-        setState(() => _succeeded = true);
+        setState(() {
+          _isOpening = false;
+          _succeeded = true;
+        });
         _successAnim.forward();
-        await Future.delayed(const Duration(milliseconds: 900));
-        if (mounted && Navigator.canPop(context)) {
-          Navigator.pop(context, _resultSession);
+
+        if (widget.autoPrintOnOpen) {
+          unawaited(
+            _printOpeningZReceipt(
+              session: session,
+              isManual: false,
+            ),
+          );
         }
       }
     } catch (e) {
@@ -765,6 +889,61 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
       }
     } finally {
       if (mounted && !_succeeded) setState(() => _isOpening = false);
+    }
+  }
+
+  Future<void> _printOpeningZReceipt({
+    required PosRegisterSession session,
+    bool isManual = false,
+  }) async {
+    if (_isPrintingOpeningSlip) return;
+    setState(() {
+      _isPrintingOpeningSlip = true;
+      _printSucceeded = null;
+      _printStatusMessage = 'Sending Opening Z-Receipt to printer...';
+    });
+    try {
+      final ok = await ZReportService.printZReport(
+        context: context,
+        session: session,
+        metrics: null,
+        closingBalance: session.openingBalance,
+        expectedCashBalance: session.openingBalance,
+        variance: 0.0,
+        closedBy: widget.userEmail,
+        isOpeningReport: true,
+        companyName: widget.companyName,
+        branchName: widget.branchName,
+        openingPackNo: session.openingPackNo,
+        openingDenominations: session.openingDenominations,
+        notes: session.notes,
+      );
+      if (mounted) {
+        setState(() {
+          _printSucceeded = ok;
+          _printStatusMessage = ok
+              ? 'Opening Z-Receipt sent to printer'
+              : 'Auto-print did not finish — tap Print Opening Z';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _printSucceeded = false;
+          _printStatusMessage =
+              'Print failed — tap Print Opening Z to retry';
+        });
+        if (isManual) {
+          showAppErrorDialog(
+            context,
+            Exception(
+              'Failed to print Opening Z-Receipt. Please check printer settings.',
+            ),
+          );
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _isPrintingOpeningSlip = false);
     }
   }
 }

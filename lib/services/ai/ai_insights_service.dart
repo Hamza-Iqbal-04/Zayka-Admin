@@ -172,6 +172,10 @@ class AIInsightsService extends ChangeNotifier {
           ? "Combined Multi-Branch (${normalizedBranchIds.length} branches)"
           : "Branch ${normalizedBranchIds.first}";
 
+      final scopeInstruction = normalizedBranchIds.length > 1
+          ? " covering all branches"
+          : "";
+
       final prompt = '''
 Persona: Calm, professional restaurant operations manager in Qatar.
 Today: ${DateTime.now().toIso8601String().split('T')[0]}.
@@ -179,15 +183,20 @@ Scope: $scopeDescription.
 Data: Orders: ${yesterday['orders']}, Revenue: ${yesterday['revenue']} QAR, Top: ${yesterday['topItems']}.
 Health: Trend ${health['revenueChangePercent'].toStringAsFixed(1)}% vs 7-day avg. Outliers: ${health['outliers']}.
 
-Task: Write two sections.
-### Briefing: A concise operational summary of yesterday in under 45 words${normalizedBranchIds.length > 1 ? " covering all branches" : ""}. Write plain sentences only (no markdown headings or bullet points inside this section).
-### Alerts: List detected outliers or critical issues. Format each line exactly as:
-- Type | Severity | Title | Description | Action
+Output format:
+Return exactly two markdown sections. Put only real content under each heading; never repeat instructions or template words.
+
+### Briefing
+<plain-sentence summary of yesterday in under 45 words$scopeInstruction, no bullets or headings>
+
+### Alerts
+<one line per real outlier/issue using: category | critical or warning or low | short title | concise detail | concrete action — or write None if no issues>
 
 Rules:
 - Tone must be direct, neutral, and useful
 - Avoid hype, cheerleading, and overly happy phrasing
-- Do not include square brackets in any field
+- Do not include square brackets, angle brackets, or placeholder text in any field
+- Do not output the example header or literal words like "Type", "Severity", "Title", "Description", or "Action"
 - Do not include headings inside the alert lines
 - No "Day X"
 ''';
@@ -277,7 +286,75 @@ Rules:
     }
   }
 
-  String _cleanBriefingText(String raw) {
+  @visibleForTesting
+  void parseUnifiedResponseForTesting(String response) =>
+      _parseAndApplyUnifiedResponse(response);
+
+  @visibleForTesting
+  static String cleanBriefingTextForTesting(String raw) =>
+      _cleanBriefingText(raw);
+
+  @visibleForTesting
+  static List<AnomalyAlert> parseAlertLinesForTesting(String alertsText) =>
+      _parseAlertLines(alertsText);
+
+  static final List<RegExp> _leakedPromptPatterns = [
+    RegExp(
+      r'a concise operational summary of yesterday[^.]*\.',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'write plain sentences only(?:\s*\([^)]*\))?\.?',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'no markdown headings or bullet points(?:\s+inside this section)?\.?',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'list detected outliers or critical issues\.?\s*(?:format each line exactly as:?)?',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'format each line exactly as:?',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'^task:\s*write two sections\.?\s*',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'^persona:[^\n]*',
+      caseSensitive: false,
+      multiLine: true,
+    ),
+    RegExp(
+      r'^summary:\s*',
+      caseSensitive: false,
+    ),
+  ];
+
+  static const Set<String> _placeholderFieldValues = {
+    'type',
+    'severity',
+    'title',
+    'short title',
+    'description',
+    'concise detail',
+    'action',
+    'concrete action',
+    'suggested action',
+    'category',
+    'issue',
+    'placeholder',
+    'none',
+    'n/a',
+    'na',
+    'null',
+    '-',
+  };
+
+  static String _cleanBriefingText(String raw) {
     final cleanedLines = raw
         .split('\n')
         .map((line) => line.trim())
@@ -292,41 +369,79 @@ Rules:
             .replaceAll('**', '')
             .trim())
         .toList();
-    return cleanedLines.join(' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+
+    var joined = cleanedLines.join(' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+
+    // Strip any prompt instructions that Gemini echoed verbatim (including cached responses).
+    for (final pattern in _leakedPromptPatterns) {
+      joined = joined.replaceAll(pattern, ' ');
+    }
+
+    joined = joined
+        .replaceAll(RegExp(r'^[\s:;,\-–—.]+'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    return joined;
   }
 
-  List<AnomalyAlert> _parseAlertLines(String alertsText) {
+  static bool _isPlaceholderField(String value) {
+    final normalized = value
+        .toLowerCase()
+        .replaceAll(RegExp(r'^[<\[\(\s]+|[>\]\)\s:.,]+$'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    return normalized.isEmpty ||
+        RegExp(r'^[-–—]+$').hasMatch(normalized) ||
+        _placeholderFieldValues.contains(normalized);
+  }
+
+  static List<AnomalyAlert> _parseAlertLines(String alertsText) {
     final lines = alertsText
         .split('\n')
         .map((l) => l.trim())
-        .where((l) => l.startsWith('-') && l.contains('|'))
+        .where((l) => l.contains('|'))
         .toList();
 
     final parsed = <AnomalyAlert>[];
     for (final line in lines) {
-      final content = line.replaceFirst(RegExp(r'^-\s*'), '').trim();
+      final content = line.replaceFirst(RegExp(r'^[-*•]\s*'), '').trim();
       final segments =
           content.split('|').map((s) => _cleanAiField(s.trim())).toList();
-      if (segments.length >= 4) {
-        parsed.add(AnomalyAlert(
-          type: segments[0].toLowerCase(),
-          severity: segments[1].toLowerCase(),
-          title: segments[2],
-          description: segments[3],
-          suggestedAction:
-              segments.length > 4 ? segments[4] : "Monitor closely",
-          detectedAt: DateTime.now(),
-          isResolved: false,
-        ));
+      if (segments.length < 4) continue;
+
+      final type = segments[0];
+      final severity = segments[1];
+      final title = segments[2];
+      final description = segments[3];
+      final rawAction = segments.length > 4 ? segments[4] : '';
+
+      // Drop echoed template header lines such as "Type | Severity | Title | Description | Action".
+      if (_isPlaceholderField(type) ||
+          _isPlaceholderField(severity) ||
+          _isPlaceholderField(title) ||
+          _isPlaceholderField(description)) {
+        continue;
       }
+
+      final suggestedAction =
+          _isPlaceholderField(rawAction) ? 'Monitor closely' : rawAction;
+
+      parsed.add(AnomalyAlert(
+        type: type.toLowerCase(),
+        severity: severity.toLowerCase(),
+        title: title,
+        description: description,
+        suggestedAction: suggestedAction,
+        detectedAt: DateTime.now(),
+        isResolved: false,
+      ));
     }
     return parsed;
   }
 
-  String _cleanAiField(String value) {
+  static String _cleanAiField(String value) {
     return value
-        .replaceAll(RegExp(r'^\[+|\]+$'), '')
-        .replaceAll(RegExp(r'^\*+|\*+$'), '')
+        .replaceAll(RegExp(r'^[\[<*]+|[\]>*]+$'), '')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
   }

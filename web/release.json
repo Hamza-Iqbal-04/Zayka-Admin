@@ -1,8 +1,8 @@
 {
-  "buildId": "20261225152925",
+  "buildId": "20261226114153",
   "version": "1.2.1+1",
-  "publishedAt": "2026-12-25T15:29:25.077Z",
-  "minSupportedBuildId": "20261225152925",
+  "publishedAt": "2026-12-26T11:41:53.602Z",
+  "minSupportedBuildId": "20261226114153",
   "updateMode": "defer_until_safe_checkpoint",
-  "message": "Auto-print KOT for direct-to-preparing POS orders and register error logging"
+  "message": "AI briefing fixes, Opening Z-Receipt, compact payment dialog, kiosk image fix"
 }

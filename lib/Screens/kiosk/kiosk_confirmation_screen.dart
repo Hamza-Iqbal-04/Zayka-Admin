@@ -37,7 +37,7 @@ class _KioskConfirmationScreenState extends State<KioskConfirmationScreen>
   late final Animation<double> _fadeAnim;
 
   Timer? _countdownTimer;
-  int _countdown = 45;
+  int _countdown = 10;
   bool _isPrinting = false;
   bool _wasPaid = false;
   Stream<Map<String, dynamic>?>? _orderStatusStream;
@@ -65,7 +65,7 @@ class _KioskConfirmationScreenState extends State<KioskConfirmationScreen>
 
     final kiosk = context.read<CustomerKioskProvider>();
     _wasPaid = kiosk.paymentChoice == KioskPaymentChoice.payHere;
-    _countdown = _wasPaid ? 15 : 45;
+    _countdown = _wasPaid ? 5 : 10;
 
     _startCountdown();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -143,8 +143,8 @@ class _KioskConfirmationScreenState extends State<KioskConfirmationScreen>
         final isConfirmedPaid = isPaidHere || isLivePaid;
         if (isConfirmedPaid && !_wasPaid) {
           _wasPaid = true;
-          if (_countdown > 15) {
-            _countdown = 15;
+          if (_countdown > 5) {
+            _countdown = 5;
           }
         }
         final liveOrderNumber = liveOrder?['orderNumber']?.toString();
@@ -199,7 +199,7 @@ class _KioskConfirmationScreenState extends State<KioskConfirmationScreen>
             body: SafeArea(
               child: Listener(
                 onPointerDown: (_) =>
-                    setState(() => _countdown = isConfirmedPaid ? 15 : 45),
+                    setState(() => _countdown = isConfirmedPaid ? 5 : 10),
                 child: Center(
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.symmetric(

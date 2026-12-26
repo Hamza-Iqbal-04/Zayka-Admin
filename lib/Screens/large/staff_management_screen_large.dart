@@ -2655,16 +2655,23 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
               'branch_admin')
           .toString();
       rawRole =
-          rawRole.trim().toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '_');
+          rawRole.trim().toLowerCase().replaceAll(RegExp(r'[\s\-/]+'), '_');
       if (rawRole == 'superadmin') rawRole = 'super_admin';
       if (rawRole == 'branchadmin' || rawRole == 'branch_manager') {
         rawRole = 'branch_admin';
       }
+      if (rawRole == 'store_manager') rawRole = 'manager';
+      if (rawRole == 'store_supervisor' || rawRole == 'trainee_supervisor') {
+        rawRole = 'supervisor';
+      }
+      if (rawRole == 'teamleader') rawRole = 'team_leader';
       if (rawRole == 'pos_user' ||
           rawRole == 'pos_operator' ||
-          rawRole == 'pos_cashier') {
+          rawRole == 'pos_cashier' ||
+          rawRole == 'waiter_cashier') {
         rawRole = 'cashier';
       }
+      if (rawRole == 'kitchenhelper') rawRole = 'kitchen_helper';
       if (rawRole == 'kitchen' ||
           rawRole == 'kitchen_staff' ||
           rawRole == 'kitchenstaff') {
@@ -2742,13 +2749,25 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
         _screenPermissions[Permissions.canManagePurchases] = true;
         _screenPermissions[Permissions.canManageRiders] = true;
         _screenPermissions[Permissions.canManageAttendance] = true;
+      } else if (role == 'supervisor' || role == 'team_leader') {
+        for (final perm in _availablePermissions) {
+          final k = perm['key'];
+          if (k != null) _screenPermissions[k] = false;
+        }
+        _screenPermissions[Permissions.canViewDashboard] = true;
+        _screenPermissions[Permissions.canManagePOS] = true;
+        _screenPermissions[Permissions.canViewKitchenDisplay] = true;
+        _screenPermissions[Permissions.canManageOrders] = true;
+        _screenPermissions[Permissions.canManageAttendance] = true;
       } else if (role == 'cashier') {
         for (final perm in _availablePermissions) {
           final k = perm['key'];
           if (k != null) _screenPermissions[k] = false;
         }
         _screenPermissions[Permissions.canManagePOS] = true;
-      } else if (role == 'chef') {
+      } else if (role == 'chef' ||
+          role == 'cook' ||
+          role == 'kitchen_helper') {
         for (final perm in _availablePermissions) {
           final k = perm['key'];
           if (k != null) _screenPermissions[k] = false;
@@ -3107,11 +3126,24 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                             const DropdownMenuItem(
                                 value: 'manager', child: Text('Manager')),
                             const DropdownMenuItem(
+                                value: 'supervisor', child: Text('Supervisor')),
+                            const DropdownMenuItem(
+                                value: 'team_leader',
+                                child: Text('Team Leader')),
+                            const DropdownMenuItem(
                                 value: 'cashier',
-                                child: Text('POS User (Ordering Only)')),
+                                child: Text('Cashier (POS Only)')),
                             const DropdownMenuItem(
                                 value: 'chef',
                                 child: Text('Chef (KDS Only)')),
+                            const DropdownMenuItem(
+                                value: 'cook',
+                                child: Text('Cook (KDS Only)')),
+                            const DropdownMenuItem(
+                                value: 'kitchen_helper',
+                                child: Text('Kitchen Helper')),
+                            const DropdownMenuItem(
+                                value: 'waiter', child: Text('Waiter')),
                             const DropdownMenuItem(
                                 value: 'server', child: Text('Server')),
                             const DropdownMenuItem(
@@ -3133,7 +3165,10 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                             },
                           );
                         }),
-                        if (_role == 'cashier' || _role == 'chef') ...[
+                        if (_role == 'cashier' ||
+                            _role == 'chef' ||
+                            _role == 'cook' ||
+                            _role == 'kitchen_helper') ...[
                           const SizedBox(height: 12),
                           Container(
                             padding: const EdgeInsets.all(12),

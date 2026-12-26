@@ -87,26 +87,19 @@ class KioskImageCacheManager {
     if (!isValid) {
       child = errorWidget ?? _buildFallback(width: width, height: height);
     } else if (kIsWeb) {
-      // Wrap in IgnorePointer so WebHtmlElementStrategy.fallback <img> platform
-      // views NEVER swallow taps meant for the enclosing InkWell / GestureDetector.
-      child = IgnorePointer(
-        child: Image.network(
-          safeUrl,
-          width: width,
-          height: height,
-          fit: fit,
-          gaplessPlayback: true,
-          webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
-          loadingBuilder: (_, widget, progress) {
-            if (progress == null) return widget;
-            return placeholder ??
-                _buildPlaceholder(width: width, height: height);
-          },
-          errorBuilder: (_, error, __) {
-            debugPrint('[KioskImage] Failed to load $safeUrl: $error');
-            return errorWidget ?? _buildFallback(width: width, height: height);
-          },
-        ),
+      // On Flutter Web CanvasKit, WebHtmlElementStrategy.fallback can create
+      // native HTML <img> platform views that render above Dialog / ModalBottomSheet
+      // overlays and ignore the dark modal barrier scrim. Suppress those DOM
+      // image views whenever another route/dialog covers this widget's route so
+      // background product photos never poke through or appear highlighted above
+      // product customization / cart / manager popups.
+      child = _WebModalSafeNetworkImage(
+        url: safeUrl,
+        width: width,
+        height: height,
+        fit: fit,
+        placeholder: placeholder,
+        errorWidget: errorWidget,
       );
     } else {
       child = CachedNetworkImage(
@@ -164,6 +157,66 @@ class KioskImageCacheManager {
         Icons.fastfood_rounded,
         color: Color(0xFFB5A99E),
         size: 32,
+      ),
+    );
+  }
+}
+
+/// Web image wrapper that hides `WebHtmlElementStrategy.fallback` DOM `<img>`
+/// platform views while a dialog or bottom sheet covers the enclosing route.
+/// Prevents platform views from bleeding above CanvasKit modal overlays.
+class _WebModalSafeNetworkImage extends StatelessWidget {
+  final String url;
+  final double? width;
+  final double? height;
+  final BoxFit fit;
+  final Widget? placeholder;
+  final Widget? errorWidget;
+
+  const _WebModalSafeNetworkImage({
+    required this.url,
+    required this.width,
+    required this.height,
+    required this.fit,
+    this.placeholder,
+    this.errorWidget,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final route = ModalRoute.of(context);
+    final isRouteCurrent = route?.isCurrent ?? true;
+    if (!isRouteCurrent) {
+      return KioskImageCacheManager._buildFallback(
+        width: width,
+        height: height,
+      );
+    }
+
+    return IgnorePointer(
+      child: Image.network(
+        url,
+        width: width,
+        height: height,
+        fit: fit,
+        gaplessPlayback: true,
+        webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+        loadingBuilder: (_, widget, progress) {
+          if (progress == null) return widget;
+          return placeholder ??
+              KioskImageCacheManager._buildPlaceholder(
+                width: width,
+                height: height,
+              );
+        },
+        errorBuilder: (_, error, __) {
+          debugPrint('[KioskImage] Failed to load $url: $error');
+          return errorWidget ??
+              KioskImageCacheManager._buildFallback(
+                width: width,
+                height: height,
+              );
+        },
       ),
     );
   }

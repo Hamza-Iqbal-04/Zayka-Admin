@@ -5,20 +5,31 @@ service firebase.storage {
       return request.auth != null;
     }
 
-    function staffPathByClaim() {
-      let token = request.auth != null && request.auth.token != null
-        ? request.auth.token
-        : {};
-      let collectionName = token.get('staffCollection', 'staff');
-      let staffDocId = token.get('staffDocId', '');
-      return collectionName in ['staff', 'Staff'] && staffDocId is string && staffDocId != ''
-        ? /databases/(default)/documents/$(collectionName)/$(staffDocId)
-        : /databases/(default)/documents/staff/__missing_staff_claim__;
+    function isDevAdminConfigUid() {
+      let path = /databases/(default)/documents/admin_config/dev_admins;
+      return isSignedIn() &&
+        firestore.exists(path) &&
+        firestore.get(path).data.get('uids', []) is list &&
+        request.auth.uid in firestore.get(path).data.get('uids', []);
     }
 
     function getStaffData() {
-      let path = staffPathByClaim();
-      return isSignedIn() && firestore.exists(path)
+      let token = request.auth != null && request.auth.token != null
+        ? request.auth.token
+        : {};
+      let claimCol = token.get('staffCollection', 'staff');
+      let claimId = token.get('staffDocId', '');
+      let email = token.get('email', token.get('staffEmail', ''));
+      let emailKey = email is string ? email.lower() : '';
+      let uid = request.auth != null ? request.auth.uid : '';
+      let docCol = (claimId is string && claimId != '' && claimCol in ['staff', 'Staff'])
+        ? claimCol
+        : 'staff';
+      let docId = (claimId is string && claimId != '')
+        ? claimId
+        : (emailKey != '' ? emailKey : uid);
+      let path = /databases/(default)/documents/$(docCol)/$(docId);
+      return isSignedIn() && docId != '' && firestore.exists(path)
         ? firestore.get(path).data
         : {};
     }
@@ -40,34 +51,32 @@ service firebase.storage {
     }
 
     function hasPermission(permissions, key) {
-      let value = permissions is map ? permissions.get(key, false) : false;
-      return value == true ||
-        (value is number && value != 0) ||
-        (value is string && value.lower().matches('\\s*(true|yes|1)\\s*'));
+      return permissions is map && isTruthyFlag(permissions.get(key, false));
     }
 
     function isSuperAdmin() {
       let data = getStaffData();
       let role = staffRole(data);
-      return isActiveStaff() && role in [
+      return isDevAdminConfigUid() || (isActiveStaff() && role in [
         'super_admin', 'superadmin', 'dev_admin', 'devadmin',
         'developer_admin', 'developer', 'master', 'admin', 'owner'
-      ];
+      ]);
     }
 
     function isManagerOrAdmin() {
       let data = getStaffData();
       let role = staffRole(data);
-      return isActiveStaff() && role in [
-        'super_admin', 'superadmin', 'dev_admin', 'devadmin', 'admin',
+      return isDevAdminConfigUid() || (isActiveStaff() && role in [
+        'super_admin', 'superadmin', 'dev_admin', 'devadmin',
+        'developer_admin', 'developer', 'master', 'admin', 'owner',
         'branch_admin', 'branchadmin', 'branch_manager', 'branchmanager', 'manager'
-      ];
+      ]);
     }
 
     function canManageMenuDoc() {
       let data = getStaffData();
       let permissions = data.get('permissions', {});
-      return isActiveStaff() && (
+      return isDevAdminConfigUid() || (isActiveStaff() && (
         isManagerOrAdmin() ||
         hasPermission(permissions, 'canManageMenu') ||
         hasPermission(permissions, 'menu') ||
@@ -79,7 +88,7 @@ service firebase.storage {
         hasPermission(permissions, 'recipes') ||
         hasPermission(permissions, 'canManageCentralKitchen') ||
         hasPermission(permissions, 'centralKitchen')
-      );
+      ));
     }
 
     function canManagePurchasesDoc() {

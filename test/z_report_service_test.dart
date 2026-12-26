@@ -136,5 +136,54 @@ void main() {
       // ignore: avoid_print
       print('Measured 80mm Z-Report height: ${heightMm.toStringAsFixed(1)}mm');
     });
+
+    test('Generates Opening Z-Receipt PDF bytes (80mm & 58mm, with and without denominations)', () async {
+      final opening80 = await ZReportService.buildZReportPdfBytes(
+        session: session,
+        metrics: null,
+        closingBalance: session.openingBalance,
+        expectedCashBalance: session.openingBalance,
+        variance: 0.0,
+        closedBy: session.openedBy,
+        isOpeningReport: true,
+        companyName: 'Chowking Qatar',
+        branchName: 'Al Meera',
+        openingPackNo: 'Cash fund',
+        openingDenominations: openDenoms,
+        notes: 'Morning shift float verified',
+        format: PdfPageFormat(72.0 * PdfPageFormat.mm, double.infinity),
+      );
+
+      final opening58NoDenoms = await ZReportService.buildZReportPdfBytes(
+        session: session,
+        metrics: null,
+        closingBalance: session.openingBalance,
+        expectedCashBalance: session.openingBalance,
+        variance: 0.0,
+        closedBy: session.openedBy,
+        isOpeningReport: true,
+        branchName: 'Al Meera',
+        openingPackNo: 'Cash fund',
+        openingDenominations: null,
+        format: PdfPageFormat(48.0 * PdfPageFormat.mm, double.infinity),
+      );
+
+      expect(opening80.length, greaterThan(1000));
+      expect(String.fromCharCodes(opening80.take(4)), '%PDF');
+      expect(opening58NoDenoms.length, greaterThan(1000));
+      expect(String.fromCharCodes(opening58NoDenoms.take(4)), '%PDF');
+
+      final latin = String.fromCharCodes(opening80);
+      final mediaBoxMatch = RegExp(
+        r'/MediaBox\s*\[\s*[\d.]+\s+[\d.]+\s+([\d.]+)\s+([\d.]+)\s*\]',
+      ).firstMatch(latin);
+      expect(mediaBoxMatch, isNotNull);
+      final heightPt = double.parse(mediaBoxMatch!.group(2)!);
+      final heightMm = heightPt * 25.4 / 72.0;
+      expect(heightMm, lessThan(200.0),
+          reason: 'Opening Z-Receipt should stay compact, got ${heightMm.toStringAsFixed(1)}mm');
+      // ignore: avoid_print
+      print('Measured 80mm Opening Z-Receipt height: ${heightMm.toStringAsFixed(1)}mm');
+    });
   });
 }

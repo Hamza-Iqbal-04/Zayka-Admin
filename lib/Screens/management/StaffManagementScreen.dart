@@ -903,16 +903,51 @@ class _StaffCardState extends State<_StaffCard> {
   }
 
   String _formatRole(String role) {
-    final normalized = role.toLowerCase().replaceAll('_', '');
-    if (normalized == 'superadmin') return 'Super Admin';
-    if (normalized == 'branchadmin') return 'Branch Admin';
-    if (normalized == 'chef') return 'Chef';
-    if (normalized == 'kitchenstaff') return 'Kitchen Staff';
-    if (normalized == 'driver') return 'Driver';
-    if (normalized == 'server') return 'Server';
-    if (normalized == 'cashier') return 'Cashier';
-    if (normalized == 'manager') return 'Manager';
-    return role.toUpperCase();
+    final normalized =
+        role.trim().toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '_');
+    switch (normalized) {
+      case 'super_admin':
+      case 'superadmin':
+        return 'Super Admin';
+      case 'branch_admin':
+      case 'branchadmin':
+      case 'branch_manager':
+        return 'Branch Admin';
+      case 'manager':
+      case 'store_manager':
+        return 'Manager';
+      case 'supervisor':
+      case 'store_supervisor':
+      case 'trainee_supervisor':
+        return 'Supervisor';
+      case 'team_leader':
+      case 'teamleader':
+        return 'Team Leader';
+      case 'cashier':
+      case 'pos_user':
+      case 'pos_operator':
+      case 'pos_cashier':
+        return 'Cashier';
+      case 'chef':
+        return 'Chef';
+      case 'cook':
+        return 'Cook';
+      case 'kitchen_helper':
+      case 'kitchenhelper':
+        return 'Kitchen Helper';
+      case 'kitchen_staff':
+      case 'kitchenstaff':
+      case 'kitchen':
+        return 'Kitchen Staff';
+      case 'waiter':
+        return 'Waiter';
+      case 'server':
+        return 'Server';
+      case 'driver':
+        return 'Driver';
+      default:
+        return role.toUpperCase();
+    }
   }
 }
 
@@ -1048,16 +1083,23 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
               'branch_admin')
           .toString();
       rawRole =
-          rawRole.trim().toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '_');
+          rawRole.trim().toLowerCase().replaceAll(RegExp(r'[\s\-/]+'), '_');
       if (rawRole == 'superadmin') rawRole = 'super_admin';
       if (rawRole == 'branchadmin' || rawRole == 'branch_manager') {
         rawRole = 'branch_admin';
       }
+      if (rawRole == 'store_manager') rawRole = 'manager';
+      if (rawRole == 'store_supervisor' || rawRole == 'trainee_supervisor') {
+        rawRole = 'supervisor';
+      }
+      if (rawRole == 'teamleader') rawRole = 'team_leader';
       if (rawRole == 'pos_user' ||
           rawRole == 'pos_operator' ||
-          rawRole == 'pos_cashier') {
+          rawRole == 'pos_cashier' ||
+          rawRole == 'waiter_cashier') {
         rawRole = 'cashier';
       }
+      if (rawRole == 'kitchenhelper') rawRole = 'kitchen_helper';
       if (rawRole == 'kitchen' ||
           rawRole == 'kitchen_staff' ||
           rawRole == 'kitchenstaff') {
@@ -1118,14 +1160,23 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
         _permissions['canManagePurchases'] = true;
         _permissions['canManageRiders'] = true;
         _permissions['canManageAttendance'] = true;
+      } else if (role == 'supervisor' || role == 'team_leader') {
+        _permissions.updateAll((key, value) => false);
+        _permissions['canViewDashboard'] = true;
+        _permissions['canManagePOS'] = true;
+        _permissions['canViewKitchenDisplay'] = true;
+        _permissions['canManageOrders'] = true;
+        _permissions['canManageAttendance'] = true;
       } else if (role == 'cashier') {
         _permissions.updateAll((key, value) => false);
         _permissions['canManagePOS'] = true;
-      } else if (role == 'chef') {
+      } else if (role == 'chef' ||
+          role == 'cook' ||
+          role == 'kitchen_helper') {
         _permissions.updateAll((key, value) => false);
         _permissions['canViewKitchenDisplay'] = true;
       } else {
-        // Driver or server - no admin access by default
+        // Driver, waiter, or server - no admin access by default
         _permissions.updateAll((key, value) => false);
       }
     });
@@ -1342,27 +1393,8 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                 _buildSectionHeader('Role & Access', Icons.security),
                 const SizedBox(height: 16),
 
-                DropdownButtonFormField<String>(
-                  value: SafeDropdown.value(
-                    _selectedRole,
-                    SafeDropdown.uniqueItems(
-                      const <DropdownMenuItem<String>>[
-                        DropdownMenuItem(
-                            value: 'super_admin', child: Text('Super Admin')),
-                        DropdownMenuItem(
-                            value: 'branch_admin', child: Text('Branch Admin')),
-                        DropdownMenuItem(
-                            value: 'manager', child: Text('Manager')),
-                        DropdownMenuItem(
-                            value: 'server', child: Text('Server')),
-                        DropdownMenuItem(
-                            value: 'driver', child: Text('Driver')),
-                      ],
-                    ),
-                    fallback: 'server',
-                  ),
-                  decoration: _buildInputDecoration('Role', Icons.work),
-                  items: SafeDropdown.uniqueItems(
+                Builder(builder: (context) {
+                  final roleItems = SafeDropdown.uniqueItems(
                     const <DropdownMenuItem<String>>[
                       DropdownMenuItem(
                           value: 'super_admin', child: Text('Super Admin')),
@@ -1371,21 +1403,43 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                       DropdownMenuItem(
                           value: 'manager', child: Text('Manager')),
                       DropdownMenuItem(
+                          value: 'supervisor', child: Text('Supervisor')),
+                      DropdownMenuItem(
+                          value: 'team_leader', child: Text('Team Leader')),
+                      DropdownMenuItem(
                           value: 'cashier',
-                          child: Text('POS User (Ordering Only)')),
+                          child: Text('Cashier (POS Only)')),
                       DropdownMenuItem(
                           value: 'chef', child: Text('Chef (KDS Only)')),
+                      DropdownMenuItem(
+                          value: 'cook', child: Text('Cook (KDS Only)')),
+                      DropdownMenuItem(
+                          value: 'kitchen_helper',
+                          child: Text('Kitchen Helper')),
+                      DropdownMenuItem(value: 'waiter', child: Text('Waiter')),
                       DropdownMenuItem(value: 'server', child: Text('Server')),
                       DropdownMenuItem(value: 'driver', child: Text('Driver')),
                     ],
-                  ),
-                  onChanged: (widget.isSelf) // Cannot change own role?
-                      ? null
-                      : (val) {
-                          if (val != null) _updatePermissionsForRole(val);
-                        },
-                ),
-                if (_selectedRole == 'cashier' || _selectedRole == 'chef') ...[
+                  );
+                  return DropdownButtonFormField<String>(
+                    value: SafeDropdown.value(
+                      _selectedRole,
+                      roleItems,
+                      fallback: 'server',
+                    ),
+                    decoration: _buildInputDecoration('Role', Icons.work),
+                    items: roleItems,
+                    onChanged: (widget.isSelf)
+                        ? null
+                        : (val) {
+                            if (val != null) _updatePermissionsForRole(val);
+                          },
+                  );
+                }),
+                if (_selectedRole == 'cashier' ||
+                    _selectedRole == 'chef' ||
+                    _selectedRole == 'cook' ||
+                    _selectedRole == 'kitchen_helper') ...[
                   const SizedBox(height: 12),
                   Container(
                     padding: const EdgeInsets.all(12),

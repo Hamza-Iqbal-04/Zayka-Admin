@@ -1004,7 +1004,10 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   Widget _buildPaymentInfoPanel({bool isCompact = false}) {
     return Container(
-      padding: EdgeInsets.all(isCompact ? 20 : 28),
+      padding: EdgeInsets.symmetric(
+        horizontal: isCompact ? 14 : 18,
+        vertical: isCompact ? 12 : 14,
+      ),
       decoration: BoxDecoration(
         color: _pageBackground,
         borderRadius: BorderRadius.horizontal(
@@ -1018,7 +1021,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _buildHeader(),
-          const SizedBox(height: 24),
+          SizedBox(height: isCompact ? 8 : 10),
           Expanded(
             child: ScrollConfiguration(
               behavior: const PosTouchScrollBehavior(),
@@ -1026,7 +1029,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                 controller: _paymentInfoScrollController,
                 thumbVisibility: true,
                 interactive: true,
-                thickness: 10,
+                thickness: 6,
                 radius: const Radius.circular(8),
                 child: SingleChildScrollView(
                   controller: _paymentInfoScrollController,
@@ -1035,22 +1038,22 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       _buildDetailedInvoiceCard(),
-                      const SizedBox(height: 20),
+                      if (_allLineItems.isNotEmpty) const SizedBox(height: 8),
                       if (_liveExistingTableTotal > 0 && widget.totalAmount > 0) ...[
                         _buildExistingOrderBreakdown(),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 8),
                       ],
                       _buildTotalDueCard(),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: 10),
                       _buildPaymentModeToggle(),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: 10),
                       if (_isSplitBill) ...[
                         _buildSplitControls(),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 12),
                         _buildSplitProgressCard(),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 12),
                         _buildSharesList(),
-                        const SizedBox(height: 20),
+                        const SizedBox(height: 12),
                       ],
                       if (!_isSplitBill || !_allSharesCollected) ...[
                         Text(
@@ -1058,18 +1061,18 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                               ? '${_shares[_selectedUnpaidShareIndex].label} Payment Method'
                               : 'Payment Method',
                           style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
                             color: _textMuted,
-                            letterSpacing: 0.5,
+                            letterSpacing: 0.4,
                           ),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 6),
                         _buildPaymentMethodSelector(),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 10),
                         if (_isWalletMethod) ...[
                           _buildWalletCard(),
-                          const SizedBox(height: 16),
+                          const SizedBox(height: 10),
                         ],
                         _buildCurrentCollectionCard(),
                       ] else
@@ -1080,15 +1083,19 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
               ),
             ),
           ),
+          const SizedBox(height: 10),
           if (_isSplitBill && _hasCollectedShares) ...[
             Row(
               children: [
                 TextButton.icon(
                   onPressed: _isProcessing ? null : _resetSplitCollection,
-                  icon: const Icon(Icons.restart_alt),
+                  icon: const Icon(Icons.restart_alt, size: 18),
                   label: const Text('Reset Split'),
                   style: TextButton.styleFrom(
                     foregroundColor: _danger,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -1096,18 +1103,20 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                   child: Text(
                     'Collected guest payments stay local until you complete the bill.',
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 11,
                       color: _textMuted,
                     ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
           ],
           SizedBox(
             width: double.infinity,
-            height: 56,
+            height: 46,
             child: ElevatedButton(
               onPressed: _canValidate && !_isProcessing
                   ? () => _processPayment()
@@ -1118,14 +1127,14 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                 disabledBackgroundColor: _surfaceSubtle,
                 disabledForegroundColor: _textMuted,
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(12),
                 ),
                 elevation: 0,
               ),
               child: _isProcessing
                   ? SizedBox(
-                      width: 24,
-                      height: 24,
+                      width: 22,
+                      height: 22,
                       child: CircularProgressIndicator(
                         color: _onPrimary,
                         strokeWidth: 2.5,
@@ -1134,7 +1143,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                   : Text(
                       _primaryButtonLabel,
                       style: const TextStyle(
-                        fontSize: 18,
+                        fontSize: 16,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
@@ -1149,40 +1158,50 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     return Row(
       children: [
         Container(
-          padding: const EdgeInsets.all(10),
+          padding: const EdgeInsets.all(7),
           decoration: BoxDecoration(
             color: _tint(_primary, 0.12),
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(10),
           ),
           child: Icon(
             Icons.payments_rounded,
             color: _primary,
-            size: 28,
+            size: 20,
           ),
         ),
-        const SizedBox(width: 16),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Payment',
-              style: TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
-                color: _textPrimary,
+        const SizedBox(width: 10),
+        Expanded(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                'Payment',
+                style: TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.bold,
+                  color: _textPrimary,
+                ),
               ),
-            ),
-            Text(
-              'Complete the transaction',
-              style: TextStyle(fontSize: 13, color: _textSecondary),
-            ),
-          ],
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  'Complete the transaction',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: _textSecondary),
+                ),
+              ),
+            ],
+          ),
         ),
-        const Spacer(),
         IconButton(
           onPressed:
               (_isProcessing || _isSuccess) ? null : () => _closeDialog<void>(),
-          icon: Icon(Icons.close, color: _textMuted),
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.all(6),
+          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          icon: Icon(Icons.close, color: _textMuted, size: 20),
         ),
       ],
     );
@@ -1219,102 +1238,118 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     if (items.isEmpty) return const SizedBox.shrink();
 
     return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: _cardDecoration(color: _surfaceRaised),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: _cardDecoration(color: _surfaceRaised, radius: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(Icons.receipt_long, size: 20, color: _textMuted),
-              const SizedBox(width: 8),
+              Icon(Icons.receipt_long, size: 16, color: _textMuted),
+              const SizedBox(width: 6),
               Text(
                 'Order Summary',
                 style: TextStyle(
-                  fontSize: 15,
+                  fontSize: 13,
                   fontWeight: FontWeight.w700,
                   color: _textPrimary,
                 ),
               ),
               const Spacer(),
               Text(
-                '${items.length} items',
-                style: TextStyle(fontSize: 13, color: _textSecondary),
+                '${items.length} ${items.length == 1 ? 'item' : 'items'}',
+                style: TextStyle(fontSize: 11.5, color: _textSecondary),
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 6),
           Divider(height: 1, color: _border),
-          const SizedBox(height: 12),
-          ...items.map((item) {
-            final name = item['name']?.toString() ?? 'Item';
-            final qty = (item['quantity'] as num?)?.toInt() ?? 1;
-            double? rawTotal = (item['total'] as num?)?.toDouble();
-            double total;
-            if (rawTotal != null && rawTotal > 0) {
-              total = rawTotal;
-            } else {
-              final unitPrice = (item['price'] as num?)?.toDouble() ?? 0.0;
-              final rawAddons = item['addons'] ??
-                  item['addOns'] ??
-                  item['modifiers'] ??
-                  item['extras'];
-              double addonTotal = 0.0;
-              if (rawAddons is Iterable) {
-                for (final a in rawAddons) {
-                  if (a is Map) {
-                    final rawCount = a['count'] ?? a['quantity'] ?? a['qty'] ?? 1;
-                    final count = rawCount is num
-                        ? rawCount.toInt()
-                        : (int.tryParse(rawCount?.toString() ?? '') ?? 1);
-                    final aPrice = ((a['price'] ??
-                                a['amount'] ??
-                                a['variantprice']) as num?)
-                            ?.toDouble() ??
-                        0.0;
-                    addonTotal += aPrice * (count > 0 ? count : 1);
-                  }
-                }
-              }
-              total = (unitPrice + addonTotal) * qty;
-            }
-
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Row(
+          const SizedBox(height: 6),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 92),
+            child: SingleChildScrollView(
+              primary: false,
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '${qty}x',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w600,
-                      color: _primary,
+                children: items.map((item) {
+                  final name = item['name']?.toString() ?? 'Item';
+                  final qty = (item['quantity'] as num?)?.toInt() ?? 1;
+                  double? rawTotal = (item['total'] as num?)?.toDouble();
+                  double total;
+                  if (rawTotal != null && rawTotal > 0) {
+                    total = rawTotal;
+                  } else {
+                    final unitPrice = (item['price'] as num?)?.toDouble() ?? 0.0;
+                    final rawAddons = item['addons'] ??
+                        item['addOns'] ??
+                        item['modifiers'] ??
+                        item['extras'];
+                    double addonTotal = 0.0;
+                    if (rawAddons is Iterable) {
+                      for (final a in rawAddons) {
+                        if (a is Map) {
+                          final rawCount =
+                              a['count'] ?? a['quantity'] ?? a['qty'] ?? 1;
+                          final count = rawCount is num
+                              ? rawCount.toInt()
+                              : (int.tryParse(rawCount?.toString() ?? '') ?? 1);
+                          final aPrice = ((a['price'] ??
+                                      a['amount'] ??
+                                      a['variantprice']) as num?)
+                                  ?.toDouble() ??
+                              0.0;
+                          addonTotal += aPrice * (count > 0 ? count : 1);
+                        }
+                      }
+                    }
+                    total = (unitPrice + addonTotal) * qty;
+                  }
+
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${qty}x',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: _primary,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: _textPrimary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${AppConstants.currencySymbol}${total.toStringAsFixed(2)}',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: _textPrimary,
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      name,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w500,
-                        color: _textPrimary,
-                      ),
-                    ),
-                  ),
-                  Text(
-                    '${AppConstants.currencySymbol}${total.toStringAsFixed(2)}',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w500,
-                      color: _textPrimary,
-                    ),
-                  ),
-                ],
+                  );
+                }).toList(),
               ),
-            );
-          }),
+            ),
+          ),
           const SizedBox(height: 4),
           Divider(height: 1, color: _border),
-          const SizedBox(height: 12),
+          const SizedBox(height: 6),
           _buildInvoiceTotalRow('Subtotal', _calculatedSubtotal),
           if (discountAmount > 0)
             _buildInvoiceTotalRow('Discount', -discountAmount, color: _success),
@@ -1322,7 +1357,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
             _buildInvoiceTotalRow('Tax', taxAmount),
           if (deliveryFee > 0)
             _buildInvoiceTotalRow('Delivery Fee', deliveryFee, color: Colors.blue[700]),
-          const SizedBox(height: 8),
+          const SizedBox(height: 2),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -1330,7 +1365,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                 'Grand Total',
                 style: TextStyle(
                   fontWeight: FontWeight.bold,
-                  fontSize: 16,
+                  fontSize: 13.5,
                   color: _textPrimary,
                 ),
               ),
@@ -1338,7 +1373,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                 '${AppConstants.currencySymbol}${_grandTotal.toStringAsFixed(2)}',
                 style: TextStyle(
                   fontWeight: FontWeight.bold,
-                  fontSize: 16,
+                  fontSize: 13.5,
                   color: _primary,
                 ),
               ),
@@ -1351,17 +1386,17 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   Widget _buildInvoiceTotalRow(String label, double amount, {Color? color}) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.only(bottom: 2),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label, style: TextStyle(color: _textSecondary, fontSize: 13)),
+          Text(label, style: TextStyle(color: _textSecondary, fontSize: 12)),
           Text(
             '${amount < 0 ? '-' : ''}${AppConstants.currencySymbol}${amount.abs().toStringAsFixed(2)}',
             style: TextStyle(
-              fontWeight: FontWeight.w500,
+              fontWeight: FontWeight.w600,
               color: color ?? _textPrimary,
-              fontSize: 13,
+              fontSize: 12,
             ),
           ),
         ],
@@ -1371,40 +1406,53 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   Widget _buildExistingOrderBreakdown() {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
         color: _tint(_primary, 0.08),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: _tint(_primary, 0.18)),
       ),
-      child: Column(
+      child: Row(
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text('Current Cart', style: TextStyle(color: _textSecondary)),
-              Text(
-                '${AppConstants.currencySymbol}${widget.totalAmount.toStringAsFixed(2)}',
-                style: TextStyle(
-                  fontWeight: FontWeight.w600,
-                  color: _textPrimary,
+          Expanded(
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('Current Cart',
+                    style: TextStyle(fontSize: 12, color: _textSecondary)),
+                Text(
+                  '${AppConstants.currencySymbol}${widget.totalAmount.toStringAsFixed(2)}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: _textPrimary,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text('Previous Orders', style: TextStyle(color: _textSecondary)),
-              Text(
-                '${AppConstants.currencySymbol}${_liveExistingTableTotal.toStringAsFixed(2)}',
-                style: TextStyle(
-                  fontWeight: FontWeight.w600,
-                  color: _textPrimary,
+          Container(
+            width: 1,
+            height: 16,
+            margin: const EdgeInsets.symmetric(horizontal: 12),
+            color: _tint(_primary, 0.22),
+          ),
+          Expanded(
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('Previous Orders',
+                    style: TextStyle(fontSize: 12, color: _textSecondary)),
+                Text(
+                  '${AppConstants.currencySymbol}${_liveExistingTableTotal.toStringAsFixed(2)}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: _textPrimary,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ],
       ),
@@ -1413,7 +1461,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   Widget _buildTotalDueCard() {
     return Container(
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           colors: [
@@ -1421,48 +1469,59 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
             Color.lerp(_primary, _colors.info, 0.55) ?? _primary,
           ],
         ),
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(14),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Text(
-            'Total Due',
-            style: TextStyle(
-              color: _onPrimary.withValues(alpha: 0.78),
-              fontSize: 14,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                '${AppConstants.currencySymbol}${_grandTotal.toStringAsFixed(2)}',
+                'Total Due',
                 style: TextStyle(
-                  color: _onPrimary,
-                  fontSize: 32,
-                  fontWeight: FontWeight.bold,
+                  color: _onPrimary.withValues(alpha: 0.88),
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-              if (_isSplitBill)
+              if (_isSplitBill) ...[
+                const SizedBox(height: 4),
                 Container(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
-                    color: _onPrimary.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(14),
+                    color: _onPrimary.withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
                     '$_guestCount Guests',
                     style: TextStyle(
                       color: _onPrimary,
-                      fontWeight: FontWeight.w600,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
+              ],
             ],
+          ),
+          const SizedBox(width: 12),
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Text(
+                '${AppConstants.currencySymbol}${_grandTotal.toStringAsFixed(2)}',
+                style: TextStyle(
+                  color: _onPrimary,
+                  fontSize: 28,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
           ),
         ],
       ),
@@ -1484,30 +1543,30 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         Text(
           'Checkout Mode',
           style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
             color: _textMuted,
-            letterSpacing: 0.5,
+            letterSpacing: 0.4,
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 6),
         Row(
           children: [
             _buildModeButton(
               mode: _BillPaymentMode.fullBill,
               icon: Icons.receipt_long,
               label: 'Whole Bill',
-              description: 'Charge one payment for the full amount',
+              description: 'One payment',
             ),
             if (splitEnabled) ...[
-              const SizedBox(width: 12),
+              const SizedBox(width: 8),
               _buildModeButton(
                 mode: _BillPaymentMode.splitBill,
                 icon: Icons.group,
                 label: 'Equal Split',
-                description: 'Divide equally among guests',
+                description: 'Divide equally',
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 8),
               _buildItemizedSplitButton(),
             ],
           ],
@@ -1523,13 +1582,13 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         color: Colors.transparent,
         child: InkWell(
           onTap: disabled ? null : _openItemizedSplitDialog,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(12),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
             decoration: BoxDecoration(
               color: _surfaceRaised,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(
                 color: _tint(_colors.info, 0.35),
                 width: 1,
@@ -1545,49 +1604,55 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
                 Row(
-                  mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
                       Icons.call_split,
+                      size: 16,
                       color: _colors.info,
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        'By Item',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: _colors.info,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
                     Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 2),
+                          horizontal: 4, vertical: 1),
                       decoration: BoxDecoration(
                         color: _tint(_colors.info, 0.14),
-                        borderRadius: BorderRadius.circular(6),
+                        borderRadius: BorderRadius.circular(5),
                       ),
                       child: Text(
                         'NEW',
                         style: TextStyle(
-                          fontSize: 8,
+                          fontSize: 7.5,
                           fontWeight: FontWeight.w800,
                           color: _colors.info,
-                          letterSpacing: 0.5,
+                          letterSpacing: 0.4,
                         ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 3),
                 Text(
-                  'By Item',
+                  'Assign items',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: _colors.info,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Assign specific items to each person',
-                  style: TextStyle(
-                    fontSize: 12,
-                    height: 1.35,
+                    fontSize: 11,
                     color: _textSecondary,
                   ),
                 ),
@@ -1709,13 +1774,13 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         color: Colors.transparent,
         child: InkWell(
           onTap: _isProcessing ? null : () => _setPaymentMode(mode),
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(12),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
             decoration: BoxDecoration(
               color: isSelected ? _tint(_primary, 0.12) : _surfaceRaised,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(
                 color: isSelected ? _primary : _border,
                 width: isSelected ? 2 : 1,
@@ -1723,26 +1788,37 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(
-                  icon,
-                  color: isSelected ? _primary : _textMuted,
+                Row(
+                  children: [
+                    Icon(
+                      icon,
+                      size: 16,
+                      color: isSelected ? _primary : _textMuted,
+                    ),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: isSelected ? _primary : _textPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 12),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: isSelected ? _primary : _textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 3),
                 Text(
                   description,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 12,
-                    height: 1.35,
+                    fontSize: 11,
                     color: _textSecondary,
                   ),
                 ),
@@ -2121,33 +2197,19 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           label: 'Wallet',
         ),
     ];
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final count = methods.length;
-        final gap = 10.0;
-        final maxWidth = constraints.maxWidth.isFinite
-            ? constraints.maxWidth
-            : MediaQuery.sizeOf(context).width;
-        final preferred =
-            count <= 2 ? ((maxWidth - gap) / 2) : ((maxWidth - (gap * 2)) / 3);
-        final tileWidth = preferred.clamp(112.0, 180.0).toDouble();
-        return Wrap(
-          spacing: gap,
-          runSpacing: gap,
-          children: methods
-              .map(
-                (item) => SizedBox(
-                  width: tileWidth,
-                  child: _buildMethodButton(
-                    item.method,
-                    item.icon,
-                    item.label,
-                  ),
-                ),
-              )
-              .toList(growable: false),
-        );
-      },
+    return Row(
+      children: [
+        for (int i = 0; i < methods.length; i++) ...[
+          if (i > 0) const SizedBox(width: 8),
+          Expanded(
+            child: _buildMethodButton(
+              methods[i].method,
+              methods[i].icon,
+              methods[i].label,
+            ),
+          ),
+        ],
+      ],
     );
   }
 
@@ -2157,13 +2219,13 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       color: Colors.transparent,
       child: InkWell(
         onTap: _isProcessing ? null : () => _setPaymentMethod(method),
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(12),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
           decoration: BoxDecoration(
             color: isSelected ? _tint(_primary, 0.12) : _surfaceRaised,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(12),
             border: Border.all(
               color: isSelected ? _primary : _border,
               width: isSelected ? 2 : 1,
@@ -2174,18 +2236,18 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
             children: [
               Icon(
                 icon,
-                size: 20,
+                size: 18,
                 color: isSelected ? _primary : _textMuted,
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               Flexible(
                 child: Text(
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                    fontSize: 13.5,
+                    fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
                     color: isSelected ? _primary : _textSecondary,
                   ),
                 ),
@@ -2727,67 +2789,87 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     final tenderedAmount =
         _selectedMethod == 'cash' ? _enteredAmount : _currentTargetAmount;
 
+    Widget metric(String label, String value, Color valueColor) {
+      return Expanded(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: _textMuted,
+              ),
+            ),
+            const SizedBox(height: 2),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                value,
+                style: TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.bold,
+                  color: valueColor,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(18),
-      decoration: _cardDecoration(color: _surfaceRaised),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: _cardDecoration(color: _surfaceRaised, radius: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            // H2 FIX: Guard against RangeError when index is -1
-            _isSplitBill && _selectedUnpaidShareIndex >= 0
-                ? 'Collecting ${_shares[_selectedUnpaidShareIndex].label}'
-                : 'Payment Summary',
-            style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-              color: _textPrimary,
+          if (_isSplitBill && _selectedUnpaidShareIndex >= 0) ...[
+            Text(
+              'Collecting ${_shares[_selectedUnpaidShareIndex].label}',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: _textPrimary,
+              ),
             ),
-          ),
-          const SizedBox(height: 12),
+            const SizedBox(height: 6),
+          ],
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
+              metric(
                 _isSplitBill ? 'Share Due' : 'Amount Due',
-                style: TextStyle(color: _textSecondary),
-              ),
-              Text(
                 '${AppConstants.currencySymbol}${_currentTargetAmount.toStringAsFixed(2)}',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 18,
-                  color: _textPrimary,
-                ),
+                _textPrimary,
               ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text('Tendered', style: TextStyle(color: _textSecondary)),
-              Text(
+              Container(
+                width: 1,
+                height: 30,
+                margin: const EdgeInsets.symmetric(horizontal: 10),
+                color: _border,
+              ),
+              metric(
+                'Tendered',
                 '${AppConstants.currencySymbol}${tenderedAmount.toStringAsFixed(2)}',
-                style: TextStyle(
-                  fontWeight: FontWeight.w600,
-                  color: _textPrimary,
-                ),
+                _textPrimary,
               ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(balanceLabel, style: TextStyle(color: _textSecondary)),
-              Text(
+              Container(
+                width: 1,
+                height: 30,
+                margin: const EdgeInsets.symmetric(horizontal: 10),
+                color: _border,
+              ),
+              metric(
+                balanceLabel,
                 '${AppConstants.currencySymbol}${balanceAmount.toStringAsFixed(2)}',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  color: _canValidate && isCash ? _success : _warning,
-                ),
+                _canValidate && isCash ? _success : _warning,
               ),
             ],
           ),
@@ -3028,7 +3110,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   Widget _buildNumpadPanel({bool isCompact = false}) {
     final targetAmount = _currentTargetAmount;
     return Container(
-      padding: EdgeInsets.all(isCompact ? 18 : 24),
+      padding: EdgeInsets.all(isCompact ? 12 : 18),
       decoration: BoxDecoration(
         color: _surface,
         borderRadius: isCompact
@@ -3047,32 +3129,32 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                 ? 'Cash for ${_shares[_selectedUnpaidShareIndex].label}'
                 : 'Cash Tendered',
             style: TextStyle(
-              fontSize: 14,
+              fontSize: 13,
               fontWeight: FontWeight.w700,
               color: _textSecondary,
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
+            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
             decoration: BoxDecoration(
               color: _surfaceSubtle,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(14),
               border: Border.all(color: _border),
             ),
             child: Text(
               _inputAmount.isEmpty ? _fmtFixed(0) : _inputAmount,
               textAlign: TextAlign.right,
               style: TextStyle(
-                fontSize: 28,
+                fontSize: 26,
                 fontWeight: FontWeight.bold,
                 color: _textPrimary,
                 fontFamily: 'monospace',
               ),
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           Row(
             children: [
               _buildQuickAmount(targetAmount, 'Exact'),
@@ -3088,7 +3170,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
           Expanded(
             child: SingleChildScrollView(
               child: _buildNumpadGrid(isCompact: isCompact),
@@ -3113,7 +3195,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                 },
           borderRadius: BorderRadius.circular(10),
           child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 10),
+            padding: const EdgeInsets.symmetric(vertical: 8),
             decoration: BoxDecoration(
               color: _tint(_primary, 0.08),
               borderRadius: BorderRadius.circular(10),
