@@ -3668,24 +3668,48 @@ class _PosScreenState extends State<PosScreen> {
 
     try {
       DocumentSnapshot? orderDoc;
-      // C4 FIX: Increased retries (30 x 300ms = 9s max) for receipt document arrival
-      for (int i = 0; i < 30; i++) {
-        final doc = await FirebaseFirestore.instance
-            .collection(AppConstants.collectionOrders)
-            .doc(orderId)
-            .get();
-        if (doc.exists) {
+      final online = await ConnectionUtils.hasInternetConnection();
+      // Read local cache immediately when offline; cap server wait at 2s when online.
+      final maxAttempts = online ? 18 : 10;
+      final retryDelay = Duration(milliseconds: online ? 250 : 150);
+      for (int i = 0; i < maxAttempts; i++) {
+        DocumentSnapshot? doc;
+        if (!online) {
+          try {
+            doc = await FirebaseFirestore.instance
+                .collection(AppConstants.collectionOrders)
+                .doc(orderId)
+                .get(const GetOptions(source: Source.cache));
+          } catch (_) {}
+        } else {
+          try {
+            doc = await FirebaseFirestore.instance
+                .collection(AppConstants.collectionOrders)
+                .doc(orderId)
+                .get(const GetOptions(source: Source.serverAndCache))
+                .timeout(const Duration(seconds: 2));
+          } catch (_) {
+            try {
+              doc = await FirebaseFirestore.instance
+                  .collection(AppConstants.collectionOrders)
+                  .doc(orderId)
+                  .get(const GetOptions(source: Source.cache));
+            } catch (_) {}
+          }
+        }
+        if (doc != null && doc.exists) {
           orderDoc = doc;
           break;
         }
-        await Future.delayed(const Duration(milliseconds: 300));
+        await Future.delayed(retryDelay);
       }
 
       if (orderDoc != null && orderDoc.exists && mounted) {
         await PrintingService.printReceipt(context, orderDoc);
-        // When a pending kiosk order is paid at the cashier OR a POS order skips
-        // pending (auto-accept OFF) and lands straight in `preparing`, print the
-        // KOT immediately. PrintingService.printKOT deduplicates within 60s.
+        // When a pending kiosk order is paid at the cashier, a POS order skips
+        // pending (auto-accept OFF), OR an offline POS order is submitted with
+        // autoPrintKotOnPosSubmit ON, print the KOT right after the receipt.
+        // PrintingService.printKOT deduplicates within 60s.
         final rawData = orderDoc.data();
         final data = rawData is Map
             ? Map<String, dynamic>.from(rawData)
@@ -3696,6 +3720,9 @@ class _PosScreenState extends State<PosScreen> {
         final kotPrintConfig = PrinterConfigService.instance;
         final shouldPrintDirectKot = kotPrintConfig.autoPrintKotOnAccept ||
             kotPrintConfig.autoPrintKotOnPosSubmit;
+        final isOfflinePosKot = PosOrderLifecycle.isPosOrder(data) &&
+            kotPrintConfig.autoPrintKotOnPosSubmit &&
+            (data['offlineCreated'] == true || !online);
         final isDirectPosPreparing = isPreparing &&
             PosOrderLifecycle.isPosOrder(data) &&
             (kotPrintConfig.autoPrintKotOnPosSubmit ||
@@ -3705,7 +3732,8 @@ class _PosScreenState extends State<PosScreen> {
         final isKioskPreparing = isPreparing &&
             kotPrintConfig.autoPrintKotOnAccept &&
             PosOrderLifecycle.isKioskOrder(data);
-        if (mounted && (isKioskPreparing || isDirectPosPreparing)) {
+        if (mounted &&
+            (isKioskPreparing || isDirectPosPreparing || isOfflinePosKot)) {
           unawaited(PrintingService.printKOT(context, orderDoc));
         }
       } else {
@@ -3740,20 +3768,44 @@ class _PosScreenState extends State<PosScreen> {
     try {
       DocumentSnapshot? orderDoc;
       final targetRound = expectedRound ?? 1;
-      for (int i = 0; i < 20; i++) {
-        final doc = await FirebaseFirestore.instance
-            .collection(AppConstants.collectionOrders)
-            .doc(orderId)
-            .get(const GetOptions(source: Source.serverAndCache));
-        if (doc.exists) {
+      final online = await ConnectionUtils.hasInternetConnection();
+      final maxAttempts = online ? 15 : 10;
+      final retryDelay = Duration(milliseconds: online ? 250 : 150);
+      for (int i = 0; i < maxAttempts; i++) {
+        DocumentSnapshot? doc;
+        if (!online) {
+          try {
+            doc = await FirebaseFirestore.instance
+                .collection(AppConstants.collectionOrders)
+                .doc(orderId)
+                .get(const GetOptions(source: Source.cache));
+          } catch (_) {}
+        } else {
+          try {
+            doc = await FirebaseFirestore.instance
+                .collection(AppConstants.collectionOrders)
+                .doc(orderId)
+                .get(const GetOptions(source: Source.serverAndCache))
+                .timeout(const Duration(seconds: 2));
+          } catch (_) {
+            try {
+              doc = await FirebaseFirestore.instance
+                  .collection(AppConstants.collectionOrders)
+                  .doc(orderId)
+                  .get(const GetOptions(source: Source.cache));
+            } catch (_) {}
+          }
+        }
+        if (doc != null && doc.exists) {
           orderDoc = doc;
-          final data = doc.data();
+          final rawData = doc.data();
+          final data = rawData is Map ? rawData : null;
           final currentRound = (data?['addOnRound'] as num?)?.toInt() ?? 1;
           if (targetRound <= 1 || currentRound >= targetRound) {
             break;
           }
         }
-        await Future.delayed(const Duration(milliseconds: 250));
+        await Future.delayed(retryDelay);
       }
 
       if (orderDoc != null && orderDoc.exists && mounted) {

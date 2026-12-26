@@ -144,7 +144,7 @@ class PosDeduplicationService {
           .where('branchIds', arrayContains: branchId)
           .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(windowStart))
           .orderBy('timestamp', descending: true)
-          .limit(100)
+          .limit(300)
           .get()
           .timeout(const Duration(seconds: 6));
 

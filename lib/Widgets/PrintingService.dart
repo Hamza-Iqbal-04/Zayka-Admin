@@ -683,6 +683,176 @@ class PrintingService {
     return orderDoc;
   }
 
+  static double? _extractFirstPageHeightMm(Uint8List pdfBytes) {
+    final latin = String.fromCharCodes(pdfBytes);
+    final match = RegExp(
+      r'/MediaBox\s*\[\s*[\d.-]+\s+[\d.-]+\s+([\d.]+)\s+([\d.]+)\s*\]',
+    ).firstMatch(latin);
+    if (match == null) return null;
+    final heightPt = double.tryParse(match.group(2) ?? '');
+    if (heightPt == null) return null;
+    return heightPt * 25.4 / 72.0;
+  }
+
+  /// Resolves which KOT ticket type & items should be printed.
+  /// Exposed for unit testing pre-payment kiosk add-ons vs paid Round-2 add-ons.
+  @visibleForTesting
+  static ({KotTicketType effectiveType, List<Map<String, dynamic>> items})
+      selectKotItemsForTesting({
+    required Map<String, dynamic> order,
+    int? targetRound,
+    bool forceReprint = false,
+    KotTicketType? ticketType,
+    List<Map<String, dynamic>>? changeItems,
+    bool? isReprint,
+    bool isRecall = false,
+    bool round1PrintedRecently = false,
+  }) =>
+          _selectKotItems(
+            order: order,
+            targetRound: targetRound,
+            forceReprint: forceReprint,
+            ticketType: ticketType,
+            changeItems: changeItems,
+            isReprint: isReprint,
+            isRecall: isRecall,
+            round1PrintedRecently: round1PrintedRecently,
+          );
+
+  static ({KotTicketType effectiveType, List<Map<String, dynamic>> items})
+      _selectKotItems({
+    required Map<String, dynamic> order,
+    int? targetRound,
+    bool forceReprint = false,
+    KotTicketType? ticketType,
+    List<Map<String, dynamic>>? changeItems,
+    bool? isReprint,
+    bool isRecall = false,
+    bool round1PrintedRecently = false,
+  }) {
+    final int docRound = (order['addOnRound'] as num?)?.toInt() ?? 1;
+    final int effectiveRound = targetRound != null && targetRound > 1
+        ? targetRound
+        : (docRound > 1 ? docRound : 1);
+    final bool hasChangeOverride =
+        ticketType == KotTicketType.cancel || ticketType == KotTicketType.modify;
+    final bool showReprintStamp = !isRecall &&
+        ((isReprint ?? (forceReprint && !hasChangeOverride)) ||
+            ticketType == KotTicketType.reprint);
+
+    final bool isKioskPrePayMerged = PosOrderLifecycle.isKioskOrder(order) &&
+        (order['kioskMergedPrePayment'] == true ||
+            (order['kotPrinted'] != true &&
+                order['hasActiveAddOns'] == true &&
+                !round1PrintedRecently &&
+                (targetRound == null || targetRound <= 1)));
+
+    final bool isAddOnOrder = !isKioskPrePayMerged &&
+        (effectiveRound > 1 || order['hasActiveAddOns'] == true);
+    final String normalizedOrderStatus = AppConstants.normalizeStatus(
+      (order['status'] ?? order['orderStatus'])?.toString(),
+    ).toLowerCase();
+
+    final KotTicketType effectiveType = ticketType ??
+        (isRecall
+            ? KotTicketType.initial
+            : (showReprintStamp
+                ? KotTicketType.reprint
+                : isAddOnOrder
+                    ? KotTicketType.addOn
+                    : (normalizedOrderStatus == AppConstants.statusCancelled
+                        ? KotTicketType.cancel
+                        : KotTicketType.initial)));
+
+    final List<dynamic> rawItems = _safeList(order['items']);
+    final List<dynamic> rawCancelled = _safeList(order['cancelledItems']);
+    final int previousItemCount =
+        (order['previousItemCount'] as num?)?.toInt() ?? 0;
+
+    late final List<Map<String, dynamic>> selectedRawItems;
+    if (effectiveType == KotTicketType.cancel) {
+      if (changeItems != null && changeItems.isNotEmpty) {
+        selectedRawItems = changeItems
+            .map((m) => {...m, 'isCancelled': true, '_changeStamp': 'CANCEL'})
+            .toList();
+      } else if (rawCancelled.isNotEmpty) {
+        selectedRawItems = rawCancelled
+            .map((e) =>
+                {..._safeMap(e), 'isCancelled': true, '_changeStamp': 'CANCEL'})
+            .toList();
+      } else {
+        selectedRawItems = rawItems
+            .map((e) =>
+                {..._safeMap(e), 'isCancelled': true, '_changeStamp': 'CANCEL'})
+            .toList();
+      }
+    } else if (effectiveType == KotTicketType.modify) {
+      if (changeItems != null && changeItems.isNotEmpty) {
+        selectedRawItems =
+            changeItems.map((m) => {...m, '_changeStamp': 'MODIFY'}).toList();
+      } else {
+        selectedRawItems =
+            rawItems.map((e) => {..._safeMap(e), '_changeStamp': 'MODIFY'}).toList();
+      }
+    } else if (!isKioskPrePayMerged &&
+        (effectiveType == KotTicketType.addOn ||
+            (showReprintStamp && targetRound != null && targetRound > 1))) {
+      // Added items on an existing order that already sent Round 1: print ONLY the new items.
+      final indexed = rawItems.asMap().entries.where((entry) {
+        final m = _safeMap(entry.value);
+        return !PosOrderLifecycle.isItemCancelled(m);
+      }).toList();
+
+      var roundMatches = indexed.where((entry) {
+        final m = _safeMap(entry.value);
+        return (m['addOnRound'] as num?)?.toInt() == effectiveRound;
+      }).toList();
+
+      if (roundMatches.isEmpty &&
+          previousItemCount > 0 &&
+          previousItemCount < rawItems.length) {
+        roundMatches =
+            indexed.where((entry) => entry.key >= previousItemCount).toList();
+      }
+      if (roundMatches.isEmpty) {
+        roundMatches = indexed
+            .where((entry) => _safeMap(entry.value)['isAddOnItem'] == true)
+            .toList();
+      }
+      if (roundMatches.isEmpty) {
+        roundMatches = indexed;
+      }
+
+      selectedRawItems = roundMatches
+          .map((entry) => {
+                ..._safeMap(entry.value),
+                '_changeStamp': 'ADD-ON',
+              })
+          .toList();
+    } else {
+      // Standard initial order, pre-payment merged kiosk order, or manual full reprint:
+      // include ALL active items (and any explicitly cancelled items if not already active).
+      selectedRawItems = [
+        ...rawItems.map((e) {
+          final m = _safeMap(e);
+          final bool cancelled = PosOrderLifecycle.isItemCancelled(m);
+          return {
+            ...m,
+            'isCancelled': cancelled,
+            if (cancelled) '_changeStamp': 'CANCEL',
+          };
+        }),
+        ...rawCancelled.map((e) => {
+              ..._safeMap(e),
+              'isCancelled': true,
+              '_changeStamp': 'CANCEL',
+            }),
+      ];
+    }
+
+    return (effectiveType: effectiveType, items: selectedRawItems);
+  }
+
   static Future<Map<String, dynamic>?> _branchDataForOrder(
       Map<String, dynamic> order) async {
     final primaryBranchId = _receiptBranchId(order);
@@ -692,28 +862,30 @@ class PrintingService {
     final cached = _branchCache[primaryBranchId];
     if (cached != null && !cached.isExpired) return cached.data;
 
+    // Cache-first for instant offline receipt & KOT printing (avoids hanging on timeout).
+    try {
+      final cacheSnap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionBranch)
+          .doc(primaryBranchId)
+          .get(const GetOptions(source: Source.cache));
+      if (cacheSnap.exists && cacheSnap.data() != null) {
+        _branchCache[primaryBranchId] = _CachedBranch(cacheSnap.data()!);
+        return cacheSnap.data()!;
+      }
+    } catch (_) {}
+
     try {
       final branchSnap = await FirebaseFirestore.instance
           .collection(AppConstants.collectionBranch)
           .doc(primaryBranchId)
           .get()
-          .timeout(AppConstants.firestoreTimeout);
+          .timeout(const Duration(seconds: 2));
       if (branchSnap.exists && branchSnap.data() != null) {
         _branchCache[primaryBranchId] = _CachedBranch(branchSnap.data()!);
         return branchSnap.data()!;
       }
     } catch (e) {
       debugPrint('⚠️ Failed to fetch receipt branch $primaryBranchId: $e');
-      try {
-        final cacheSnap = await FirebaseFirestore.instance
-            .collection(AppConstants.collectionBranch)
-            .doc(primaryBranchId)
-            .get(const GetOptions(source: Source.cache));
-        if (cacheSnap.exists && cacheSnap.data() != null) {
-          _branchCache[primaryBranchId] = _CachedBranch(cacheSnap.data()!);
-          return cacheSnap.data()!;
-        }
-      } catch (_) {}
     }
     return null;
   }
@@ -901,7 +1073,6 @@ class PrintingService {
   }) async {
     final arabicFont = _cachedArabicFont;
     final boldFont = _cachedBoldFont ?? pw.Font.helveticaBold();
-    final pdf = pw.Document();
 
     // Big, bold, high-contrast typography for crisp 58mm / 80mm thermal receipts.
     pw.TextStyle txtStyle(
@@ -1134,214 +1305,212 @@ class PrintingService {
       );
     }
 
-    pw.Widget itemList() {
+    List<pw.Widget> itemRows() {
       if (receipt.items.isEmpty) {
-        return pw.Padding(
-          padding: const pw.EdgeInsets.symmetric(vertical: 6),
-          child: t(
-            'No item lines recorded.',
-            size: is58 ? 7.0 : 7.8,
-            color: PdfColors.grey700,
-            align: pw.TextAlign.center,
+        return <pw.Widget>[
+          pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(vertical: 6),
+            child: t(
+              'No item lines recorded.',
+              size: is58 ? 7.0 : 7.8,
+              color: PdfColors.grey700,
+              align: pw.TextAlign.center,
+            ),
           ),
-        );
+        ];
       }
 
-      return pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-        children: [
-          // Header row
-          pw.Row(
-            children: [
-              pw.SizedBox(
-                width: is58 ? 19 : 24,
-                child: pw.Text('QTY',
-                    style: fontMeta.copyWith(color: PdfColors.black)),
-              ),
-              pw.Expanded(
-                child: pw.Row(
-                  children: [
-                    pw.Text('ITEM',
-                        style: fontMeta.copyWith(color: PdfColors.black)),
-                    if (arabicFont != null) ...[
-                      pw.SizedBox(width: 4),
-                      pw.Text(
-                        'الصنف',
-                        style: fontArMeta.copyWith(fontSize: is58 ? 7.4 : 8.4),
-                        textDirection: pw.TextDirection.rtl,
-                      ),
-                    ],
+      return <pw.Widget>[
+        // Header row
+        pw.Row(
+          children: [
+            pw.SizedBox(
+              width: is58 ? 19 : 24,
+              child: pw.Text('QTY',
+                  style: fontMeta.copyWith(color: PdfColors.black)),
+            ),
+            pw.Expanded(
+              child: pw.Row(
+                children: [
+                  pw.Text('ITEM',
+                      style: fontMeta.copyWith(color: PdfColors.black)),
+                  if (arabicFont != null) ...[
+                    pw.SizedBox(width: 4),
+                    pw.Text(
+                      'الصنف',
+                      style: fontArMeta.copyWith(fontSize: is58 ? 7.4 : 8.4),
+                      textDirection: pw.TextDirection.rtl,
+                    ),
                   ],
-                ),
+                ],
               ),
-              pw.SizedBox(width: 4),
-              pw.Text('AMOUNT',
-                  style: fontMeta.copyWith(color: PdfColors.black),
-                  textAlign: pw.TextAlign.right),
-            ],
-          ),
-          rule(dashed: false, thickness: 1.0, vPad: 3),
-          for (int i = 0; i < receipt.items.length; i++) ...[
-            (() {
-              final item = receipt.items[i];
-              final hasDiscount =
-                  item.originalUnitPrice > item.unitPrice && !item.isVoided;
-              final showUnitPrice = item.quantity > 1.001 || hasDiscount;
-              return pw.Padding(
-                padding: pw.EdgeInsets.only(
-                  top: i == 0 ? 1.5 : 3.5,
-                  bottom: 3.5,
-                ),
-                child: pw.Row(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.SizedBox(
-                      width: is58 ? 19 : 24,
-                      child: pw.Text(
-                        '${_formatQty(item.quantity)}x',
+            ),
+            pw.SizedBox(width: 4),
+            pw.Text('AMOUNT',
+                style: fontMeta.copyWith(color: PdfColors.black),
+                textAlign: pw.TextAlign.right),
+          ],
+        ),
+        rule(dashed: false, thickness: 1.0, vPad: 3),
+        for (int i = 0; i < receipt.items.length; i++) ...[
+          (() {
+            final item = receipt.items[i];
+            final hasDiscount =
+                item.originalUnitPrice > item.unitPrice && !item.isVoided;
+            final showUnitPrice = item.quantity > 1.001 || hasDiscount;
+            return pw.Padding(
+              padding: pw.EdgeInsets.only(
+                top: i == 0 ? 1.5 : 3.5,
+                bottom: 3.5,
+              ),
+              child: pw.Row(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.SizedBox(
+                    width: is58 ? 19 : 24,
+                    child: pw.Text(
+                      '${_formatQty(item.quantity)}x',
+                      style: fontMed.copyWith(
+                        color: item.isVoided
+                            ? PdfColors.grey700
+                            : PdfColors.black,
+                      ),
+                    ),
+                  ),
+                  pw.Expanded(
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Row(
+                          crossAxisAlignment: pw.CrossAxisAlignment.start,
+                          children: [
+                            if (item.isVoided)
+                              pw.Container(
+                                margin:
+                                    const pw.EdgeInsets.only(right: 3, top: 1),
+                                padding: const pw.EdgeInsets.symmetric(
+                                    horizontal: 2.5, vertical: 0.5),
+                                decoration: pw.BoxDecoration(
+                                  border: pw.Border.all(
+                                      color: PdfColors.black, width: 0.6),
+                                  borderRadius: pw.BorderRadius.circular(2),
+                                ),
+                                child: pw.Text(
+                                  'VOID',
+                                  style: fontBold.copyWith(fontSize: 7.0),
+                                ),
+                              ),
+                            pw.Expanded(
+                              child: t(
+                                item.name,
+                                size: is58 ? 9.0 : 10.4,
+                                weight: 700,
+                                color: PdfColors.black,
+                                maxLines: 3,
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (item.nameAr.isNotEmpty)
+                          pw.Padding(
+                            padding: const pw.EdgeInsets.only(top: 1),
+                            child: t(
+                              item.nameAr,
+                              size: is58 ? 8.0 : 9.0,
+                              weight: 700,
+                              color: PdfColors.black,
+                              maxLines: 2,
+                            ),
+                          ),
+                        if (showUnitPrice)
+                          pw.Padding(
+                            padding: const pw.EdgeInsets.only(top: 1),
+                            child: pw.Row(
+                              children: [
+                                pw.Text(
+                                  '@ ${item.unitPrice.toStringAsFixed(2)}',
+                                  style: fontMeta.copyWith(
+                                      color: PdfColors.grey800),
+                                ),
+                                if (hasDiscount) ...[
+                                  pw.SizedBox(width: 4),
+                                  pw.Text(
+                                    item.originalUnitPrice.toStringAsFixed(2),
+                                    style: fontMeta.copyWith(
+                                      color: PdfColors.grey700,
+                                      decoration: pw.TextDecoration.lineThrough,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        for (final addon in item.addons)
+                          pw.Padding(
+                            padding: const pw.EdgeInsets.only(left: 4, top: 1),
+                            child: t(
+                              addon.startsWith('+') ? addon : '+ $addon',
+                              size: is58 ? 7.8 : 8.8,
+                              weight: 700,
+                              color: PdfColors.black,
+                              maxLines: 2,
+                            ),
+                          ),
+                        if (item.notes.isNotEmpty)
+                          pw.Padding(
+                            padding: const pw.EdgeInsets.only(left: 4, top: 1),
+                            child: t(
+                              'Note: ${item.notes}',
+                              size: is58 ? 7.8 : 8.8,
+                              weight: 700,
+                              color: PdfColors.black,
+                              fontStyle: pw.FontStyle.italic,
+                              maxLines: 3,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  pw.SizedBox(width: 6),
+                  pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.end,
+                    children: [
+                      pw.Text(
+                        item.lineTotal.toStringAsFixed(2),
                         style: fontMed.copyWith(
                           color: item.isVoided
                               ? PdfColors.grey700
                               : PdfColors.black,
+                          decoration: item.isVoided
+                              ? pw.TextDecoration.lineThrough
+                              : null,
                         ),
+                        textAlign: pw.TextAlign.right,
                       ),
-                    ),
-                    pw.Expanded(
-                      child: pw.Column(
-                        crossAxisAlignment: pw.CrossAxisAlignment.start,
-                        children: [
-                          pw.Row(
-                            crossAxisAlignment: pw.CrossAxisAlignment.start,
-                            children: [
-                              if (item.isVoided)
-                                pw.Container(
-                                  margin:
-                                      const pw.EdgeInsets.only(right: 3, top: 1),
-                                  padding: const pw.EdgeInsets.symmetric(
-                                      horizontal: 2.5, vertical: 0.5),
-                                  decoration: pw.BoxDecoration(
-                                    border: pw.Border.all(
-                                        color: PdfColors.black, width: 0.6),
-                                    borderRadius: pw.BorderRadius.circular(2),
-                                  ),
-                                  child: pw.Text(
-                                    'VOID',
-                                    style: fontBold.copyWith(fontSize: 7.0),
-                                  ),
-                                ),
-                              pw.Expanded(
-                                child: t(
-                                  item.name,
-                                  size: is58 ? 9.0 : 10.4,
-                                  weight: 700,
-                                  color: PdfColors.black,
-                                  maxLines: 3,
-                                ),
-                              ),
-                            ],
-                          ),
-                          if (item.nameAr.isNotEmpty)
-                            pw.Padding(
-                              padding: const pw.EdgeInsets.only(top: 1),
-                              child: t(
-                                item.nameAr,
-                                size: is58 ? 8.0 : 9.0,
-                                weight: 700,
-                                color: PdfColors.black,
-                                maxLines: 2,
-                              ),
-                            ),
-                          if (showUnitPrice)
-                            pw.Padding(
-                              padding: const pw.EdgeInsets.only(top: 1),
-                              child: pw.Row(
-                                children: [
-                                  pw.Text(
-                                    '@ ${item.unitPrice.toStringAsFixed(2)}',
-                                    style: fontMeta.copyWith(
-                                        color: PdfColors.grey800),
-                                  ),
-                                  if (hasDiscount) ...[
-                                    pw.SizedBox(width: 4),
-                                    pw.Text(
-                                      item.originalUnitPrice.toStringAsFixed(2),
-                                      style: fontMeta.copyWith(
-                                        color: PdfColors.grey700,
-                                        decoration:
-                                            pw.TextDecoration.lineThrough,
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                          for (final addon in item.addons)
-                            pw.Padding(
-                              padding: const pw.EdgeInsets.only(left: 4, top: 1),
-                              child: t(
-                                addon.startsWith('+') ? addon : '+ $addon',
-                                size: is58 ? 7.8 : 8.8,
-                                weight: 700,
-                                color: PdfColors.black,
-                                maxLines: 2,
-                              ),
-                            ),
-                          if (item.notes.isNotEmpty)
-                            pw.Padding(
-                              padding: const pw.EdgeInsets.only(left: 4, top: 1),
-                              child: t(
-                                'Note: ${item.notes}',
-                                size: is58 ? 7.8 : 8.8,
-                                weight: 700,
-                                color: PdfColors.black,
-                                fontStyle: pw.FontStyle.italic,
-                                maxLines: 3,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    pw.SizedBox(width: 6),
-                    pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.end,
-                      children: [
+                      if (hasDiscount)
                         pw.Text(
-                          item.lineTotal.toStringAsFixed(2),
-                          style: fontMed.copyWith(
-                            color: item.isVoided
-                                ? PdfColors.grey700
-                                : PdfColors.black,
-                            decoration: item.isVoided
-                                ? pw.TextDecoration.lineThrough
-                                : null,
+                          item.originalLineTotal.toStringAsFixed(2),
+                          style: fontMeta.copyWith(
+                            color: PdfColors.grey700,
+                            decoration: pw.TextDecoration.lineThrough,
                           ),
                           textAlign: pw.TextAlign.right,
                         ),
-                        if (hasDiscount)
-                          pw.Text(
-                            item.originalLineTotal.toStringAsFixed(2),
-                            style: fontMeta.copyWith(
-                              color: PdfColors.grey700,
-                              decoration: pw.TextDecoration.lineThrough,
-                            ),
-                            textAlign: pw.TextAlign.right,
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              );
-            })(),
-            if (i < receipt.items.length - 1)
-              pw.Divider(
-                thickness: 0.3,
-                height: 0.3,
-                color: PdfColors.grey400,
-                borderStyle: pw.BorderStyle.dotted,
+                    ],
+                  ),
+                ],
               ),
-          ],
+            );
+          })(),
+          if (i < receipt.items.length - 1)
+            pw.Divider(
+              thickness: 0.3,
+              height: 0.3,
+              color: PdfColors.grey400,
+              borderStyle: pw.BorderStyle.dotted,
+            ),
         ],
-      );
+      ];
     }
 
     pw.Widget totalsAndPayments() {
@@ -1572,74 +1741,73 @@ class PrintingService {
       );
     }
 
-    pdf.addPage(
-      pw.Page(
-        pageFormat: pageFormat,
-        margin: pw.EdgeInsets.fromLTRB(
-          is58 ? 3 : 6,
-          is58 ? 6 : 8,
-          is58 ? 3 : 6,
-          is58 ? 8 : 10,
-        ),
-        build: (pw.Context pdfContext) {
-          final shortToken = receipt.tokenNumber.isNotEmpty
-              ? OrderNumberHelper.formatShortNumber(
-                  receipt.tokenNumber,
-                  orderSequence: null,
-                )
-              : '';
-          final hasDistinctToken =
-              shortToken.isNotEmpty && shortToken != receipt.orderNumber;
-          final serviceSummary = [
-            if (receipt.orderType.isNotEmpty) receipt.orderType.toUpperCase(),
-            if (receipt.tableName.isNotEmpty) 'Table ${receipt.tableName}',
-            if (receipt.guestCount.isNotEmpty && receipt.guestCount != '0')
-              '${receipt.guestCount} Guests',
-          ].join('  •  ');
-          final shortRegId = receipt.registerSessionId.length > 6
-              ? receipt.registerSessionId
-                  .substring(receipt.registerSessionId.length - 6)
-                  .toUpperCase()
-              : receipt.registerSessionId;
-          final hasNamedCustomer = receipt.customerName.isNotEmpty &&
-              receipt.customerName.toLowerCase() != 'walk-in customer';
+    final receiptMargin = pw.EdgeInsets.fromLTRB(
+      is58 ? 3 : 6,
+      is58 ? 6 : 8,
+      is58 ? 3 : 6,
+      is58 ? 8 : 10,
+    );
 
-          return pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.center,
-            children: [
-              // Anti-Theft Duplicate Banner
-              if (isDuplicate) ...[
-                pw.Container(
-                  width: double.infinity,
-                  padding: const pw.EdgeInsets.symmetric(vertical: 2.5),
-                  margin: const pw.EdgeInsets.only(bottom: 5),
-                  decoration: pw.BoxDecoration(
-                    border: pw.Border.all(color: PdfColors.black, width: 0.9),
-                    borderRadius: pw.BorderRadius.circular(2),
-                  ),
-                  child: pw.Center(
-                    child: pw.Text(
-                      'DUPLICATE COPY  /  نسخة مكررة',
-                      style: fontBold.copyWith(fontSize: is58 ? 8.4 : 9.6),
-                    ),
-                  ),
-                ),
-              ],
+    final shortToken = receipt.tokenNumber.isNotEmpty
+        ? OrderNumberHelper.formatShortNumber(
+            receipt.tokenNumber,
+            orderSequence: null,
+          )
+        : '';
+    final hasDistinctToken =
+        shortToken.isNotEmpty && shortToken != receipt.orderNumber;
+    final serviceSummary = [
+      if (receipt.orderType.isNotEmpty) receipt.orderType.toUpperCase(),
+      if (receipt.tableName.isNotEmpty) 'Table ${receipt.tableName}',
+      if (receipt.guestCount.isNotEmpty && receipt.guestCount != '0')
+        '${receipt.guestCount} Guests',
+    ].join('  •  ');
+    final shortRegId = receipt.registerSessionId.length > 6
+        ? receipt.registerSessionId
+            .substring(receipt.registerSessionId.length - 6)
+            .toUpperCase()
+        : receipt.registerSessionId;
+    final hasNamedCustomer = receipt.customerName.isNotEmpty &&
+        receipt.customerName.toLowerCase() != 'walk-in customer';
 
-              // 1. Calm Centered Brand Header
-              if (logoImage != null)
-                pw.Container(
-                  height: is58 ? 26 : 32,
-                  width: is58 ? 26 : 32,
-                  margin: const pw.EdgeInsets.only(bottom: 3),
-                  child: pw.Image(logoImage, fit: pw.BoxFit.contain),
-                ),
-              t(
-                receipt.branch.name.toUpperCase(),
-                size: is58 ? 12.2 : 14.8,
-                weight: 700,
-                align: pw.TextAlign.center,
+    List<pw.Widget> buildReceiptContent() => <pw.Widget>[
+          // Anti-Theft Duplicate Banner
+          if (isDuplicate)
+            pw.Container(
+              width: double.infinity,
+              padding: const pw.EdgeInsets.symmetric(vertical: 2.5),
+              margin: const pw.EdgeInsets.only(bottom: 5),
+              decoration: pw.BoxDecoration(
+                border: pw.Border.all(color: PdfColors.black, width: 0.9),
+                borderRadius: pw.BorderRadius.circular(2),
               ),
+              child: pw.Center(
+                child: pw.Text(
+                  'DUPLICATE COPY  /  نسخة مكررة',
+                  style: fontBold.copyWith(fontSize: is58 ? 8.4 : 9.6),
+                ),
+              ),
+            ),
+
+          // 1. Calm Centered Brand Header
+          if (logoImage != null)
+            pw.Center(
+              child: pw.Container(
+                height: is58 ? 26 : 32,
+                width: is58 ? 26 : 32,
+                margin: const pw.EdgeInsets.only(bottom: 3),
+                child: pw.Image(logoImage, fit: pw.BoxFit.contain),
+              ),
+            ),
+          pw.Center(
+            child: t(
+              receipt.branch.name.toUpperCase(),
+              size: is58 ? 12.2 : 14.8,
+              weight: 700,
+              align: pw.TextAlign.center,
+              maxLines: 2,
+            ),
+          ),
               if (receipt.branch.nameAr.isNotEmpty)
                 pw.Padding(
                   padding: const pw.EdgeInsets.only(top: 1),
@@ -1751,8 +1919,8 @@ class PrintingService {
 
               rule(dashed: true, vPad: 5),
 
-              // 4. Airy Item List
-              itemList(),
+              // 4. Airy Item List (flattened so MultiPage splits cleanly between rows)
+              ...itemRows(),
 
               rule(dashed: true, vPad: 5),
 
@@ -1841,20 +2009,67 @@ class PrintingService {
                 })(),
               ],
               pw.SizedBox(height: 5),
-              t(
-                'Powered by QORE',
-                size: is58 ? 7.4 : 8.2,
-                weight: 700,
-                color: PdfColors.black,
-                align: pw.TextAlign.center,
+              pw.Center(
+                child: t(
+                  'Powered by QORE',
+                  size: is58 ? 7.4 : 8.2,
+                  weight: 700,
+                  color: PdfColors.black,
+                  align: pw.TextAlign.center,
+                ),
               ),
-            ],
-          );
-        },
-      ),
-    );
+            ];
 
-    return pdf.save();
+    Future<Uint8List> renderDocument({required bool paginate}) {
+      final doc = pw.Document();
+      final items = buildReceiptContent();
+      if (!paginate && pageFormat.height.isInfinite) {
+        doc.addPage(
+          pw.Page(
+            pageFormat: pageFormat,
+            margin: receiptMargin,
+            build: (pw.Context pdfContext) => pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.center,
+              mainAxisSize: pw.MainAxisSize.min,
+              children: items,
+            ),
+          ),
+        );
+      } else {
+        final targetFormat = pageFormat.height.isInfinite
+            ? PdfPageFormat(
+                pageFormat.width,
+                280.0 * PdfPageFormat.mm,
+                marginLeft: receiptMargin.left,
+                marginRight: receiptMargin.right,
+                marginTop: receiptMargin.top,
+                marginBottom: receiptMargin.bottom,
+              )
+            : pageFormat;
+        doc.addPage(
+          pw.MultiPage(
+            pageFormat: targetFormat,
+            margin: receiptMargin,
+            crossAxisAlignment: pw.CrossAxisAlignment.center,
+            build: (pw.Context pdfContext) => items,
+          ),
+        );
+      }
+      return doc.save();
+    }
+
+    if (pageFormat.height.isInfinite) {
+      final singlePageBytes = await renderDocument(paginate: false);
+      final heightMm = _extractFirstPageHeightMm(singlePageBytes);
+      // Guard against Windows/thermal driver single-page clipping (~297mm cap):
+      // long receipts automatically paginate cleanly across 280mm pages.
+      if (heightMm != null && heightMm > 280.0) {
+        return renderDocument(paginate: true);
+      }
+      return singlePageBytes;
+    }
+
+    return renderDocument(paginate: true);
   }
 
   static _ReceiptData _buildReceiptData({
@@ -2795,22 +3010,18 @@ class PrintingService {
     final bool showReprintStamp = !isRecall &&
         ((isReprint ?? (forceReprint && !hasChangeOverride)) ||
             ticketType == KotTicketType.reprint);
-    final bool isAddOnOrder =
-        effectiveRound > 1 || order['hasActiveAddOns'] == true;
-    final String normalizedOrderStatus = AppConstants.normalizeStatus(
-      (order['status'] ?? order['orderStatus'])?.toString(),
-    ).toLowerCase();
-
-    final KotTicketType effectiveType = ticketType ??
-        (isRecall
-            ? KotTicketType.initial
-            : (showReprintStamp
-                ? KotTicketType.reprint
-                : isAddOnOrder
-                    ? KotTicketType.addOn
-                    : (normalizedOrderStatus == AppConstants.statusCancelled
-                        ? KotTicketType.cancel
-                        : KotTicketType.initial)));
+    final kotSelection = _selectKotItems(
+      order: order,
+      targetRound: targetRound,
+      forceReprint: forceReprint,
+      ticketType: ticketType,
+      changeItems: changeItems,
+      isReprint: isReprint,
+      isRecall: isRecall,
+      round1PrintedRecently: hasRecentlyPrintedKot(orderDoc.id, round: 1),
+    );
+    final KotTicketType effectiveType = kotSelection.effectiveType;
+    final bool isAddOnOrder = effectiveType == KotTicketType.addOn;
 
     final jobKey = getKotJobKey(orderDoc.id, round: effectiveRound);
     final bool bypassDedup = forceReprint ||
@@ -2895,92 +3106,7 @@ class PrintingService {
       final timestampSuffix = '_${DateTime.now().millisecondsSinceEpoch}';
 
       Future<Uint8List> buildKotPdf(PdfPageFormat format) async {
-        final List<dynamic> rawItems = _safeList(order['items']);
-        final List<dynamic> rawCancelled = _safeList(order['cancelledItems']);
-        final int previousItemCount =
-            (order['previousItemCount'] as num?)?.toInt() ?? 0;
-
-        // Build canonical item rows according to ticket type.
-        late final List<Map<String, dynamic>> selectedRawItems;
-        if (effectiveType == KotTicketType.cancel) {
-          if (changeItems != null && changeItems.isNotEmpty) {
-            selectedRawItems = changeItems
-                .map((m) => {...m, 'isCancelled': true, '_changeStamp': 'CANCEL'})
-                .toList();
-          } else if (rawCancelled.isNotEmpty) {
-            selectedRawItems = rawCancelled
-                .map((e) =>
-                    {..._safeMap(e), 'isCancelled': true, '_changeStamp': 'CANCEL'})
-                .toList();
-          } else {
-            selectedRawItems = rawItems
-                .map((e) =>
-                    {..._safeMap(e), 'isCancelled': true, '_changeStamp': 'CANCEL'})
-                .toList();
-          }
-        } else if (effectiveType == KotTicketType.modify) {
-          if (changeItems != null && changeItems.isNotEmpty) {
-            selectedRawItems = changeItems
-                .map((m) => {...m, '_changeStamp': 'MODIFY'})
-                .toList();
-          } else {
-            selectedRawItems = rawItems
-                .map((e) => {..._safeMap(e), '_changeStamp': 'MODIFY'})
-                .toList();
-          }
-        } else if (effectiveType == KotTicketType.addOn ||
-            (showReprintStamp && targetRound != null && targetRound > 1)) {
-          // Added items on an existing order: print ONLY the new items!
-          final indexed = rawItems.asMap().entries.where((entry) {
-            final m = _safeMap(entry.value);
-            return !PosOrderLifecycle.isItemCancelled(m);
-          }).toList();
-
-          var roundMatches = indexed.where((entry) {
-            final m = _safeMap(entry.value);
-            return (m['addOnRound'] as num?)?.toInt() == effectiveRound;
-          }).toList();
-
-          if (roundMatches.isEmpty && previousItemCount > 0 && previousItemCount < rawItems.length) {
-            roundMatches = indexed
-                .where((entry) => entry.key >= previousItemCount)
-                .toList();
-          }
-          if (roundMatches.isEmpty) {
-            roundMatches = indexed
-                .where((entry) => _safeMap(entry.value)['isAddOnItem'] == true)
-                .toList();
-          }
-          if (roundMatches.isEmpty) {
-            roundMatches = indexed;
-          }
-
-          selectedRawItems = roundMatches
-              .map((entry) => {
-                    ..._safeMap(entry.value),
-                    '_changeStamp': 'ADD-ON',
-                  })
-              .toList();
-        } else {
-          // Standard initial order or manual full reprint: include active items
-          // (and any explicitly cancelled items if not already active).
-          selectedRawItems = [
-            ...rawItems.map((e) {
-              final m = _safeMap(e);
-              final bool cancelled = PosOrderLifecycle.isItemCancelled(m);
-              return {
-                ...m,
-                'isCancelled': cancelled,
-                if (cancelled) '_changeStamp': 'CANCEL',
-              };
-            }),
-            ...rawCancelled.map((e) => {
-                  ..._safeMap(e),
-                  'isCancelled': true,
-                  '_changeStamp': 'CANCEL',
-                }),
-          ];
-        }
+        final List<Map<String, dynamic>> selectedRawItems = kotSelection.items;
 
         final items = selectedRawItems.map((m) {
           final bool isCancelled =
@@ -3040,7 +3166,6 @@ class PrintingService {
           order['allergenWarnings'],
         ], fallback: '');
 
-        final pdf = pw.Document();
         final pw.TextStyle fontLarge = pw.TextStyle(
             font: regularFont, fontSize: 14, fontWeight: pw.FontWeight.bold);
         final pw.TextStyle fontMed =
@@ -3083,13 +3208,8 @@ class PrintingService {
           headerSubStamp = 'ROUND #$effectiveRound • NEW ITEMS ONLY';
         }
 
-        pdf.addPage(pw.Page(
-            pageFormat: config.pdfPageFormat,
-            margin: const pw.EdgeInsets.fromLTRB(4, 6, 4, 6),
-            build: (pw.Context context) {
-              return pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
+        final kotMargin = const pw.EdgeInsets.fromLTRB(4, 6, 4, 6);
+        List<pw.Widget> buildKotContent() => <pw.Widget>[
                     if (headerStamp != null) ...[
                       pw.Container(
                         width: double.infinity,
@@ -3362,10 +3482,56 @@ class PrintingService {
                                 ? 'Cancelled Items: ${items.fold<int>(0, (total, i) => total + ((i['qty'] as num?)?.toInt() ?? 1))}'
                                 : 'Total Items: ${items.where((i) => i['isCancelled'] != true).fold<int>(0, (total, i) => total + ((i['qty'] as num?)?.toInt() ?? int.tryParse(i['qty']?.toString() ?? '') ?? 1))}',
                             style: fontSmall)),
-                  ]);
-            }));
+                  ];
 
-        return pdf.save();
+        final effectivePageFormat = format;
+        Future<Uint8List> renderKot({required bool paginate}) {
+          final doc = pw.Document();
+          final content = buildKotContent();
+          if (!paginate && effectivePageFormat.height.isInfinite) {
+            doc.addPage(
+              pw.Page(
+                pageFormat: effectivePageFormat,
+                margin: kotMargin,
+                build: (pw.Context ctx) => pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  mainAxisSize: pw.MainAxisSize.min,
+                  children: content,
+                ),
+              ),
+            );
+          } else {
+            final targetFormat = effectivePageFormat.height.isInfinite
+                ? PdfPageFormat(
+                    effectivePageFormat.width,
+                    280.0 * PdfPageFormat.mm,
+                    marginLeft: kotMargin.left,
+                    marginRight: kotMargin.right,
+                    marginTop: kotMargin.top,
+                    marginBottom: kotMargin.bottom,
+                  )
+                : effectivePageFormat;
+            doc.addPage(
+              pw.MultiPage(
+                pageFormat: targetFormat,
+                margin: kotMargin,
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                build: (pw.Context ctx) => content,
+              ),
+            );
+          }
+          return doc.save();
+        }
+
+        if (effectivePageFormat.height.isInfinite) {
+          final singlePageBytes = await renderKot(paginate: false);
+          final heightMm = _extractFirstPageHeightMm(singlePageBytes);
+          if (heightMm != null && heightMm > 280.0) {
+            return renderKot(paginate: true);
+          }
+          return singlePageBytes;
+        }
+        return renderKot(paginate: true);
       }
 
       bool anyPrinted = false;
@@ -3728,7 +3894,6 @@ class PrintingService {
       pw.Font? regularFont = _cachedRegularFont;
 
       Future<Uint8List> buildBulkKotPdf(PdfPageFormat format) async {
-        final pdf = pw.Document();
         final pw.TextStyle fontLarge = pw.TextStyle(
             font: regularFont, fontSize: 14, fontWeight: pw.FontWeight.bold);
         final pw.TextStyle fontMed =
@@ -3741,13 +3906,8 @@ class PrintingService {
         final String formattedDate =
             DateFormat('dd/MM/yyyy hh:mm a').format(order.restaurantEventDate);
 
-        pdf.addPage(pw.Page(
-            pageFormat: config.pdfPageFormat,
-            margin: const pw.EdgeInsets.fromLTRB(4, 6, 4, 6),
-            build: (pw.Context context) {
-              return pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
+        final kotMargin = const pw.EdgeInsets.fromLTRB(4, 6, 4, 6);
+        List<pw.Widget> buildKotContent() => <pw.Widget>[
                     if (isReprint) ...[
                       pw.Container(
                         width: double.infinity,
@@ -3849,9 +4009,56 @@ class PrintingService {
                         child: pw.Text(
                             'Total Items: ${order.lineItems.fold<int>(0, (total, i) => total + i.quantity)}',
                             style: fontSmall)),
-                  ]);
-            }));
-        return pdf.save();
+                  ];
+
+        final effectivePageFormat = format;
+        Future<Uint8List> renderBulkKot({required bool paginate}) {
+          final doc = pw.Document();
+          final content = buildKotContent();
+          if (!paginate && effectivePageFormat.height.isInfinite) {
+            doc.addPage(
+              pw.Page(
+                pageFormat: effectivePageFormat,
+                margin: kotMargin,
+                build: (pw.Context ctx) => pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  mainAxisSize: pw.MainAxisSize.min,
+                  children: content,
+                ),
+              ),
+            );
+          } else {
+            final targetFormat = effectivePageFormat.height.isInfinite
+                ? PdfPageFormat(
+                    effectivePageFormat.width,
+                    280.0 * PdfPageFormat.mm,
+                    marginLeft: kotMargin.left,
+                    marginRight: kotMargin.right,
+                    marginTop: kotMargin.top,
+                    marginBottom: kotMargin.bottom,
+                  )
+                : effectivePageFormat;
+            doc.addPage(
+              pw.MultiPage(
+                pageFormat: targetFormat,
+                margin: kotMargin,
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                build: (pw.Context ctx) => content,
+              ),
+            );
+          }
+          return doc.save();
+        }
+
+        if (effectivePageFormat.height.isInfinite) {
+          final singlePageBytes = await renderBulkKot(paginate: false);
+          final heightMm = _extractFirstPageHeightMm(singlePageBytes);
+          if (heightMm != null && heightMm > 280.0) {
+            return renderBulkKot(paginate: true);
+          }
+          return singlePageBytes;
+        }
+        return renderBulkKot(paginate: true);
       }
 
       for (final slot in resolvedSlots) {

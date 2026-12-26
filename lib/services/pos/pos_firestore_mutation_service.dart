@@ -528,8 +528,18 @@ class PosFirestoreMutationService {
         currentStatus == 'needs_rider_assignment' ||
         currentStatus == 'rider_assigned';
 
+    // A held unpaid kiosk order has NEVER been printed to kitchen or shown on
+    // KDS yet. When the cashier adds items to it before taking payment, merge
+    // them into Round 1 (single initial ticket) instead of tagging them as a
+    // Round-2 add-on so KOT and KDS include ALL items (original + added).
+    final bool isHeldUnpaidKiosk =
+        PosOrderLifecycle.isUnpaidKioskOrder(current) ||
+            (PosOrderLifecycle.isKioskOrder(current) &&
+                currentStatus == AppConstants.statusPending &&
+                !PosOrderLifecycle.isPaymentCaptured(current));
+
     final int currentAddOnRound = _intValue(current['addOnRound'], fallback: 0);
-    final int nextAddOnRound = currentAddOnRound + 1;
+    final int nextAddOnRound = isHeldUnpaidKiosk ? 1 : (currentAddOnRound + 1);
     final String nextAddOnRevision =
         DateTime.now().microsecondsSinceEpoch.toString();
 
@@ -538,15 +548,17 @@ class PosFirestoreMutationService {
     // uncompleted & unlockable so chefs can still bump Round 1 dishes cleanly.
     final int existingPrevCount =
         _intValue(current['previousItemCount'], fallback: 0);
-    final int lockedPrevCount = isPreviousServed
-        ? currentItems.length
-        : (existingPrevCount > 0 && existingPrevCount <= currentItems.length
-            ? existingPrevCount
-            : 0);
+    final int lockedPrevCount = isHeldUnpaidKiosk
+        ? 0
+        : (isPreviousServed
+            ? currentItems.length
+            : (existingPrevCount > 0 && existingPrevCount <= currentItems.length
+                ? existingPrevCount
+                : 0));
 
     final List<Map<String, dynamic>> updatedCurrentItems =
         currentItems.map((item) {
-      if (isPreviousServed) {
+      if (!isHeldUnpaidKiosk && isPreviousServed) {
         return {
           ...item,
           'kdsCompleted': true,
@@ -557,6 +569,9 @@ class PosFirestoreMutationService {
     }).toList();
 
     final taggedNewItems = newItems.map((item) {
+      if (isHeldUnpaidKiosk) {
+        return Map<String, dynamic>.from(item);
+      }
       return {
         ...item,
         'isAddOnItem': true,
@@ -646,9 +661,11 @@ class PosFirestoreMutationService {
               ? PosOrderLifecycle.paymentPartial
               : PosOrderLifecycle.paymentUnpaid),
 
-      // Add-on metadata
-      'hasActiveAddOns': true,
-      'addOnSubmittedAt': FieldValue.serverTimestamp(),
+      // Add-on metadata (kept at Round 1 for pre-payment kiosk merges so KOT
+      // prints every item in the combined order).
+      'hasActiveAddOns': !isHeldUnpaidKiosk,
+      if (!isHeldUnpaidKiosk) 'addOnSubmittedAt': FieldValue.serverTimestamp(),
+      if (isHeldUnpaidKiosk) 'kioskMergedPrePayment': true,
       'previousItemCount': lockedPrevCount,
       'addOnRound': nextAddOnRound,
       'addOnRevision': nextAddOnRevision,
@@ -734,7 +751,9 @@ class PosFirestoreMutationService {
           actor: actor,
         ),
         'isAdjustment': true,
-        'batchKey': 'addon_r$nextAddOnRound',
+        'batchKey': isHeldUnpaidKiosk
+            ? 'kiosk_prepay_merge_$nextAddOnRevision'
+            : 'addon_r$nextAddOnRound',
         if (addedLineIds.isNotEmpty) 'lineIds': addedLineIds,
       },
       SetOptions(merge: true),
@@ -936,9 +955,15 @@ class PosFirestoreMutationService {
         );
         final nextItemCount = _itemCount(nextItems);
 
+        final bool isHeldUnpaidKioskOffline =
+            PosOrderLifecycle.isUnpaidKioskOrder(current) ||
+                (PosOrderLifecycle.isKioskOrder(current) &&
+                    currentStatus == AppConstants.statusPending &&
+                    !PosOrderLifecycle.isPaymentCaptured(current));
         final int currentAddOnRound =
             _intValue(current['addOnRound'], fallback: 0);
-        final int nextAddOnRound = currentAddOnRound + 1;
+        final int nextAddOnRound =
+            isHeldUnpaidKioskOffline ? 1 : (currentAddOnRound + 1);
         offlineRound = nextAddOnRound;
         final String nextAddOnRevision =
             DateTime.now().microsecondsSinceEpoch.toString();
@@ -971,9 +996,11 @@ class PosFirestoreMutationService {
               : (paidAmount > 0
                   ? PosOrderLifecycle.paymentPartial
                   : PosOrderLifecycle.paymentUnpaid),
-          'hasActiveAddOns': true,
-          'addOnSubmittedAt': FieldValue.serverTimestamp(),
-          'previousItemCount': currentItems.length,
+          'hasActiveAddOns': !isHeldUnpaidKioskOffline,
+          if (!isHeldUnpaidKioskOffline)
+            'addOnSubmittedAt': FieldValue.serverTimestamp(),
+          if (isHeldUnpaidKioskOffline) 'kioskMergedPrePayment': true,
+          'previousItemCount': isHeldUnpaidKioskOffline ? 0 : currentItems.length,
           'addOnRound': nextAddOnRound,
           'addOnRevision': nextAddOnRevision,
           'completedItems': completedSync['completedItems'],
