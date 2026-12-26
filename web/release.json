@@ -1,8 +1,8 @@
 {
-  "buildId": "20261226192541",
+  "buildId": "20261226195120",
   "version": "1.2.1+1",
-  "publishedAt": "2026-12-26T19:25:41.367Z",
-  "minSupportedBuildId": "20261226192541",
+  "publishedAt": "2026-12-26T19:51:20.500Z",
+  "minSupportedBuildId": "20261226195120",
   "updateMode": "defer_until_safe_checkpoint",
-  "message": "Z-Report single continuous sheet + instant FFI cash drawer kick (QoreHardware v2.3.1) + agent version badge in Printer Settings"
+  "message": "Update Admin favicon/PWA icons to Chowking logo"
 }
