@@ -121,6 +121,19 @@ void main() {
       expect(bytesDefault.length, greaterThan(1000));
       expect(String.fromCharCodes(bytesDefault.take(4)), '%PDF');
 
+      // Ensure thermal Z-Reports stay on ONE continuous sheet so signatures
+      // never get split onto a separate page.
+      int countPages(List<int> pdfBytes) =>
+          RegExp(r'/Type\s*/Page(?!s)\b')
+              .allMatches(String.fromCharCodes(pdfBytes))
+              .length;
+      expect(countPages(bytes80), 1,
+          reason: '80mm Z-Report must stay on 1 continuous sheet');
+      expect(countPages(bytes58), 1,
+          reason: '58mm Z-Report must stay on 1 continuous sheet');
+      expect(countPages(bytesDefault), 1,
+          reason: 'Default Z-Report must stay on 1 continuous sheet');
+
       // Ensure full Z-Report + combined Open/Close denomination table + signatures
       // stays comfortably below the 297mm (841.9pt) thermal/Windows driver page cut limit.
       final latin = String.fromCharCodes(bytes80);

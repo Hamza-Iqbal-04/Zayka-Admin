@@ -1033,17 +1033,15 @@ class ZReportService {
 
     if (pageFormat.height.isInfinite) {
       final singlePageBytes = await renderDocument(paginate: false);
-      final heightMm = _extractFirstPageHeightMm(singlePageBytes);
-      // Never emit 2+ page PDFs to a legacy QoreHardware agent that does not
-      // explicitly advertise multiPageSafe: true (older qore_spooler.ps1 had a
-      // PowerShell $pageIndex scoping bug causing an infinite page-1 print loop).
-      final canMultiPage = allowMultiPage ??
-          !(config.isAgentConnected && !config.isAgentMultiPageSafe);
-      // Guard against Windows/thermal driver single-page clipping (~297mm cap):
-      // extreme shifts with many cash movements/notes automatically paginate
-      // across 280mm pages instead of losing the breakdown/signatures.
-      if (canMultiPage && heightMm != null && heightMm > 250.0) {
-        return renderDocument(paginate: true);
+      // Always keep thermal Z-Reports & X-Reports on ONE continuous sheet so
+      // signatures never split awkwardly onto a second page. QoreHardware v2.3+
+      // requests exact custom roll height and auto-slices only if a driver caps
+      // page height. Callers may still opt in via allowMultiPage: true.
+      if (allowMultiPage == true) {
+        final heightMm = _extractFirstPageHeightMm(singlePageBytes);
+        if (heightMm != null && heightMm > 250.0) {
+          return renderDocument(paginate: true);
+        }
       }
       return singlePageBytes;
     }
@@ -1054,12 +1052,13 @@ class ZReportService {
   static double? _extractFirstPageHeightMm(Uint8List pdfBytes) {
     final latin = String.fromCharCodes(pdfBytes);
     final match = RegExp(
-      r'/MediaBox\s*\[\s*[\d.-]+\s+[\d.-]+\s+([\d.]+)\s+([\d.]+)\s*\]',
+      r'/MediaBox\s*\[\s*([\d.-]+)\s+([\d.-]+)\s+([\d.]+)\s+([\d.]+)\s*\]',
     ).firstMatch(latin);
     if (match == null) return null;
-    final heightPt = double.tryParse(match.group(2) ?? '');
-    if (heightPt == null) return null;
-    return heightPt * 25.4 / 72.0;
+    final y0 = double.tryParse(match.group(2) ?? '') ?? 0.0;
+    final y1 = double.tryParse(match.group(4) ?? '');
+    if (y1 == null) return null;
+    return (y1 - y0).abs() * 25.4 / 72.0;
   }
 
   /// Print or preview the combined Z-Report / X-Report + Cashier's Breakdown.

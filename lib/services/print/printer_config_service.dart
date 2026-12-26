@@ -130,6 +130,7 @@ class PrinterConfigService extends ChangeNotifier {
 
   SharedPreferences? _prefs;
   bool _isLoaded = false;
+  Future<void>? _initFuture;
 
   String? _receiptPrinterName;
   String? _receiptPrinterUrl;
@@ -328,8 +329,18 @@ class PrinterConfigService extends ChangeNotifier {
     return slots;
   }
 
-  Future<void> initialize() async {
-    if (_isLoaded) return;
+  Future<void> initialize() {
+    if (_isLoaded) return Future<void>.value();
+    final existing = _initFuture;
+    if (existing != null) return existing;
+    final future = _initializeInternal().whenComplete(() {
+      _initFuture = null;
+    });
+    _initFuture = future;
+    return future;
+  }
+
+  Future<void> _initializeInternal() async {
     try {
       _prefs = await SharedPreferences.getInstance();
       _receiptPrinterName = _prefs?.getString(_keyReceiptName);
@@ -649,6 +660,9 @@ class PrinterConfigService extends ChangeNotifier {
     bool markNeedsClose = true,
     String? reason,
   }) async {
+    if (!_isLoaded) {
+      await initialize();
+    }
     final result = await kickCashDrawerDetailed(
       printerName: printerName,
       pinOverride: pinOverride,
@@ -664,6 +678,20 @@ class PrinterConfigService extends ChangeNotifier {
         markNeedsClose: markNeedsClose,
         reason: reason,
       );
+    }
+    // Transient cold-start timeout / socket hiccup: if agent answers /health, retry once.
+    if (!result.success &&
+        result.message.toLowerCase().contains('could not reach qorehardware')) {
+      final alive = await checkAgentHealth();
+      if (alive) {
+        return kickCashDrawerDetailed(
+          printerName: printerName,
+          pinOverride: pinOverride,
+          pulseBothPins: pulseBothPins,
+          markNeedsClose: markNeedsClose,
+          reason: reason,
+        );
+      }
     }
     return result;
   }
@@ -684,6 +712,9 @@ class PrinterConfigService extends ChangeNotifier {
     String? printerName,
     Future<void> Function(CashDrawerKickResult result)? onAttempted,
   }) async {
+    if (!_isLoaded) {
+      await initialize();
+    }
     if (!includesCash || cashAmount <= 0.005 || !_autoKickDrawerOnPayment) {
       return null;
     }
@@ -720,6 +751,9 @@ class PrinterConfigService extends ChangeNotifier {
     bool markNeedsClose = true,
     String? reason,
   }) async {
+    if (!_isLoaded) {
+      await initialize();
+    }
     if (!_isAgentConnected) {
       await ensureAgentConnected();
     }
@@ -757,7 +791,7 @@ class PrinterConfigService extends ChangeNotifier {
               if (pulseBothPins) 'pulseBothPins': true,
             }),
           )
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 10));
 
       Map<String, dynamic> body = const {};
       try {

@@ -5,7 +5,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 const int kAgentPort = 18888;
-const String kAgentVersion = '2.3.0';
+const String kAgentVersion = '2.3.1';
 const String kServiceName = 'QoreHardware';
 const int kMaxPrintPayloadBytes = 10 * 1024 * 1024; // 10 MB safety cap
 const Duration kSpoolerTimeout = Duration(seconds: 30);
@@ -1127,8 +1127,154 @@ Future<Map<String, dynamic>> _openCashDrawerRobust(
   };
 }
 
+/// Direct Win32 FFI winspool.drv RAW write (zero PowerShell / csc.exe compile lag).
+/// Opens the drawer in < 10ms on the very first attempt.
+final class _DocInfo1W extends Struct {
+  external Pointer<Uint16> pDocName;
+  external Pointer<Uint16> pOutputFile;
+  external Pointer<Uint16> pDataType;
+}
+
+typedef _OpenPrinterWNative = Int32 Function(
+    Pointer<Uint16> pPrinterName, Pointer<IntPtr> phPrinter, Pointer<Void> pDefault);
+typedef _OpenPrinterWDart = int Function(
+    Pointer<Uint16> pPrinterName, Pointer<IntPtr> phPrinter, Pointer<Void> pDefault);
+
+typedef _ClosePrinterNative = Int32 Function(IntPtr hPrinter);
+typedef _ClosePrinterDart = int Function(int hPrinter);
+
+typedef _StartDocPrinterWNative = Uint32 Function(
+    IntPtr hPrinter, Uint32 level, Pointer<_DocInfo1W> pDocInfo);
+typedef _StartDocPrinterWDart = int Function(
+    int hPrinter, int level, Pointer<_DocInfo1W> pDocInfo);
+
+typedef _EndDocPrinterNative = Int32 Function(IntPtr hPrinter);
+typedef _EndDocPrinterDart = int Function(int hPrinter);
+
+typedef _StartPagePrinterNative = Int32 Function(IntPtr hPrinter);
+typedef _StartPagePrinterDart = int Function(int hPrinter);
+
+typedef _EndPagePrinterNative = Int32 Function(IntPtr hPrinter);
+typedef _EndPagePrinterDart = int Function(int hPrinter);
+
+typedef _WritePrinterNative = Int32 Function(
+    IntPtr hPrinter, Pointer<Uint8> pBuf, Uint32 cbBuf, Pointer<Uint32> pcWritten);
+typedef _WritePrinterDart = int Function(
+    int hPrinter, Pointer<Uint8> pBuf, int cbBuf, Pointer<Uint32> pcWritten);
+
+Pointer<Uint16> _allocUtf16(
+  int heap,
+  _HeapAllocDart heapAlloc,
+  String value,
+) {
+  final units = value.codeUnits;
+  final ptr = heapAlloc(heap, 8, (units.length + 1) * 2).cast<Uint16>();
+  for (var i = 0; i < units.length; i++) {
+    ptr[i] = units[i];
+  }
+  ptr[units.length] = 0;
+  return ptr;
+}
+
+bool _sendRawBytesViaWinSpoolFfi(String printerName, Uint8List bytes) {
+  if (!Platform.isWindows || printerName.trim().isEmpty || bytes.isEmpty) {
+    return false;
+  }
+  try {
+    final kernel32 = DynamicLibrary.open('kernel32.dll');
+    final winspool = DynamicLibrary.open('winspool.drv');
+    final getProcessHeap = kernel32
+        .lookupFunction<_GetProcessHeapNative, _GetProcessHeapDart>('GetProcessHeap');
+    final heapAlloc =
+        kernel32.lookupFunction<_HeapAllocNative, _HeapAllocDart>('HeapAlloc');
+    final heapFree =
+        kernel32.lookupFunction<_HeapFreeNative, _HeapFreeDart>('HeapFree');
+
+    final openPrinterW = winspool
+        .lookupFunction<_OpenPrinterWNative, _OpenPrinterWDart>('OpenPrinterW');
+    final closePrinter = winspool
+        .lookupFunction<_ClosePrinterNative, _ClosePrinterDart>('ClosePrinter');
+    final startDocPrinterW = winspool
+        .lookupFunction<_StartDocPrinterWNative, _StartDocPrinterWDart>('StartDocPrinterW');
+    final endDocPrinter = winspool
+        .lookupFunction<_EndDocPrinterNative, _EndDocPrinterDart>('EndDocPrinter');
+    final startPagePrinter = winspool
+        .lookupFunction<_StartPagePrinterNative, _StartPagePrinterDart>('StartPagePrinter');
+    final endPagePrinter = winspool
+        .lookupFunction<_EndPagePrinterNative, _EndPagePrinterDart>('EndPagePrinter');
+    final writePrinter = winspool
+        .lookupFunction<_WritePrinterNative, _WritePrinterDart>('WritePrinter');
+
+    final heap = getProcessHeap();
+    final namePtr = _allocUtf16(heap, heapAlloc, printerName.trim());
+    final docNamePtr = _allocUtf16(heap, heapAlloc, 'RAW_PULSE');
+    final dataTypePtr = _allocUtf16(heap, heapAlloc, 'RAW');
+    final handlePtr = heapAlloc(heap, 8, sizeOf<IntPtr>()).cast<IntPtr>();
+    final docInfoPtr = heapAlloc(heap, 8, sizeOf<_DocInfo1W>()).cast<_DocInfo1W>();
+    final dataPtr = heapAlloc(heap, 8, bytes.length).cast<Uint8>();
+    final writtenPtr = heapAlloc(heap, 8, 4).cast<Uint32>();
+
+    var hPrinter = 0;
+    try {
+      if (openPrinterW(namePtr, handlePtr, nullptr) == 0) {
+        _log('FFI OpenPrinterW failed for "$printerName"');
+        return false;
+      }
+      hPrinter = handlePtr.value;
+      if (hPrinter == 0) return false;
+
+      docInfoPtr.ref
+        ..pDocName = docNamePtr
+        ..pOutputFile = nullptr
+        ..pDataType = dataTypePtr;
+
+      final jobId = startDocPrinterW(hPrinter, 1, docInfoPtr);
+      if (jobId == 0) {
+        _log('FFI StartDocPrinterW failed for "$printerName"');
+        return false;
+      }
+      try {
+        if (startPagePrinter(hPrinter) == 0) {
+          _log('FFI StartPagePrinter failed for "$printerName"');
+          return false;
+        }
+        try {
+          dataPtr.asTypedList(bytes.length).setAll(0, bytes);
+          final ok = writePrinter(hPrinter, dataPtr, bytes.length, writtenPtr) != 0;
+          final written = writtenPtr.value;
+          _log('FFI RAW kick for "$printerName": ok=$ok written=$written/${bytes.length}');
+          return ok && written == bytes.length;
+        } finally {
+          endPagePrinter(hPrinter);
+        }
+      } finally {
+        endDocPrinter(hPrinter);
+      }
+    } finally {
+      if (hPrinter != 0) {
+        closePrinter(hPrinter);
+      }
+      heapFree(heap, 0, namePtr.cast());
+      heapFree(heap, 0, docNamePtr.cast());
+      heapFree(heap, 0, dataTypePtr.cast());
+      heapFree(heap, 0, handlePtr.cast());
+      heapFree(heap, 0, docInfoPtr.cast());
+      heapFree(heap, 0, dataPtr.cast());
+      heapFree(heap, 0, writtenPtr.cast());
+    }
+  } catch (e) {
+    _log('FFI RAW kick exception for "$printerName": $e');
+    return false;
+  }
+}
+
 /// Send raw bytes (ESC/POS) directly to Windows printer spooler via winspool.drv
 Future<bool> _sendRawBytesToPrinter(String printerName, Uint8List bytes) async {
+  // Fast path: direct Win32 FFI (< 10ms, zero PowerShell/csc.exe compile lag)
+  if (Platform.isWindows && _sendRawBytesViaWinSpoolFfi(printerName, bytes)) {
+    return true;
+  }
+
   final tempDir = Directory.systemTemp;
   final tempFile = File('${tempDir.path}\\qore_raw_${DateTime.now().millisecondsSinceEpoch}.bin');
 

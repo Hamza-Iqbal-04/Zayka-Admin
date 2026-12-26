@@ -311,9 +311,12 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Row(
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Text(
+                          const Text(
                             'QoreHardware Agent Connected',
                             style: TextStyle(
                               fontSize: 13.5,
@@ -321,14 +324,47 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                               color: Color(0xFF10B981),
                             ),
                           ),
-                          SizedBox(width: 6),
-                          Icon(Icons.check_circle_rounded,
+                          const Icon(Icons.check_circle_rounded,
                               size: 14, color: Color(0xFF10B981)),
+                          if (printerService.agentVersion != null &&
+                              printerService.agentVersion!.isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: (printerService.isAgentLegacy
+                                        ? Colors.orange
+                                        : const Color(0xFF10B981))
+                                    .withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: (printerService.isAgentLegacy
+                                          ? Colors.orange
+                                          : const Color(0xFF10B981))
+                                      .withValues(alpha: 0.45),
+                                ),
+                              ),
+                              child: Text(
+                                printerService.isAgentLegacy
+                                    ? 'v${printerService.agentVersion} • Update Recommended'
+                                    : 'v${printerService.agentVersion}',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: printerService.isAgentLegacy
+                                      ? Colors.orange.shade800
+                                      : const Color(0xFF10B981),
+                                ),
+                              ),
+                            ),
                         ],
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Thermal printing and Electronic Cash Drawer are ACTIVE on this device. KOTs and Receipts print silently, and cash drawer kick is enabled.',
+                        printerService.agentVersion != null &&
+                                printerService.agentVersion!.isNotEmpty
+                            ? 'QoreHardware v${printerService.agentVersion} active on this device. KOTs and Receipts print silently, and cash drawer kick is enabled.'
+                            : 'Thermal printing and Electronic Cash Drawer are ACTIVE on this device. KOTs and Receipts print silently, and cash drawer kick is enabled.',
                         style: TextStyle(
                           fontSize: 12,
                           color: colors.textSecondary,

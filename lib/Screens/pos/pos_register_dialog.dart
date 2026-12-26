@@ -93,9 +93,13 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
       duration: const Duration(milliseconds: 600),
     );
     _syncSelectedDenomController();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || _staleSession != null) return;
       final config = PrinterConfigService.instance;
+      if (!config.isLoaded) {
+        await config.initialize();
+      }
+      if (!mounted || _staleSession != null) return;
       if (config.autoKickDrawerOnRegister) {
         unawaited(_kickDrawerForOpening(silentOnSuccess: true));
       }

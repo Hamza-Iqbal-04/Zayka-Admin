@@ -1,8 +1,8 @@
 {
-  "buildId": "20261226183111",
+  "buildId": "20261226192541",
   "version": "1.2.1+1",
-  "publishedAt": "2026-12-26T18:31:11.609Z",
-  "minSupportedBuildId": "20261226183111",
+  "publishedAt": "2026-12-26T19:25:41.367Z",
+  "minSupportedBuildId": "20261226192541",
   "updateMode": "defer_until_safe_checkpoint",
-  "message": "QoreHardware v2.3.0 + zero-clip receipt spooler (vertical slicing + custom roll height + 250mm pagination + FIFO queue + 30s timeout)"
+  "message": "Z-Report single continuous sheet + instant FFI cash drawer kick (QoreHardware v2.3.1) + agent version badge in Printer Settings"
 }
