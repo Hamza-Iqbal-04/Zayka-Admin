@@ -1,8 +1,8 @@
 {
-  "buildId": "20261226171350",
+  "buildId": "20261226180429",
   "version": "1.2.1+1",
-  "publishedAt": "2026-12-26T17:13:50.749Z",
-  "minSupportedBuildId": "20261226171350",
+  "publishedAt": "2026-12-26T18:04:29.164Z",
+  "minSupportedBuildId": "20261226180429",
   "updateMode": "defer_until_safe_checkpoint",
-  "message": "Kiosk pre-pay add-on KOT fix, 280mm receipt/KOT pagination, offline KOT fast-path, vault limit 300"
+  "message": "HOTFIX: stop infinite receipt print loop (spooler pageIndex fix + single-page legacy agent guard + 15s debounce)"
 }

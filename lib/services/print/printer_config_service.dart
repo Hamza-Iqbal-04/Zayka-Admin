@@ -172,6 +172,7 @@ class PrinterConfigService extends ChangeNotifier {
   // QoreHardware Agent Integration (Printers & Physical Peripherals)
   static const String kDefaultAgentUrl = 'http://127.0.0.1:18888';
   bool _isAgentConnected = false;
+  bool _agentMultiPageSafe = false;
   List<String> _agentPrinters = [];
   final Map<String, bool> _agentPrinterOnlineStatus = {};
   bool _disposed = false;
@@ -188,6 +189,7 @@ class PrinterConfigService extends ChangeNotifier {
   bool get isLoading => _isLoadingPrinters;
   List<Printer> get printers => List.unmodifiable(_printers);
   bool get isAgentConnected => _isAgentConnected;
+  bool get isAgentMultiPageSafe => _agentMultiPageSafe;
   List<String> get agentPrinters => List.unmodifiable(_agentPrinters);
   String get agentUrl => kDefaultAgentUrl;
   String? get receiptPrinterName => _receiptPrinterName;
@@ -469,8 +471,16 @@ class PrinterConfigService extends ChangeNotifier {
           .timeout(const Duration(seconds: 2));
 
       if (response.statusCode == 200) {
+        bool multiPageSafe = false;
+        try {
+          final body = jsonDecode(response.body);
+          if (body is Map && body['multiPageSafe'] == true) {
+            multiPageSafe = true;
+          }
+        } catch (_) {}
         final wasDisconnected = !_isAgentConnected;
         _isAgentConnected = true;
+        _agentMultiPageSafe = multiPageSafe;
         _connectedHealthTicks++;
         if (wasDisconnected) {
           _connectedHealthTicks = 0;
@@ -489,6 +499,7 @@ class PrinterConfigService extends ChangeNotifier {
 
     if (_isAgentConnected) {
       _isAgentConnected = false;
+      _agentMultiPageSafe = false;
       _connectedHealthTicks = 0;
       notifyListeners();
       _scheduleNextHealthCheck();

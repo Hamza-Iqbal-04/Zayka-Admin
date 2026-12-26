@@ -91,7 +91,19 @@ class PrintingService {
   // 2-second polling timer and the notification 15s timer cannot both fire
   // a KOT after the POS-submit print already ran.
   static const Duration defaultKotDebounceWindow = Duration(seconds: 60);
-  static const Duration defaultReceiptDebounceWindow = Duration(seconds: 4);
+  static const Duration defaultReceiptDebounceWindow = Duration(seconds: 15);
+
+  static bool _canUseMultiPageForPrint(bool? allowMultiPage) {
+    if (allowMultiPage != null) return allowMultiPage;
+    final config = PrinterConfigService.instance;
+    // Never emit 2+ page PDFs to a legacy QoreHardware agent that does not
+    // explicitly advertise multiPageSafe: true (older qore_spooler.ps1 had a
+    // PowerShell $pageIndex scoping bug causing an infinite page-1 print loop).
+    if (config.isAgentConnected && !config.isAgentMultiPageSafe) {
+      return false;
+    }
+    return true;
+  }
 
   /// Key format: KOT_{orderId}_R{round}
   static String getKotJobKey(String orderId, {int? round}) {
@@ -1037,6 +1049,7 @@ class PrintingService {
     bool isDuplicate = false,
     ThermalPaperSize paperSize = ThermalPaperSize.roll80,
     PdfPageFormat? format,
+    bool? allowMultiPage,
   }) async {
     await _loadAssets();
     final is58 = paperSize == ThermalPaperSize.roll58;
@@ -1061,6 +1074,7 @@ class PrintingService {
       logoImage: _assetLogoImage(),
       pageFormat: pageFormat,
       is58: is58,
+      allowMultiPage: allowMultiPage,
     );
   }
 
@@ -1070,6 +1084,7 @@ class PrintingService {
     required pw.ImageProvider? logoImage,
     required PdfPageFormat pageFormat,
     required bool is58,
+    bool? allowMultiPage,
   }) async {
     final arabicFont = _cachedArabicFont;
     final boldFont = _cachedBoldFont ?? pw.Font.helveticaBold();
@@ -2062,8 +2077,11 @@ class PrintingService {
       final singlePageBytes = await renderDocument(paginate: false);
       final heightMm = _extractFirstPageHeightMm(singlePageBytes);
       // Guard against Windows/thermal driver single-page clipping (~297mm cap):
-      // long receipts automatically paginate cleanly across 280mm pages.
-      if (heightMm != null && heightMm > 280.0) {
+      // long receipts automatically paginate cleanly across 280mm pages when
+      // safe for the active print target; legacy agents receive 1 continuous page.
+      if (_canUseMultiPageForPrint(allowMultiPage) &&
+          heightMm != null &&
+          heightMm > 280.0) {
         return renderDocument(paginate: true);
       }
       return singlePageBytes;
@@ -3526,7 +3544,9 @@ class PrintingService {
         if (effectivePageFormat.height.isInfinite) {
           final singlePageBytes = await renderKot(paginate: false);
           final heightMm = _extractFirstPageHeightMm(singlePageBytes);
-          if (heightMm != null && heightMm > 280.0) {
+          if (_canUseMultiPageForPrint(null) &&
+              heightMm != null &&
+              heightMm > 280.0) {
             return renderKot(paginate: true);
           }
           return singlePageBytes;
@@ -4053,7 +4073,9 @@ class PrintingService {
         if (effectivePageFormat.height.isInfinite) {
           final singlePageBytes = await renderBulkKot(paginate: false);
           final heightMm = _extractFirstPageHeightMm(singlePageBytes);
-          if (heightMm != null && heightMm > 280.0) {
+          if (_canUseMultiPageForPrint(null) &&
+              heightMm != null &&
+              heightMm > 280.0) {
             return renderBulkKot(paginate: true);
           }
           return singlePageBytes;

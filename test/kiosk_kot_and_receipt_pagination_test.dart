@@ -161,6 +161,29 @@ void main() {
       }
     });
 
+    test('long 25-item receipt stays on 1 continuous page when allowMultiPage is false', () async {
+      final bytes = await PrintingService.buildOrderReceiptPdfBytes(
+        order: buildOrder(25),
+        orderId: 'ord_long_single_page',
+        paperSize: ThermalPaperSize.roll80,
+        allowMultiPage: false,
+      );
+
+      expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+      expect(_countPdfPages(bytes), 1,
+          reason: 'Legacy QoreHardware agents must receive strictly 1 page to avoid spooler loops');
+      final heights = _pageHeightsMm(bytes);
+      expect(heights, isNotEmpty);
+      expect(heights.first, greaterThan(280.0));
+    });
+
+    test('defaultReceiptDebounceWindow is at least 15 seconds', () {
+      expect(
+        PrintingService.defaultReceiptDebounceWindow,
+        greaterThanOrEqualTo(const Duration(seconds: 15)),
+      );
+    });
+
     test('buildOrderReceiptPdfBytes with explicit finite format respects format', () async {
       final bytes = await PrintingService.buildOrderReceiptPdfBytes(
         order: buildOrder(5),

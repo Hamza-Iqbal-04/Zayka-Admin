@@ -70,6 +70,7 @@ class ZReportService {
     String? notes,
     List<PosCashMovement>? cashMovements,
     PdfPageFormat? format,
+    bool? allowMultiPage,
   }) async {
     await _loadFonts();
     final config = PrinterConfigService.instance;
@@ -1033,10 +1034,15 @@ class ZReportService {
     if (pageFormat.height.isInfinite) {
       final singlePageBytes = await renderDocument(paginate: false);
       final heightMm = _extractFirstPageHeightMm(singlePageBytes);
+      // Never emit 2+ page PDFs to a legacy QoreHardware agent that does not
+      // explicitly advertise multiPageSafe: true (older qore_spooler.ps1 had a
+      // PowerShell $pageIndex scoping bug causing an infinite page-1 print loop).
+      final canMultiPage = allowMultiPage ??
+          !(config.isAgentConnected && !config.isAgentMultiPageSafe);
       // Guard against Windows/thermal driver single-page clipping (~297mm cap):
       // extreme shifts with many cash movements/notes automatically paginate
       // across 280mm pages instead of losing the breakdown/signatures.
-      if (heightMm != null && heightMm > 280.0) {
+      if (canMultiPage && heightMm != null && heightMm > 280.0) {
         return renderDocument(paginate: true);
       }
       return singlePageBytes;

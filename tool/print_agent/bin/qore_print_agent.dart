@@ -86,6 +86,7 @@ void _handleRequest(HttpRequest request) async {
         'service': kServiceName,
         'version': kAgentVersion,
         'platform': Platform.operatingSystem,
+        'multiPageSafe': true,
       });
       return;
     }
