@@ -162,9 +162,15 @@ class KioskImageCacheManager {
   }
 }
 
-/// Web image wrapper that hides `WebHtmlElementStrategy.fallback` DOM `<img>`
-/// platform views while a dialog or bottom sheet covers the enclosing route.
-/// Prevents platform views from bleeding above CanvasKit modal overlays.
+/// Web image wrapper:
+/// - For CORS-enabled hosts (Firebase Storage / Google Cloud Storage / Google
+///   CDNs — now configured via `storage_cors.json`), renders with
+///   `WebHtmlElementStrategy.never` directly on Flutter Web's GPU canvas so
+///   images stay **visible and smoothly dimmed** behind dialogs/bottom sheets,
+///   never poke above modals, and scroll at full 120Hz on iPad Pro.
+/// - For any unknown third-party host that may lack CORS headers, falls back to
+///   `WebHtmlElementStrategy.fallback` and hides the DOM `<img>` view while a
+///   modal covers the enclosing route so it can never bleed over popups.
 class _WebModalSafeNetworkImage extends StatelessWidget {
   final String url;
   final double? width;
@@ -182,15 +188,29 @@ class _WebModalSafeNetworkImage extends StatelessWidget {
     this.errorWidget,
   });
 
+  static bool _isCorsCanvasHost(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null) return false;
+    final host = uri.host.toLowerCase();
+    return host == 'firebasestorage.googleapis.com' ||
+        host == 'storage.googleapis.com' ||
+        host.endsWith('.firebasestorage.app') ||
+        host.endsWith('.appspot.com') ||
+        host.endsWith('.googleusercontent.com');
+  }
+
   @override
   Widget build(BuildContext context) {
-    final route = ModalRoute.of(context);
-    final isRouteCurrent = route?.isCurrent ?? true;
-    if (!isRouteCurrent) {
-      return KioskImageCacheManager._buildFallback(
-        width: width,
-        height: height,
-      );
+    final useCanvasOnly = _isCorsCanvasHost(url);
+    if (!useCanvasOnly) {
+      final route = ModalRoute.of(context);
+      final isRouteCurrent = route?.isCurrent ?? true;
+      if (!isRouteCurrent) {
+        return KioskImageCacheManager._buildFallback(
+          width: width,
+          height: height,
+        );
+      }
     }
 
     final w = width;
@@ -212,7 +232,9 @@ class _WebModalSafeNetworkImage extends StatelessWidget {
         fit: fit,
         filterQuality: FilterQuality.low,
         gaplessPlayback: true,
-        webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+        webHtmlElementStrategy: useCanvasOnly
+            ? WebHtmlElementStrategy.never
+            : WebHtmlElementStrategy.fallback,
         loadingBuilder: (_, widget, progress) {
           if (progress == null) return widget;
           return placeholder ??

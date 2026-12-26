@@ -4,7 +4,7 @@
 // load fresh while menu/category/banner images stay persistently cached on
 // disk across category switches and reloads (Chrome, Safari, iPadOS).
 
-const CACHE_NAME = 'chowking-kiosk-images-v2';
+const CACHE_NAME = 'chowking-kiosk-images-v3';
 const MAX_ENTRIES = 350;
 
 const IMAGE_HOSTS = [
