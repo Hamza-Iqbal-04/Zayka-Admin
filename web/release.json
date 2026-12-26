@@ -1,8 +1,8 @@
 {
-  "buildId": "20261226180429",
+  "buildId": "20261226183111",
   "version": "1.2.1+1",
-  "publishedAt": "2026-12-26T18:04:29.164Z",
-  "minSupportedBuildId": "20261226180429",
+  "publishedAt": "2026-12-26T18:31:11.609Z",
+  "minSupportedBuildId": "20261226183111",
   "updateMode": "defer_until_safe_checkpoint",
-  "message": "HOTFIX: stop infinite receipt print loop (spooler pageIndex fix + single-page legacy agent guard + 15s debounce)"
+  "message": "QoreHardware v2.3.0 + zero-clip receipt spooler (vertical slicing + custom roll height + 250mm pagination + FIFO queue + 30s timeout)"
 }

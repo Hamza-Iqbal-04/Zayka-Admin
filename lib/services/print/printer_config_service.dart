@@ -173,6 +173,8 @@ class PrinterConfigService extends ChangeNotifier {
   static const String kDefaultAgentUrl = 'http://127.0.0.1:18888';
   bool _isAgentConnected = false;
   bool _agentMultiPageSafe = false;
+  bool _agentSliceSafe = false;
+  String? _agentVersion;
   List<String> _agentPrinters = [];
   final Map<String, bool> _agentPrinterOnlineStatus = {};
   bool _disposed = false;
@@ -190,6 +192,9 @@ class PrinterConfigService extends ChangeNotifier {
   List<Printer> get printers => List.unmodifiable(_printers);
   bool get isAgentConnected => _isAgentConnected;
   bool get isAgentMultiPageSafe => _agentMultiPageSafe;
+  bool get isAgentSliceSafe => _agentSliceSafe;
+  String? get agentVersion => _agentVersion;
+  bool get isAgentLegacy => _isAgentConnected && !_agentMultiPageSafe;
   List<String> get agentPrinters => List.unmodifiable(_agentPrinters);
   String get agentUrl => kDefaultAgentUrl;
   String? get receiptPrinterName => _receiptPrinterName;
@@ -472,17 +477,27 @@ class PrinterConfigService extends ChangeNotifier {
 
       if (response.statusCode == 200) {
         bool multiPageSafe = false;
+        bool sliceSafe = false;
+        String? version;
         try {
           final body = jsonDecode(response.body);
-          if (body is Map && body['multiPageSafe'] == true) {
-            multiPageSafe = true;
+          if (body is Map) {
+            multiPageSafe = body['multiPageSafe'] == true;
+            sliceSafe = body['sliceSafe'] == true;
+            final rawVersion = body['version']?.toString().trim();
+            if (rawVersion != null && rawVersion.isNotEmpty) {
+              version = rawVersion;
+            }
           }
         } catch (_) {}
         final wasDisconnected = !_isAgentConnected;
+        final versionChanged = _agentVersion != version;
         _isAgentConnected = true;
         _agentMultiPageSafe = multiPageSafe;
+        _agentSliceSafe = sliceSafe;
+        _agentVersion = version;
         _connectedHealthTicks++;
-        if (wasDisconnected) {
+        if (wasDisconnected || versionChanged) {
           _connectedHealthTicks = 0;
           notifyListeners();
           unawaited(refreshAgentPrinters());
@@ -500,6 +515,8 @@ class PrinterConfigService extends ChangeNotifier {
     if (_isAgentConnected) {
       _isAgentConnected = false;
       _agentMultiPageSafe = false;
+      _agentSliceSafe = false;
+      _agentVersion = null;
       _connectedHealthTicks = 0;
       notifyListeners();
       _scheduleNextHealthCheck();
@@ -588,9 +605,14 @@ class PrinterConfigService extends ChangeNotifier {
             headers: {'Content-Type': 'application/json'},
             body: payload,
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 30));
 
-      return response.statusCode == 200;
+      if (response.statusCode != 200) {
+        debugPrint(
+            '⚠️ [PrinterConfigService] Agent /print returned ${response.statusCode}: ${response.body}');
+        return false;
+      }
+      return true;
     } catch (e) {
       debugPrint('⚠️ [PrinterConfigService] Print via agent failed: $e');
       return false;

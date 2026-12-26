@@ -1013,7 +1013,7 @@ class ZReportService {
         final targetFormat = pageFormat.height.isInfinite
             ? PdfPageFormat(
                 pageFormat.width,
-                280.0 * PdfPageFormat.mm,
+                250.0 * PdfPageFormat.mm,
                 marginLeft: hMargin,
                 marginRight: hMargin,
                 marginTop: 4,
@@ -1042,7 +1042,7 @@ class ZReportService {
       // Guard against Windows/thermal driver single-page clipping (~297mm cap):
       // extreme shifts with many cash movements/notes automatically paginate
       // across 280mm pages instead of losing the breakdown/signatures.
-      if (canMultiPage && heightMm != null && heightMm > 280.0) {
+      if (canMultiPage && heightMm != null && heightMm > 250.0) {
         return renderDocument(paginate: true);
       }
       return singlePageBytes;

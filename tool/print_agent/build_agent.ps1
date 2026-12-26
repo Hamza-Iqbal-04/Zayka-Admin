@@ -17,6 +17,15 @@ if (-not (Test-Path $webDownloadDir)) {
     New-Item -ItemType Directory -Path $webDownloadDir -Force | Out-Null
 }
 
+Write-Host "Syncing latest qore_spooler.ps1..." -ForegroundColor Cyan
+$binSpooler = Join-Path $scriptDir "bin\qore_spooler.ps1"
+$distSpooler = Join-Path $outputDir "qore_spooler.ps1"
+$webSpooler = Join-Path $webDownloadDir "qore_spooler.ps1"
+if (Test-Path $binSpooler) {
+    Copy-Item -Path $binSpooler -Destination $distSpooler -Force
+    Copy-Item -Path $binSpooler -Destination $webSpooler -Force
+}
+
 Write-Host "Compiling Dart executable: $sourceFile -> $outputExe"
 dart compile exe $sourceFile -o $outputExe
 
@@ -28,7 +37,12 @@ if ($LASTEXITCODE -eq 0) {
 
     Write-Host "Build Successful: $outputExe" -ForegroundColor Green
     Copy-Item -Path $outputExe -Destination $webDownloadExe -Force
-    Copy-Item -Path $installerBat -Destination (Join-Path $outputDir "Install-QoreHardware.bat") -Force
+    $distBat = Join-Path $outputDir "Install-QoreHardware.bat"
+    if (Test-Path $distBat) {
+        Copy-Item -Path $distBat -Destination $installerBat -Force
+    } elseif (Test-Path $installerBat) {
+        Copy-Item -Path $installerBat -Destination $distBat -Force
+    }
 
     # Package QoreHardware-Setup.zip for web downloads
     $zipPath = Join-Path $webDownloadDir "QoreHardware-Setup.zip"
@@ -38,8 +52,18 @@ if ($LASTEXITCODE -eq 0) {
     if (Test-Path $spoolerPs1) { $zipFiles += $spoolerPs1 }
     Compress-Archive -Path $zipFiles -DestinationPath $zipPath -Force
 
+    # Also refresh QorePrint-Setup.zip spooler so legacy downloads never carry buggy script
+    $qorePrintZip = Join-Path $webDownloadDir "QorePrint-Setup.zip"
+    $qorePrintExe = Join-Path $webDownloadDir "QorePrint.exe"
+    $qorePrintBat = Join-Path $webDownloadDir "Install-QorePrint.bat"
+    if ((Test-Path $qorePrintExe) -and (Test-Path $qorePrintBat) -and (Test-Path $spoolerPs1)) {
+        if (Test-Path $qorePrintZip) { Remove-Item $qorePrintZip -Force }
+        Compress-Archive -Path @($qorePrintExe, $qorePrintBat, $spoolerPs1) -DestinationPath $qorePrintZip -Force
+    }
+
     Write-Host "Copied to Web Downloads: $webDownloadExe" -ForegroundColor Green
     Write-Host "Packaged Setup Zip: $zipPath" -ForegroundColor Green
 } else {
     Write-Host "Build Failed!" -ForegroundColor Red
+    exit 1
 }

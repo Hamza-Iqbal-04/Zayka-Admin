@@ -42,6 +42,10 @@ reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "QoreHardware" /
 
 :: Start clean silent background instance
 start "" wscript.exe "%INSTALL_DIR%\run_silent.vbs"
+ping 127.0.0.1 -n 3 >nul 2>&1
+
+:: Verify health endpoint responds
+powershell -NoProfile -NonInteractive -Command "try { $r = Invoke-RestMethod http://127.0.0.1:18888/health -TimeoutSec 4; Write-Host ('[OK] QoreHardware v' + $r.version + ' multiPageSafe=' + $r.multiPageSafe + ' sliceSafe=' + $r.sliceSafe) } catch { Write-Host '[WARN] Agent did not answer /health yet. Wait 5 seconds and refresh POS.' }"
 
 echo.
 echo ====================================================

@@ -698,12 +698,13 @@ class PrintingService {
   static double? _extractFirstPageHeightMm(Uint8List pdfBytes) {
     final latin = String.fromCharCodes(pdfBytes);
     final match = RegExp(
-      r'/MediaBox\s*\[\s*[\d.-]+\s+[\d.-]+\s+([\d.]+)\s+([\d.]+)\s*\]',
+      r'/MediaBox\s*\[\s*([\d.-]+)\s+([\d.-]+)\s+([\d.]+)\s+([\d.]+)\s*\]',
     ).firstMatch(latin);
     if (match == null) return null;
-    final heightPt = double.tryParse(match.group(2) ?? '');
-    if (heightPt == null) return null;
-    return heightPt * 25.4 / 72.0;
+    final y0 = double.tryParse(match.group(2) ?? '') ?? 0.0;
+    final y1 = double.tryParse(match.group(4) ?? '');
+    if (y1 == null) return null;
+    return (y1 - y0).abs() * 25.4 / 72.0;
   }
 
   /// Resolves which KOT ticket type & items should be printed.
@@ -2054,7 +2055,7 @@ class PrintingService {
         final targetFormat = pageFormat.height.isInfinite
             ? PdfPageFormat(
                 pageFormat.width,
-                280.0 * PdfPageFormat.mm,
+                250.0 * PdfPageFormat.mm,
                 marginLeft: receiptMargin.left,
                 marginRight: receiptMargin.right,
                 marginTop: receiptMargin.top,
@@ -2081,7 +2082,7 @@ class PrintingService {
       // safe for the active print target; legacy agents receive 1 continuous page.
       if (_canUseMultiPageForPrint(allowMultiPage) &&
           heightMm != null &&
-          heightMm > 280.0) {
+          heightMm > 250.0) {
         return renderDocument(paginate: true);
       }
       return singlePageBytes;
@@ -3522,7 +3523,7 @@ class PrintingService {
             final targetFormat = effectivePageFormat.height.isInfinite
                 ? PdfPageFormat(
                     effectivePageFormat.width,
-                    280.0 * PdfPageFormat.mm,
+                    250.0 * PdfPageFormat.mm,
                     marginLeft: kotMargin.left,
                     marginRight: kotMargin.right,
                     marginTop: kotMargin.top,
@@ -3546,7 +3547,7 @@ class PrintingService {
           final heightMm = _extractFirstPageHeightMm(singlePageBytes);
           if (_canUseMultiPageForPrint(null) &&
               heightMm != null &&
-              heightMm > 280.0) {
+              heightMm > 250.0) {
             return renderKot(paginate: true);
           }
           return singlePageBytes;
@@ -4051,7 +4052,7 @@ class PrintingService {
             final targetFormat = effectivePageFormat.height.isInfinite
                 ? PdfPageFormat(
                     effectivePageFormat.width,
-                    280.0 * PdfPageFormat.mm,
+                    250.0 * PdfPageFormat.mm,
                     marginLeft: kotMargin.left,
                     marginRight: kotMargin.right,
                     marginTop: kotMargin.top,
@@ -4075,7 +4076,7 @@ class PrintingService {
           final heightMm = _extractFirstPageHeightMm(singlePageBytes);
           if (_canUseMultiPageForPrint(null) &&
               heightMm != null &&
-              heightMm > 280.0) {
+              heightMm > 250.0) {
             return renderBulkKot(paginate: true);
           }
           return singlePageBytes;

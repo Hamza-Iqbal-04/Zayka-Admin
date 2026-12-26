@@ -5,8 +5,19 @@ import 'dart:io';
 import 'dart:typed_data';
 
 const int kAgentPort = 18888;
-const String kAgentVersion = '2.2.0';
+const String kAgentVersion = '2.3.0';
 const String kServiceName = 'QoreHardware';
+const int kMaxPrintPayloadBytes = 10 * 1024 * 1024; // 10 MB safety cap
+const Duration kSpoolerTimeout = Duration(seconds: 30);
+const Duration kPrintDedupWindow = Duration(seconds: 10);
+const Duration kPrinterCacheTtl = Duration(seconds: 8);
+const int kMaxLogSizeBytes = 2 * 1024 * 1024; // 2 MB log rotation
+
+int _printJobSeq = 0;
+Future<void> _printQueueTail = Future<void>.value();
+final Map<String, DateTime> _recentPrintSignatures = {};
+List<Map<String, dynamic>> _cachedPrinterDetails = const [];
+DateTime? _cachedPrinterDetailsAt;
 
 void _log(String line) {
   try {
@@ -14,6 +25,15 @@ void _log(String line) {
     final logDir = Directory(localAppData != null ? '$localAppData\\QoreHardware' : '.');
     if (!logDir.existsSync()) logDir.createSync(recursive: true);
     final logFile = File('${logDir.path}\\agent.log');
+    if (logFile.existsSync()) {
+      try {
+        if (logFile.lengthSync() > kMaxLogSizeBytes) {
+          final backup = File('${logDir.path}\\agent.log.old');
+          if (backup.existsSync()) backup.deleteSync();
+          logFile.renameSync(backup.path);
+        }
+      } catch (_) {}
+    }
     logFile.writeAsStringSync('[${DateTime.now().toIso8601String()}] $line\r\n', mode: FileMode.append);
   } catch (_) {}
 }
@@ -87,6 +107,7 @@ void _handleRequest(HttpRequest request) async {
         'version': kAgentVersion,
         'platform': Platform.operatingSystem,
         'multiPageSafe': true,
+        'sliceSafe': true,
       });
       return;
     }
@@ -104,11 +125,28 @@ void _handleRequest(HttpRequest request) async {
 
     if (request.method == 'POST' && path == '/print') {
       final body = await utf8.decodeStream(request);
-      final jsonMap = jsonDecode(body) as Map<String, dynamic>;
+      if (body.length > kMaxPrintPayloadBytes * 2) {
+        _sendJson(response, {
+          'status': 'error',
+          'message': 'Print payload exceeds maximum allowed size.',
+        }, status: HttpStatus.requestEntityTooLarge);
+        return;
+      }
+
+      Map<String, dynamic> jsonMap;
+      try {
+        jsonMap = jsonDecode(body) as Map<String, dynamic>;
+      } catch (e) {
+        _sendJson(response, {
+          'status': 'error',
+          'message': 'Invalid JSON payload: $e',
+        }, status: HttpStatus.badRequest);
+        return;
+      }
 
       final printerName = (jsonMap['printer'] as String? ?? '').trim();
       final pdfBase64 = jsonMap['pdfBase64'] as String?;
-      final jobName = jsonMap['jobName'] as String? ?? 'QorePrint_Job';
+      final jobName = (jsonMap['jobName'] as String? ?? 'QorePrint_Job').trim();
 
       if (printerName.isEmpty) {
         _sendJson(response, {
@@ -126,19 +164,43 @@ void _handleRequest(HttpRequest request) async {
         return;
       }
 
-      final pdfBytes = base64Decode(pdfBase64);
-      final success = await _printPdf(printerName: printerName, bytes: pdfBytes, jobName: jobName);
+      Uint8List pdfBytes;
+      try {
+        pdfBytes = base64Decode(pdfBase64);
+      } catch (e) {
+        _sendJson(response, {
+          'status': 'error',
+          'message': 'Invalid base64 PDF data: $e',
+        }, status: HttpStatus.badRequest);
+        return;
+      }
 
-      if (success) {
+      if (pdfBytes.isEmpty || pdfBytes.length > kMaxPrintPayloadBytes) {
+        _sendJson(response, {
+          'status': 'error',
+          'message': 'PDF size out of bounds (${pdfBytes.length} bytes).',
+        }, status: HttpStatus.requestEntityTooLarge);
+        return;
+      }
+
+      final printResult = await _enqueuePrintPdf(
+        printerName: printerName,
+        bytes: pdfBytes,
+        jobName: jobName.isEmpty ? 'QorePrint_Job' : jobName,
+      );
+
+      if (printResult['success'] == true) {
         _sendJson(response, {
           'status': 'ok',
           'message': 'Printed successfully to $printerName',
           'jobName': jobName,
+          ...printResult,
         });
       } else {
         _sendJson(response, {
           'status': 'error',
-          'message': 'Failed to print job to $printerName',
+          'message': printResult['message'] ?? 'Failed to print job to $printerName',
+          ...printResult,
         }, status: HttpStatus.internalServerError);
       }
       return;
@@ -280,11 +342,15 @@ void _handleRequest(HttpRequest request) async {
   }
 }
 
-void _sendJson(HttpResponse response, Map<String, dynamic> data, {int status = HttpStatus.ok}) {
-  response.statusCode = status;
-  response.headers.contentType = ContentType.json;
-  response.write(jsonEncode(data));
-  response.close();
+Future<void> _sendJson(HttpResponse response, Map<String, dynamic> data, {int status = HttpStatus.ok}) async {
+  try {
+    response.statusCode = status;
+    response.headers.contentType = ContentType.json;
+    response.write(jsonEncode(data));
+    await response.close();
+  } catch (e) {
+    _log('Notice: failed writing HTTP response: $e');
+  }
 }
 
 /// Automatically register in Windows Startup registry so agent starts 100% invisibly in background on boot
@@ -324,8 +390,14 @@ void _ensureWindowsStartup() {
   }
 }
 
-/// Get all installed Windows printers with real-time online/offline connection status
+/// Get all installed Windows printers with real-time online/offline connection status (8s cache + 5s timeout)
 Future<List<Map<String, dynamic>>> _getWindowsPrinterDetails() async {
+  if (_cachedPrinterDetailsAt != null &&
+      DateTime.now().difference(_cachedPrinterDetailsAt!) < kPrinterCacheTtl &&
+      _cachedPrinterDetails.isNotEmpty) {
+    return _cachedPrinterDetails;
+  }
+
   final list = <Map<String, dynamic>>[];
 
   if (Platform.isWindows) {
@@ -335,7 +407,7 @@ Future<List<Map<String, dynamic>>> _getWindowsPrinterDetails() async {
         '-NonInteractive',
         '-Command',
         'Get-CimInstance Win32_Printer | Select-Object Name, WorkOffline, PrinterStatus, PortName | ConvertTo-Json -Compress',
-      ]);
+      ]).timeout(const Duration(seconds: 5));
 
       if (result.exitCode == 0 && (result.stdout as String).trim().isNotEmpty) {
         final raw = jsonDecode((result.stdout as String).trim());
@@ -360,87 +432,193 @@ Future<List<Map<String, dynamic>>> _getWindowsPrinterDetails() async {
             });
           }
         }
+        if (list.isNotEmpty) {
+          _cachedPrinterDetails = list;
+          _cachedPrinterDetailsAt = DateTime.now();
+        }
       }
     } catch (e) {
       _log('Error querying Windows printer details: $e');
+      if (_cachedPrinterDetails.isNotEmpty) {
+        return _cachedPrinterDetails;
+      }
     }
   }
 
   return list;
 }
 
-/// Print PDF silently to target printer
-Future<bool> _printPdf({
+String _computePrintSignature(String printerName, String jobName, Uint8List bytes) {
+  final sampleLen = bytes.length > 64 ? 64 : bytes.length;
+  var hash = bytes.length;
+  for (var i = 0; i < sampleLen; i++) {
+    hash = ((hash * 31) + bytes[i]) & 0x7FFFFFFF;
+  }
+  if (bytes.length > 64) {
+    for (var i = bytes.length - 64; i < bytes.length; i++) {
+      hash = ((hash * 31) + bytes[i]) & 0x7FFFFFFF;
+    }
+  }
+  return '${printerName.toLowerCase()}|$jobName|${bytes.length}|$hash';
+}
+
+/// Serializes all print jobs through a single FIFO queue and drops exact duplicate retries within 10s.
+Future<Map<String, dynamic>> _enqueuePrintPdf({
+  required String printerName,
+  required Uint8List bytes,
+  required String jobName,
+}) {
+  final now = DateTime.now();
+  _recentPrintSignatures.removeWhere((_, ts) => now.difference(ts) > kPrintDedupWindow);
+  final sig = _computePrintSignature(printerName, jobName, bytes);
+  if (_recentPrintSignatures.containsKey(sig)) {
+    _log('Deduplicated duplicate print request for $printerName ($jobName, ${bytes.length} bytes)');
+    return Future.value({
+      'success': true,
+      'deduplicated': true,
+      'exitCode': 0,
+      'durationMs': 0,
+    });
+  }
+  _recentPrintSignatures[sig] = now;
+
+  final completer = Completer<Map<String, dynamic>>();
+  _printQueueTail = _printQueueTail.catchError((_) {}).then((_) async {
+    try {
+      final result = await _printPdf(
+        printerName: printerName,
+        bytes: bytes,
+        jobName: jobName,
+      );
+      if (result['success'] != true) {
+        _recentPrintSignatures.remove(sig);
+      }
+      completer.complete(result);
+    } catch (e) {
+      _recentPrintSignatures.remove(sig);
+      completer.complete({
+        'success': false,
+        'message': e.toString(),
+      });
+    }
+  });
+  return completer.future;
+}
+
+/// Print PDF silently to target printer with timeout and structured diagnostics
+Future<Map<String, dynamic>> _printPdf({
   required String printerName,
   required Uint8List bytes,
   required String jobName,
 }) async {
+  final sw = Stopwatch()..start();
   final tempDir = Directory.systemTemp;
-  final tempFile = File('${tempDir.path}\\qore_print_${DateTime.now().millisecondsSinceEpoch}.pdf');
+  final seq = ++_printJobSeq;
+  final tempFile = File(
+    '${tempDir.path}\\qore_print_${DateTime.now().microsecondsSinceEpoch}_$seq.pdf',
+  );
+  Process? proc;
 
   try {
     await tempFile.writeAsBytes(bytes, flush: true);
 
-    if (Platform.isWindows) {
-      final spoolerScriptPath = _ensureSpoolerScript();
-
-      final result = await Process.run('powershell', [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        spoolerScriptPath,
-        '-PrinterName',
-        printerName,
-        '-PdfPath',
-        tempFile.path,
-        '-JobName',
-        jobName,
-      ]);
-
-      print('Native Windows Spooler result for $printerName ($jobName): exitCode=${result.exitCode} | stdout=${result.stdout} | stderr=${result.stderr}');
-      return result.exitCode == 0;
+    if (!Platform.isWindows) {
+      return {
+        'success': false,
+        'message': 'Direct spooler printing is only supported on Windows.',
+      };
     }
 
-    return false;
+    final spoolerScriptPath = _ensureSpoolerScript();
+
+    proc = await Process.start('powershell', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      spoolerScriptPath,
+      '-PrinterName',
+      printerName,
+      '-PdfPath',
+      tempFile.path,
+      '-JobName',
+      jobName,
+    ]);
+
+    final stdoutFuture = utf8.decodeStream(proc.stdout);
+    final stderrFuture = utf8.decodeStream(proc.stderr);
+    int exitCode;
+    try {
+      exitCode = await proc.exitCode.timeout(kSpoolerTimeout);
+    } on TimeoutException {
+      _log('TIMEOUT: Spooler exceeded ${kSpoolerTimeout.inSeconds}s for $printerName ($jobName). Killing process.');
+      proc.kill(ProcessSignal.sigkill);
+      return {
+        'success': false,
+        'exitCode': -1,
+        'durationMs': sw.elapsedMilliseconds,
+        'message': 'Spooler timed out after ${kSpoolerTimeout.inSeconds}s.',
+      };
+    }
+
+    final stdoutStr = (await stdoutFuture).trim();
+    final stderrStr = (await stderrFuture).trim();
+    sw.stop();
+
+    _log('Spooler result for "$printerName" ($jobName, ${bytes.length}B): exitCode=$exitCode ms=${sw.elapsedMilliseconds} | stdout=$stdoutStr | stderr=$stderrStr');
+
+    return {
+      'success': exitCode == 0,
+      'exitCode': exitCode,
+      'durationMs': sw.elapsedMilliseconds,
+      if (stdoutStr.isNotEmpty) 'diagnostics': stdoutStr,
+      if (stderrStr.isNotEmpty && exitCode != 0) 'message': stderrStr,
+    };
   } catch (e) {
-    print('Print error: $e');
-    return false;
+    sw.stop();
+    _log('Print error for "$printerName" ($jobName): $e');
+    return {
+      'success': false,
+      'durationMs': sw.elapsedMilliseconds,
+      'message': e.toString(),
+    };
   } finally {
-    Future.delayed(const Duration(seconds: 15), () {
-      try {
-        if (tempFile.existsSync()) tempFile.deleteSync();
-      } catch (_) {}
-    });
+    try {
+      if (tempFile.existsSync()) tempFile.deleteSync();
+    } catch (_) {}
   }
 }
 
-/// Ensures the native Windows WinRT PDF GDI spooler script is extracted and available
+/// Ensures the native Windows WinRT PDF GDI spooler script is extracted and always up to date
 String _ensureSpoolerScript() {
-  final agentDir = File(Platform.resolvedExecutable).parent.path;
-  final scriptFile = File('$agentDir\\qore_spooler.ps1');
-
-  if (scriptFile.existsSync()) {
-    return scriptFile.path;
-  }
-
-  // Also check AppData directory
   final appData = Platform.environment['LOCALAPPDATA'] ?? Directory.systemTemp.path;
   final appDataDir = Directory('$appData\\QoreHardware');
   if (!appDataDir.existsSync()) {
     appDataDir.createSync(recursive: true);
   }
   final appDataScript = File('${appDataDir.path}\\qore_spooler.ps1');
-  if (!appDataScript.existsSync()) {
-    appDataScript.writeAsStringSync(_kSpoolerScriptContent);
+  try {
+    if (!appDataScript.existsSync() ||
+        appDataScript.readAsStringSync() != _kSpoolerScriptContent) {
+      appDataScript.writeAsStringSync(_kSpoolerScriptContent, flush: true);
+      _log('Updated spooler script at ${appDataScript.path} for agent v$kAgentVersion');
+    }
+    return appDataScript.path;
+  } catch (e) {
+    _log('Notice: could not refresh AppData spooler script: $e');
   }
-  return appDataScript.path;
+
+  final agentDir = File(Platform.resolvedExecutable).parent.path;
+  final scriptFile = File('$agentDir\\qore_spooler.ps1');
+  return scriptFile.path;
 }
 
 const String _kSpoolerScriptContent = r'''param(
     [Parameter(Mandatory=$true)][string]$PrinterName,
     [Parameter(Mandatory=$true)][string]$PdfPath,
-    [Parameter(Mandatory=$false)][string]$JobName = "QorePrint_Job"
+    [Parameter(Mandatory=$false)][string]$JobName = "QorePrint_Job",
+    [Parameter(Mandatory=$false)][string]$OutputFile = ""
 )
 
 Add-Type -AssemblyName "System.Runtime.WindowsRuntime"
@@ -452,79 +630,186 @@ Add-Type -AssemblyName System.Drawing
 function Await-AsyncOp($asyncOp, $type) {
     $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Length -eq 1 -and $_.GetParameters()[0].ParameterType.Name -like 'IAsyncOperation*' } | Select-Object -First 1
     $task = $asTask.MakeGenericMethod($type).Invoke($null, @($asyncOp))
-    $task.Wait()
+    if (-not $task.Wait(15000)) {
+        throw "WinRT async operation timed out."
+    }
     return $task.Result
 }
 
 function Await-AsyncAction($asyncAction) {
     $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Length -eq 1 -and $_.GetParameters()[0].ParameterType.Name -like 'IAsyncAction' } | Select-Object -First 1
     $task = $asTask.Invoke($null, @($asyncAction))
-    $task.Wait()
+    if (-not $task.Wait(15000)) {
+        throw "WinRT render action timed out."
+    }
 }
 
 $script:bitmaps = @()
 $script:streams = @()
+$script:naturalWidths = @()
 $script:pageIndex = 0
-$script:maxPages = 25
+$script:currentY = 0
+$script:slicesPrinted = 0
+$script:maxTotalPages = 25
+$script:lastBoundsW = 0
+$script:lastBoundsH = 0
+$script:lastPaperName = ""
+$script:doc = $null
+$script:sw = [System.Diagnostics.Stopwatch]::StartNew()
 
 try {
     $fullPath = [System.IO.Path]::GetFullPath($PdfPath)
+    if (-not (Test-Path -LiteralPath $fullPath)) {
+        throw "PDF file not found: $fullPath"
+    }
+
     $file = Await-AsyncOp ([Windows.Storage.StorageFile]::GetFileFromPathAsync($fullPath)) ([Windows.Storage.StorageFile])
     $pdfDoc = Await-AsyncOp ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file)) ([Windows.Data.Pdf.PdfDocument])
 
-    $pageLimit = [Math]::Min($pdfDoc.PageCount, $script:maxPages)
+    $pageLimit = [Math]::Min($pdfDoc.PageCount, $script:maxTotalPages)
     for ($i = 0; $i -lt $pageLimit; $i++) {
         $page = $pdfDoc.GetPage($i)
         $stream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
         $script:streams += $stream
 
+        $scaleFactor = 3.0
+        $destW = [double]$page.Size.Width * $scaleFactor
+        $destH = [double]$page.Size.Height * $scaleFactor
+        if ($destW -gt 2048.0) {
+            $ratio = 2048.0 / $destW
+            $destW *= $ratio
+            $destH *= $ratio
+        }
+        if ($destH -gt 8192.0) {
+            $ratio = 8192.0 / $destH
+            $destW *= $ratio
+            $destH *= $ratio
+        }
+
         $options = New-Object Windows.Data.Pdf.PdfPageRenderOptions
-        $options.DestinationWidth = [uint32]($page.Size.Width * 3.0)
-        $options.DestinationHeight = [uint32]($page.Size.Height * 3.0)
+        $options.DestinationWidth = [uint32][Math]::Max(1, [Math]::Round($destW))
+        $options.DestinationHeight = [uint32][Math]::Max(1, [Math]::Round($destH))
 
         Await-AsyncAction ($page.RenderToStreamAsync($stream, $options))
         $netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStream($stream)
         $bmp = New-Object System.Drawing.Bitmap($netStream)
         $script:bitmaps += $bmp
+        $script:naturalWidths += ([double]$page.Size.Width / 96.0 * 100.0)
     }
 
     if ($script:bitmaps.Count -eq 0) {
         throw "PDF rendered 0 pages."
     }
 
-    $script:pageIndex = 0
-    $doc = New-Object System.Drawing.Printing.PrintDocument
-    $doc.PrinterSettings.PrinterName = $PrinterName
-    $doc.DocumentName = $JobName
-    $doc.PrintController = New-Object System.Drawing.Printing.StandardPrintController
+    $script:doc = New-Object System.Drawing.Printing.PrintDocument
+    $script:doc.PrinterSettings.PrinterName = $PrinterName
+    if (-not $script:doc.PrinterSettings.IsValid) {
+        throw "Printer '$PrinterName' is invalid or not installed."
+    }
+    $script:doc.DocumentName = $JobName
+    $script:doc.OriginAtMargins = $false
+    $script:doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(0, 0, 0, 0)
+    $script:doc.PrintController = New-Object System.Drawing.Printing.StandardPrintController
 
-    $doc.add_PrintPage({
+    if (-not [string]::IsNullOrWhiteSpace($OutputFile)) {
+        $script:doc.PrinterSettings.PrintToFile = $true
+        $script:doc.PrinterSettings.PrintFileName = [System.IO.Path]::GetFullPath($OutputFile)
+    }
+
+    $defaultW = [int]$script:doc.DefaultPageSettings.Bounds.Width
+    $defaultH = [int]$script:doc.DefaultPageSettings.Bounds.Height
+    $script:lastPaperName = [string]$script:doc.DefaultPageSettings.PaperSize.PaperName
+    if ($script:bitmaps.Count -eq 1 -and $defaultW -gt 0 -and $defaultW -le 450) {
+        $bmp0 = $script:bitmaps[0]
+        $neededH = [int][Math]::Ceiling(($bmp0.Height * ($defaultW / [double]$bmp0.Width)) + 20)
+        if ($neededH -gt $defaultH -and $neededH -le 12598) {
+            try {
+                $customPaper = New-Object System.Drawing.Printing.PaperSize("QoreReceipt", $defaultW, $neededH)
+                $script:doc.DefaultPageSettings.PaperSize = $customPaper
+                $script:lastPaperName = "QoreReceipt(${defaultW}x${neededH})"
+            } catch {
+            }
+        }
+    }
+
+    $script:pageIndex = 0
+    $script:currentY = 0
+    $script:slicesPrinted = 0
+
+    $script:doc.add_PrintPage({
         param($sender, $e)
-        if ($script:pageIndex -ge $script:bitmaps.Count -or $script:pageIndex -ge $script:maxPages) {
+        if ($script:pageIndex -ge $script:bitmaps.Count -or $script:slicesPrinted -ge $script:maxTotalPages) {
             $e.HasMorePages = $false
             return
         }
 
-        $currentBmp = $script:bitmaps[$script:pageIndex]
+        $bmp = $script:bitmaps[$script:pageIndex]
+        $naturalW = $script:naturalWidths[$script:pageIndex]
 
-        $printWidth = $e.PageBounds.Width
-        $scale = $printWidth / $currentBmp.Width
-        $printHeight = $currentBmp.Height * $scale
+        $hmX = [double]$e.PageSettings.HardMarginX
+        $hmY = [double]$e.PageSettings.HardMarginY
+        $boundsW = [double]$e.PageBounds.Width
+        $boundsH = [double]$e.PageBounds.Height
+        $script:lastBoundsW = [int][Math]::Round($boundsW)
+        $script:lastBoundsH = [int][Math]::Round($boundsH)
+        $script:lastPaperName = [string]$e.PageSettings.PaperSize.PaperName
+
+        $availW = [Math]::Max(50.0, $boundsW - (2.0 * $hmX))
+        $availH = [Math]::Max(50.0, $boundsH - (2.0 * $hmY))
+
+        $printW = $availW
+        if ($availW -gt 450.0 -and $naturalW -gt 50.0 -and $naturalW -lt $availW) {
+            $printW = $naturalW
+        }
+
+        $scale = $printW / [double]$bmp.Width
+        $maxSrcSlice = [int][Math]::Floor($availH / $scale)
+        if ($maxSrcSlice -lt 1) {
+            $maxSrcSlice = $bmp.Height
+        }
+
+        $remaining = $bmp.Height - $script:currentY
+        $sliceSrcH = [int][Math]::Min($remaining, $maxSrcSlice)
+        if ($sliceSrcH -lt 1) {
+            $sliceSrcH = $remaining
+        }
+
+        $destH = [float]($sliceSrcH * $scale)
+        $srcRect = New-Object System.Drawing.Rectangle(0, $script:currentY, $bmp.Width, $sliceSrcH)
+        $destRect = New-Object System.Drawing.RectangleF([float]0.0, [float]0.0, [float]$printW, $destH)
 
         $e.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-        $e.Graphics.DrawImage($currentBmp, 0, 0, $printWidth, $printHeight)
+        $e.Graphics.DrawImage($bmp, $destRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
 
-        $script:pageIndex++
-        $e.HasMorePages = ($script:pageIndex -lt $script:bitmaps.Count -and $script:pageIndex -lt $script:maxPages)
+        $script:slicesPrinted++
+        $script:currentY += $sliceSrcH
+        if ($script:currentY -ge $bmp.Height) {
+            $script:pageIndex++
+            $script:currentY = 0
+        }
+
+        $e.HasMorePages = ($script:pageIndex -lt $script:bitmaps.Count -and $script:slicesPrinted -lt $script:maxTotalPages)
     })
 
-    $doc.Print()
-    Write-Output "PRINT_SUCCESS"
+    $script:doc.Print()
+    $script:sw.Stop()
+    $diag = [PSCustomObject]@{
+        pdfPages = $pdfDoc.PageCount
+        renderedPages = $script:bitmaps.Count
+        slicesPrinted = $script:slicesPrinted
+        paper = $script:lastPaperName
+        bounds = @($script:lastBoundsW, $script:lastBoundsH)
+        ms = $script:sw.ElapsedMilliseconds
+    } | ConvertTo-Json -Compress
+    Write-Output "PRINT_SUCCESS $diag"
     exit 0
 } catch {
     Write-Error $_
     exit 1
 } finally {
+    if ($null -ne $script:doc) {
+        try { $script:doc.Dispose() } catch {}
+    }
     foreach ($bmp in $script:bitmaps) {
         try { if ($null -ne $bmp) { $bmp.Dispose() } } catch {}
     }
@@ -850,34 +1135,41 @@ Future<bool> _sendRawBytesToPrinter(String printerName, Uint8List bytes) async {
   try {
     await tempFile.writeAsBytes(bytes, flush: true);
 
-    if (Platform.isWindows) {
-      final rawScriptPath = _ensureRawSpoolerScript();
-      final result = await Process.run('powershell', [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        rawScriptPath,
-        '-PrinterName',
-        printerName,
-        '-FilePath',
-        tempFile.path,
-      ]);
-
-      _log('Raw print result for $printerName: exitCode=${result.exitCode} | stdout=${result.stdout} | stderr=${result.stderr}');
-      return result.exitCode == 0;
+    if (!Platform.isWindows) return false;
+    final rawScriptPath = _ensureRawSpoolerScript();
+    final proc = await Process.start('powershell', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      rawScriptPath,
+      '-PrinterName',
+      printerName,
+      '-FilePath',
+      tempFile.path,
+    ]);
+    final stdoutFuture = utf8.decodeStream(proc.stdout);
+    final stderrFuture = utf8.decodeStream(proc.stderr);
+    int exitCode;
+    try {
+      exitCode = await proc.exitCode.timeout(const Duration(seconds: 10));
+    } on TimeoutException {
+      proc.kill(ProcessSignal.sigkill);
+      _log('Raw print timeout for $printerName');
+      return false;
     }
-
-    return false;
+    final stdoutStr = (await stdoutFuture).trim();
+    final stderrStr = (await stderrFuture).trim();
+    _log('Raw print result for $printerName: exitCode=$exitCode | stdout=$stdoutStr | stderr=$stderrStr');
+    return exitCode == 0;
   } catch (e) {
     print('Raw print error: $e');
     return false;
   } finally {
-    Future.delayed(const Duration(seconds: 2), () {
-      try {
-        if (tempFile.existsSync()) tempFile.deleteSync();
-      } catch (_) {}
-    });
+    try {
+      if (tempFile.existsSync()) tempFile.deleteSync();
+    } catch (_) {}
   }
 }
 
