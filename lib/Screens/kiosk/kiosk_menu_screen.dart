@@ -4,6 +4,7 @@
 // live sold-out overlays, accessibility reachability mode, and floating order bar.
 
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -33,6 +34,7 @@ class _KioskMenuScreenState extends State<KioskMenuScreen> {
 
   Stream<List<KioskMenuItem>>? _menuStream;
   String _menuBranchKey = '';
+  String _lastPrecachedMenuKey = '';
 
   Stream<List<KioskMenuItem>> _ensureMenuStream(List<String> branchIds) {
     final key = branchIds.join(',');
@@ -153,13 +155,18 @@ class _KioskMenuScreenState extends State<KioskMenuScreen> {
                   builder: (context, menuSnap) {
                     final allItems = menuSnap.data ?? [];
                     if (allItems.isNotEmpty) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (!mounted) return;
-                        KioskImageCacheManager.precacheUrls(
-                          context,
-                          allItems.map((i) => i.imageUrl),
-                        );
-                      });
+                      final precacheKey =
+                          '$_menuBranchKey|${allItems.length}|${allItems.map((i) => i.imageUrl ?? '').join(',')}';
+                      if (precacheKey != _lastPrecachedMenuKey) {
+                        _lastPrecachedMenuKey = precacheKey;
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (!mounted) return;
+                          KioskImageCacheManager.precacheUrls(
+                            context,
+                            allItems.map((i) => i.imageUrl),
+                          );
+                        });
+                      }
                     }
 
                     return Stack(
@@ -834,15 +841,19 @@ class _ProductGrid extends StatelessWidget {
       builder: (context, gridConstraints) {
         final isPortrait = gridConstraints.maxWidth < 760;
         final bottomPad = hasFloatingCartBar ? 112.0 : 28.0;
+        final cardExtent = isPortrait ? 290.0 : 330.0;
+        final crossMax = isPortrait ? 230.0 : 265.0;
+        final imageBoxHeight = cardExtent * 0.5;
         return GridView.builder(
           controller: scrollController,
-          cacheExtent: 1200,
+          cacheExtent: kIsWeb ? 360 : 600,
+          addRepaintBoundaries: true,
           padding: isPortrait
               ? EdgeInsets.fromLTRB(14, 14, 14, bottomPad)
               : EdgeInsets.fromLTRB(22, 22, 22, bottomPad),
           gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-            maxCrossAxisExtent: isPortrait ? 230 : 265,
-            mainAxisExtent: isPortrait ? 290 : 330,
+            maxCrossAxisExtent: crossMax,
+            mainAxisExtent: cardExtent,
             crossAxisSpacing: isPortrait ? 12 : 18,
             mainAxisSpacing: isPortrait ? 12 : 18,
           ),
@@ -854,6 +865,8 @@ class _ProductGrid extends StatelessWidget {
               item: item,
               settings: settings,
               isAr: isAr,
+              imageDecodeWidth: crossMax,
+              imageDecodeHeight: imageBoxHeight,
             );
           },
         );
@@ -1064,12 +1077,16 @@ class _ProductCard extends StatelessWidget {
   final KioskMenuItem item;
   final KioskSettings settings;
   final bool isAr;
+  final double? imageDecodeWidth;
+  final double? imageDecodeHeight;
 
   const _ProductCard({
     super.key,
     required this.item,
     required this.settings,
     required this.isAr,
+    this.imageDecodeWidth,
+    this.imageDecodeHeight,
   });
 
   void _openDetails(BuildContext context) {
@@ -1107,113 +1124,120 @@ class _ProductCard extends StatelessWidget {
     final isAvailable = item.isAvailable && !item.isOutOfStock;
     final hasCustomization = item.hasAddons || item.removableIngredients.isNotEmpty;
 
-    final kiosk = context.watch<CustomerKioskProvider>();
-    final cartItems = kiosk.cartItems;
-    final matchingIndices = <int>[];
-    int qtyInCart = 0;
-    for (int i = 0; i < cartItems.length; i++) {
-      final c = cartItems[i];
-      if (c.productId == item.id && !c.isComboDeal) {
-        matchingIndices.add(i);
-        qtyInCart += c.quantity;
-      }
-    }
-    final int? simpleLineIndex = matchingIndices.length == 1 &&
-            cartItems[matchingIndices.first].addons.isEmpty &&
-            cartItems[matchingIndices.first].notes.isEmpty &&
-            cartItems[matchingIndices.first].removedIngredients.isEmpty
-        ? matchingIndices.first
-        : null;
-    final KioskCartItem? simpleLine =
-        simpleLineIndex != null ? cartItems[simpleLineIndex] : null;
+    final cartSnap = context.select<
+        CustomerKioskProvider,
+        ({int qtyInCart, int? simpleLineIndex, int simpleLineQty})>(
+      (kiosk) {
+        final cartItems = kiosk.cartItems;
+        int? firstMatch;
+        int matchCount = 0;
+        int qtyInCart = 0;
+        for (int i = 0; i < cartItems.length; i++) {
+          final c = cartItems[i];
+          if (c.productId == item.id && !c.isComboDeal) {
+            firstMatch ??= i;
+            matchCount++;
+            qtyInCart += c.quantity;
+          }
+        }
+        int? simpleIdx;
+        int simpleQty = 0;
+        if (matchCount == 1 && firstMatch != null) {
+          final line = cartItems[firstMatch];
+          if (line.addons.isEmpty &&
+              line.notes.isEmpty &&
+              line.removedIngredients.isEmpty) {
+            simpleIdx = firstMatch;
+            simpleQty = line.quantity;
+          }
+        }
+        return (
+          qtyInCart: qtyInCart,
+          simpleLineIndex: simpleIdx,
+          simpleLineQty: simpleQty,
+        );
+      },
+    );
+    final qtyInCart = cartSnap.qtyInCart;
+    final simpleLineIndex = cartSnap.simpleLineIndex;
+    final simpleLineQty = cartSnap.simpleLineQty;
 
-    return Material(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(22),
-      elevation: 0,
-      child: InkWell(
+    return RepaintBoundary(
+      child: Material(
+        color: Colors.white,
         borderRadius: BorderRadius.circular(22),
-        onTap: isAvailable ? () => _openDetails(context) : null,
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(
-              color: qtyInCart > 0
-                  ? KioskBrandTheme.primaryRed.withValues(alpha: 0.55)
-                  : KioskBrandTheme.borderSubtle,
-              width: qtyInCart > 0 ? 1.8 : 1,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.045),
-                blurRadius: 12,
-                offset: const Offset(0, 5),
+        elevation: 0,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(22),
+          onTap: isAvailable ? () => _openDetails(context) : null,
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(
+                color: qtyInCart > 0
+                    ? KioskBrandTheme.primaryRed.withValues(alpha: 0.55)
+                    : KioskBrandTheme.borderSubtle,
+                width: qtyInCart > 0 ? 1.8 : 1,
               ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(21),
-            child: Stack(
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // ── Image ──
-                    Expanded(
-                      flex: 5,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          Container(
-                            color: KioskBrandTheme.surfaceMuted,
-                            child: item.imageUrl != null &&
-                                    item.imageUrl!.isNotEmpty
-                                ? KioskImageCacheManager.cachedImage(
-                                    url: item.imageUrl,
-                                    fit: BoxFit.cover,
-                                  )
-                                : const Center(
-                                    child: Icon(
-                                      Icons.fastfood_rounded,
-                                      size: 46,
-                                      color: KioskBrandTheme.textMuted,
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(21),
+              child: Stack(
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // ── Image ──
+                      Expanded(
+                        flex: 5,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Container(
+                              color: KioskBrandTheme.surfaceMuted,
+                              child: item.imageUrl != null &&
+                                      item.imageUrl!.isNotEmpty
+                                  ? KioskImageCacheManager.cachedImage(
+                                      url: item.imageUrl,
+                                      width: imageDecodeWidth,
+                                      height: imageDecodeHeight,
+                                      fit: BoxFit.cover,
+                                    )
+                                  : const Center(
+                                      child: Icon(
+                                        Icons.fastfood_rounded,
+                                        size: 46,
+                                        color: KioskBrandTheme.textMuted,
+                                      ),
                                     ),
+                            ),
+                            if (qtyInCart > 0)
+                              Positioned(
+                                top: 10,
+                                right: isAr ? null : 10,
+                                left: isAr ? 10 : null,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 4,
                                   ),
-                          ),
-                          if (qtyInCart > 0)
-                            Positioned(
-                              top: 10,
-                              right: isAr ? null : 10,
-                              left: isAr ? 10 : null,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 9,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: KioskBrandTheme.primaryRed,
-                                  borderRadius: BorderRadius.circular(12),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(alpha: 0.2),
-                                      blurRadius: 6,
-                                      offset: const Offset(0, 2),
+                                  decoration: BoxDecoration(
+                                    color: KioskBrandTheme.primaryRed,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Text(
+                                    '$qtyInCart',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w900,
                                     ),
-                                  ],
-                                ),
-                                child: Text(
-                                  '$qtyInCart',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w900,
                                   ),
                                 ),
                               ),
-                            ),
-                        ],
+                          ],
+                        ),
                       ),
-                    ),
 
                     // ── Content ──
                     Expanded(
@@ -1292,7 +1316,7 @@ class _ProductCard extends StatelessWidget {
                                   ),
                                 ),
                                 const SizedBox(width: 6),
-                                if (!hasCustomization && simpleLine != null)
+                                if (!hasCustomization && simpleLineIndex != null)
                                   Container(
                                     height: 34,
                                     decoration: BoxDecoration(
@@ -1304,9 +1328,11 @@ class _ProductCard extends StatelessWidget {
                                       children: [
                                         InkWell(
                                           onTap: isAvailable
-                                              ? () => kiosk.updateQuantity(
-                                                    simpleLineIndex!,
-                                                    simpleLine.quantity - 1,
+                                              ? () => context
+                                                  .read<CustomerKioskProvider>()
+                                                  .updateQuantity(
+                                                    simpleLineIndex,
+                                                    simpleLineQty - 1,
                                                   )
                                               : null,
                                           borderRadius:
@@ -1326,7 +1352,7 @@ class _ProductCard extends StatelessWidget {
                                           ),
                                         ),
                                         Text(
-                                          '${simpleLine.quantity}',
+                                          '$simpleLineQty',
                                           style: const TextStyle(
                                             color: Colors.white,
                                             fontSize: 13,
@@ -1335,9 +1361,11 @@ class _ProductCard extends StatelessWidget {
                                         ),
                                         InkWell(
                                           onTap: isAvailable
-                                              ? () => kiosk.updateQuantity(
-                                                    simpleLineIndex!,
-                                                    simpleLine.quantity + 1,
+                                              ? () => context
+                                                  .read<CustomerKioskProvider>()
+                                                  .updateQuantity(
+                                                    simpleLineIndex,
+                                                    simpleLineQty + 1,
                                                   )
                                               : null,
                                           borderRadius:
@@ -1369,7 +1397,11 @@ class _ProductCard extends StatelessWidget {
                                               if (hasCustomization) {
                                                 _openDetails(context);
                                               } else {
-                                                _quickAdd(context, kiosk);
+                                                _quickAdd(
+                                                  context,
+                                                  context.read<
+                                                      CustomerKioskProvider>(),
+                                                );
                                               }
                                             }
                                           : null,
@@ -1433,6 +1465,7 @@ class _ProductCard extends StatelessWidget {
           ),
         ),
       ),
+    ),
     );
   }
 }

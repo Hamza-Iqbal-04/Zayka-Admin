@@ -247,7 +247,9 @@ class _KioskAttractScreenState extends State<KioskAttractScreen> {
     final logoHeight = size.height < 720
         ? 82.0
         : (size.width >= 700 || size.height >= 900 ? 112.0 : 92.0);
-    final taglineSize = size.width < 520 ? 13.0 : 15.5;
+    final taglineSize = size.width < 520
+        ? 15.5
+        : (size.width >= 900 ? 21.0 : 18.5);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -263,13 +265,16 @@ class _KioskAttractScreenState extends State<KioskAttractScreen> {
             showWordmark: true,
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 7),
+          padding: EdgeInsets.symmetric(
+            horizontal: size.width < 520 ? 20 : 28,
+            vertical: size.width < 520 ? 10 : 13,
+          ),
           decoration: BoxDecoration(
             color: KioskBrandTheme.surfaceWhite,
             borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: KioskBrandTheme.borderSubtle),
+            border: Border.all(color: KioskBrandTheme.borderSubtle, width: 1.2),
           ),
           child: Text(
             isAr
@@ -280,8 +285,8 @@ class _KioskAttractScreenState extends State<KioskAttractScreen> {
             style: TextStyle(
               color: KioskBrandTheme.textSecondary,
               fontSize: taglineSize,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.1,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.15,
             ),
           ),
         ),
@@ -548,24 +553,31 @@ class _OfferCarouselCard extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final compact = constraints.maxWidth < 300;
-        return GestureDetector(
-          onTap: onTap,
-          behavior: HitTestBehavior.opaque,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(22),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: KioskBrandTheme.surfaceWhite,
-                border: Border.all(color: KioskBrandTheme.borderSubtle),
-                borderRadius: BorderRadius.circular(22),
-              ),
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  KioskImageCacheManager.cachedImage(
-                    url: slide.imageUrl,
-                    fit: BoxFit.cover,
-                  ),
+        return RepaintBoundary(
+          child: GestureDetector(
+            onTap: onTap,
+            behavior: HitTestBehavior.opaque,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(22),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: KioskBrandTheme.surfaceWhite,
+                  border: Border.all(color: KioskBrandTheme.borderSubtle),
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    KioskImageCacheManager.cachedImage(
+                      url: slide.imageUrl,
+                      width: constraints.maxWidth.isFinite
+                          ? constraints.maxWidth
+                          : null,
+                      height: constraints.maxHeight.isFinite
+                          ? constraints.maxHeight
+                          : null,
+                      fit: BoxFit.cover,
+                    ),
                   // Clean bottom scrim preserving appetizing food photography
                   Positioned(
                     left: 0,
@@ -694,6 +706,7 @@ class _OfferCarouselCard extends StatelessWidget {
               ),
             ),
           ),
+        ),
         );
       },
     );

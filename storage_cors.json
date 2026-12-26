@@ -1,0 +1,13 @@
+[
+  {
+    "origin": [
+      "https://chowking-kiosk.web.app",
+      "https://qa-chowking.web.app",
+      "https://chowking-qr.web.app",
+      "https://chowking-order.web.app"
+    ],
+    "method": ["GET", "HEAD"],
+    "maxAgeSeconds": 86400,
+    "responseHeader": ["Content-Type", "Content-Length", "Cache-Control", "ETag"]
+  }
+]

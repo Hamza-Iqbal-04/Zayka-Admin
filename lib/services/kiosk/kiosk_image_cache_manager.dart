@@ -193,12 +193,24 @@ class _WebModalSafeNetworkImage extends StatelessWidget {
       );
     }
 
+    final w = width;
+    final h = height;
+    final int decodeW = (w != null && w.isFinite && w > 0)
+        ? (w * 2).round().clamp(64, 900)
+        : 600;
+    final int? decodeH = (h != null && h.isFinite && h > 0)
+        ? (h * 2).round().clamp(64, 900)
+        : null;
+
     return IgnorePointer(
       child: Image.network(
         url,
         width: width,
         height: height,
+        cacheWidth: decodeW,
+        cacheHeight: decodeH,
         fit: fit,
+        filterQuality: FilterQuality.low,
         gaplessPlayback: true,
         webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
         loadingBuilder: (_, widget, progress) {
