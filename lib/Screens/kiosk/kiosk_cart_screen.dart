@@ -845,7 +845,7 @@ class _CartItemRow extends StatelessWidget {
                     ),
                     const SizedBox(width: 12),
                     Container(
-                      height: 40,
+                      height: 44,
                       decoration: BoxDecoration(
                         color: KioskBrandTheme.surfaceMuted,
                         borderRadius: BorderRadius.circular(12),
@@ -865,22 +865,22 @@ class _CartItemRow extends StatelessWidget {
                             ),
                             onTap: () => onQtyChange(item.quantity - 1),
                             child: const SizedBox(
-                              width: 40,
-                              height: 40,
+                              width: 44,
+                              height: 44,
                               child: Icon(
                                 Icons.remove_rounded,
-                                size: 20,
+                                size: 22,
                                 color: KioskBrandTheme.textPrimary,
                               ),
                             ),
                           ),
                           ConstrainedBox(
-                            constraints: const BoxConstraints(minWidth: 30),
+                            constraints: const BoxConstraints(minWidth: 32),
                             child: Center(
                               child: Text(
                                 '${item.quantity}',
                                 style: const TextStyle(
-                                  fontSize: 16,
+                                  fontSize: 17,
                                   fontWeight: FontWeight.w900,
                                   color: KioskBrandTheme.textPrimary,
                                 ),
@@ -898,11 +898,11 @@ class _CartItemRow extends StatelessWidget {
                             ),
                             onTap: () => onQtyChange(item.quantity + 1),
                             child: const SizedBox(
-                              width: 40,
-                              height: 40,
+                              width: 44,
+                              height: 44,
                               child: Icon(
                                 Icons.add_rounded,
-                                size: 20,
+                                size: 22,
                                 color: KioskBrandTheme.primaryRed,
                               ),
                             ),

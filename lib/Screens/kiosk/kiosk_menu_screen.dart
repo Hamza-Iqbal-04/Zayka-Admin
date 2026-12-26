@@ -1318,10 +1318,10 @@ class _ProductCard extends StatelessWidget {
                                 const SizedBox(width: 6),
                                 if (!hasCustomization && simpleLineIndex != null)
                                   Container(
-                                    height: 34,
+                                    height: 44,
                                     decoration: BoxDecoration(
                                       color: KioskBrandTheme.primaryRed,
-                                      borderRadius: BorderRadius.circular(10),
+                                      borderRadius: BorderRadius.circular(12),
                                     ),
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
@@ -1337,26 +1337,30 @@ class _ProductCard extends StatelessWidget {
                                               : null,
                                           borderRadius:
                                               const BorderRadius.horizontal(
-                                            left: Radius.circular(10),
+                                            left: Radius.circular(12),
                                           ),
-                                          child: const Padding(
-                                            padding: EdgeInsets.symmetric(
-                                              horizontal: 8,
-                                              vertical: 6,
-                                            ),
+                                          child: const SizedBox(
+                                            width: 40,
+                                            height: 44,
                                             child: Icon(
                                               Icons.remove_rounded,
                                               color: Colors.white,
-                                              size: 16,
+                                              size: 20,
                                             ),
                                           ),
                                         ),
-                                        Text(
-                                          '$simpleLineQty',
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w900,
+                                        ConstrainedBox(
+                                          constraints: const BoxConstraints(
+                                              minWidth: 26),
+                                          child: Center(
+                                            child: Text(
+                                              '$simpleLineQty',
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 16,
+                                                fontWeight: FontWeight.w900,
+                                              ),
+                                            ),
                                           ),
                                         ),
                                         InkWell(
@@ -1370,17 +1374,15 @@ class _ProductCard extends StatelessWidget {
                                               : null,
                                           borderRadius:
                                               const BorderRadius.horizontal(
-                                            right: Radius.circular(10),
+                                            right: Radius.circular(12),
                                           ),
-                                          child: const Padding(
-                                            padding: EdgeInsets.symmetric(
-                                              horizontal: 8,
-                                              vertical: 6,
-                                            ),
+                                          child: const SizedBox(
+                                            width: 40,
+                                            height: 44,
                                             child: Icon(
                                               Icons.add_rounded,
                                               color: Colors.white,
-                                              size: 16,
+                                              size: 20,
                                             ),
                                           ),
                                         ),
@@ -1390,7 +1392,7 @@ class _ProductCard extends StatelessWidget {
                                 else
                                   Material(
                                     color: KioskBrandTheme.primaryRed,
-                                    borderRadius: BorderRadius.circular(10),
+                                    borderRadius: BorderRadius.circular(12),
                                     child: InkWell(
                                       onTap: isAvailable
                                           ? () {
@@ -1405,11 +1407,12 @@ class _ProductCard extends StatelessWidget {
                                               }
                                             }
                                           : null,
-                                      borderRadius: BorderRadius.circular(10),
-                                      child: Padding(
+                                      borderRadius: BorderRadius.circular(12),
+                                      child: Container(
+                                        height: 44,
+                                        alignment: Alignment.center,
                                         padding: const EdgeInsets.symmetric(
-                                          horizontal: 12,
-                                          vertical: 8,
+                                          horizontal: 16,
                                         ),
                                         child: Text(
                                           hasCustomization
@@ -1417,7 +1420,7 @@ class _ProductCard extends StatelessWidget {
                                               : (isAr ? '+ أضف' : '+ ADD'),
                                           style: const TextStyle(
                                             color: Colors.white,
-                                            fontSize: 12,
+                                            fontSize: 13.5,
                                             fontWeight: FontWeight.w900,
                                             letterSpacing: 0.3,
                                           ),

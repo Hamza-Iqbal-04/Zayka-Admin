@@ -665,20 +665,20 @@ class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
-                      icon: const Icon(Icons.remove_rounded, size: 18),
+                      icon: const Icon(Icons.remove_rounded, size: 20),
                       constraints:
-                          const BoxConstraints(minWidth: 38, minHeight: 38),
+                          const BoxConstraints(minWidth: 42, minHeight: 42),
                       color: KioskBrandTheme.primaryRed,
                       onPressed:
                           count > 0 ? () => _decrementAddon(index) : null,
                     ),
                     SizedBox(
-                      width: 26,
+                      width: 28,
                       child: Text(
                         '$count',
                         textAlign: TextAlign.center,
                         style: TextStyle(
-                          fontSize: 15,
+                          fontSize: 16,
                           fontWeight: FontWeight.w900,
                           color: isSelected
                               ? KioskBrandTheme.textPrimary
@@ -687,9 +687,9 @@ class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
                       ),
                     ),
                     IconButton(
-                      icon: const Icon(Icons.add_rounded, size: 18),
+                      icon: const Icon(Icons.add_rounded, size: 20),
                       constraints:
-                          const BoxConstraints(minWidth: 38, minHeight: 38),
+                          const BoxConstraints(minWidth: 42, minHeight: 42),
                       color: KioskBrandTheme.primaryRed,
                       onPressed: count < maxQty
                           ? () => _incrementAddon(index, maxQty)
