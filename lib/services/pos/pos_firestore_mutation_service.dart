@@ -634,6 +634,19 @@ class PosFirestoreMutationService {
       'items': nextItems,
       'subtotal': nextSubtotal,
       'discount': nextDiscount,
+      if (addedDiscount > 0)
+        'discountBreakdown': () {
+          final existingBreakdown = current['discountBreakdown'] is Map
+              ? Map<String, dynamic>.from(current['discountBreakdown'] as Map)
+              : <String, dynamic>{};
+          if (existingBreakdown.isNotEmpty) {
+            final currentManual = _money(existingBreakdown['manual']);
+            existingBreakdown['manual'] =
+                _roundMoney(currentManual + addedDiscount);
+            return existingBreakdown;
+          }
+          return <String, dynamic>{'manual': nextDiscount};
+        }(),
       if (addedDiscount > 0 || (currentDiscPct > 0 && nextDiscPct == 0.0))
         'discountPercent': nextDiscPct,
       'totalAmount': nextTotal,
@@ -5883,6 +5896,28 @@ class PosFirestoreMutationService {
       payload['deliveryAddress'] =
           _clampOrderString(payload['deliveryAddress'], 500);
     }
+    if (payload.containsKey('dineInServiceMode')) {
+      final rawMode = payload['dineInServiceMode']
+              ?.toString()
+              .trim()
+              .toLowerCase() ??
+          '';
+      if (rawMode == 'counter' || rawMode == 'counter_service') {
+        payload['dineInServiceMode'] = 'counter';
+      } else if (rawMode == 'table' || rawMode == 'table_service') {
+        payload['dineInServiceMode'] = 'table';
+      } else {
+        payload.remove('dineInServiceMode');
+      }
+    }
+    if (payload.containsKey('pagerNumber')) {
+      final rawPager = _clampOrderString(payload['pagerNumber'], 20).trim();
+      if (rawPager.isEmpty) {
+        payload.remove('pagerNumber');
+      } else {
+        payload['pagerNumber'] = rawPager;
+      }
+    }
     payload.addAll({
       'branchIds': <String>[branchId],
       'branchId': branchId,
@@ -6680,6 +6715,7 @@ class PosFirestoreMutationService {
         final snap = await _orders.doc(orderId).get();
         final data = snap.data();
         if (data == null) continue;
+        if (PosOrderLifecycle.isCounterDineInOrder(data)) continue;
         final branchIds = _orderBranchIds(data);
         final branchId = branchIds.isNotEmpty ? branchIds.first : '';
         final tableId = data['tableId']?.toString().trim() ?? '';
@@ -7498,8 +7534,20 @@ class PosFirestoreMutationService {
       final isDineIn = AppConstants.isDineInOrder(orderType);
       final isDelivery = AppConstants.isDeliveryOrder(orderType);
       if (isDineIn) {
-        updates['status'] = AppConstants.statusServed;
-        updates['orderStatus'] = PosOrderLifecycle.normalizeOrderStage(AppConstants.statusServed);
+        if (PosOrderLifecycle.isCounterDineInOrder(orderData) &&
+            PosOrderLifecycle.shouldAutoCompleteOnKitchenUpdate(
+              orderData,
+              AppConstants.statusServed,
+            )) {
+          updates['status'] = AppConstants.statusPaid;
+          updates['orderStatus'] = PosOrderLifecycle.stageCompleted;
+          updates['servedAt'] = FieldValue.serverTimestamp();
+          updates['completedAt'] = FieldValue.serverTimestamp();
+        } else {
+          updates['status'] = AppConstants.statusServed;
+          updates['orderStatus'] =
+              PosOrderLifecycle.normalizeOrderStage(AppConstants.statusServed);
+        }
       } else if (isDelivery) {
         updates['status'] = AppConstants.statusPrepared;
         updates['orderStatus'] = AppConstants.statusPrepared;

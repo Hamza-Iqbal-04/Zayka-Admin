@@ -119,9 +119,11 @@ void main() {
       expect(metrics.totalCashRefunds, 40.0);
       expect(metrics.totalNonCashRefunds, 20.0);
       expect(metrics.effectiveCashRefunds, 40.0);
-      expect(metrics.grossSales, 360.0);
+      // Order 5 (subtotal 60) has a 20.0 partial refund, so grossSales is
+      // scaled pro-rata to 100 + 200 + 40 = 340.0 (matching P&L & dashboardLedger).
+      expect(metrics.grossSales, 340.0);
       expect(metrics.totalDiscounts, 10.0);
-      expect(metrics.netSales, 350.0);
+      expect(metrics.netSales, 330.0);
       expect(metrics.totalTax, 5.0);
       expect(metrics.totalDeliveryFees, 10.0);
       expect(metrics.totalTips, 5.0);

@@ -14,6 +14,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../../providers/customer_kiosk_provider.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
 import '../../services/kiosk/kiosk_fullscreen.dart';
+import '../../services/pos/pos_order_settings_service.dart';
 import '../../Widgets/notification.dart';
 import 'kiosk_attract_screen.dart';
 import 'kiosk_brand_theme.dart';
@@ -62,6 +63,7 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
     _enableWakelock();
     setKioskFullscreenLockActive(true);
     setKioskFullscreenExitCallback(_handleFullscreenEscaped);
+    unawaited(PosOrderSettingsService.instance.ensureLoaded());
     _loadSettings();
   }
 

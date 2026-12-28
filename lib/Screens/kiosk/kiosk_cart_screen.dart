@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../../providers/customer_kiosk_provider.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
 import '../../services/kiosk/kiosk_image_cache_manager.dart';
+import '../../services/pos/pos_order_settings_service.dart';
 import '../../utils/qatar_phone_validator.dart';
 import 'kiosk_brand_theme.dart';
 import 'kiosk_payment_dialog.dart';
@@ -25,14 +26,42 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
   String _phoneDigits = '';
   String? _phoneError;
 
+  void _onPosOrderSettingsChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    PosOrderSettingsService.instance.addListener(_onPosOrderSettingsChanged);
     final kiosk = context.read<CustomerKioskProvider>();
     _phoneDigits = QatarPhoneValidator.digitsOnly(kiosk.customerPhone);
     if (_phoneDigits.length > 8) {
       _phoneDigits = _phoneDigits.substring(0, 8);
     }
+  }
+
+  @override
+  void dispose() {
+    PosOrderSettingsService.instance.removeListener(_onPosOrderSettingsChanged);
+    super.dispose();
+  }
+
+  Future<void> _openPagerPad() async {
+    final kiosk = context.read<CustomerKioskProvider>();
+    final isAr = kiosk.isArabic;
+    final entered = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _KioskPagerPadSheet(
+        initialValue: kiosk.tableNumber ?? '',
+        isArabic: isAr,
+      ),
+    );
+    if (entered == null || !mounted) return;
+    final trimmed = entered.trim();
+    kiosk.setTableNumber(trimmed.isEmpty ? null : trimmed);
   }
 
   Future<void> _openPhonePad() async {
@@ -67,11 +96,6 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
           ? QatarPhoneValidator.formatInternational(clipped)
           : '',
     );
-  }
-
-  @override
-  void dispose() {
-    super.dispose();
   }
 
   Future<void> _confirmClearCart(CustomerKioskProvider kiosk, bool isAr) async {
@@ -524,6 +548,84 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
           ),
 
           const SizedBox(height: 20),
+
+          if (kiosk.orderType == KioskOrderType.dineIn &&
+              PosOrderSettingsService.instance
+                  .shouldShowPagerField(kiosk.activeBranchId)) ...[
+            InkWell(
+              onTap: _openPagerPad,
+              borderRadius: BorderRadius.circular(14),
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF0F9FF),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: const Color(0xFF0EA5E9).withValues(alpha: 0.4),
+                    width: 1.5,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.vibration_rounded,
+                      size: 20,
+                      color: Color(0xFF0284C7),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            isAr
+                                ? 'رقم الجهاز / رقم الطاولة (اختياري)'
+                                : 'Buzzer / Table-Tent # (Optional)',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF0369A1),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            (kiosk.tableNumber ?? '').trim().isNotEmpty
+                                ? '#${kiosk.tableNumber!.trim()}'
+                                : (isAr
+                                    ? 'اضغط للإدخال أو تخطَّ لاستخدام رقم الطلب'
+                                    : 'Tap to enter, or skip to use Token #'),
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: (kiosk.tableNumber ?? '').trim().isNotEmpty
+                                  ? const Color(0xFF0F172A)
+                                  : const Color(0xFF64748B),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if ((kiosk.tableNumber ?? '').trim().isNotEmpty)
+                      IconButton(
+                        onPressed: () => kiosk.setTableNumber(null),
+                        icon: const Icon(
+                          Icons.close_rounded,
+                          size: 18,
+                          color: Color(0xFF0284C7),
+                        ),
+                      )
+                    else
+                      const Icon(
+                        Icons.dialpad_rounded,
+                        size: 20,
+                        color: Color(0xFF0284C7),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 20),
+          ],
 
           // Price Breakdown
           const Divider(height: 1, color: Color(0xFFE5E7EB)),
@@ -1177,6 +1279,216 @@ class _KioskQatarPhonePadSheetState extends State<_KioskQatarPhonePadSheet> {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+
+// ── Optional Food-Court Buzzer / Table-Tent # Keypad Sheet ───────────────────
+
+class _KioskPagerPadSheet extends StatefulWidget {
+  final String initialValue;
+  final bool isArabic;
+
+  const _KioskPagerPadSheet({
+    required this.initialValue,
+    required this.isArabic,
+  });
+
+  @override
+  State<_KioskPagerPadSheet> createState() => _KioskPagerPadSheetState();
+}
+
+class _KioskPagerPadSheetState extends State<_KioskPagerPadSheet> {
+  late String _value;
+
+  @override
+  void initState() {
+    super.initState();
+    _value = widget.initialValue.trim();
+    if (_value.length > 10) {
+      _value = _value.substring(0, 10);
+    }
+  }
+
+  void _tapKey(String digit) {
+    if (_value.length >= 10) return;
+    setState(() => _value += digit);
+  }
+
+  void _backspace() {
+    if (_value.isEmpty) return;
+    setState(() => _value = _value.substring(0, _value.length - 1));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isAr = widget.isArabic;
+    return Container(
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      padding: EdgeInsets.fromLTRB(
+        24,
+        16,
+        24,
+        24 + MediaQuery.of(context).viewInsets.bottom,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 44,
+            height: 5,
+            decoration: BoxDecoration(
+              color: const Color(0xFFE5E7EB),
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            isAr
+                ? 'رقم الجهاز / رقم الطاولة (اختياري)'
+                : 'Buzzer / Table-Tent # (Optional)',
+            style: const TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w900,
+              color: Color(0xFF111827),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            isAr
+                ? 'أدخل الرقم على جهاز التنبيه أو تخطَّ لاستخدام رقم الطلب.'
+                : 'Enter the number on your buzzer or tent, or leave blank to use Token #.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 13.5,
+              color: Color(0xFF6B7280),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 18),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF0F9FF),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: const Color(0xFF0EA5E9).withValues(alpha: 0.4),
+                width: 1.5,
+              ),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  _value.isEmpty ? '—' : '#$_value',
+                  style: const TextStyle(
+                    fontSize: 30,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 1.5,
+                    color: Color(0xFF0F172A),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          for (final row in const [
+            ['1', '2', '3'],
+            ['4', '5', '6'],
+            ['7', '8', '9'],
+            ['CLR', '0', 'DEL'],
+          ]) ...[
+            Row(
+              children: row.map((key) {
+                return Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.all(5),
+                    child: SizedBox(
+                      height: 58,
+                      child: ElevatedButton(
+                        onPressed: () {
+                          if (key == 'CLR') {
+                            setState(() => _value = '');
+                          } else if (key == 'DEL') {
+                            _backspace();
+                          } else {
+                            _tapKey(key);
+                          }
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: (key == 'CLR' || key == 'DEL')
+                              ? const Color(0xFFF3F4F6)
+                              : const Color(0xFFF9FAFB),
+                          foregroundColor: const Color(0xFF111827),
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            side: const BorderSide(color: Color(0xFFE5E7EB)),
+                          ),
+                        ),
+                        child: key == 'DEL'
+                            ? const Icon(Icons.backspace_outlined, size: 22)
+                            : Text(
+                                key,
+                                style: TextStyle(
+                                  fontSize: key == 'CLR' ? 14 : 22,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => Navigator.of(context).pop(''),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(54),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: Text(
+                    isAr ? 'تخطي' : 'Use Token #',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: ElevatedButton(
+                  onPressed: () => Navigator.of(context).pop(_value.trim()),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: KioskBrandTheme.primaryRed,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size.fromHeight(54),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: Text(
+                    isAr ? 'حفظ' : 'Done',
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

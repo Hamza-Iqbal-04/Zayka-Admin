@@ -1823,11 +1823,23 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
     final varianceColor = _variance.abs() <= 0.05
         ? colors.success
         : (_variance < 0 ? colors.danger : colors.warning);
+    final metricsWarningBanner = (m.metricsTruncated || m.metricsIncomplete)
+        ? Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: AppFormInfoBanner(
+              color: colors.danger,
+              message: m.metricsTruncated
+                  ? 'Warning: Shift exceeded 5,000 orders — totals may be truncated. Verify before closing.'
+                  : 'Warning: Cross-shift payment lookup failed — refresh before closing.',
+            ),
+          )
+        : const SizedBox.shrink();
 
     return Builder(
       builder: (stepCtx) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          metricsWarningBanner,
           Row(
             children: [
               _buildSummaryCard(

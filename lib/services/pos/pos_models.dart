@@ -110,6 +110,12 @@ class PosCartItem {
   final double taxPercent;
   final String taxLabel;
   final bool isTaxInclusive;
+  /// Per-channel menu prices configured in Menu Management (`channelPrices`),
+  /// e.g. `{'talabat': 28.0, 'snoonu': 27.0, 'keeta': 26.0, 'rafeeq': 27.5}`.
+  final Map<String, double> channelPrices;
+  /// Optional audit fields recorded when punched via manual Aggregator flow.
+  final double? originalPosPrice;
+  final String? priceSource; // 'pos_base' | 'channel_auto' | 'manual_override'
 
   int get quantity => _quantity;
   set quantity(int value) {
@@ -139,10 +145,57 @@ class PosCartItem {
     this.taxPercent = 0.0,
     this.taxLabel = '',
     this.isTaxInclusive = true,
+    Map<String, double>? channelPrices,
+    this.originalPosPrice,
+    this.priceSource,
   })  : _quantity = quantity.clamp(1, 9999),
         _discountPercent = discountPercent.clamp(0.0, 100.0),
         addons = addons ?? [],
+        channelPrices = channelPrices == null
+            ? const <String, double>{}
+            : Map<String, double>.unmodifiable(channelPrices),
         lineId = lineId ?? _generateLineId(productId);
+
+  /// Safely extracts a positive numeric channel price map from a Firestore `menu_items` doc.
+  static Map<String, double> parseChannelPrices(dynamic raw) {
+    if (raw is! Map) return const <String, double>{};
+    final out = <String, double>{};
+    raw.forEach((key, value) {
+      final k = key.toString().trim().toLowerCase();
+      if (k.isEmpty) return;
+      double? parsed;
+      if (value is num) {
+        parsed = value.toDouble();
+      } else if (value is String) {
+        parsed = double.tryParse(value.replaceAll(',', '').trim());
+      }
+      if (parsed != null && parsed.isFinite && parsed > 0) {
+        out[k] = PosMoney.fromDouble(parsed).toDouble();
+      }
+    });
+    return out;
+  }
+
+  /// Resolves the configured platform price for [sourceKey] (handling common aliases),
+  /// or returns `null` when no dedicated price is set for that platform.
+  double? priceForChannel(String sourceKey) {
+    final key = sourceKey.trim().toLowerCase();
+    if (key.isEmpty || channelPrices.isEmpty) return null;
+    if (channelPrices[key] != null && channelPrices[key]! > 0) {
+      return channelPrices[key];
+    }
+    const aliases = <String, List<String>>{
+      'rafeeq': ['rafeq'],
+      'keeta': ['keta'],
+      'talabat': ['tlb'],
+      'snoonu': ['snn'],
+    };
+    for (final alt in aliases[key] ?? const <String>[]) {
+      final v = channelPrices[alt];
+      if (v != null && v > 0) return v;
+    }
+    return null;
+  }
 
   static String _generateLineId(String productId) {
     final safeProduct = productId
@@ -232,6 +285,9 @@ class PosCartItem {
       if (dishCost != null) 'dishCost': dishCost,
       if (addons.isNotEmpty) 'addons': addons.map((a) => a.toMap()).toList(),
       if (isAddOn) 'isAddOn': true,
+      if (originalPosPrice != null) 'originalPosPrice': originalPosPrice,
+      if (priceSource != null && priceSource!.isNotEmpty)
+        'priceSource': priceSource,
     };
   }
 
@@ -262,6 +318,7 @@ class PosCartItem {
   }
 
   PosCartItem copyWith({
+    double? price,
     int? quantity,
     String? notes,
     double? discountPercent,
@@ -270,12 +327,15 @@ class PosCartItem {
     double? taxPercent,
     String? taxLabel,
     bool? isTaxInclusive,
+    Map<String, double>? channelPrices,
+    double? originalPosPrice,
+    String? priceSource,
   }) {
     return PosCartItem(
       productId: productId,
       name: name,
       nameAr: nameAr,
-      price: price,
+      price: price ?? this.price,
       imageUrl: imageUrl,
       categoryId: categoryId,
       categoryName: categoryName,
@@ -289,6 +349,9 @@ class PosCartItem {
       taxPercent: taxPercent ?? this.taxPercent,
       taxLabel: taxLabel ?? this.taxLabel,
       isTaxInclusive: isTaxInclusive ?? this.isTaxInclusive,
+      channelPrices: channelPrices ?? this.channelPrices,
+      originalPosPrice: originalPosPrice ?? this.originalPosPrice,
+      priceSource: priceSource ?? this.priceSource,
     );
   }
 }
@@ -405,9 +468,100 @@ class PosAddon {
   }
 }
 
+/// Metadata captured when a cashier manually punches an aggregator order
+/// (Talabat, Snoonu, Rafeeq, Keeta, Sendit, etc.) through the POS payment dialog.
+class PosAggregatorPaymentDetails {
+  final String sourceKey;
+  final String displayName;
+  final String aggregatorId;
+  final String riderMode; // 'aggregator' | 'own'
+  final String fulfillmentType; // 'delivery' | 'pickup'
+  final String externalOrderId;
+  final String customerName;
+  final String customerPhone;
+  final String deliveryAddress;
+  final String kitchenNotes;
+  final double deliveryFee;
+  final double platformDiscount;
+  final double commissionPercent;
+  final double commissionAmount;
+  final double fixedCommission;
+  final double aggregatorRiderFee;
+  final double ownRiderCost;
+  final double totalDeduction;
+  final double grossOrderAmount;
+  final double netReceivable;
+  final double netAfterOwnRiderCost;
+  final List<PosCartItem> overriddenItems;
+  final bool usedChannelAutoPrice;
+  final bool usedManualPriceOverride;
+  final bool commissionOverridden;
+  final bool duplicateAcknowledged;
+
+  const PosAggregatorPaymentDetails({
+    required this.sourceKey,
+    required this.displayName,
+    this.aggregatorId = '',
+    required this.riderMode,
+    this.fulfillmentType = 'delivery',
+    this.externalOrderId = '',
+    this.customerName = '',
+    this.customerPhone = '',
+    this.deliveryAddress = '',
+    this.kitchenNotes = '',
+    this.deliveryFee = 0.0,
+    this.platformDiscount = 0.0,
+    this.commissionPercent = 0.0,
+    this.commissionAmount = 0.0,
+    this.fixedCommission = 0.0,
+    this.aggregatorRiderFee = 0.0,
+    this.ownRiderCost = 0.0,
+    this.totalDeduction = 0.0,
+    required this.grossOrderAmount,
+    required this.netReceivable,
+    required this.netAfterOwnRiderCost,
+    this.overriddenItems = const <PosCartItem>[],
+    this.usedChannelAutoPrice = false,
+    this.usedManualPriceOverride = false,
+    this.commissionOverridden = false,
+    this.duplicateAcknowledged = false,
+  });
+
+  bool get usesAggregatorRider => riderMode == 'aggregator';
+  bool get isDelivery => fulfillmentType != 'pickup';
+
+  Map<String, dynamic> toMap() => {
+        'sourceKey': sourceKey,
+        'displayName': displayName,
+        if (aggregatorId.isNotEmpty) 'aggregatorId': aggregatorId,
+        'riderMode': riderMode,
+        'fulfillmentType': fulfillmentType,
+        if (externalOrderId.isNotEmpty) 'externalOrderId': externalOrderId,
+        if (customerName.isNotEmpty) 'customerName': customerName,
+        if (customerPhone.isNotEmpty) 'customerPhone': customerPhone,
+        if (deliveryAddress.isNotEmpty) 'deliveryAddress': deliveryAddress,
+        if (kitchenNotes.isNotEmpty) 'kitchenNotes': kitchenNotes,
+        'deliveryFee': deliveryFee,
+        'platformDiscount': platformDiscount,
+        'commissionPercent': commissionPercent,
+        'commissionAmount': commissionAmount,
+        'fixedCommission': fixedCommission,
+        'aggregatorRiderFee': aggregatorRiderFee,
+        'ownRiderCost': ownRiderCost,
+        'totalDeduction': totalDeduction,
+        'grossOrderAmount': grossOrderAmount,
+        'netReceivable': netReceivable,
+        'netAfterOwnRiderCost': netAfterOwnRiderCost,
+        'usedChannelAutoPrice': usedChannelAutoPrice,
+        'usedManualPriceOverride': usedManualPriceOverride,
+        'commissionOverridden': commissionOverridden,
+        'duplicateAcknowledged': duplicateAcknowledged,
+      };
+}
+
 /// Payment record
 class PosPayment {
-  final String method; // 'cash', 'card', 'online', 'wallet_points'
+  final String method; // 'cash', 'card', 'online', 'wallet_points', or aggregator sourceKey
   final String? label;
   final double amount; // Tendered amount
   final double change;
@@ -420,6 +574,7 @@ class PosPayment {
   final int? walletRateVersion;
   final double? taxAmount;
   final double? taxRate;
+  final PosAggregatorPaymentDetails? aggregatorDetails;
 
   /// Per-person item breakdown for split bills.
   /// Keys are person names, values are lists of {name, qty, amount} maps.
@@ -441,6 +596,7 @@ class PosPayment {
     this.walletRateVersion,
     this.taxAmount,
     this.taxRate,
+    this.aggregatorDetails,
     this.itemAssignments,
     this.paidLineIds,
     DateTime? timestamp,
@@ -465,6 +621,8 @@ class PosPayment {
       if (walletRateVersion != null) 'walletRateVersion': walletRateVersion,
       if (taxAmount != null) 'taxAmount': taxAmount,
       if (taxRate != null) 'taxRate': taxRate,
+      if (aggregatorDetails != null)
+        'aggregatorDetails': aggregatorDetails!.toMap(),
       if (itemAssignments != null) 'itemAssignments': itemAssignments,
       if (paidLineIds != null && paidLineIds!.isNotEmpty)
         'paidLineIds': paidLineIds,
@@ -543,12 +701,16 @@ class PosPayment {
     );
   }
 
-  String get paymentMode => isSplit ? 'split_bill' : 'full_bill';
+  String get paymentMode => isAggregator
+      ? 'aggregator'
+      : (isSplit ? 'split_bill' : 'full_bill');
   bool get isSplit => splits.isNotEmpty;
+  bool get isAggregator => aggregatorDetails != null;
 
   /// Whether this payment includes a positive cash tender (full cash or split cash).
-  /// Zero-amount cash legs never trigger the cash drawer.
+  /// Zero-amount cash legs and aggregator receivables never trigger the cash drawer.
   bool get includesCash {
+    if (isAggregator) return false;
     if (splits.isNotEmpty) {
       return splits.any((s) => s.includesCash);
     }
@@ -558,6 +720,7 @@ class PosPayment {
 
   /// Total cash amount tendered across this payment or its splits.
   double get totalCashAmount {
+    if (isAggregator) return 0.0;
     if (splits.isNotEmpty) {
       return splits.fold(0.0, (sum, s) => sum + s.totalCashAmount);
     }

@@ -648,6 +648,7 @@ class PosService extends ChangeNotifier {
   PosOrderType _orderType = PosOrderType.dineIn;
   String? _selectedTableId;
   String? _selectedTableName;
+  String? _pagerNumber;
   int? _guestCount;
   String _customerName = 'Walk-in Customer';
   String? _customerPhone;
@@ -734,6 +735,7 @@ class PosService extends ChangeNotifier {
     _existingOrderId = null;
     _selectedTableId = null;
     _selectedTableName = null;
+    _pagerNumber = null;
     _guestCount = null;
     _customerName = 'Walk-in Customer';
     _customerPhone = null;
@@ -765,6 +767,7 @@ class PosService extends ChangeNotifier {
   PosOrderType get orderType => _orderType;
   String? get selectedTableId => _selectedTableId;
   String? get selectedTableName => _selectedTableName;
+  String? get pagerNumber => _pagerNumber;
   int? get guestCount => _guestCount;
   String get customerName => _customerName;
   String? get customerPhone => _customerPhone;
@@ -1222,6 +1225,7 @@ class PosService extends ChangeNotifier {
     _cartItems.clear();
     _selectedTableId = null;
     _selectedTableName = null;
+    _pagerNumber = null;
     _guestCount = null;
     _existingOrderId = null;
     _customerName = 'Walk-in Customer';
@@ -1250,6 +1254,7 @@ class PosService extends ChangeNotifier {
     required PosOrderType orderType,
     String? selectedTableId,
     String? selectedTableName,
+    String? pagerNumber,
     String? customerName,
     String? customerPhone,
     String? customerEmail,
@@ -1274,6 +1279,7 @@ class PosService extends ChangeNotifier {
     _orderType = orderType;
     _selectedTableId = selectedTableId;
     _selectedTableName = selectedTableName;
+    _pagerNumber = pagerNumber;
     _customerName = customerName ?? 'Walk-in Customer';
     _customerPhone = customerPhone;
     _customerEmail = customerEmail;
@@ -1356,6 +1362,7 @@ class PosService extends ChangeNotifier {
       _disposeSubscription();
       _selectedTableId = null;
       _selectedTableName = null;
+      _pagerNumber = null;
       _guestCount = null;
       _seatingHoldId = null;
       _seatingHoldExpiresAt = null;
@@ -1392,8 +1399,34 @@ class PosService extends ChangeNotifier {
   }
 
   void setActiveBranch(String? branchId) {
+    final branchChanged = _activeBranchId != branchId;
     _activeBranchId = branchId;
+    if (branchChanged) {
+      final isCounterOnly = !PosOrderSettingsService.instance
+          .shouldShowFloorPlan(branchId);
+      if (isCounterOnly && _existingOrderId == null && _ongoingOrders.isEmpty) {
+        _disposeSubscription();
+        _selectedTableId = null;
+        _selectedTableName = null;
+        _seatingHoldId = null;
+        _seatingHoldExpiresAt = null;
+      }
+      if (!PosOrderSettingsService.instance.shouldShowPagerField(branchId)) {
+        _pagerNumber = null;
+      }
+    }
     _scheduleBranchInventoryRecovery(branchId);
+    notifyListeners();
+  }
+
+  /// Sets an optional buzzer / table-tent number for food-court counter dine-in.
+  void setPagerNumber(String? value) {
+    final raw = (value ?? '').trim();
+    final clamped = raw.isEmpty
+        ? null
+        : (raw.length > 20 ? raw.substring(0, 20) : raw);
+    if (_pagerNumber == clamped) return;
+    _pagerNumber = clamped;
     notifyListeners();
   }
 
@@ -1406,6 +1439,7 @@ class PosService extends ChangeNotifier {
     }
     _selectedTableId = tableId;
     _selectedTableName = tableName;
+    _pagerNumber = null;
     _seatingHoldId = null;
     _seatingHoldExpiresAt = null;
     notifyListeners();
@@ -1537,7 +1571,10 @@ class PosService extends ChangeNotifier {
       if (item.price < 0) return 'Item "${item.name}" has invalid price';
       if (item.quantity <= 0) return 'Item "${item.name}" has invalid quantity';
     }
-    if (_orderType == PosOrderType.dineIn && _selectedTableId == null) {
+    if (_orderType == PosOrderType.dineIn &&
+        _selectedTableId == null &&
+        PosOrderSettingsService.instance
+            .isTableRequiredForDineIn(_activeBranchId)) {
       return 'Please select a table for Dine-In orders';
     }
     if (_orderType == PosOrderType.delivery) {
@@ -1592,6 +1629,7 @@ class PosService extends ChangeNotifier {
     _orderNotes = '';
     _selectedTableId = null;
     _selectedTableName = null;
+    _pagerNumber = null;
     _guestCount = null;
     _existingOrderId = null;
     _ongoingOrders = [];
@@ -1662,6 +1700,7 @@ class PosService extends ChangeNotifier {
       _selectedTableId = data['tableId']?.toString();
       _selectedTableName =
           data['tableNumber']?.toString() ?? data['tableName']?.toString();
+      _pagerNumber = PosOrderLifecycle.pagerNumberFromData(data);
       _hydrateCustomerFieldsFromData(data);
 
       // ── Delivery address: support Map ({street, address, fullAddress, buildingSuite, geolocation}) & flat String fields ──
@@ -1780,6 +1819,7 @@ class PosService extends ChangeNotifier {
     final savedOrderType = _orderType;
     final savedSelectedTableId = _selectedTableId;
     final savedSelectedTableName = _selectedTableName;
+    final savedPagerNumber = _pagerNumber;
     final savedCustomerName = _customerName;
     final savedCustomerPhone = _customerPhone;
     final savedCustomerEmail = _customerEmail;
@@ -1841,6 +1881,7 @@ class PosService extends ChangeNotifier {
         savedOrderType: savedOrderType,
         savedSelectedTableId: savedSelectedTableId,
         savedSelectedTableName: savedSelectedTableName,
+        savedPagerNumber: savedPagerNumber,
         savedCustomerName: savedCustomerName,
         savedCustomerPhone: savedCustomerPhone,
         savedCustomerEmail: savedCustomerEmail,
@@ -1884,6 +1925,7 @@ class PosService extends ChangeNotifier {
     required PosOrderType savedOrderType,
     String? savedSelectedTableId,
     String? savedSelectedTableName,
+    String? savedPagerNumber,
     String? savedCustomerName,
     String? savedCustomerPhone,
     String? savedCustomerEmail,
@@ -1918,6 +1960,7 @@ class PosService extends ChangeNotifier {
         orderType: savedOrderType,
         selectedTableId: savedSelectedTableId,
         selectedTableName: savedSelectedTableName,
+        pagerNumber: savedPagerNumber,
         customerName: savedCustomerName,
         customerPhone: savedCustomerPhone,
         customerEmail: savedCustomerEmail,
@@ -2004,6 +2047,7 @@ class PosService extends ChangeNotifier {
             orderType: savedOrderType,
             selectedTableId: savedSelectedTableId,
             selectedTableName: savedSelectedTableName,
+            pagerNumber: savedPagerNumber,
             customerName: savedCustomerName,
             customerPhone: savedCustomerPhone,
             customerEmail: savedCustomerEmail,
@@ -3411,8 +3455,12 @@ class PosService extends ChangeNotifier {
       throw Exception('Cart is empty and no ongoing orders found');
     }
 
-    // If we HAVE items in cart, they MUST be valid
-    if (!useExplicitOrdersOnly && _cartItems.isNotEmpty) {
+    // If we HAVE items in cart, they MUST be valid.
+    // Manual aggregator orders supply their own fulfillment/customer/pricing
+    // metadata, so skip POS delivery phone/address & dine-in table rules.
+    if (!useExplicitOrdersOnly &&
+        _cartItems.isNotEmpty &&
+        !payment.isAggregator) {
       final validationError = validateCart();
       if (validationError != null) {
         throw Exception(validationError);
@@ -3492,6 +3540,7 @@ class PosService extends ChangeNotifier {
         useExplicitOrdersOnly ? null : _selectedTableId;
     final savedSelectedTableName =
         useExplicitOrdersOnly ? null : _selectedTableName;
+    final savedPagerNumber = useExplicitOrdersOnly ? null : _pagerNumber;
     final savedCustomerName = useExplicitOrdersOnly ? null : _customerName;
     final savedCustomerPhone = useExplicitOrdersOnly ? null : _customerPhone;
     final savedCustomerEmail = useExplicitOrdersOnly ? null : _customerEmail;
@@ -3544,6 +3593,7 @@ class PosService extends ChangeNotifier {
         savedOrderType: savedOrderType,
         savedSelectedTableId: savedSelectedTableId,
         savedSelectedTableName: savedSelectedTableName,
+        savedPagerNumber: savedPagerNumber,
         savedCustomerName: savedCustomerName,
         savedCustomerPhone: savedCustomerPhone,
         savedCustomerEmail: savedCustomerEmail,
@@ -3638,6 +3688,7 @@ class PosService extends ChangeNotifier {
     required PosOrderType savedOrderType,
     String? savedSelectedTableId,
     String? savedSelectedTableName,
+    String? savedPagerNumber,
     String? savedCustomerName,
     String? savedCustomerPhone,
     String? savedCustomerEmail,
@@ -3669,60 +3720,158 @@ class PosService extends ChangeNotifier {
     final unpaidExistingOrderIds = <String>{};
     final keepOpenOrderIds = <String>{};
 
-    for (final doc in savedExistingOrders) {
-      final raw = doc.data();
-      final data =
-          raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
-      if (data.isEmpty) continue;
-      if (!PosOrderLifecycle.isPaymentCaptured(data)) {
-        unpaidExistingOrderIds.add(doc.id);
-      }
+    if (!payment.isAggregator) {
+      for (final doc in savedExistingOrders) {
+        final raw = doc.data();
+        final data =
+            raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+        if (data.isEmpty) continue;
+        if (!PosOrderLifecycle.isPaymentCaptured(data)) {
+          unpaidExistingOrderIds.add(doc.id);
+        }
 
-      final shouldFinalize = PosOrderLifecycle.shouldFinalizeOnPayment(data);
-      final isOccupant = PosOrderLifecycle.isActiveDineInTableOccupant(
-        data,
-        tableId: data['tableId']?.toString(),
-        tableName:
-            data['tableName']?.toString() ?? data['tableNumber']?.toString(),
-      );
-      if (isOccupant && !shouldFinalize) {
-        keepOpenOrderIds.add(doc.id);
+        final shouldFinalize = PosOrderLifecycle.shouldFinalizeOnPayment(data);
+        final isOccupant = PosOrderLifecycle.isActiveDineInTableOccupant(
+          data,
+          tableId: data['tableId']?.toString(),
+          tableName:
+              data['tableName']?.toString() ?? data['tableNumber']?.toString(),
+        );
+        if (isOccupant && !shouldFinalize) {
+          keepOpenOrderIds.add(doc.id);
+        }
       }
     }
 
     bool orderSubmitted = false;
     String? finalOrderId;
 
+    final aggDetails = payment.aggregatorDetails;
+    final isManualAggregator = aggDetails != null;
+
     try {
       if (savedCartItems.isNotEmpty) {
         final operationId =
             'pos_${primaryBranchId}_${DateTime.now().microsecondsSinceEpoch}';
 
+        final effectiveCartItems =
+            (isManualAggregator && aggDetails.overriddenItems.isNotEmpty)
+                ? aggDetails.overriddenItems
+                : savedCartItems;
+        final effectiveOrderType = isManualAggregator
+            ? (aggDetails.isDelivery
+                ? PosOrderType.delivery
+                : PosOrderType.takeaway)
+            : savedOrderType;
+        final effectiveStatus = isManualAggregator
+            ? AppConstants.statusPreparing
+            : resolveInitialPosOrderStatus(primaryBranchId);
+
         final orderData = _buildOrderDataWithParams(
-          cartItems: savedCartItems,
-          orderType: savedOrderType,
-          selectedTableId: savedSelectedTableId,
-          selectedTableName: savedSelectedTableName,
-          customerName: savedCustomerName,
-          customerPhone: savedCustomerPhone,
-          customerEmail: savedCustomerEmail,
-          deliveryAddress: savedDeliveryAddress,
-          deliveryBuildingSuite: savedDeliveryBuildingSuite,
-          deliveryFee: savedDeliveryFee,
-          deliveryLatitude: savedDeliveryLatitude,
-          deliveryLongitude: savedDeliveryLongitude,
-          guestCount: savedGuestCount,
+          cartItems: effectiveCartItems,
+          orderType: effectiveOrderType,
+          selectedTableId: isManualAggregator ? null : savedSelectedTableId,
+          selectedTableName: isManualAggregator ? null : savedSelectedTableName,
+          pagerNumber: isManualAggregator ? null : savedPagerNumber,
+          customerName: isManualAggregator
+              ? (aggDetails.customerName.isNotEmpty
+                  ? aggDetails.customerName
+                  : '${aggDetails.displayName} Customer')
+              : savedCustomerName,
+          customerPhone: isManualAggregator
+              ? (aggDetails.customerPhone.isNotEmpty
+                  ? aggDetails.customerPhone
+                  : null)
+              : savedCustomerPhone,
+          customerEmail: isManualAggregator ? null : savedCustomerEmail,
+          deliveryAddress: isManualAggregator
+              ? (aggDetails.deliveryAddress.isNotEmpty
+                  ? aggDetails.deliveryAddress
+                  : null)
+              : savedDeliveryAddress,
+          deliveryBuildingSuite:
+              isManualAggregator ? null : savedDeliveryBuildingSuite,
+          deliveryFee:
+              isManualAggregator ? aggDetails.deliveryFee : savedDeliveryFee,
+          deliveryLatitude: isManualAggregator ? null : savedDeliveryLatitude,
+          deliveryLongitude: isManualAggregator ? null : savedDeliveryLongitude,
+          guestCount: isManualAggregator ? null : savedGuestCount,
           orderDiscount: savedOrderDiscount,
-          orderNotes: savedOrderNotes,
+          orderNotes: isManualAggregator
+              ? aggDetails.kitchenNotes
+              : savedOrderNotes,
           branchIds: singleBranchList,
           userScope: userScope,
-          status: resolveInitialPosOrderStatus(primaryBranchId),
+          status: effectiveStatus,
           operationId: operationId,
-          reservationId: savedReservationId,
-          seatingHoldId: savedSeatingHoldId,
+          reservationId: isManualAggregator ? null : savedReservationId,
+          seatingHoldId: isManualAggregator ? null : savedSeatingHoldId,
         );
 
-        final existingOrderIds = (savedExistingOrderId != null)
+        if (isManualAggregator) {
+          // Stamp canonical aggregator fields so KDS, Orders, Online Orders,
+          // Dashboard, Analytics, P&L, Balance Sheet (Aggregator Receivable),
+          // Cash Flow, and Z-Report treat this identically to API orders.
+          orderData['source'] = aggDetails.sourceKey;
+          orderData['orderSource'] = aggDetails.sourceKey;
+          orderData['isAggregatorOrder'] = true;
+          orderData['aggregatorId'] = aggDetails.aggregatorId.isNotEmpty
+              ? aggDetails.aggregatorId
+              : aggDetails.sourceKey;
+          orderData['aggregatorSource'] = aggDetails.sourceKey;
+          orderData['aggregatorName'] = aggDetails.displayName;
+          if (!aggDetails.isDelivery) {
+            orderData['Order_type'] = AppConstants.orderTypePickup;
+            orderData['orderType'] = AppConstants.orderTypePickup;
+          }
+          if (aggDetails.externalOrderId.isNotEmpty) {
+            orderData['aggregatorExternalOrderId'] = aggDetails.externalOrderId;
+          }
+          orderData['manualAggregatorEntry'] = true;
+          orderData['manualAggregatorPunchedBy'] = _getRecorder(userScope);
+          orderData['manualAggregatorPunchedAt'] = FieldValue.serverTimestamp();
+          orderData['aggregatorSettlementStatus'] = 'pending';
+          orderData['aggregatorRiderMode'] = aggDetails.riderMode;
+          orderData['usingAggregatorRider'] = aggDetails.usesAggregatorRider;
+          orderData['aggregatorGrossOrderAmount'] = aggDetails.grossOrderAmount;
+          orderData['aggregatorCommissionPercent'] =
+              aggDetails.commissionPercent;
+          orderData['aggregatorCommissionAmount'] = aggDetails.commissionAmount;
+          orderData['aggregatorFixedCommission'] = aggDetails.fixedCommission;
+          orderData['aggregatorRiderFee'] = aggDetails.aggregatorRiderFee;
+          orderData['ownRiderDeliveryCost'] = aggDetails.ownRiderCost;
+          orderData['aggregatorDeductionAmount'] = aggDetails.totalDeduction;
+          orderData['aggregatorTotalDeduction'] = aggDetails.totalDeduction;
+          orderData['aggregatorNetReceivable'] = aggDetails.netReceivable;
+          orderData['aggregatorNetAfterOwnRiderCost'] =
+              aggDetails.netAfterOwnRiderCost;
+          orderData['paymentMethod'] = aggDetails.sourceKey;
+          orderData['kdsActive'] = true;
+          orderData['kitchenDecisionStatus'] =
+              PosOrderLifecycle.kitchenDecisionAccepted;
+          orderData['usedChannelAutoPrice'] = aggDetails.usedChannelAutoPrice;
+          orderData['usedManualPriceOverride'] =
+              aggDetails.usedManualPriceOverride;
+          orderData['commissionOverridden'] = aggDetails.commissionOverridden;
+          if (aggDetails.duplicateAcknowledged) {
+            orderData['duplicateExternalIdAcknowledged'] = true;
+          }
+          if (aggDetails.platformDiscount > 0) {
+            final currentSub = (orderData['subtotal'] as num?)?.toDouble() ?? 0.0;
+            final pctDisc = (orderData['discount'] as num?)?.toDouble() ?? 0.0;
+            final nextDisc = (pctDisc + aggDetails.platformDiscount)
+                .clamp(0.0, currentSub);
+            orderData['promoDiscount'] = aggDetails.platformDiscount;
+            orderData['discount'] = nextDisc;
+            orderData['discountBreakdown'] = <String, dynamic>{
+              if (pctDisc > 0) 'manual': pctDisc,
+              'aggregator': aggDetails.platformDiscount,
+            };
+          }
+        }
+
+        final existingOrderIds = (!isManualAggregator &&
+                savedExistingOrderId != null)
             ? [savedExistingOrderId]
             : const <String>[];
 
@@ -3742,7 +3891,7 @@ class PosService extends ChangeNotifier {
         if (submittedOrderId.isNotEmpty) {
           unpaidExistingOrderIds.add(submittedOrderId);
           finalOrderId = submittedOrderId;
-          if (savedOrderType == PosOrderType.dineIn) {
+          if (!isManualAggregator && savedOrderType == PosOrderType.dineIn) {
             keepOpenOrderIds.add(submittedOrderId);
           }
         }
@@ -3802,7 +3951,7 @@ class PosService extends ChangeNotifier {
         }
       }
 
-      if (savedSelectedTableId != null) {
+      if (!isManualAggregator && savedSelectedTableId != null) {
         final mergedDocsById = <String, DocumentSnapshot>{
           for (final doc in savedOngoingOrders) doc.id: doc,
           for (final doc in savedExistingOrders) doc.id: doc,
@@ -3855,6 +4004,7 @@ class PosService extends ChangeNotifier {
             orderType: savedOrderType,
             selectedTableId: savedSelectedTableId,
             selectedTableName: savedSelectedTableName,
+            pagerNumber: savedPagerNumber,
             customerName: savedCustomerName,
             customerPhone: savedCustomerPhone,
             customerEmail: savedCustomerEmail,
@@ -3915,7 +4065,7 @@ class PosService extends ChangeNotifier {
       if (finalOrderId != null && finalOrderId.isNotEmpty) {
         _activeBackgroundOrderIds.remove(finalOrderId);
       }
-      if (savedSelectedTableId != null) {
+      if (!isManualAggregator && savedSelectedTableId != null) {
         _activeBackgroundTableIds.remove(savedSelectedTableId);
       }
       notifyListeners();
@@ -3927,6 +4077,7 @@ class PosService extends ChangeNotifier {
     required PosOrderType orderType,
     String? selectedTableId,
     String? selectedTableName,
+    String? pagerNumber,
     String? customerName,
     String? customerPhone,
     String? customerEmail,
@@ -4019,6 +4170,23 @@ class PosService extends ChangeNotifier {
       if (selectedTableId != null) 'tableId': selectedTableId,
       if (selectedTableName != null) 'tableName': selectedTableName,
       if (selectedTableName != null) 'tableNumber': selectedTableName,
+      if (orderType == PosOrderType.dineIn) ...() {
+        final hasTable =
+            (selectedTableId != null && selectedTableId.trim().isNotEmpty) ||
+                (selectedTableName != null &&
+                    selectedTableName.trim().isNotEmpty);
+        if (hasTable) {
+          return const <String, dynamic>{'dineInServiceMode': 'table'};
+        }
+        final cleanPager = (pagerNumber ?? '').trim();
+        final clampedPager = cleanPager.length > 20
+            ? cleanPager.substring(0, 20)
+            : cleanPager;
+        return <String, dynamic>{
+          'dineInServiceMode': 'counter',
+          if (clampedPager.isNotEmpty) 'pagerNumber': clampedPager,
+        };
+      }(),
       if (seatingHoldId != null && seatingHoldId.trim().isNotEmpty)
         'seatingHoldId': seatingHoldId.trim(),
       // Use the explicitly passed reservationId (snapshotted at submit time).
@@ -4138,6 +4306,7 @@ class PosService extends ChangeNotifier {
       orderType: _orderType,
       selectedTableId: _selectedTableId,
       selectedTableName: _selectedTableName,
+      pagerNumber: _pagerNumber,
       customerName: _customerName,
       customerPhone: _customerPhone,
       customerEmail: _customerEmail,

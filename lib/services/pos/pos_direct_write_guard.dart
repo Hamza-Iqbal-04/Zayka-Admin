@@ -26,12 +26,17 @@ class PosDirectWriteGuard {
           orderData['type']?.toString(),
     );
     if (AppConstants.isDineInOrder(orderType)) {
-      final tableId = _clean(orderData['tableId']);
-      final tableName = _clean(
-        orderData['tableName'] ?? orderData['tableNumber'],
-      );
-      if (tableId.isEmpty && tableName.isEmpty) {
-        throw StateError('Select a table before submitting a dine-in order.');
+      final serviceMode = _clean(orderData['dineInServiceMode']).toLowerCase();
+      final isCounterDineIn =
+          serviceMode == 'counter' || serviceMode == 'counter_service';
+      if (!isCounterDineIn) {
+        final tableId = _clean(orderData['tableId']);
+        final tableName = _clean(
+          orderData['tableName'] ?? orderData['tableNumber'],
+        );
+        if (tableId.isEmpty && tableName.isEmpty) {
+          throw StateError('Select a table before submitting a dine-in order.');
+        }
       }
     }
   }

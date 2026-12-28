@@ -55,6 +55,8 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
   bool _isBusy = false;
   String? _statusMessage;
   bool _statusIsError = false;
+  String? _pendingMovementOpId;
+  String? _pendingMovementSignature;
 
   // X-Report state
   bool _isLoadingXReport = false;
@@ -207,6 +209,14 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
       _statusMessage = null;
     });
 
+    final sig = '$type|${amount.toStringAsFixed(2)}|$reason|$_paidOutCategory';
+    if (_pendingMovementOpId == null || _pendingMovementSignature != sig) {
+      _pendingMovementOpId =
+          '${type}_${session.id}_${DateTime.now().microsecondsSinceEpoch}';
+      _pendingMovementSignature = sig;
+    }
+    final opId = _pendingMovementOpId!;
+
     try {
       if (type == 'cash_drop') {
         await widget.registerService.recordCashDrop(
@@ -215,6 +225,7 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
           amount: amount,
           reason: reason,
           performedBy: widget.actorName,
+          operationId: opId,
         );
       } else if (type == 'paid_out') {
         await widget.registerService.recordPaidOut(
@@ -224,6 +235,7 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
           reason: reason,
           category: _paidOutCategory,
           performedBy: widget.actorName,
+          operationId: opId,
         );
       } else {
         await widget.registerService.recordPaidIn(
@@ -232,6 +244,7 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
           amount: amount,
           reason: reason,
           performedBy: widget.actorName,
+          operationId: opId,
         );
       }
 
@@ -241,6 +254,8 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
 
       _amountController.clear();
       _reasonController.clear();
+      _pendingMovementOpId = null;
+      _pendingMovementSignature = null;
       _xMetrics = null; // Invalidate cached X-report
       final label = type == 'cash_drop'
           ? 'Cash drop'
@@ -302,8 +317,16 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
       final branchId = session.branchIds.isNotEmpty
           ? session.branchIds.first
           : widget.branchId;
-      final movements =
+      final rawMovements =
           await widget.registerService.getSessionMovements(branchId, session.id);
+      // Exclude any stray movements written after closedAt so reprinted
+      // Z-Reports stay consistent with frozen register totals.
+      final closedAt = session.closedAt;
+      final movements = closedAt == null
+          ? rawMovements
+          : rawMovements
+              .where((mv) => !mv.timestamp.isAfter(closedAt))
+              .toList(growable: false);
       if (!mounted) return;
       final expected = session.expectedBalance ?? session.calculatedExpectedCash;
       final closing = session.closingBalance ?? expected;
@@ -843,17 +866,52 @@ class _PosCashManagementDialogState extends State<PosCashManagementDialog>
           ),
           const SizedBox(height: 14),
           line('Completed Orders', '${m.totalOrders}', bold: true),
-          line('Gross Sales (Items)', CurrencyFormatter.format(m.grossSales)),
+          if (m.metricsTruncated)
+            AppFormInfoBanner(
+              color: colors.danger,
+              message:
+                  'Warning: >5000 orders in shift — X-Report totals may be truncated.',
+            ),
+          if (m.metricsIncomplete)
+            AppFormInfoBanner(
+              color: colors.warning,
+              message:
+                  'Warning: Cross-shift payment lookup failed — refresh before closing.',
+            ),
+          line('Gross Sales (Items, Ex-Tax)', CurrencyFormatter.format(m.grossSales)),
           if (m.totalDiscounts > 0)
             line('Discounts', '-${CurrencyFormatter.format(m.totalDiscounts)}',
                 color: colors.danger),
-          line('Net Sales', CurrencyFormatter.format(m.netSales), bold: true),
+          line('Net Sales (Ex-Tax)', CurrencyFormatter.format(m.netSales), bold: true),
           if (m.totalTax > 0)
             line('Tax / VAT', CurrencyFormatter.format(m.totalTax)),
+          if (m.totalInclusiveTax > 0)
+            line('  (Incl. VAT in items)',
+                CurrencyFormatter.format(m.totalInclusiveTax),
+                color: colors.textMuted),
+          if (m.totalServiceCharge > 0)
+            line('+ Service Charge',
+                CurrencyFormatter.format(m.totalServiceCharge)),
+          if (m.totalDeliveryFees > 0)
+            line('+ Delivery Fees',
+                CurrencyFormatter.format(m.totalDeliveryFees)),
+          if (m.totalTips > 0)
+            line('Tips (Separate)', CurrencyFormatter.format(m.totalTips),
+                color: colors.textMuted),
           line('Cash Sales', CurrencyFormatter.format(m.totalCashSales)),
           line('Card Sales', CurrencyFormatter.format(m.totalCardSales)),
           if (m.totalOnlineSales > 0)
             line('Online / Web', CurrencyFormatter.format(m.totalOnlineSales)),
+          if (m.totalWalletSales > 0)
+            line('Wallet / Points', CurrencyFormatter.format(m.totalWalletSales)),
+          if (m.totalPartialDeposits > 0 || m.partialOrderCount > 0)
+            line('Open Partial Deposits (${m.partialOrderCount})',
+                CurrencyFormatter.format(m.totalPartialDeposits),
+                color: colors.warning),
+          if (m.totalNonCashRefunds > 0)
+            line('Non-Cash Refunds',
+                '-${CurrencyFormatter.format(m.totalNonCashRefunds)}',
+                color: colors.danger),
           if (m.totalAggregatorSales > 0)
             line(
               'Aggregators (Not in Till)',

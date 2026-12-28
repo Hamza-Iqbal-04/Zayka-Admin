@@ -1774,7 +1774,11 @@ class PrintingService {
         shortToken.isNotEmpty && shortToken != receipt.orderNumber;
     final serviceSummary = [
       if (receipt.orderType.isNotEmpty) receipt.orderType.toUpperCase(),
-      if (receipt.tableName.isNotEmpty) 'Table ${receipt.tableName}',
+      if (receipt.tableName.isNotEmpty)
+        'Table ${receipt.tableName}'
+      else if (receipt.isCounterDineIn)
+        'Token #${receipt.orderNumber}',
+      if (receipt.pagerNumber.isNotEmpty) 'Pager #${receipt.pagerNumber}',
       if (receipt.guestCount.isNotEmpty && receipt.guestCount != '0')
         '${receipt.guestCount} Guests',
     ].join('  •  ');
@@ -2319,11 +2323,15 @@ class PrintingService {
       ]),
       deliveryAddress:
           OrderAddressFormatter.fromOrder(order, emptyFallback: ''),
-      tableName: _firstNonEmpty([
-        order['tableName'],
-        order['tableNumber'],
-        order['tableId'],
-      ]),
+      tableName: PosOrderLifecycle.isCounterDineInOrder(order)
+          ? ''
+          : _firstNonEmpty([
+              order['tableName'],
+              order['tableNumber'],
+              order['tableId'],
+            ]),
+      pagerNumber: PosOrderLifecycle.pagerNumberFromData(order) ?? '',
+      isCounterDineIn: PosOrderLifecycle.isCounterDineInOrder(order),
       guestCount: _firstNonEmpty([
         order['guestCount'],
         order['numberOfGuests'],
@@ -3172,8 +3180,13 @@ class PrintingService {
             .toString()
             .toUpperCase()
             .replaceAll('_', ' ');
-        final String tableName =
-            (order['tableName'] ?? order['tableNumber'] ?? '').toString();
+        final bool isCounterDineIn =
+            PosOrderLifecycle.isCounterDineInOrder(order);
+        final String pagerNumber =
+            PosOrderLifecycle.pagerNumberFromData(order) ?? '';
+        final String tableName = isCounterDineIn
+            ? ''
+            : (order['tableName'] ?? order['tableNumber'] ?? '').toString();
         final String previousTableName =
             (order['previousTableName'] ?? '').toString();
         final String specialInstructions = _firstNonEmpty([
@@ -3305,8 +3318,10 @@ class PrintingService {
                               style: fontMed.copyWith(fontSize: 10)),
                         ]),
                     pw.SizedBox(height: 3),
-                    pw.Text('Type: $orderType',
-                        style: fontMedBold.copyWith(fontSize: 11)),
+                    pw.Text(
+                      isCounterDineIn ? 'TYPE: $orderType (TRAY)' : 'Type: $orderType',
+                      style: fontMedBold.copyWith(fontSize: 11),
+                    ),
                     if (tableName.isNotEmpty)
                       pw.Row(children: [
                         pw.Text('Table: $tableName',
@@ -3319,7 +3334,10 @@ class PrintingService {
                                   color: PdfColors.grey700,
                                   fontStyle: pw.FontStyle.italic)),
                         ]
-                      ]),
+                      ])
+                    else if (pagerNumber.isNotEmpty)
+                      pw.Text('PAGER: $pagerNumber',
+                          style: fontMedBold.copyWith(fontSize: 11)),
                     pw.SizedBox(height: 6),
                     pw.Divider(thickness: 1),
                     pw.SizedBox(height: 6),
@@ -4399,6 +4417,8 @@ class _ReceiptData {
   final String customerEmail;
   final String deliveryAddress;
   final String tableName;
+  final String pagerNumber;
+  final bool isCounterDineIn;
   final String guestCount;
   final String carPlateNumber;
   final String aggregatorName;
@@ -4455,6 +4475,8 @@ class _ReceiptData {
     required this.customerEmail,
     required this.deliveryAddress,
     required this.tableName,
+    this.pagerNumber = '',
+    this.isCounterDineIn = false,
     required this.guestCount,
     required this.carPlateNumber,
     required this.aggregatorName,

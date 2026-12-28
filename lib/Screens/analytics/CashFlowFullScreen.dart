@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../../Widgets/CashFlowPanel.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart'; // UserScopeService
 import '../../Widgets/ExportReportDialog.dart';
@@ -17,8 +18,10 @@ class CashFlowFullScreen extends StatefulWidget {
 
 class _CashFlowFullScreenState extends State<CashFlowFullScreen> {
   DateTimeRange _dateRange = DateTimeRange(
-    start: DateTime.now().subtract(const Duration(days: 7)),
-    end: DateTime.now(),
+    start: TimeUtils.startOfRestaurantDay(
+      TimeUtils.nowQatar().subtract(const Duration(days: 6)),
+    ),
+    end: TimeUtils.endOfRestaurantDay(TimeUtils.nowQatar()),
   );
 
   void _setDateRange(DateTimeRange range) {
@@ -30,7 +33,7 @@ class _CashFlowFullScreenState extends State<CashFlowFullScreen> {
     final DateTimeRange? picked = await showDateRangePicker(
       context: context,
       firstDate: DateTime(2020),
-      lastDate: DateTime.now(),
+      lastDate: TimeUtils.nowQatar(),
       initialDateRange: _dateRange,
       builder: (context, child) {
         return Theme(
@@ -53,17 +56,23 @@ class _CashFlowFullScreenState extends State<CashFlowFullScreen> {
 
   Widget _buildDatePresetChip(String label, Duration duration) {
     final colors = context.appColors;
-    final now = DateTime.now();
-    final isSelected = _dateRange.start.year == now.subtract(duration).year &&
-        _dateRange.start.month == now.subtract(duration).month &&
-        _dateRange.start.day == now.subtract(duration).day &&
-        _dateRange.end.year == now.year &&
-        _dateRange.end.month == now.month &&
-        _dateRange.end.day == now.day;
+    final now = TimeUtils.nowQatar();
+    final startPreset = duration.inDays <= 1
+        ? TimeUtils.startOfRestaurantDay(now)
+        : TimeUtils.startOfRestaurantDay(
+            now.subtract(Duration(days: duration.inDays - 1)),
+          );
+    final endPreset = TimeUtils.endOfRestaurantDay(now);
+    final isSelected = _dateRange.start.year == startPreset.year &&
+        _dateRange.start.month == startPreset.month &&
+        _dateRange.start.day == startPreset.day &&
+        _dateRange.end.year == endPreset.year &&
+        _dateRange.end.month == endPreset.month &&
+        _dateRange.end.day == endPreset.day;
 
     return InkWell(
       onTap: () {
-        _setDateRange(DateTimeRange(start: now.subtract(duration), end: now));
+        _setDateRange(DateTimeRange(start: startPreset, end: endPreset));
       },
       borderRadius: BorderRadius.circular(12),
       child: Container(

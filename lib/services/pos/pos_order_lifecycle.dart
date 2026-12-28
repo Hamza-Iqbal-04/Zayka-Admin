@@ -225,18 +225,22 @@ class PosOrderLifecycle {
   static double outstandingAmount(Map<String, dynamic> data) {
     if (isPaymentCaptured(data)) return 0.0;
 
-    // Explicit override if display status is paid/collected but paymentStatus hasn't synced
-    final normalizedStatus = AppConstants.normalizeStatus(
-      data['status']?.toString(),
-    ).toLowerCase();
-    if (normalizedStatus == AppConstants.statusPaid ||
-        normalizedStatus == AppConstants.statusCollected) {
-      return 0.0;
-    }
-
     final total = PosMoney.fromDouble(totalAmountFromData(data));
     final paid = PosMoney.fromDouble(paidAmountFromData(data));
     final computedDue = (total - paid).clampZero();
+
+    // Explicit override if display status is paid/collected and no partial
+    // balance remains (never mask a genuine partial payment balance).
+    final normalizedStatus = AppConstants.normalizeStatus(
+      data['status']?.toString(),
+    ).toLowerCase();
+    final hasPartialPaidBalance =
+        paid.isPositive && total.toDouble() > paid.toDouble() + _epsilon;
+    if (!hasPartialPaidBalance &&
+        (normalizedStatus == AppConstants.statusPaid ||
+            normalizedStatus == AppConstants.statusCollected)) {
+      return 0.0;
+    }
 
     final explicitBalance = _firstPositive([
       data['balanceDue'],
@@ -373,6 +377,27 @@ class PosOrderLifecycle {
     return legacy.isEmpty ? const <String>[] : <String>[legacy];
   }
 
+  /// Returns `true` when [data] represents a food-court / counter-service
+  /// dine-in order that does not occupy a fixed table.
+  ///
+  /// Defaults conservatively to `false` (fixed `table_service`) when
+  /// `dineInServiceMode` is omitted, ensuring zero behavior change for legacy
+  /// dine-in orders. QR table orders always return `false`.
+  static bool isCounterDineInOrder(Map<String, dynamic> data) {
+    if (!AppConstants.isDineInOrder(orderTypeFromData(data))) return false;
+    if (isQrOrder(data)) return false;
+    final mode =
+        data['dineInServiceMode']?.toString().trim().toLowerCase() ?? '';
+    return mode == 'counter' || mode == 'counter_service';
+  }
+
+  /// Canonical trimmed buzzer / table-tent number (max 20 chars), or `null`.
+  static String? pagerNumberFromData(Map<String, dynamic> data) {
+    final raw = data['pagerNumber']?.toString().trim() ?? '';
+    if (raw.isEmpty) return null;
+    return raw.length > 20 ? raw.substring(0, 20) : raw;
+  }
+
   static bool shouldFinalizeOnPayment(
     Map<String, dynamic> data, {
     bool isFullyPaid = true,
@@ -401,7 +426,13 @@ class PosOrderLifecycle {
 
     switch (orderType) {
       case AppConstants.orderTypeDineIn:
-        // Dine-in payment and kitchen/table lifecycle are separate. A paid
+        // Food-court / counter-service dine-in has no fixed table, so once the
+        // tray is prepared or served, settling payment finalizes it just like takeaway.
+        if (isCounterDineInOrder(data)) {
+          return stage == AppConstants.statusPrepared ||
+              stage == AppConstants.statusServed;
+        }
+        // Fixed-table dine-in payment and kitchen/table lifecycle are separate. A paid
         // ticket still occupies the table until KDS serves it; then the table
         // becomes dirty and staff can mark it clean.
         return stage == AppConstants.statusServed;
@@ -450,9 +481,14 @@ class PosOrderLifecycle {
       return normalized == AppConstants.statusDelivered;
     }
 
-    // Dine-In orders: if prepaid, once the food is served to the table,
-    // food fulfillment is complete and the order completes (table transitions to dirty).
+    // Dine-In orders:
+    // - Counter-service / food-court dine-in: prepaid completes on served or collected (no table update).
+    // - Fixed-table dine-in: prepaid completes once served to the table (table transitions to dirty).
     if (AppConstants.isDineInOrder(orderType)) {
+      if (isCounterDineInOrder(data)) {
+        return normalized == AppConstants.statusServed ||
+            normalized == AppConstants.statusCollected;
+      }
       return normalized == AppConstants.statusServed || normalized == 'served';
     }
 
@@ -476,6 +512,9 @@ class PosOrderLifecycle {
     if (!AppConstants.isDineInOrder(
       orderTypeFromData(data),
     )) {
+      return false;
+    }
+    if (isCounterDineInOrder(data)) {
       return false;
     }
     if (data['forceCleared'] == true || data['tableForceCleared'] == true) {
@@ -1091,6 +1130,20 @@ class PosOrderLifecycle {
 
     switch (orderType) {
       case AppConstants.orderTypeDineIn:
+        if (isCounterDineInOrder(data)) {
+          if (!isPaid) {
+            return {
+              'label': 'AWAITING PAYMENT',
+              'nextStatus': '',
+              'state': 'disabled',
+            };
+          }
+          return {
+            'label': 'HAND OVER TRAY',
+            'nextStatus': AppConstants.statusCollected,
+            'state': 'success',
+          };
+        }
         return {
           'label': 'MARK SERVED',
           'nextStatus': AppConstants.statusServed,

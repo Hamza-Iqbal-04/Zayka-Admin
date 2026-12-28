@@ -12,7 +12,7 @@ const db = getFirestore();
 const FIRESTORE_TRIGGER_REGION = process.env.FIRESTORE_REGION || 'me-central1';
 const OPERATING_DAY_CUTOFF_HOUR = 6;
 const STATS_VERSION = 3;
-const MAX_PROCESSED_EVENT_IDS = 200;
+const MAX_PROCESSED_EVENT_IDS = 1000;
 
 function normalizeStatus(status) {
     return (status || '').toString().toLowerCase().trim().replace(/-/g, '_').replace(/ /g, '_');
@@ -42,7 +42,7 @@ function normalizeOrderSource(source) {
     return normalized;
 }
 
-const AGGREGATOR_SOURCES = new Set(['snoonu', 'talabat', 'rafeeq', 'rafeq', 'keeta', 'keta']);
+const AGGREGATOR_SOURCES = new Set(['snoonu', 'talabat', 'rafeeq', 'rafeq', 'keeta', 'keta', 'sendit']);
 
 function isAggregatorOrder(data) {
     if (!data) return false;
@@ -411,7 +411,7 @@ function calculateStatsFromOrders(orders, nowQatarMs) {
 
         if (type !== 'dine_in' && type !== 'takeaway') {
             if (isAgg) onlineOrders++;
-            else if (['website', 'app', 'qr', 'online', 'web'].includes(source)) {
+            else if (['website', 'app', 'qr', 'qr_table', 'online', 'web'].includes(source)) {
                 onlineOrders++;
             }
         }
@@ -459,10 +459,16 @@ function calculateStatsFromOrders(orders, nowQatarMs) {
             if (Array.isArray(rawItems)) {
                 for (const item of rawItems) {
                     if (item && typeof item === 'object') {
+                        const iStatus = String(item.status || '').toLowerCase().trim();
+                        if (item.isCancelled === true || ['cancelled', 'canceled', 'void', 'voided'].includes(iStatus)) {
+                            continue;
+                        }
                         const name = (item.name || item.itemName || item.menuItemName || item.dishName || item.title || '').toString().trim();
                         if (name) {
-                            const qty = Number(item.quantity || item.qty) || 1;
-                            quantities[name] = (quantities[name] || 0) + (qty <= 0 ? 1 : qty);
+                            const rawQty = item.quantity !== undefined ? item.quantity : item.qty;
+                            const qty = rawQty === undefined || rawQty === null ? 1 : Number(rawQty);
+                            if (!Number.isFinite(qty) || qty <= 0) continue;
+                            quantities[name] = (quantities[name] || 0) + qty;
                         }
                     }
                 }
@@ -636,10 +642,16 @@ function computeOrderContribution(order, nowQatarMs = Date.now()) {
         if (Array.isArray(rawItems)) {
             for (const item of rawItems) {
                 if (item && typeof item === 'object') {
+                    const iStatus = String(item.status || '').toLowerCase().trim();
+                    if (item.isCancelled === true || ['cancelled', 'canceled', 'void', 'voided'].includes(iStatus)) {
+                        continue;
+                    }
                     const name = (item.name || item.itemName || item.menuItemName || item.dishName || item.title || '').toString().trim();
                     if (name) {
-                        const qty = Number(item.quantity || item.qty) || 1;
-                        itemQuantities[name] = (itemQuantities[name] || 0) + (qty <= 0 ? 1 : qty);
+                        const rawQty = item.quantity !== undefined ? item.quantity : item.qty;
+                        const qty = rawQty === undefined || rawQty === null ? 1 : Number(rawQty);
+                        if (!Number.isFinite(qty) || qty <= 0) continue;
+                        itemQuantities[name] = (itemQuantities[name] || 0) + qty;
                     }
                 }
             }
@@ -870,6 +882,13 @@ function hasRelevantDashboardOrderChanges(beforeData, afterData) {
 
     // Check tax, tip, delivery fee, and aggregator changes
     const numericWatchedFields = [
+        'netTotal',
+        'discount',
+        'discountAmount',
+        'totalDiscount',
+        'manualDiscount',
+        'promoDiscount',
+        'couponDiscount',
         'taxAmount',
         'vatAmount',
         'tax',
@@ -885,6 +904,8 @@ function hasRelevantDashboardOrderChanges(beforeData, afterData) {
         'aggregatorDeductionAmount',
         'commissionAmount',
         'aggregatorCommissionAmount',
+        'aggregatorFixedCommission',
+        'aggregatorRiderFee',
         'deliveryFeePaidByMerchant',
         'ownRiderDeliveryCost',
         'ownRiderCost',

@@ -1,5 +1,8 @@
 // lib/Screens/settings/PosOrderSettingsScreen.dart
-// POS-only auto-accept order workflow settings (global & per-branch override).
+// POS order workflow settings (global & per-branch override):
+// - Auto-accept timer (POS-only)
+// - Dine-In service mode (table_service | counter_service | hybrid)
+// - Optional Buzzer / Table-Tent # field for counter-service dine-in
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -32,6 +35,10 @@ class _PosOrderSettingsScreenState extends State<PosOrderSettingsScreen> {
   String _selectedBranchId = ''; // '' = Global default
   bool _autoAcceptEnabled = PosAutoAcceptConfig.defaultEnabled;
   int _autoAcceptSeconds = PosAutoAcceptConfig.defaultSeconds;
+  DineInServiceMode _dineInServiceMode =
+      PosAutoAcceptConfig.defaultDineInServiceMode;
+  bool _showPagerFieldInCounterMode =
+      PosAutoAcceptConfig.defaultShowPagerFieldInCounterMode;
   bool _dirty = false;
   bool _isSaving = false;
   String? _statusMessage;
@@ -85,6 +92,8 @@ class _PosOrderSettingsScreenState extends State<PosOrderSettingsScreen> {
     setState(() {
       _autoAcceptEnabled = cfg.autoAcceptEnabled;
       _autoAcceptSeconds = cfg.autoAcceptSeconds;
+      _dineInServiceMode = cfg.dineInServiceMode;
+      _showPagerFieldInCounterMode = cfg.showPagerFieldInCounterMode;
       _customSecondsCtrl.text = cfg.autoAcceptSeconds.toString();
       if (force) {
         _dirty = false;
@@ -145,6 +154,8 @@ class _PosOrderSettingsScreenState extends State<PosOrderSettingsScreen> {
         branchId: _selectedBranchId.isEmpty ? null : _selectedBranchId,
         autoAcceptEnabled: _autoAcceptEnabled,
         autoAcceptSeconds: effectiveSeconds,
+        dineInServiceMode: _dineInServiceMode,
+        showPagerFieldInCounterMode: _showPagerFieldInCounterMode,
         updatedBy: actor,
       );
       if (!mounted) return;
@@ -636,7 +647,386 @@ class _PosOrderSettingsScreenState extends State<PosOrderSettingsScreen> {
                                 ),
                               )
                             : const Icon(Icons.save_rounded, size: 18),
-                        label: Text(_isSaving ? 'Saving...' : 'Save Setting'),
+                        label: Text(_isSaving ? 'Saving...' : 'Save Settings'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            // Dine-In Service Mode card (Food Court / Counter vs Fixed Tables vs Hybrid)
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: colors.surface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: colors.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: primary.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Icon(
+                          Icons.table_restaurant_rounded,
+                          color: primary,
+                          size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Dine-In Service Mode',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800,
+                                color: colors.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Choose whether Dine-In orders require fixed tables or run in mall food-court / counter mode using daily Token #.',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: colors.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  ...DineInServiceMode.values.map((mode) {
+                    final selected = _dineInServiceMode == mode;
+                    final IconData icon;
+                    switch (mode) {
+                      case DineInServiceMode.tableService:
+                        icon = Icons.table_bar_rounded;
+                        break;
+                      case DineInServiceMode.counterService:
+                        icon = Icons.confirmation_number_rounded;
+                        break;
+                      case DineInServiceMode.hybrid:
+                        icon = Icons.merge_type_rounded;
+                        break;
+                    }
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () {
+                          setState(() {
+                            _dineInServiceMode = mode;
+                            _dirty = true;
+                            _statusMessage = null;
+                          });
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: selected
+                                ? primary.withValues(alpha: isDark ? 0.16 : 0.08)
+                                : (isDark
+                                    ? Colors.white.withValues(alpha: 0.02)
+                                    : const Color(0xFFF8FAFC)),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: selected ? primary : colors.border,
+                              width: selected ? 1.8 : 1.0,
+                            ),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                selected
+                                    ? Icons.radio_button_checked_rounded
+                                    : Icons.radio_button_off_rounded,
+                                color: selected ? primary : colors.textMuted,
+                                size: 20,
+                              ),
+                              const SizedBox(width: 10),
+                              Icon(
+                                icon,
+                                color: selected ? primary : colors.textMuted,
+                                size: 20,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            mode.label,
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w700,
+                                              color: colors.textPrimary,
+                                            ),
+                                          ),
+                                        ),
+                                        if (mode ==
+                                            DineInServiceMode.tableService) ...[
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 2,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: colors.textMuted
+                                                  .withValues(alpha: 0.14),
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                            ),
+                                            child: Text(
+                                              'Default',
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w700,
+                                                color: colors.textMuted,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      mode.description,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: colors.textMuted,
+                                        height: 1.35,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                  if (_dineInServiceMode !=
+                      DineInServiceMode.tableService) ...[
+                    const SizedBox(height: 4),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? Colors.white.withValues(alpha: 0.04)
+                            : const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: colors.border),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.vibration_rounded,
+                            size: 20,
+                            color: primary,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Show optional Buzzer / Table-Tent # field',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: colors.textPrimary,
+                                  ),
+                                ),
+                                Text(
+                                  'Lets cashiers and kiosk guests optionally enter a pager or acrylic tent number. Daily Token # is always shown.',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: colors.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: _showPagerFieldInCounterMode,
+                            activeColor: primary,
+                            onChanged: (val) {
+                              setState(() {
+                                _showPagerFieldInCounterMode = val;
+                                _dirty = true;
+                                _statusMessage = null;
+                              });
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  // Live workflow preview banner for selected dine-in mode
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.04)
+                          : const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: (_dineInServiceMode ==
+                                    DineInServiceMode.counterService
+                                ? const Color(0xFF0EA5E9)
+                                : const Color(0xFF10B981))
+                            .withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: _dineInServiceMode ==
+                              DineInServiceMode.tableService
+                          ? [
+                              _flowChip('Dine-In', primary),
+                              Icon(Icons.arrow_forward_rounded,
+                                  size: 16, color: colors.textMuted),
+                              _flowChip('Pick Table', const Color(0xFFF59E0B)),
+                              Icon(Icons.arrow_forward_rounded,
+                                  size: 16, color: colors.textMuted),
+                              _flowChip('KDS (Table)', const Color(0xFF0EA5E9)),
+                              Icon(Icons.arrow_forward_rounded,
+                                  size: 16, color: colors.textMuted),
+                              _flowChip('Dirty → Clean',
+                                  const Color(0xFF10B981)),
+                            ]
+                          : _dineInServiceMode ==
+                                  DineInServiceMode.counterService
+                              ? [
+                                  _flowChip('Dine-In', primary),
+                                  Icon(Icons.arrow_forward_rounded,
+                                      size: 16, color: colors.textMuted),
+                                  _flowChip(
+                                    _showPagerFieldInCounterMode
+                                        ? 'Token # + Optional Pager'
+                                        : 'Token #042',
+                                    const Color(0xFF0EA5E9),
+                                  ),
+                                  Icon(Icons.arrow_forward_rounded,
+                                      size: 16, color: colors.textMuted),
+                                  _flowChip('KDS (Tray)',
+                                      const Color(0xFF8B5CF6)),
+                                  Icon(Icons.arrow_forward_rounded,
+                                      size: 16, color: colors.textMuted),
+                                  _flowChip('Ready → Collected',
+                                      const Color(0xFF10B981)),
+                                ]
+                              : [
+                                  _flowChip('Dine-In', primary),
+                                  Icon(Icons.arrow_forward_rounded,
+                                      size: 16, color: colors.textMuted),
+                                  _flowChip('Table Optional',
+                                      const Color(0xFFF59E0B)),
+                                  Icon(Icons.arrow_forward_rounded,
+                                      size: 16, color: colors.textMuted),
+                                  _flowChip('Table or Counter Flow',
+                                      const Color(0xFF10B981)),
+                                ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF3B82F6).withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: const Color(0xFF3B82F6).withValues(alpha: 0.25),
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(
+                          Icons.info_outline_rounded,
+                          size: 18,
+                          color: Color(0xFF3B82F6),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Order type stays "dine_in" for accurate analytics, taxes, and tray prep. '
+                            'QR table ordering always requires fixed tables. Switching mode mid-shift does not disturb existing open table orders.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: colors.textPrimary,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      if (_dirty)
+                        TextButton(
+                          onPressed: _isSaving
+                              ? null
+                              : () => _syncFormFromService(force: true),
+                          child: const Text('Discard'),
+                        ),
+                      const SizedBox(width: 8),
+                      ElevatedButton.icon(
+                        onPressed: _isSaving ? null : _save,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: primary,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 12,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        icon: _isSaving
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.save_rounded, size: 18),
+                        label: Text(_isSaving ? 'Saving...' : 'Save Settings'),
                       ),
                     ],
                   ),

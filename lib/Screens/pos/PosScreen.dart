@@ -158,6 +158,7 @@ class _PosScreenState extends State<PosScreen> {
 
   @override
   void dispose() {
+    PosOrderSettingsService.instance.removeListener(_onPosOrderSettingsChanged);
     _liveOutOfStockSubscription?.cancel();
     _registerSubscription?.cancel();
     _kitchenCancellationSubscription?.cancel();
@@ -172,11 +173,34 @@ class _PosScreenState extends State<PosScreen> {
     super.dispose();
   }
 
+  void _onPosOrderSettingsChanged() {
+    if (!mounted) return;
+    final pos = context.read<PosService>();
+    final activeBranchId = pos.activeBranchId;
+    final showFloor = _isPosSubFeatureEnabled('floor_management') &&
+        PosOrderSettingsService.instance.shouldShowFloorPlan(activeBranchId);
+    final showReservations =
+        showFloor && _isPosSubFeatureEnabled('table_reservations');
+    setState(() {
+      if ((_viewMode == PosViewMode.dineIn && !showFloor) ||
+          (_viewMode == PosViewMode.reservation && !showReservations)) {
+        _viewMode = PosViewMode.pos;
+      }
+    });
+  }
+
   // ─────────────────────────────────────────────────────────────────────────
   // Register Subscription Lifecycle
   // Manages the Firestore stream for the active register session.
   // Called from didChangeDependencies — safe lifecycle hook, never from build.
   // ─────────────────────────────────────────────────────────────────────────
+  @override
+  void initState() {
+    super.initState();
+    PosOrderSettingsService.instance.addListener(_onPosOrderSettingsChanged);
+    unawaited(PosOrderSettingsService.instance.ensureLoaded());
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -192,9 +216,10 @@ class _PosScreenState extends State<PosScreen> {
     final globalBranchId = _resolveActiveBranchId(userScope, branchFilter);
     final isSingleBranch = globalBranchId != null;
 
-    // S1 FIX: Safely synchronize _viewMode when feature flags change in didChangeDependencies
+    // S1 FIX: Safely synchronize _viewMode when feature flags or branch dine-in mode change
     final showDelivery = _isPosSubFeatureEnabled('delivery_orders');
-    final showFloor = _isPosSubFeatureEnabled('floor_management');
+    final showFloor = _isPosSubFeatureEnabled('floor_management') &&
+        PosOrderSettingsService.instance.shouldShowFloorPlan(globalBranchId);
     final showReservations =
         showFloor && _isPosSubFeatureEnabled('table_reservations');
     final showBulkOrders = _isPosSubFeatureEnabled('bulk_orders');
@@ -2099,7 +2124,18 @@ class _PosScreenState extends State<PosScreen> {
   Widget _buildViewToggle({bool compact = false}) {
     final colors = context.appColors;
     final showDelivery = _isPosSubFeatureEnabled('delivery_orders');
-    final showFloor = _isPosSubFeatureEnabled('floor_management');
+    final activeBranch = context.read<PosService>().activeBranchId?.trim();
+    final effectiveBranchId = (activeBranch != null && activeBranch.isNotEmpty)
+        ? activeBranch
+        : (_resolveActiveBranchId(
+              context.read<UserScopeService>(),
+              context.read<BranchFilterService>(),
+            ) ??
+            '');
+    final showFloor = _isPosSubFeatureEnabled('floor_management') &&
+        PosOrderSettingsService.instance.shouldShowFloorPlan(
+          effectiveBranchId.isEmpty ? null : effectiveBranchId,
+        );
     final showReservations =
         showFloor && _isPosSubFeatureEnabled('table_reservations');
     final showBulkOrders = _isPosSubFeatureEnabled('bulk_orders');
@@ -2925,6 +2961,9 @@ class _PosScreenState extends State<PosScreen> {
                               taxPercent: taxPercent,
                               taxLabel: taxLabel,
                               isTaxInclusive: isTaxInclusive,
+                              channelPrices: PosCartItem.parseChannelPrices(
+                                data['channelPrices'],
+                              ),
                             ));
                             if (!added && mounted) {
                               _showPosMessage(
@@ -3060,6 +3099,9 @@ class _PosScreenState extends State<PosScreen> {
                         taxPercent: taxPercent,
                         taxLabel: taxLabel,
                         isTaxInclusive: isTaxInclusive,
+                        channelPrices: PosCartItem.parseChannelPrices(
+                          data['channelPrices'],
+                        ),
                       ));
                       if (!added && mounted) {
                         _showPosMessage(
@@ -3437,7 +3479,10 @@ class _PosScreenState extends State<PosScreen> {
       final wasOffline = context.read<ConnectivityService>().isOffline;
       final printerConfig = context.read<PrinterConfigService>();
 
-      if (pos.orderType == PosOrderType.dineIn && pos.selectedTableId == null) {
+      if (pos.orderType == PosOrderType.dineIn &&
+          pos.selectedTableId == null &&
+          PosOrderSettingsService.instance
+              .isTableRequiredForDineIn(activeBranchId)) {
         if (mounted) {
           _showPosMessage(
             'Please select a table for dine-in orders',
@@ -3523,7 +3568,10 @@ class _PosScreenState extends State<PosScreen> {
         return;
       }
 
-      if (pos.orderType == PosOrderType.dineIn && pos.selectedTableId == null) {
+      if (pos.orderType == PosOrderType.dineIn &&
+          pos.selectedTableId == null &&
+          PosOrderSettingsService.instance
+              .isTableRequiredForDineIn(activeBranchId)) {
         if (mounted) {
           _showPosMessage(
             'Please select a table for dine-in orders before payment.',
@@ -3600,10 +3648,11 @@ class _PosScreenState extends State<PosScreen> {
       if (!context.mounted) return;
 
       String? completedOrderId;
+      PosPayment? completedPayment;
       final criticalLease =
           context.read<CriticalModalService>().acquire('pos_payment_flow');
       try {
-        await showDialog<PosPayment>(
+        completedPayment = await showDialog<PosPayment>(
           context: context,
           barrierDismissible: false,
           builder: (ctx) => ChangeNotifierProvider.value(
@@ -3634,7 +3683,10 @@ class _PosScreenState extends State<PosScreen> {
       // payment route does not collapse the product workspace.
       _searchFocus.unfocus();
 
-      await _showPaymentSuccessPrompt(orderId);
+      await _showPaymentSuccessPrompt(
+        orderId,
+        isManualAggregator: completedPayment?.isAggregator == true,
+      );
     } finally {
       // S4 FIX: Unified single payment dialog flag reset
       if (mounted) {
@@ -3643,19 +3695,27 @@ class _PosScreenState extends State<PosScreen> {
     }
   }
 
-  Future<void> _showPaymentSuccessPrompt(String orderId) async {
+  Future<void> _showPaymentSuccessPrompt(
+    String orderId, {
+    bool isManualAggregator = false,
+  }) async {
     if (!mounted) return;
     final printerConfig = PrinterConfigService.instance;
     final activeBranchId = context.read<PosService>().activeBranchId;
-    final isDirectPreparing = activeBranchId != null &&
-        activeBranchId.trim().isNotEmpty &&
-        !PosOrderSettingsService.instance
-            .resolveForBranch(activeBranchId)
-            .autoAcceptEnabled;
+    final isDirectPreparing = isManualAggregator ||
+        (activeBranchId != null &&
+            activeBranchId.trim().isNotEmpty &&
+            !PosOrderSettingsService.instance
+                .resolveForBranch(activeBranchId)
+                .autoAcceptEnabled);
     final shouldPrintDirectKot = printerConfig.autoPrintKotOnAccept ||
         printerConfig.autoPrintKotOnPosSubmit;
     if (printerConfig.autoPrintReceiptOnPayment) {
       unawaited(_printReceiptWithSnackBar(orderId));
+      // Manual aggregator orders start directly in preparing — also fire KOT immediately.
+      if (isManualAggregator && shouldPrintDirectKot) {
+        unawaited(_printKotForOrder(orderId));
+      }
     } else if (printerConfig.autoPrintKotOnPosSubmit ||
         (isDirectPreparing && shouldPrintDirectKot)) {
       unawaited(_printKotForOrder(orderId));

@@ -242,8 +242,8 @@ DashboardStatsResult calculateDashboardStatsIsolate(DashboardStatsPayload payloa
     }
   }
 
-  // 5. Aggregator Summary
-  final aggregatorSummary = AggregatorService.summarizeOrders(payload.orders, configs: configs, billableOnly: false);
+  // 5. Aggregator Summary (billable only for financial totals, matching DashboardStats & Analytics)
+  final aggregatorSummary = AggregatorService.summarizeOrders(payload.orders, configs: configs, billableOnly: true);
 
   final hourlyData = hourlyMap.values.toList()..sort((a, b) => a.hour.compareTo(b.hour));
   

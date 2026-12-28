@@ -5,19 +5,25 @@ import 'package:flutter/material.dart';
 class _CachedOrdersEntry {
   final List<QueryDocumentSnapshot<Map<String, dynamic>>> orders;
   final DateTimeRange range;
+  final DateTimeRange displayRange;
   final List<String> branchIds;
   final bool isSuperAdmin;
   final DateTime fetchedAt;
+  final bool isTruncated;
 
   const _CachedOrdersEntry({
     required this.orders,
     required this.range,
+    required this.displayRange,
     required this.branchIds,
     required this.isSuperAdmin,
     required this.fetchedAt,
+    this.isTruncated = false,
   });
 
   bool coversRange(DateTimeRange target) {
+    // Never slice a truncated superset cache entry as if it were complete.
+    if (isTruncated) return false;
     return !range.start.isAfter(target.start) &&
         !range.end.isBefore(target.end);
   }
@@ -27,18 +33,23 @@ class AnalyticsCacheService extends ChangeNotifier {
   List<QueryDocumentSnapshot<Map<String, dynamic>>>? cachedOrders;
   DateTime? lastFetchedAt;
   DateTimeRange? cachedDateRange;
+  DateTimeRange? cachedDisplayDateRange;
   List<String>? cachedBranchIds;
   bool isSuperAdminCached = false;
+  bool isTruncated = false;
 
   bool isLoading = false;
   String? error;
 
   static const Duration cacheTtl = Duration(minutes: 5);
   static const int _maxLruEntries = 5;
+  static const int _pageSize = 2000;
+  static const int _maxTotalOrders = 20000;
 
   final Map<String, _CachedOrdersEntry> _lruCache = {};
   Future<void>? _inFlightFetch;
   String? _inFlightKey;
+  int _activeSeq = 0;
 
   static List<String> _normalizeBranches(List<String> branchIds) {
     final normalized = branchIds
@@ -83,31 +94,43 @@ class AnalyticsCacheService extends ChangeNotifier {
   void _activateEntry(
     _CachedOrdersEntry entry,
     DateTimeRange activeRange,
+    DateTimeRange activeDisplayRange,
     List<QueryDocumentSnapshot<Map<String, dynamic>>> orders,
   ) {
     cachedOrders = orders;
     cachedDateRange = activeRange;
+    cachedDisplayDateRange = activeDisplayRange;
     cachedBranchIds = List<String>.from(entry.branchIds);
     isSuperAdminCached = entry.isSuperAdmin;
     lastFetchedAt = entry.fetchedAt;
+    isTruncated = entry.isTruncated;
   }
 
   Future<void> fetchOrders({
     required DateTimeRange dateRange,
+    DateTimeRange? displayDateRange,
     required List<String> branchIds,
     required bool isSuperAdmin,
     bool forceRefresh = false,
   }) async {
     final sortedBranches = _normalizeBranches(branchIds);
     final entryKey = _buildEntryKey(dateRange, sortedBranches, isSuperAdmin);
+    final effectiveDisplayRange = displayDateRange ??
+        DateTimeRange(
+          start: dateRange.start,
+          end: dateRange.end.isAfter(dateRange.start)
+              ? dateRange.end.subtract(const Duration(milliseconds: 1))
+              : dateRange.end,
+        );
     final now = DateTime.now();
 
     if (!forceRefresh) {
       // 1. Exact LRU cache hit (order-independent branch comparison)
       final exact = _lruCache[entryKey];
       if (exact != null && now.difference(exact.fetchedAt) < cacheTtl) {
+        _activeSeq++;
         _touchLru(entryKey, exact);
-        _activateEntry(exact, dateRange, exact.orders);
+        _activateEntry(exact, dateRange, effectiveDisplayRange, exact.orders);
         error = null;
         isLoading = false;
         debugPrint('✅ [AnalyticsCacheService] Exact LRU HIT ($entryKey)');
@@ -115,7 +138,7 @@ class AnalyticsCacheService extends ChangeNotifier {
         return;
       }
 
-      // 2. Superset range slicing hit (e.g. 30d already cached -> slice 7d in 0ms)
+      // 2. Superset range slicing hit (only when cached superset is NOT truncated)
       final scopePrefix = '${_buildScopeKey(sortedBranches, isSuperAdmin)}::';
       for (final entry in _lruCache.entries.toList().reversed) {
         if (!entry.key.startsWith(scopePrefix)) continue;
@@ -127,8 +150,9 @@ class AnalyticsCacheService extends ChangeNotifier {
             if (dt == null) return false;
             return !dt.isBefore(dateRange.start) && dt.isBefore(dateRange.end);
           }).toList(growable: false);
+          _activeSeq++;
           _touchLru(entry.key, cached);
-          _activateEntry(cached, dateRange, sliced);
+          _activateEntry(cached, dateRange, effectiveDisplayRange, sliced);
           error = null;
           isLoading = false;
           debugPrint('⚡ [AnalyticsCacheService] Superset SLICE HIT for $entryKey');
@@ -147,13 +171,16 @@ class AnalyticsCacheService extends ChangeNotifier {
       '⚠️ [AnalyticsCacheService] Cache MISS. Fetching... forceRefresh: $forceRefresh, key: $entryKey',
     );
 
+    final seq = ++_activeSeq;
     isLoading = true;
     error = null;
     notifyListeners();
 
     final future = _executeFetch(
+      seq: seq,
       entryKey: entryKey,
       dateRange: dateRange,
+      displayRange: effectiveDisplayRange,
       sortedBranches: sortedBranches,
       isSuperAdmin: isSuperAdmin,
     );
@@ -170,27 +197,33 @@ class AnalyticsCacheService extends ChangeNotifier {
   }
 
   Future<void> _executeFetch({
+    required int seq,
     required String entryKey,
     required DateTimeRange dateRange,
+    required DateTimeRange displayRange,
     required List<String> sortedBranches,
     required bool isSuperAdmin,
   }) async {
     try {
       final queryStart = dateRange.start;
-      final queryEndExclusive = dateRange.end; // Already +1 day bounded by caller
+      final queryEndExclusive = dateRange.end; // Already exclusive end bounded by caller
 
       if (!isSuperAdmin && sortedBranches.isEmpty) {
         final fetchedAt = DateTime.now();
         final entry = _CachedOrdersEntry(
           orders: const [],
           range: dateRange,
+          displayRange: displayRange,
           branchIds: sortedBranches,
           isSuperAdmin: isSuperAdmin,
           fetchedAt: fetchedAt,
+          isTruncated: false,
         );
         _touchLru(entryKey, entry);
-        _activateEntry(entry, dateRange, const []);
-        error = null;
+        if (seq == _activeSeq) {
+          _activateEntry(entry, dateRange, displayRange, const []);
+          error = null;
+        }
         return;
       }
 
@@ -198,15 +231,38 @@ class AnalyticsCacheService extends ChangeNotifier {
           .collection('Orders')
           .where('timestamp', isGreaterThanOrEqualTo: queryStart)
           .where('timestamp', isLessThan: queryEndExclusive)
-          .orderBy('timestamp', descending: true)
-          .limit(5000);
+          .orderBy('timestamp', descending: true);
 
       final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
-      if (sortedBranches.isEmpty) {
-        final snapshot = await baseQuery.get();
-        for (final doc in snapshot.docs) {
-          docsById[doc.id] = doc;
+      bool truncated = false;
+
+      Future<void> fetchPaginated(Query<Map<String, dynamic>> query) async {
+        DocumentSnapshot<Map<String, dynamic>>? lastDoc;
+        int fetchedCount = 0;
+        while (fetchedCount < _maxTotalOrders) {
+          final remaining = _maxTotalOrders - fetchedCount;
+          final pageLimit = remaining < _pageSize ? remaining : _pageSize;
+          var pageQuery = query.limit(pageLimit);
+          if (lastDoc != null) {
+            pageQuery = pageQuery.startAfterDocument(lastDoc);
+          }
+          final snapshot = await pageQuery.get();
+          if (snapshot.docs.isEmpty) break;
+          for (final doc in snapshot.docs) {
+            docsById[doc.id] = doc;
+          }
+          fetchedCount += snapshot.docs.length;
+          lastDoc = snapshot.docs.last;
+          if (snapshot.docs.length < pageLimit) break;
+          if (fetchedCount >= _maxTotalOrders) {
+            truncated = true;
+            break;
+          }
         }
+      }
+
+      if (sortedBranches.isEmpty) {
+        await fetchPaginated(baseQuery);
       } else {
         for (var i = 0; i < sortedBranches.length; i += 10) {
           final chunk = sortedBranches.sublist(
@@ -216,10 +272,7 @@ class AnalyticsCacheService extends ChangeNotifier {
           final chunkQuery = chunk.length == 1
               ? baseQuery.where('branchIds', arrayContains: chunk.first)
               : baseQuery.where('branchIds', arrayContainsAny: chunk);
-          final snapshot = await chunkQuery.get();
-          for (final doc in snapshot.docs) {
-            docsById[doc.id] = doc;
-          }
+          await fetchPaginated(chunkQuery);
         }
       }
 
@@ -236,28 +289,39 @@ class AnalyticsCacheService extends ChangeNotifier {
       final entry = _CachedOrdersEntry(
         orders: docs,
         range: dateRange,
+        displayRange: displayRange,
         branchIds: sortedBranches,
         isSuperAdmin: isSuperAdmin,
         fetchedAt: fetchedAt,
+        isTruncated: truncated,
       );
       _touchLru(entryKey, entry);
-      _activateEntry(entry, dateRange, docs);
-      error = null;
+      if (seq == _activeSeq) {
+        _activateEntry(entry, dateRange, displayRange, docs);
+        error = null;
+      }
     } catch (e) {
-      error = e.toString();
+      if (seq == _activeSeq) {
+        error = e.toString();
+      }
     } finally {
-      isLoading = false;
-      notifyListeners();
+      if (seq == _activeSeq) {
+        isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
   void clearCache() {
     _lruCache.clear();
+    _activeSeq++;
     cachedOrders = null;
     lastFetchedAt = null;
     cachedDateRange = null;
+    cachedDisplayDateRange = null;
     cachedBranchIds = null;
     isSuperAdminCached = false;
+    isTruncated = false;
     error = null;
     notifyListeners();
   }

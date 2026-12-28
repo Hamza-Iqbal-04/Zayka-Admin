@@ -48,6 +48,11 @@ String? displayablePosTableLabel(Map<String, dynamic> data) {
   if (rawType.isNotEmpty && !AppConstants.isDineInOrder(rawType)) {
     return null;
   }
+  final serviceMode =
+      data['dineInServiceMode']?.toString().trim().toLowerCase() ?? '';
+  if (serviceMode == 'counter' || serviceMode == 'counter_service') {
+    return null;
+  }
   final rawTable = firstNonEmptyLocal(
     data['tableNumber'],
     data['tableName'],
@@ -1635,6 +1640,7 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
     final customerPhone = widget.data['customerPhone']?.toString().trim() ?? '';
     final totalAmount = _numberOrZero(widget.data['totalAmount']);
     final tableNum = displayablePosTableLabel(widget.data);
+    final pagerNum = PosOrderLifecycle.pagerNumberFromData(widget.data);
     final isStale = _isStaleOrderData(
       widget.data,
       configs: widget.aggregatorConfigs,
@@ -1689,6 +1695,22 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
                               fontSize: 10,
                               fontWeight: FontWeight.bold,
                               color: Colors.indigo),
+                        ),
+                      )
+                    else if (pagerNum != null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0EA5E9).withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          'Pager #$pagerNum',
+                          style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFF0284C7)),
                         ),
                       ),
                     _buildPaymentTag(widget.data),
@@ -2305,6 +2327,19 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         icon: Icons.event_seat_outlined,
         label: tableLabel,
       ));
+    } else {
+      final pagerNum = PosOrderLifecycle.pagerNumberFromData(data);
+      if (pagerNum != null) {
+        chips.add(_detailChip(
+          icon: Icons.vibration_rounded,
+          label: 'Pager #$pagerNum',
+        ));
+      } else if (PosOrderLifecycle.isCounterDineInOrder(data)) {
+        chips.add(_detailChip(
+          icon: Icons.confirmation_number_outlined,
+          label: 'Counter / Tray',
+        ));
+      }
     }
 
     final customer = firstNonEmptyLocal(
@@ -3940,6 +3975,7 @@ class _DeliveryOrderGridCard extends StatelessWidget {
     final customerPhone = data['customerPhone']?.toString().trim() ?? '';
     final totalAmount = _numberOrZero(data['totalAmount']);
     final tableNum = displayablePosTableLabel(data);
+    final pagerNum = PosOrderLifecycle.pagerNumberFromData(data);
     final source = AggregatorService.sourceFromOrder(data).isNotEmpty
         ? AggregatorService.sourceFromOrder(data)
         : 'unknown';
@@ -4023,6 +4059,23 @@ class _DeliveryOrderGridCard extends StatelessWidget {
                   fontSize: 9,
                   fontWeight: FontWeight.bold,
                   color: Colors.indigo,
+                ),
+              ),
+            )
+          else if (pagerNum != null)
+            Container(
+              margin: const EdgeInsets.only(bottom: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0EA5E9).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Text(
+                'Pager #$pagerNum',
+                style: const TextStyle(
+                  fontSize: 9,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF0284C7),
                 ),
               ),
             ),

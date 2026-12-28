@@ -1033,8 +1033,14 @@ class FinancialStatementService {
                   .get();
               if (cacheSnap.exists) {
                 final data = cacheSnap.data();
+                final schemaOk = (data?['schemaVersion'] as num?)?.toInt() ==
+                    _kCacheSchemaVersion;
+                final isCompleted = data?['isCompleted'] == true;
                 final inc = data?['incomeStatement'];
-                if (inc is Map && inc['netProfit'] is num) {
+                if (schemaOk &&
+                    isCompleted &&
+                    inc is Map &&
+                    inc['netProfit'] is num) {
                   return _safeDouble(inc['netProfit']);
                 }
               }
@@ -1812,8 +1818,27 @@ class FinancialStatementService {
     double accruedExpenses = 0;
     for (final expense in expenses) {
       if (ExpenseService.isCancelledOrVoided(expense)) continue;
+      if (expense.status == ExpenseStatus.paused) {
+        continue;
+      }
+      final rawExpStatus =
+          (expense.extraFields['status'] ?? expense.extraFields['payableStatus'] ?? '')
+              .toString()
+              .toLowerCase()
+              .trim();
+      if (rawExpStatus == 'draft' ||
+          rawExpStatus == 'rejected' ||
+          rawExpStatus == 'paused' ||
+          rawExpStatus == 'void' ||
+          rawExpStatus == 'voided' ||
+          rawExpStatus == 'failed') {
+        continue;
+      }
       if (expense.startDate.isAfter(asOf)) continue;
-      if (_isSupplierPurchaseExpense(expense) || _isPayrollExpense(expense)) {
+      final expSourceType =
+          expense.extraFields['sourceType']?.toString().toLowerCase() ?? '';
+      if (_isSupplierPurchaseExpense(expense) ||
+          (_isPayrollExpense(expense) && expSourceType != 'payroll_correction')) {
         continue;
       }
       final proration = _expenseProrationForScope(expense, branchIds);
@@ -1922,7 +1947,6 @@ class FinancialStatementService {
       for (final expense in expenses) {
         if (!_isSupplierPurchaseExpense(expense)) continue;
         if (ExpenseService.isCancelledOrVoided(expense)) continue;
-        if (expense.startDate.isAfter(asOf)) continue;
         final poId = _stringFromDynamic(
             expense.id.startsWith('po_') ? expense.id.substring(3) : null);
         final linkedPoId = _stringFromDynamic(_expenseLinkedId(expense));
@@ -1934,6 +1958,8 @@ class FinancialStatementService {
                 .fold<double>(0, (runningSum, payment) => runningSum + payment.amount) *
             proration;
         if (effectivePoId.isEmpty) {
+          // For standalone expense-only supplier payables, skip future-dated bills.
+          if (expense.startDate.isAfter(asOf)) continue;
           final obligation = expense.amount * proration;
           final outstanding = _roundMoney(obligation - paid);
           if (outstanding > 0) {
@@ -1942,7 +1968,11 @@ class FinancialStatementService {
           }
           continue;
         }
-        paidByPoId[effectivePoId] = (paidByPoId[effectivePoId] ?? 0) + paid;
+        // Always record early payments <= asOf on Net-30 POs even when
+        // expense.startDate (paymentDueDate) is after asOf.
+        if (paid > 0 || !expense.startDate.isAfter(asOf)) {
+          paidByPoId[effectivePoId] = (paidByPoId[effectivePoId] ?? 0) + paid;
+        }
       }
 
       final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
@@ -1987,6 +2017,7 @@ class FinancialStatementService {
         if (status == 'cancelled' ||
             status == 'deleted' ||
             status == 'draft' ||
+            status == 'rejected' ||
             status == 'submitted' ||
             status == 'approved' ||
             status == 'request_pending' ||
@@ -2054,12 +2085,13 @@ class FinancialStatementService {
       bool hasMore = true;
       bool useFallback = false;
 
+      final asOfRestaurant = TimeUtils.getRestaurantTime(asOf);
       while (hasMore) {
         Query<Map<String, dynamic>> query = useFallback
             ? _db.collection('payroll_runs').limit(pageSize)
             : _db
                 .collection('payroll_runs')
-                .where('year', isLessThanOrEqualTo: asOf.year)
+                .where('year', isLessThanOrEqualTo: asOfRestaurant.year)
                 .limit(pageSize);
 
         if (lastDoc != null) {
@@ -2277,11 +2309,14 @@ class FinancialStatementService {
       return;
     }
 
-    final amount = _firstPositive([
-      payment['appliedAmount'],
-      _safeDouble(payment['amount']) - _safeDouble(payment['change']),
-      payment['amount'],
-    ]);
+    final appliedExplicit = _firstPresentDouble([payment['appliedAmount']]);
+    final netFromAmount = payment.containsKey('amount')
+        ? (_safeDouble(payment['amount']) - _safeDouble(payment['change']))
+            .clamp(0.0, double.infinity)
+        : null;
+    final amount = appliedExplicit != null
+        ? appliedExplicit.clamp(0.0, double.infinity)
+        : (netFromAmount ?? _safeDouble(payment['amount']).clamp(0.0, double.infinity));
     if (amount <= 0) return;
     _addAmountByMethod(payment['method']?.toString() ?? '', amount, breakdown);
   }

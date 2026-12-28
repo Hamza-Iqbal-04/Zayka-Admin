@@ -17,6 +17,7 @@ import '../../Widgets/CancellationDialog.dart';
 import '../../Widgets/LargeScreenErrorState.dart';
 import '../../services/pos/pos_firestore_mutation_service.dart';
 import '../../services/pos/pos_order_query_service.dart';
+import '../../services/pos/pos_order_settings_service.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
 import '../../services/core/app_feature_service.dart';
@@ -92,11 +93,25 @@ class _PosCartPanelState extends State<PosCartPanel> {
   bool _isProcessingDeletion = false;
   final ScrollController _cartScrollController = ScrollController();
   final ScrollController _emptyCartScrollController = ScrollController();
+  final TextEditingController _pagerController = TextEditingController();
+
+  void _onPosOrderSettingsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    PosOrderSettingsService.instance.addListener(_onPosOrderSettingsChanged);
+    unawaited(PosOrderSettingsService.instance.ensureLoaded());
+  }
 
   @override
   void dispose() {
+    PosOrderSettingsService.instance.removeListener(_onPosOrderSettingsChanged);
     _cartScrollController.dispose();
     _emptyCartScrollController.dispose();
+    _pagerController.dispose();
     _CartQuantityFlushRegistry.clearScope('default');
     super.dispose();
   }
@@ -109,6 +124,13 @@ class _PosCartPanelState extends State<PosCartPanel> {
   Widget build(BuildContext context) {
     final pos = context.watch<PosService>();
     final colors = context.appColors;
+    final wantedPager = pos.pagerNumber ?? '';
+    if (_pagerController.text != wantedPager) {
+      _pagerController.value = TextEditingValue(
+        text: wantedPager,
+        selection: TextSelection.collapsed(offset: wantedPager.length),
+      );
+    }
     final hasOngoingOrders =
         pos.isAppendMode || pos.ongoingOrders.isNotEmpty;
     final hasItems = !pos.isEmpty || hasOngoingOrders;
@@ -362,7 +384,10 @@ class _PosCartPanelState extends State<PosCartPanel> {
         pos.isAppendMode || pos.ongoingOrders.isNotEmpty;
     final orderNumsLabel = _activeOrderNumbersSummary(pos);
     final contextLabel = pos.orderType == PosOrderType.dineIn
-        ? (pos.selectedTableName ?? 'Table')
+        ? (pos.selectedTableName ??
+            (pos.pagerNumber != null && pos.pagerNumber!.isNotEmpty
+                ? 'Pager #${pos.pagerNumber}'
+                : 'Dine-In Counter'))
         : pos.orderType.displayName;
     final bannerText = orderNumsLabel.isNotEmpty
         ? 'Order $orderNumsLabel · $contextLabel'
@@ -609,87 +634,225 @@ class _PosCartPanelState extends State<PosCartPanel> {
             ),
           ];
 
-          final tableSelectorButton = InkWell(
-            onTap: () => _showTableSelector(context, pos),
-            borderRadius: BorderRadius.circular(8),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              decoration: BoxDecoration(
-                color: pos.selectedTableId != null
-                    ? Colors.red.withValues(alpha: 0.1)
-                    : Colors.orange.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: pos.selectedTableId != null
-                      ? Colors.red.withValues(alpha: 0.3)
-                      : Colors.orange.withValues(alpha: 0.3),
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.table_bar,
-                    size: pos.selectedTableId != null ? 16 : 14,
-                    color:
-                        pos.selectedTableId != null ? Colors.red : Colors.orange,
-                  ),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      pos.selectedTableName != null
-                          ? 'Taking Order for ${pos.selectedTableName}${pos.guestCount != null && pos.guestCount! > 0 ? ' (${pos.guestCount} Guests)' : ''}'
-                          : 'Select Table',
-                      style: TextStyle(
-                        fontSize: pos.selectedTableId != null ? 13 : 12,
-                        fontWeight: FontWeight.bold,
-                        color: pos.selectedTableId != null
-                            ? Colors.red
-                            : Colors.orange,
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
+          final settings = PosOrderSettingsService.instance;
+          final branchMode =
+              settings.resolveDineInServiceMode(pos.activeBranchId);
+          final isCounterOnlyBranch =
+              branchMode == DineInServiceMode.counterService;
+          final isHybridBranch = branchMode == DineInServiceMode.hybrid;
+          final showPagerField =
+              settings.shouldShowPagerField(pos.activeBranchId);
 
-          final tableChangeButton = pos.selectedTableId != null
-              ? Tooltip(
-                  message: 'Change Table',
-                  child: InkWell(
-                    onTap: () => _showTableChangeDialog(context, pos),
-                    borderRadius: BorderRadius.circular(8),
-                    child: Container(
+          final Widget tableSelectorButton = isCounterOnlyBranch
+              ? (showPagerField
+                  ? Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0EA5E9).withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color:
+                              const Color(0xFF0EA5E9).withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.vibration_rounded,
+                              size: 16, color: Color(0xFF0284C7)),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: TextField(
+                              controller: _pagerController,
+                              maxLength: 20,
+                              onChanged: pos.setPagerNumber,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                              decoration: const InputDecoration(
+                                isDense: true,
+                                counterText: '',
+                                border: InputBorder.none,
+                                hintText: 'Buzzer / Tent # (optional)',
+                                hintStyle: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if ((pos.pagerNumber ?? '').isNotEmpty)
+                            GestureDetector(
+                              onTap: () {
+                                _pagerController.clear();
+                                pos.setPagerNumber(null);
+                              },
+                              child: const Icon(Icons.close_rounded,
+                                  size: 16, color: Color(0xFF0284C7)),
+                            ),
+                        ],
+                      ),
+                    )
+                  : Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 7),
                       decoration: BoxDecoration(
-                        color: Colors.blueGrey.withValues(alpha: 0.1),
+                        color: const Color(0xFF0EA5E9).withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(
-                            color: Colors.blueGrey.withValues(alpha: 0.3)),
+                          color:
+                              const Color(0xFF0EA5E9).withValues(alpha: 0.3),
+                        ),
                       ),
                       child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.swap_horiz,
-                              size: 16, color: Colors.blueGrey),
-                          SizedBox(width: 4),
-                          Text(
-                            'Table Change',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.blueGrey,
+                          Icon(Icons.confirmation_number_rounded,
+                              size: 15, color: Color(0xFF0284C7)),
+                          SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'Dine-In • Counter / Token',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF0284C7),
+                              ),
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                         ],
+                      ),
+                    ))
+              : InkWell(
+                  onTap: () => _showTableSelector(context, pos),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: pos.selectedTableId != null
+                          ? Colors.red.withValues(alpha: 0.1)
+                          : (isHybridBranch
+                              ? const Color(0xFF0EA5E9).withValues(alpha: 0.08)
+                              : Colors.orange.withValues(alpha: 0.1)),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: pos.selectedTableId != null
+                            ? Colors.red.withValues(alpha: 0.3)
+                            : (isHybridBranch
+                                ? const Color(0xFF0EA5E9)
+                                    .withValues(alpha: 0.3)
+                                : Colors.orange.withValues(alpha: 0.3)),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.table_bar,
+                          size: pos.selectedTableId != null ? 16 : 14,
+                          color: pos.selectedTableId != null
+                              ? Colors.red
+                              : (isHybridBranch
+                                  ? const Color(0xFF0284C7)
+                                  : Colors.orange),
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            pos.selectedTableName != null
+                                ? 'Taking Order for ${pos.selectedTableName}${pos.guestCount != null && pos.guestCount! > 0 ? ' (${pos.guestCount} Guests)' : ''}'
+                                : (isHybridBranch
+                                    ? 'Table (Optional) • Counter'
+                                    : 'Select Table'),
+                            style: TextStyle(
+                              fontSize: pos.selectedTableId != null ? 13 : 12,
+                              fontWeight: FontWeight.bold,
+                              color: pos.selectedTableId != null
+                                  ? Colors.red
+                                  : (isHybridBranch
+                                      ? const Color(0xFF0284C7)
+                                      : Colors.orange),
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+
+          final Widget? hybridPagerChip = (isHybridBranch &&
+                  showPagerField &&
+                  pos.selectedTableId == null)
+              ? SizedBox(
+                  width: 132,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0EA5E9).withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: const Color(0xFF0EA5E9).withValues(alpha: 0.3),
+                      ),
+                    ),
+                    child: TextField(
+                      controller: _pagerController,
+                      maxLength: 20,
+                      onChanged: pos.setPagerNumber,
+                      style: const TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.w700),
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        counterText: '',
+                        border: InputBorder.none,
+                        hintText: 'Pager #',
+                        hintStyle: TextStyle(fontSize: 11.5),
                       ),
                     ),
                   ),
                 )
               : null;
+
+          final tableChangeButton =
+              (!isCounterOnlyBranch && pos.selectedTableId != null)
+                  ? Tooltip(
+                      message: 'Change Table',
+                      child: InkWell(
+                        onTap: () => _showTableChangeDialog(context, pos),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: Colors.blueGrey.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                                color: Colors.blueGrey.withValues(alpha: 0.3)),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.swap_horiz,
+                                  size: 16, color: Colors.blueGrey),
+                              SizedBox(width: 4),
+                              Text(
+                                'Table Change',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.blueGrey,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    )
+                  : hybridPagerChip;
 
           if (stackDineInControls) {
             return Column(
@@ -1282,8 +1445,10 @@ class _PosCartPanelState extends State<PosCartPanel> {
   }
 
   Widget _buildActionButtons(BuildContext context, PosService pos) {
-    final needsTable =
-        pos.orderType == PosOrderType.dineIn && pos.selectedTableId == null;
+    final needsTable = pos.orderType == PosOrderType.dineIn &&
+        pos.selectedTableId == null &&
+        PosOrderSettingsService.instance
+            .isTableRequiredForDineIn(pos.activeBranchId);
     final hasLoadedExistingOrders =
         pos.isAppendMode || pos.ongoingOrders.isNotEmpty;
     final hasPayableItems = !pos.isEmpty || hasLoadedExistingOrders;

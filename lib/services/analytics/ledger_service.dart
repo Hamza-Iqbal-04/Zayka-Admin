@@ -129,7 +129,11 @@ class LedgerSummary {
     for (final entry in entries) {
       switch (entry.type) {
         case LedgerEntryType.sales:
-          rev += entry.amount;
+          // Full-refund audit rows are emitted as isDebit:true with no matching
+          // credit row — never add them to revenue.
+          if (!entry.isDebit) {
+            rev += entry.amount;
+          }
           break;
         case LedgerEntryType.waste:
           waste += entry.amount;
@@ -454,11 +458,20 @@ class LedgerService {
         if (ExpenseService.isCancelledOrVoided(expense)) continue;
         final sourceType =
             expense.extraFields['sourceType']?.toString().toLowerCase() ?? '';
-        final isPayroll = sourceType == 'payroll' ||
-            expense.category == ExpenseCategory.salaries ||
-            expense.tags.any((t) => t.toLowerCase() == 'payroll') ||
-            expense.id.startsWith('payroll_');
-        if (isPayroll) continue; // Handled in payroll
+        final payableSource =
+            expense.extraFields['payableSource']?.toString().toLowerCase() ?? '';
+        final isProcurement = sourceType == 'purchase_order' ||
+            sourceType == 'direct_receive' ||
+            sourceType == 'supplier_direct_receive' ||
+            payableSource == 'procurement' ||
+            expense.id.startsWith('po_');
+        if (isProcurement) continue; // Handled in _fetchPurchaseEntries (prevent double-count)
+        final isPayroll = (sourceType == 'payroll' ||
+                expense.category == ExpenseCategory.salaries ||
+                expense.tags.any((t) => t.toLowerCase() == 'payroll') ||
+                expense.id.startsWith('payroll_')) &&
+            sourceType != 'payroll_correction';
+        if (isPayroll) continue; // Handled in payroll (keep post-payment payroll_correction!)
 
         final proration = branchIds.isEmpty
             ? 1.0
@@ -662,16 +675,16 @@ class LedgerService {
             status == 'voided' ||
             status == 'deleted' ||
             status == 'rejected' ||
-            status == 'draft') {
+            status == 'draft' ||
+            status == 'reopened') {
           continue;
         }
 
-        // Branch scope filter
-        final docBranches = ExpenseService.normalizeBranchIds(
-            (data['branchIds'] as List? ?? []).map((e) => e.toString()));
-        if (data['branchId'] != null) {
-          docBranches.add(data['branchId'].toString());
-        }
+        // Branch scope filter (deduplicated so scalar branchId never skews proration)
+        final docBranches = ExpenseService.normalizeBranchIds([
+          ...(data['branchIds'] as List? ?? []).map((e) => e.toString()),
+          if (data['branchId'] != null) data['branchId'].toString(),
+        ]);
 
         if (branchIds.isNotEmpty &&
             !docBranches.any((b) => branchIds.contains(b))) {
@@ -684,7 +697,9 @@ class LedgerService {
         if (runDate == null) continue;
         if (runDate.isBefore(start) || runDate.isAfter(end)) continue;
 
-        final rawAmount = _doubleFromValue(data['totalNetPay'] ?? data['totalCost']);
+        final rawAmount = _doubleFromValue(
+          data['adjustedTotalNetPay'] ?? data['totalNetPay'] ?? data['totalCost'],
+        );
         if (rawAmount <= 0) continue;
 
         // Prorate multi-branch payroll runs evenly across assigned branches

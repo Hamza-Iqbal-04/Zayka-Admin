@@ -1118,12 +1118,27 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         );
         if (!mounted) return false;
 
+        // Read active register session BEFORE finalizing payment so the
+        // atomic payment transaction writes paymentRegisterSessionIds and
+        // payments[i].registerSessionId for Z-Report accuracy.
+        String? activeRegisterSessionId;
+        try {
+          if (mounted) {
+            final posService = Provider.of<PosService>(context, listen: false);
+            final sid = posService.registerSessionId?.trim();
+            if (sid != null && sid.isNotEmpty) {
+              activeRegisterSessionId = sid;
+            }
+          }
+        } catch (_) {}
+
         // Atomic transaction payment finalization & ledger logging
         await OrderService().markOrderAsPaidWithPayment(
           context,
           widget.orderId,
           payment,
           currentUserEmail: userScope.userEmail,
+          registerSessionId: activeRegisterSessionId,
         );
 
         // Capture wallet reservation if wallet tender was used

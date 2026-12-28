@@ -42,22 +42,61 @@ class TimeUtils {
     return tz.TZDateTime.now(_getEffectiveLocation());
   }
 
-  /// Calculates the start of the "Business Day" (6:00 AM Restaurant Time)
+  /// Canonical restaurant operating-day cutoff hour (6:00 AM Restaurant Time).
+  /// Matches `functions/analytics/dashboardLedger.js` and `dashboardSummary.js`.
+  static const int operatingDayCutoffHour = 6;
+
+  /// Calculates the start of the current "Business Day" (6:00 AM Restaurant Time).
   /// If now is 2 AM, it returns 6 AM of the *previous* day.
   static DateTime getBusinessStartDateTime() {
-    final now = nowQatar();
+    return operatingDayStart(nowQatar());
+  }
 
-    // If it's before 6 AM, the business day started yesterday at 6 AM
-    final effectiveDate =
-        now.hour < 6 ? now.subtract(const Duration(days: 1)) : now;
-
+  /// Start of the operating day (6:00 AM Restaurant Time) containing [date].
+  /// If [date] is before 6:00 AM in the restaurant timezone, returns 6:00 AM of the previous day.
+  static DateTime operatingDayStart([DateTime? date]) {
+    final location = _getEffectiveLocation();
+    final tzDate = date == null
+        ? tz.TZDateTime.now(location)
+        : tz.TZDateTime.from(date, location);
+    final effectiveDate = tzDate.hour < operatingDayCutoffHour
+        ? tzDate.subtract(const Duration(days: 1))
+        : tzDate;
     return tz.TZDateTime(
-      now.location,
+      location,
       effectiveDate.year,
       effectiveDate.month,
       effectiveDate.day,
-      6, 0, 0, // 6:00 AM Start
+      operatingDayCutoffHour,
+      0,
+      0,
     );
+  }
+
+  /// Start of the operating day for a selected calendar date `[year, month, day]` (6:00 AM Restaurant Time).
+  static DateTime operatingDayStartForCalendarDate(DateTime date) {
+    final location = _getEffectiveLocation();
+    final tzDate = tz.TZDateTime.from(date, location);
+    return tz.TZDateTime(
+      location,
+      tzDate.year,
+      tzDate.month,
+      tzDate.day,
+      operatingDayCutoffHour,
+      0,
+      0,
+    );
+  }
+
+  /// Exclusive end of the operating day for a selected calendar date (next day 6:00 AM Restaurant Time).
+  static DateTime operatingDayEndExclusiveForCalendarDate(DateTime date) {
+    return operatingDayStartForCalendarDate(date).add(const Duration(days: 1));
+  }
+
+  /// Inclusive end of the operating day for a selected calendar date (next day 05:59:59.999 Restaurant Time).
+  static DateTime operatingDayEndInclusiveForCalendarDate(DateTime date) {
+    return operatingDayEndExclusiveForCalendarDate(date)
+        .subtract(const Duration(milliseconds: 1));
   }
 
   static Timestamp getBusinessStartTimestamp() {

@@ -1,5 +1,8 @@
 // lib/services/pos/pos_order_settings_service.dart
-// Global & per-branch configuration for POS-only order auto-accept behavior.
+// Global & per-branch configuration for POS order workflow:
+// - Auto-accept timer (POS-only)
+// - Dine-In service mode (table_service | counter_service | hybrid)
+// - Optional buzzer / table-tent # field for counter-service dine-in
 // Stored in Firestore at `settings/pos_config` with SharedPreferences offline cache.
 
 import 'dart:async';
@@ -10,17 +13,116 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Controls how Dine-In orders behave for a branch.
+///
+/// - [tableService]: Fixed numbered tables required; full occupy/serve/dirty/clean cycle.
+/// - [counterService]: Mall food court / open seating; no tableId required, daily token # primary.
+/// - [hybrid]: Table is optional; orders with a table follow table cycle, others follow counter cycle.
+enum DineInServiceMode {
+  tableService,
+  counterService,
+  hybrid;
+
+  String get wireValue {
+    switch (this) {
+      case DineInServiceMode.tableService:
+        return 'table_service';
+      case DineInServiceMode.counterService:
+        return 'counter_service';
+      case DineInServiceMode.hybrid:
+        return 'hybrid';
+    }
+  }
+
+  String get label {
+    switch (this) {
+      case DineInServiceMode.tableService:
+        return 'Fixed Tables';
+      case DineInServiceMode.counterService:
+        return 'Food Court / Counter';
+      case DineInServiceMode.hybrid:
+        return 'Hybrid (Tables + Open Seating)';
+    }
+  }
+
+  String get shortLabel {
+    switch (this) {
+      case DineInServiceMode.tableService:
+        return 'Table Service';
+      case DineInServiceMode.counterService:
+        return 'Counter Service';
+      case DineInServiceMode.hybrid:
+        return 'Hybrid';
+    }
+  }
+
+  String get description {
+    switch (this) {
+      case DineInServiceMode.tableService:
+        return 'Requires selecting a table. Tracks Occupy → Serve → Dirty → Clean cycle on Floor Plan.';
+      case DineInServiceMode.counterService:
+        return 'No table required. Uses daily Token # (plus optional Buzzer/Tent #) for open food-court seating.';
+      case DineInServiceMode.hybrid:
+        return 'Table optional. Pick a table for seated service, or leave blank for counter/token Dine-In.';
+    }
+  }
+
+  static DineInServiceMode parse(
+    dynamic raw, {
+    DineInServiceMode fallback = DineInServiceMode.tableService,
+  }) {
+    final normalized = (raw ?? '')
+        .toString()
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[\s\-]+'), '_');
+    switch (normalized) {
+      case 'table_service':
+      case 'table':
+      case 'tables':
+      case 'full_service':
+      case 'dine_in_table':
+        return DineInServiceMode.tableService;
+      case 'counter_service':
+      case 'counter':
+      case 'food_court':
+      case 'foodcourt':
+      case 'qsr':
+      case 'open_seating':
+        return DineInServiceMode.counterService;
+      case 'hybrid':
+      case 'optional':
+      case 'both':
+      case 'mixed':
+        return DineInServiceMode.hybrid;
+      default:
+        return fallback;
+    }
+  }
+}
+
 class PosAutoAcceptConfig {
   static const int minSeconds = 5;
   static const int maxSeconds = 600;
   static const int defaultSeconds = 30;
   static const bool defaultEnabled = true;
+  static const DineInServiceMode defaultDineInServiceMode =
+      DineInServiceMode.tableService;
+  static const bool defaultShowPagerFieldInCounterMode = false;
 
   /// When `true`: POS orders start as `pending` and automatically transition
   /// to `preparing` after [autoAcceptSeconds].
   /// When `false`: POS orders skip `pending` and start directly in `preparing`.
   final bool autoAcceptEnabled;
   final int autoAcceptSeconds;
+
+  /// Per-branch or global dine-in workflow mode.
+  final DineInServiceMode dineInServiceMode;
+
+  /// When `true` in `counter_service` or `hybrid` mode, POS and Kiosk can show
+  /// an optional Buzzer / Table-Tent # input for dine-in orders without tables.
+  final bool showPagerFieldInCounterMode;
+
   final bool isBranchOverride;
   final DateTime? updatedAt;
   final String? updatedBy;
@@ -28,6 +130,8 @@ class PosAutoAcceptConfig {
   const PosAutoAcceptConfig({
     this.autoAcceptEnabled = defaultEnabled,
     this.autoAcceptSeconds = defaultSeconds,
+    this.dineInServiceMode = defaultDineInServiceMode,
+    this.showPagerFieldInCounterMode = defaultShowPagerFieldInCounterMode,
     this.isBranchOverride = false,
     this.updatedAt,
     this.updatedBy,
@@ -86,6 +190,14 @@ class PosAutoAcceptConfig {
         map['posAutoAcceptSeconds'] ?? map['autoAcceptSeconds'],
         fallback: fallback.autoAcceptSeconds,
       ),
+      dineInServiceMode: DineInServiceMode.parse(
+        map['dineInServiceMode'],
+        fallback: fallback.dineInServiceMode,
+      ),
+      showPagerFieldInCounterMode: _parseBool(
+        map['showPagerFieldInCounterMode'],
+        fallback: fallback.showPagerFieldInCounterMode,
+      ),
       isBranchOverride: isBranchOverride,
       updatedAt: _parseDate(map['updatedAt']),
       updatedBy: map['updatedBy']?.toString(),
@@ -95,11 +207,15 @@ class PosAutoAcceptConfig {
   Map<String, dynamic> toMap() => {
         'posAutoAcceptEnabled': autoAcceptEnabled,
         'posAutoAcceptSeconds': clampSeconds(autoAcceptSeconds),
+        'dineInServiceMode': dineInServiceMode.wireValue,
+        'showPagerFieldInCounterMode': showPagerFieldInCounterMode,
       };
 
   Map<String, dynamic> toCacheMap() => {
         'posAutoAcceptEnabled': autoAcceptEnabled,
         'posAutoAcceptSeconds': clampSeconds(autoAcceptSeconds),
+        'dineInServiceMode': dineInServiceMode.wireValue,
+        'showPagerFieldInCounterMode': showPagerFieldInCounterMode,
         'isBranchOverride': isBranchOverride,
         if (updatedAt != null) 'updatedAt': updatedAt!.toIso8601String(),
         if (updatedBy != null) 'updatedBy': updatedBy,
@@ -108,6 +224,8 @@ class PosAutoAcceptConfig {
   PosAutoAcceptConfig copyWith({
     bool? autoAcceptEnabled,
     int? autoAcceptSeconds,
+    DineInServiceMode? dineInServiceMode,
+    bool? showPagerFieldInCounterMode,
     bool? isBranchOverride,
     DateTime? updatedAt,
     String? updatedBy,
@@ -117,6 +235,9 @@ class PosAutoAcceptConfig {
       autoAcceptSeconds: autoAcceptSeconds != null
           ? clampSeconds(autoAcceptSeconds)
           : this.autoAcceptSeconds,
+      dineInServiceMode: dineInServiceMode ?? this.dineInServiceMode,
+      showPagerFieldInCounterMode:
+          showPagerFieldInCounterMode ?? this.showPagerFieldInCounterMode,
       isBranchOverride: isBranchOverride ?? this.isBranchOverride,
       updatedAt: updatedAt ?? this.updatedAt,
       updatedBy: updatedBy ?? this.updatedBy,
@@ -163,7 +284,7 @@ class PosOrderSettingsService extends ChangeNotifier {
     return clean.isNotEmpty && _branchOverrides.containsKey(clean);
   }
 
-  /// Synchronously resolves effective POS auto-accept config for [branchId].
+  /// Synchronously resolves effective POS config for [branchId].
   /// Safe to call even before Firestore responds (uses cached or safe defaults).
   PosAutoAcceptConfig resolveForBranch(String? branchId) {
     final clean = (branchId ?? '').trim();
@@ -172,6 +293,41 @@ class PosOrderSettingsService extends ChangeNotifier {
       if (override != null) return override;
     }
     return _globalConfig;
+  }
+
+  /// Resolves the effective dine-in service mode for [branchId].
+  DineInServiceMode resolveDineInServiceMode(String? branchId) =>
+      resolveForBranch(branchId).dineInServiceMode;
+
+  /// Returns true when fixed table selection is mandatory for dine-in orders.
+  bool isTableRequiredForDineIn(String? branchId) =>
+      resolveDineInServiceMode(branchId) == DineInServiceMode.tableService;
+
+  /// Returns true when table-less food-court / counter dine-in orders are allowed.
+  bool isCounterDineInAllowed(String? branchId) =>
+      resolveDineInServiceMode(branchId) != DineInServiceMode.tableService;
+
+  /// Returns true when the Floor Plan tab should be visible in POS for [branchId].
+  bool shouldShowFloorPlan(String? branchId) =>
+      resolveDineInServiceMode(branchId) != DineInServiceMode.counterService;
+
+  /// Returns true when the optional Buzzer / Table-Tent # input should be shown.
+  bool shouldShowPagerField(String? branchId) {
+    final cfg = resolveForBranch(branchId);
+    return cfg.dineInServiceMode != DineInServiceMode.tableService &&
+        cfg.showPagerFieldInCounterMode;
+  }
+
+  @visibleForTesting
+  void applyConfigForTest(Map<String, dynamic>? data) {
+    _applyDocData(data);
+  }
+
+  @visibleForTesting
+  void resetForTest() {
+    _globalConfig = PosAutoAcceptConfig.defaults;
+    _branchOverrides = const {};
+    notifyListeners();
   }
 
   /// Loads offline cache (once) and starts a live Firestore listener.
@@ -275,15 +431,21 @@ class PosOrderSettingsService extends ChangeNotifier {
     }
   }
 
-  /// Saves global or branch-specific POS auto-accept config.
+  /// Saves global or branch-specific POS order workflow config.
   Future<void> saveConfig({
     String? branchId,
     required bool autoAcceptEnabled,
     required int autoAcceptSeconds,
+    DineInServiceMode? dineInServiceMode,
+    bool? showPagerFieldInCounterMode,
     required String updatedBy,
   }) async {
     final cleanBranchId = (branchId ?? '').trim();
     final clampedSeconds = PosAutoAcceptConfig.clampSeconds(autoAcceptSeconds);
+    final current = resolveForBranch(cleanBranchId.isEmpty ? null : cleanBranchId);
+    final effectiveMode = dineInServiceMode ?? current.dineInServiceMode;
+    final effectiveShowPager =
+        showPagerFieldInCounterMode ?? current.showPagerFieldInCounterMode;
     final docRef = FirebaseFirestore.instance
         .collection(settingsCollection)
         .doc(posConfigDocId);
@@ -292,19 +454,27 @@ class PosOrderSettingsService extends ChangeNotifier {
       await docRef.set({
         'posAutoAcceptEnabled': autoAcceptEnabled,
         'posAutoAcceptSeconds': clampedSeconds,
+        'dineInServiceMode': effectiveMode.wireValue,
+        'showPagerFieldInCounterMode': effectiveShowPager,
         'updatedAt': FieldValue.serverTimestamp(),
         'updatedBy': updatedBy.trim(),
       }, SetOptions(merge: true));
       _globalConfig = PosAutoAcceptConfig(
         autoAcceptEnabled: autoAcceptEnabled,
         autoAcceptSeconds: clampedSeconds,
+        dineInServiceMode: effectiveMode,
+        showPagerFieldInCounterMode: effectiveShowPager,
         updatedAt: DateTime.now(),
         updatedBy: updatedBy.trim(),
       );
+      // Re-apply fallback inheritance for partial branch overrides in memory.
+      // (Firestore listener will also refresh shortly.)
     } else {
       final overrideMap = <String, dynamic>{
         'posAutoAcceptEnabled': autoAcceptEnabled,
         'posAutoAcceptSeconds': clampedSeconds,
+        'dineInServiceMode': effectiveMode.wireValue,
+        'showPagerFieldInCounterMode': effectiveShowPager,
         'updatedAt': Timestamp.now(),
         'updatedBy': updatedBy.trim(),
       };
@@ -320,6 +490,8 @@ class PosOrderSettingsService extends ChangeNotifier {
         cleanBranchId: PosAutoAcceptConfig(
           autoAcceptEnabled: autoAcceptEnabled,
           autoAcceptSeconds: clampedSeconds,
+          dineInServiceMode: effectiveMode,
+          showPagerFieldInCounterMode: effectiveShowPager,
           isBranchOverride: true,
           updatedAt: DateTime.now(),
           updatedBy: updatedBy.trim(),

@@ -2776,15 +2776,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         if (orders.isEmpty) return const SizedBox.shrink();
 
         double totalRevenue = 0;
-        int activeOrders = 0;
+        int billableOrders = 0;
         for (var doc in orders) {
           final data = doc.data();
-          if (data['status'] == 'cancelled') continue;
+          if (!AppConstants.isRevenueOrder(data)) continue;
           totalRevenue += _extractOrderTotal(data);
-          activeOrders++;
+          billableOrders++;
         }
 
-        final aov = activeOrders > 0 ? totalRevenue / activeOrders : 0.0;
+        final aov = billableOrders > 0 ? totalRevenue / billableOrders : 0.0;
 
         return _buildMetricCard(
           'Average Order Value (AOV)',
@@ -2807,8 +2807,19 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         final orders = snapshot.data ?? [];
         final totalOrders = orders.length;
 
-        // Define completed statuses for revenue calculation
-        const completedStatuses = {'delivered', 'paid', 'collected', 'served'};
+        // Align completed/billable status set with AppConstants.isRevenueOrder
+        const completedStatuses = {
+          'delivered',
+          'paid',
+          'collected',
+          'served',
+          'completed',
+          'done',
+          'settled',
+          'closed',
+          'pickedup',
+          'picked_up',
+        };
 
         // Count orders by status and collect them for detail view
         int cancelledCount = 0;
@@ -3375,29 +3386,75 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                     'delivered',
                     'paid',
                     'collected',
-                    'served'
+                    'served',
+                    'completed',
+                    'done',
+                    'settled',
+                    'closed',
+                    'pickedup',
+                    'picked_up',
                   };
                   if (!completedStatuses.contains(status)) continue;
 
+                  final orderNetTotal = _extractOrderTotal(data);
+                  const inactiveStates = {
+                    'failed',
+                    'cancelled',
+                    'canceled',
+                    'void',
+                    'voided',
+                    'refunded',
+                    'reversed',
+                    'pending',
+                    'unpaid',
+                  };
                   final rawPayments = data['payments'];
+                  final slices = <MapEntry<String, double>>[];
                   if (rawPayments is List && rawPayments.isNotEmpty) {
-                    for (var p in rawPayments) {
-                      if (p is Map) {
-                        var m = (p['method'] ?? p['paymentMethod'] ?? 'other')
+                    for (final rawP in rawPayments) {
+                      if (rawP is! Map) continue;
+                      final p = Map<String, dynamic>.from(rawP);
+                      final ps = (p['status'] ?? '').toString().toLowerCase().trim();
+                      if (inactiveStates.contains(ps)) continue;
+                      final nestedSplits = p['splits'];
+                      final nestedPayments = p['payments'];
+                      final List<dynamic> parts =
+                          (nestedSplits is List && nestedSplits.isNotEmpty)
+                              ? nestedSplits
+                              : ((nestedPayments is List && nestedPayments.isNotEmpty)
+                                  ? nestedPayments
+                                  : [p]);
+                      for (final part in parts) {
+                        if (part is! Map) continue;
+                        final pm = Map<String, dynamic>.from(part);
+                        final pms = (pm['status'] ?? '').toString().toLowerCase().trim();
+                        if (inactiveStates.contains(pms)) continue;
+                        var m = (pm['method'] ?? pm['paymentMethod'] ?? 'other')
                             .toString()
                             .toLowerCase()
                             .trim();
                         if (ProfitLossService.isPointsOrLoyaltyMethod(m)) {
                           m = 'points';
                         }
-                        final pAmt = (p['amount'] as num?)?.toDouble() ??
-                            (p['appliedAmount'] as num?)?.toDouble() ??
-                            0;
-                        if (pAmt > 0) {
-                          methodCounts[m] = (methodCounts[m] ?? 0) + pAmt;
-                          totalRev += pAmt;
-                        }
+                        final applied = (pm['appliedAmount'] as num?)?.toDouble();
+                        final amt = (pm['amount'] as num?)?.toDouble() ?? 0.0;
+                        final chg = (pm['change'] as num?)?.toDouble() ?? 0.0;
+                        final slice = (applied != null && applied.isFinite)
+                            ? applied
+                            : ((amt.isFinite ? amt : 0.0) - (chg.isFinite ? chg : 0.0));
+                        if (slice > 0) slices.add(MapEntry(m, slice));
                       }
+                    }
+                  }
+                  if (slices.isNotEmpty) {
+                    final sum = slices.fold<double>(0.0, (a, e) => a + e.value);
+                    final scale = (orderNetTotal > 0 && sum > orderNetTotal + 0.01 && sum > 0)
+                        ? orderNetTotal / sum
+                        : 1.0;
+                    for (final s in slices) {
+                      final adj = s.value * scale;
+                      methodCounts[s.key] = (methodCounts[s.key] ?? 0) + adj;
+                      totalRev += adj;
                     }
                   } else {
                     var method =
@@ -3406,12 +3463,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                     if (ProfitLossService.isPointsOrLoyaltyMethod(method)) {
                       method = 'points';
                     }
-                    final amount =
-                        (data['totalAmount'] as num?)?.toDouble() ?? 0;
-                    if (amount > 0) {
+                    if (orderNetTotal > 0) {
                       methodCounts[method] =
-                          (methodCounts[method] ?? 0) + amount;
-                      totalRev += amount;
+                          (methodCounts[method] ?? 0) + orderNetTotal;
+                      totalRev += orderNetTotal;
                     }
                   }
                 }

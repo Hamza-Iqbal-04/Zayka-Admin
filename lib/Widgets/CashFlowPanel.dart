@@ -460,7 +460,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
             isAddition: true,
           ),
           _subtotalRow(
-            label: '→ Loyalty Points / Wallet',
+            label: '→ Loyalty Points',
             amount: pnl.pointsRevenue,
             pct: pnl.totalRevenue > 0 ? (pnl.pointsRevenue / pnl.totalRevenue) * 100 : 0,
             colorOverride: const Color(0xFFF59E0B),
@@ -488,12 +488,18 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
           pct: pnl.foodCostPct,
           color: const Color(0xFFF59E0B),
           isDeduction: true,
-          badgeText: _fcBadge(pnl.foodCostPct),
-          badgeColor: pnl.foodCostPct <= 30
-              ? const Color(0xFF22C55E)
-              : pnl.foodCostPct <= 40
-                  ? const Color(0xFFF59E0B)
-                  : const Color(0xFFEF4444),
+          badgeText: pnl.isCogsReliable
+              ? _fcBadge(pnl.foodCostPct)
+              : (pnl.cogsBasis == 'periodic_inventory'
+                  ? 'Periodic Est.'
+                  : 'Incomplete'),
+          badgeColor: !pnl.isCogsReliable
+              ? const Color(0xFFF59E0B)
+              : (pnl.foodCostPct <= 30
+                  ? const Color(0xFF22C55E)
+                  : pnl.foodCostPct <= 40
+                      ? const Color(0xFFF59E0B)
+                      : const Color(0xFFEF4444)),
         ),
         _divider(dashed: true),
 

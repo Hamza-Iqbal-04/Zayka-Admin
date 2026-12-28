@@ -15,6 +15,7 @@ import '../../utils/qatar_phone_validator.dart';
 import '../inventory/out_of_stock_resolver.dart';
 import '../pos/pos_firestore_mutation_service.dart';
 import '../pos/pos_order_lifecycle.dart';
+import '../pos/pos_order_settings_service.dart';
 import '../promotions/discount_engine.dart';
 import '../../providers/customer_kiosk_provider.dart';
 
@@ -1285,9 +1286,27 @@ class CustomerKioskService {
     final normalizedPhone = QatarPhoneValidator.formatInternational(rawPhone);
 
     // Dine-in table requirement check (defense-in-depth beyond UI).
-    final cleanTableId = tableId?.trim() ?? '';
+    // Respect per-branch food-court / counter_service mode from `settings/pos_config`:
+    // when a branch is set to counter_service or hybrid, table selection is optional.
+    await PosOrderSettingsService.instance.ensureLoaded();
+    final isCounterModeAllowed =
+        PosOrderSettingsService.instance.isCounterDineInAllowed(branchId);
+    final isCounterOnlyBranch = PosOrderSettingsService.instance
+            .resolveDineInServiceMode(branchId) ==
+        DineInServiceMode.counterService;
+    final cleanTableId = isCounterOnlyBranch ? '' : (tableId?.trim() ?? '');
+    final isCounterDineIn =
+        orderType == KioskOrderType.dineIn && cleanTableId.isEmpty;
+    final effectivePager = isCounterDineIn
+        ? (() {
+            final candidate = (tableNumber ?? '').trim();
+            if (candidate.isEmpty) return '';
+            return candidate.length > 20 ? candidate.substring(0, 20) : candidate;
+          })()
+        : '';
     if (orderType == KioskOrderType.dineIn &&
         settings.requireTableNumberForDineIn &&
+        !isCounterModeAllowed &&
         cleanTableId.isEmpty) {
       throw Exception(
           'Please select an available table before placing your Dine In order.');
@@ -1757,17 +1776,21 @@ class CustomerKioskService {
         'inclusiveTaxAmount': inclusiveTaxAmount,
         'taxPercent': settings.taxPercent,
       },
-      if (orderType == KioskOrderType.dineIn && cleanTableId.isNotEmpty)
+      if (orderType == KioskOrderType.dineIn && cleanTableId.isNotEmpty) ...{
         'tableId': cleanTableId,
-      if (orderType == KioskOrderType.dineIn && cleanTableNumber.isNotEmpty)
-        'tableNumber': cleanTableNumber,
-      'tableName': orderType == KioskOrderType.dineIn
-          ? (cleanTableName.isNotEmpty
-              ? cleanTableName
-              : (cleanTableNumber.isNotEmpty
-                  ? 'Table $cleanTableNumber'
-                  : 'Eat In'))
-          : 'Take Out',
+        'dineInServiceMode': 'table',
+        if (cleanTableNumber.isNotEmpty) 'tableNumber': cleanTableNumber,
+        'tableName': cleanTableName.isNotEmpty
+            ? cleanTableName
+            : (cleanTableNumber.isNotEmpty
+                ? 'Table $cleanTableNumber'
+                : 'Table $cleanTableId'),
+      } else if (orderType == KioskOrderType.dineIn) ...{
+        // Food-court / counter-service dine-in: never store fake placeholders
+        // like "Eat In" or "Counter" in tableId/tableName/tableNumber.
+        'dineInServiceMode': 'counter',
+        if (effectivePager.isNotEmpty) 'pagerNumber': effectivePager,
+      },
       'timestamp': FieldValue.serverTimestamp(),
       'createdAt': FieldValue.serverTimestamp(),
     };

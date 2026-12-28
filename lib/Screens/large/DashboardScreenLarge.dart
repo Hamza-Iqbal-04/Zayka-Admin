@@ -2983,12 +2983,21 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         if (_isDeliveredAggregatorStatus(data)) {
           deliveredByKey[key] = (deliveredByKey[key] ?? 0) + 1;
         }
-        grossByKey[key] = (grossByKey[key] ?? 0) + charge.grossOrderAmount;
-        deductionByKey[key] =
-            (deductionByKey[key] ?? 0) + charge.totalAggregatorDeduction;
-        ownRiderByKey[key] = (ownRiderByKey[key] ?? 0) + charge.ownRiderCost;
-        netByKey[key] =
-            (netByKey[key] ?? 0) + charge.netReceivableFromAggregator;
+        if (AppConstants.isRevenueOrder(data)) {
+          final gross = charge.grossOrderAmount;
+          final rawRef = data['refundAmount'] ?? data['refundedAmount'];
+          final refund = rawRef is num && rawRef.isFinite
+              ? rawRef.toDouble().clamp(0.0, gross)
+              : (double.tryParse(rawRef?.toString() ?? '')?.clamp(0.0, gross) ??
+                  0.0);
+          final scale = (refund > 0 && gross > 0) ? ((gross - refund) / gross) : 1.0;
+          grossByKey[key] = (grossByKey[key] ?? 0) + (gross * scale);
+          deductionByKey[key] =
+              (deductionByKey[key] ?? 0) + (charge.totalAggregatorDeduction * scale);
+          ownRiderByKey[key] = (ownRiderByKey[key] ?? 0) + charge.ownRiderCost;
+          netByKey[key] =
+              (netByKey[key] ?? 0) + (charge.netReceivableFromAggregator * scale);
+        }
       } catch (error, stack) {
         debugPrint(
           '[DashboardAggregatorSummary] skipped malformed order ${doc.id}: $error',

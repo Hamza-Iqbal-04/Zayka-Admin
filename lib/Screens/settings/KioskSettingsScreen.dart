@@ -536,7 +536,10 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
         SwitchListTile(
           title: const Text('Require Table Number for Dine-In',
               style: TextStyle(fontWeight: FontWeight.w700)),
-          subtitle: const Text('Customers must enter tent or table number before checkout'),
+          subtitle: const Text(
+            'Customers must enter tent or table number before checkout. '
+            'Automatically optional for branches set to Food Court / Counter or Hybrid in POS Order Settings.',
+          ),
           value: _requireTableNumber,
           activeColor: const Color(0xFFFFBC0D),
           onChanged: (val) => setState(() => _requireTableNumber = val),

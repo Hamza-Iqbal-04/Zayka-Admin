@@ -918,7 +918,7 @@ class ExpenseService extends ChangeNotifier {
 
   // ─── Internal Helpers ─────────────────────────────────────────────────────
   static DateTime _calculateNextDueDate(
-      DateTime baseDate, ExpenseFrequency frequency) {
+      DateTime baseDate, ExpenseFrequency frequency, {int? anchorDay}) {
     switch (frequency) {
       case ExpenseFrequency.daily:
         return baseDate.isUtc
@@ -933,11 +933,11 @@ class ExpenseService extends ChangeNotifier {
             : DateTime(baseDate.year, baseDate.month, baseDate.day + 7,
                 baseDate.hour, baseDate.minute, baseDate.second);
       case ExpenseFrequency.monthly:
-        return _addMonthsClamped(baseDate, 1);
+        return _addMonthsClamped(baseDate, 1, anchorDay: anchorDay);
       case ExpenseFrequency.quarterly:
-        return _addMonthsClamped(baseDate, 3);
+        return _addMonthsClamped(baseDate, 3, anchorDay: anchorDay);
       case ExpenseFrequency.yearly:
-        return _addMonthsClamped(baseDate, 12);
+        return _addMonthsClamped(baseDate, 12, anchorDay: anchorDay);
       case ExpenseFrequency.oneTime:
         return baseDate;
     }
@@ -984,56 +984,38 @@ class ExpenseService extends ChangeNotifier {
     return !value.isBefore(start) && !value.isAfter(end);
   }
 
+  /// Returns pure accrual-basis amount falling in `[start, end]` (no double-counting
+  /// late payments against current-cycle obligations).
   static double calculateSpentOrDue(ExpenseModel e, DateTime start, DateTime end, List<String> branchIds) {
-    if (isCancelledOrVoided(e)) return 0.0;
+    if (isCancelledOrVoided(e) || e.status == ExpenseStatus.paused) return 0.0;
     final proration = prorationFactorForBranches(e.branchIds, branchIds);
     if (proration <= 0) return 0.0;
 
-    // 1. Sum all actual payments in the range
-    double paidInRange = 0.0;
-    for (var p in e.paymentHistory) {
-      if (!p.paidAt.isBefore(start) && !p.paidAt.isAfter(end)) {
-        paidInRange += p.amount;
-      }
+    if (!e.isRecurring || e.frequency == ExpenseFrequency.oneTime) {
+      final isDueInRange = !e.startDate.isBefore(start) && !e.startDate.isAfter(end);
+      return isDueInRange ? e.amount * proration : 0.0;
     }
 
-    // 2. Identify unpaid cycles falling in the range
-    double unpaidDueInRange = 0.0;
-    if (e.status != ExpenseStatus.cancelled && e.status != ExpenseStatus.paused) {
-      if (e.frequency == ExpenseFrequency.oneTime) {
-        // One-time: if startDate is in range, and total paid < amount
-        if (!e.startDate.isBefore(start) && !e.startDate.isAfter(end)) {
-          final totalPaid = e.paymentHistory.fold<double>(0.0, (acc, p) => acc + p.amount);
-          if (totalPaid < e.amount) {
-            unpaidDueInRange += (e.amount - totalPaid);
-          }
-        }
-      } else {
-        // Recurring: generate cycle dates from startDate until the end date or now
-        DateTime cycleDate = e.startDate;
-        final limitDate = e.endDate != null && e.endDate!.isBefore(end) ? e.endDate! : end;
-        
-        int cycleIndex = 0;
-        while (!cycleDate.isAfter(limitDate)) {
-          if (!cycleDate.isBefore(start) && !cycleDate.isAfter(end)) {
-            // Check if this cycle is unpaid.
-            final totalPaidInHistory = e.paymentHistory.fold<double>(0.0, (acc, p) => acc + p.amount);
-            final totalDueUpToCycle = (cycleIndex + 1) * e.amount;
-            
-            if (totalPaidInHistory < totalDueUpToCycle) {
-              // This cycle is at least partially unpaid
-              final unpaidForThisCycle = (totalDueUpToCycle - totalPaidInHistory).clamp(0.0, e.amount);
-              unpaidDueInRange += unpaidForThisCycle;
-            }
-          }
-          cycleDate = _calculateNextDueDate(cycleDate, e.frequency);
-          cycleIndex++;
-          if (cycleIndex > 1000) break; // safety break
-        }
+    // Recurring accrual: count occurrences whose due date falls in [start, end],
+    // preserving anchorDay so Jan 31 -> Feb 28 -> Mar 31 never drifts.
+    final anchorDay = e.startDate.day;
+    DateTime cycleDate = e.startDate;
+    final limitDate = e.endDate != null && e.endDate!.isBefore(end) ? e.endDate! : end;
+    double accrued = 0.0;
+    int cycleIndex = 0;
+    while (!cycleDate.isAfter(limitDate)) {
+      if (!cycleDate.isBefore(start) && !cycleDate.isAfter(end)) {
+        accrued += e.amount;
       }
+      cycleDate = _calculateNextDueDate(
+        cycleDate,
+        e.frequency,
+        anchorDay: anchorDay,
+      );
+      cycleIndex++;
+      if (cycleIndex > 1000) break;
     }
-
-    return (paidInRange + unpaidDueInRange) * proration;
+    return accrued * proration;
   }
 
   Future<_ExpenseDocsResult> _fetchExpenseDocsForBranches(
@@ -1353,12 +1335,17 @@ class ExpenseService extends ChangeNotifier {
             false);
   }
 
-  static DateTime _addMonthsClamped(DateTime baseDate, int monthsToAdd) {
+  static DateTime _addMonthsClamped(
+    DateTime baseDate,
+    int monthsToAdd, {
+    int? anchorDay,
+  }) {
     final targetMonthIndex = baseDate.month + monthsToAdd;
     final targetYear = baseDate.year + ((targetMonthIndex - 1) ~/ 12);
     final targetMonth = ((targetMonthIndex - 1) % 12) + 1;
     final lastDay = DateTime(targetYear, targetMonth + 1, 0).day;
-    final day = baseDate.day > lastDay ? lastDay : baseDate.day;
+    final desiredDay = anchorDay ?? baseDate.day;
+    final day = desiredDay > lastDay ? lastDay : desiredDay;
     return baseDate.isUtc
         ? DateTime.utc(
             targetYear,

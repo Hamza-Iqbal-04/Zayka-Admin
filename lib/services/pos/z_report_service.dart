@@ -739,6 +739,13 @@ class ZReportService {
             style: fontSmallBold.copyWith(color: PdfColors.red900),
           ),
         ),
+      if (m.metricsIncomplete)
+        pw.Center(
+          child: pw.Text(
+            '*** WARNING: CROSS-SHIFT PAYMENT LOOKUP INCOMPLETE ***',
+            style: fontSmallBold.copyWith(color: PdfColors.red900),
+          ),
+        ),
       pairRow('Cancelled:', '${m.totalCancelled}', 'Refunded:',
           '${m.totalRefundedOrders}'),
       if (m.totalPartialDeposits > 0.009 || m.partialOrderCount > 0)
@@ -840,8 +847,8 @@ class ZReportService {
         ),
         row(
           'Variance %:',
-          expectedCashBalance > 0
-              ? '${((variance / expectedCashBalance) * 100).toStringAsFixed(1)}%'
+          expectedCashBalance != 0
+              ? '${((variance / expectedCashBalance.abs()) * 100).toStringAsFixed(1)}%'
               : '0.0%',
           color: variance.abs() > 0.05
               ? (variance < 0 ? PdfColors.red900 : PdfColors.green900)

@@ -128,6 +128,9 @@ function isPayrollExpense(data) {
     if (!data || typeof data !== "object") return false;
     const cat = String(data.category || "").toLowerCase();
     const sourceType = String(data.sourceType || "").toLowerCase().trim();
+    // Post-payment payroll_correction expenses are NOT rolled into payroll_runs,
+    // so let them flow into P&L labour/OpEx instead of vanishing.
+    if (sourceType === "payroll_correction") return false;
     const payableSource = String(data.payableSource || "").toLowerCase().trim();
     return (
         sourceType === "payroll" ||
@@ -430,9 +433,10 @@ async function computeBranchMonthlyPnl(db, branchId, monthKey = getMonthKey()) {
     for (const doc of statsDocs) {
         if (!doc.exists) continue;
         const d = doc.data() || {};
-        const rev = Number(d.totalRevenue);
+        // Prefer ex-tax, ex-tip netRevenueExTax for P&L (fall back to totalRevenue for legacy docs).
+        const rev = pickFiniteNumber(d.netRevenueExTax, d.totalRevenue);
         if (Number.isFinite(rev) && rev > 0) totalRevenue += rev;
-        const ord = Number(d.orderCount);
+        const ord = pickFiniteNumber(d.billableOrderCount, d.orderCount);
         if (Number.isFinite(ord) && ord > 0) totalOrders += ord;
         const aggDed = Number(d.aggregatorSummary?.deductions);
         if (Number.isFinite(aggDed) && aggDed > 0) {
@@ -537,9 +541,32 @@ async function computeBranchMonthlyPnl(db, branchId, monthKey = getMonthKey()) {
                     "status"
                 )
                 .get();
+            // Also fetch global payroll runs (branchIds: []), which array-contains never matches.
+            let globalPayrollDocs = [];
+            try {
+                const globalSnap = await db
+                    .collection("payroll_runs")
+                    .where("scopeKey", "in", ["global", "all"])
+                    .where("month", "==", monthNum)
+                    .where("year", "==", yearNum)
+                    .select(
+                        "branchIds",
+                        "scopeKey",
+                        "runAt",
+                        "adjustedTotalNetPay",
+                        "totalNetPay",
+                        "totalGrossPay",
+                        "status"
+                    )
+                    .get();
+                globalPayrollDocs = globalSnap.docs;
+            } catch (_) {
+                // Non-fatal if composite index is absent on scopeKey
+            }
+            const combinedPayrollDocs = [...payrollSnap.docs, ...globalPayrollDocs];
             const latestByScope = new Map();
             let latestGlobal = null;
-            for (const doc of payrollSnap.docs) {
+            for (const doc of combinedPayrollDocs) {
                 const d = doc.data() || {};
                 const status = String(d.status || "").toLowerCase().trim();
                 if (["draft", "cancelled", "canceled", "void", "voided", "rejected"].includes(status)) {

@@ -62,10 +62,12 @@ class AnalyticsScreenLarge extends StatefulWidget {
 
 class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   DateTimeRange _dateRange = DateTimeRange(
-    start: TimeUtils.startOfRestaurantDay(
-      TimeUtils.nowQatar().subtract(const Duration(days: 7)),
+    start: TimeUtils.operatingDayStartForCalendarDate(
+      TimeUtils.nowQatar().subtract(const Duration(days: 6)),
     ),
-    end: TimeUtils.endOfRestaurantDay(TimeUtils.nowQatar()),
+    end: TimeUtils.operatingDayEndInclusiveForCalendarDate(
+      TimeUtils.nowQatar(),
+    ),
   );
   String _selectedPreset = '7d';
   String _orderTypeFilter = 'All';
@@ -104,17 +106,24 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     super.initState();
     _aggregatorConfigsFuture = AggregatorService().getConfigsOnce();
     
-    // Restore date range from cache synchronously before didChangeDependencies
+    // Restore inclusive display date range from cache (prevents +1 day creep on tab switch)
     final cache = context.read<AnalyticsCacheService>();
-    if (cache.cachedDateRange != null) {
+    final restoredDisplay = cache.cachedDisplayDateRange;
+    if (restoredDisplay != null) {
+      _dateRange = DateTimeRange(
+        start: TimeUtils.operatingDayStartForCalendarDate(restoredDisplay.start),
+        end: TimeUtils.operatingDayEndInclusiveForCalendarDate(restoredDisplay.end),
+      );
+      _selectedPreset = _inferPresetFromRange(_dateRange);
+    } else if (cache.cachedDateRange != null) {
       final cachedStart = cache.cachedDateRange!.start;
       final cachedEnd = cache.cachedDateRange!.end;
-      final normalizedEnd = cachedEnd.isAfter(cachedStart)
-          ? TimeUtils.endOfRestaurantDay(cachedEnd)
-          : TimeUtils.endOfRestaurantDay(cachedStart);
+      final inclusiveEnd = cachedEnd.isAfter(cachedStart)
+          ? cachedEnd.subtract(const Duration(milliseconds: 1))
+          : cachedStart;
       _dateRange = DateTimeRange(
-        start: TimeUtils.startOfRestaurantDay(cachedStart),
-        end: normalizedEnd,
+        start: TimeUtils.operatingDayStartForCalendarDate(cachedStart),
+        end: TimeUtils.operatingDayEndInclusiveForCalendarDate(inclusiveEnd),
       );
       _selectedPreset = _inferPresetFromRange(_dateRange);
     }
@@ -170,13 +179,15 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       _aggregatorConfigsFuture = AggregatorService().getConfigsOnce();
     }
 
-    final queryStart = TimeUtils.startOfRestaurantDay(_dateRange.start);
-    final queryEndExclusive = TimeUtils.startOfRestaurantDay(_dateRange.end)
-        .add(const Duration(days: 1));
+    final queryStart =
+        TimeUtils.operatingDayStartForCalendarDate(_dateRange.start);
+    final queryEndExclusive =
+        TimeUtils.operatingDayEndExclusiveForCalendarDate(_dateRange.end);
     final exactRange = DateTimeRange(start: queryStart, end: queryEndExclusive);
-    
+
     await context.read<AnalyticsCacheService>().fetchOrders(
       dateRange: exactRange,
+      displayDateRange: _dateRange,
       branchIds: _effectiveBranchIds,
       isSuperAdmin: _isSuperAdmin,
       forceRefresh: force,
@@ -1758,7 +1769,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           color: Colors.purple,
         ),
         _DetailMetricTile(
-          label: 'Loyalty Points / Wallet',
+          label: 'Loyalty Points',
           value: CurrencyFormatter.format(metrics.pointsRevenue),
           note: '${metrics.pointsOrderCount} orders (${metrics.pointsShare.toStringAsFixed(1)}%)',
           icon: Icons.stars_rounded,
@@ -1810,7 +1821,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     Color appText,
     Color appTextVariant,
   ) {
-    final billableCount = metrics.totalOrders - metrics.cancelledOrders - metrics.unpaidOrderCount;
+    final billableCount = metrics.billableOrders;
 
     final List<_DetailMetricTile> tiles = [
       _DetailMetricTile(
@@ -3511,8 +3522,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     final Map<String, double> salesData = {};
 
     if (isHourly) {
-      final labelFormat =
-          diff.inHours > 24 ? DateFormat('MMM dd HH:00') : DateFormat('HH:00');
+      final spansMultipleDates =
+          _dateRange.start.year != _dateRange.end.year ||
+              _dateRange.start.month != _dateRange.end.month ||
+              _dateRange.start.day != _dateRange.end.day;
+      final labelFormat = spansMultipleDates
+          ? DateFormat('MMM dd HH:00')
+          : DateFormat('HH:00');
       for (int i = 0; i <= diff.inHours; i++) {
         final time = _dateRange.start.add(Duration(hours: i));
         final label = labelFormat.format(time);
@@ -3664,14 +3680,26 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         takeaway = 0,
         dinein = 0,
         qrtable = 0,
-        whatsapp = 0;
+        whatsapp = 0,
+        other = 0;
 
     for (var doc in orders) {
       final data = doc.data() as Map<String, dynamic>;
       final type = AppConstants.normalizeOrderType(
-        data['Order_type']?.toString(),
+        (data['Order_type'] ??
+                data['orderType'] ??
+                data['type'] ??
+                data['fulfillmentType'])
+            ?.toString(),
       );
-      final source = data['orderSource']?.toString();
+      final source = (data['orderSource'] ??
+              data['Order_source'] ??
+              data['source'] ??
+              data['platform'] ??
+              '')
+          .toString()
+          .trim()
+          .toLowerCase();
 
       final charge = AggregatorService.calculateOrderCharge(
         data,
@@ -3681,8 +3709,10 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       if (charge.isAggregator) {
         final sourceKey = charge.sourceKey.toLowerCase();
         aggregatorCounts[sourceKey] = (aggregatorCounts[sourceKey] ?? 0) + 1;
-      } else if (source == 'qr_table') {
+      } else if (source == 'qr_table' || source == 'qr') {
         qrtable++;
+      } else if (source == 'whatsapp') {
+        whatsapp++;
       } else if (type == AppConstants.orderTypeDelivery) {
         delivery++;
       } else if (type == AppConstants.orderTypeTakeaway ||
@@ -3690,13 +3720,20 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         takeaway++;
       } else if (type == AppConstants.orderTypeDineIn) {
         dinein++;
-      } else if (source == 'whatsapp') {
-        whatsapp++;
+      } else {
+        other++;
       }
     }
     int total = orders.length;
 
     final channelData = [
+      if (other > 0)
+        {
+          'label': 'Other / Walk-in',
+          'value': total > 0 ? (other / total * 100).toDouble() : 0.0,
+          'color': Colors.blueGrey,
+          'raw': other,
+        },
       {
         'label': 'Dine In',
         'value': total > 0 ? (dinein / total * 100).toDouble() : 0.0,
@@ -4059,15 +4096,31 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       );
     }
 
-    final Map<String, int> productSales = {};
+    final Map<String, double> productSales = {};
     for (var doc in orders) {
       final data = _docData(doc);
-      // Support both 'items' (POS) and 'cart' (Legacy/Web)
-      final items = (data['items'] ?? data['cart']) as List? ?? [];
+      // Support 'items', 'orderItems', 'cartItems', and 'cart'
+      final items = (data['items'] ??
+              data['orderItems'] ??
+              data['cartItems'] ??
+              data['cart']) as List? ??
+          [];
       for (var item in items) {
         if (item is! Map) continue;
+        final status = (item['status'] ?? '').toString().toLowerCase().trim();
+        if (item['isCancelled'] == true ||
+            status == 'cancelled' ||
+            status == 'canceled' ||
+            status == 'void' ||
+            status == 'voided') {
+          continue;
+        }
         final name = item['name']?.toString() ?? 'Unknown';
-        final qty = (item['quantity'] as num?)?.toInt() ?? 1;
+        final rawQty = item['quantity'] ?? item['qty'];
+        final qty = rawQty is num
+            ? rawQty.toDouble()
+            : (double.tryParse(rawQty?.toString() ?? '') ?? 1.0);
+        if (!qty.isFinite || qty <= 0) continue;
         productSales[name] = (productSales[name] ?? 0) + qty;
       }
     }
@@ -4191,7 +4244,11 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               e.key,
               'LTV Enthusiast',
               CurrencyFormatter.format(e.value),
-              e.key.substring(0, 2).toUpperCase(),
+              e.key.trim().length >= 2
+                  ? e.key.trim().substring(0, 2).toUpperCase()
+                  : (e.key.trim().isNotEmpty
+                      ? e.key.trim().toUpperCase()
+                      : '?'),
               '',
               primaryColor,
               appText,
@@ -4359,18 +4416,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     Color appTextVariant,
   ) {
     final isCurrentDayOnly = _isLast24h();
-    final now = TimeUtils.nowQatar();
-    final startOfToday = TimeUtils.startOfRestaurantDay(now);
-
-    // If viewing Last 24h, focus on current day; otherwise respect the selected date range orders
-    final filteredOrders = orders.where((doc) {
-      final data = _docData(doc);
-      if (isCurrentDayOnly) {
-        final ts = _orderTimestamp(data);
-        return ts != null && ts.isAfter(startOfToday);
-      }
-      return true;
-    }).toList();
+    // Always respect the exact fetched date range (prevents Last 24h KPI vs table mismatch)
+    final filteredOrders = orders.toList();
 
     // Sort by timestamp descending
     filteredOrders.sort((a, b) {
@@ -5168,6 +5215,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           String label;
           if (ProfitLossService.isPointsOrLoyaltyMethod(m)) {
             label = 'Pts: ${sliceAmt.toStringAsFixed(0)}';
+          } else if (m.contains('wallet')) {
+            label = 'Wallet: ${sliceAmt.toStringAsFixed(0)}';
           } else if (m.contains('cash') || m == 'cod') {
             label = 'Cash: ${sliceAmt.toStringAsFixed(0)}';
           } else if (m.contains('card') ||
@@ -5194,8 +5243,10 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     }
 
     final pm = _paymentMethodKey(data);
-    if (pm.contains('wallet') || pm.contains('point') || pm.contains('loyalty')) {
-      return 'Points / Wallet';
+    if (ProfitLossService.isPointsOrLoyaltyMethod(pm)) {
+      return 'Loyalty Points';
+    } else if (pm.contains('wallet')) {
+      return 'Wallet';
     } else if (pm.contains('cash') || pm == 'cod') {
       return 'Cash';
     } else if (pm.contains('card') ||
@@ -6540,9 +6591,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   }
 
   double _safeDouble(dynamic value) {
-    if (value is num) return value.toDouble();
+    if (value is num) {
+      final d = value.toDouble();
+      return d.isFinite ? d : 0.0;
+    }
     if (value is String) {
-      return double.tryParse(value.replaceAll(',', '').trim()) ?? 0.0;
+      final parsed = double.tryParse(value.replaceAll(',', '').trim());
+      return (parsed != null && parsed.isFinite) ? parsed : 0.0;
     }
     return 0.0;
   }
@@ -6666,7 +6721,11 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       final isProblem = _isProblemOrderData(data);
       final isOpen = _isOpenOrderData(data);
       final type = AppConstants.normalizeOrderType(
-        data['Order_type']?.toString(),
+        (data['Order_type'] ??
+                data['orderType'] ??
+                data['type'] ??
+                data['fulfillmentType'])
+            ?.toString(),
       ).toLowerCase();
 
       if (isBillable) {
@@ -6727,23 +6786,47 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         }
 
         final rawPayments = data['payments'];
+        double capturedTenderSum = 0.0;
         if (rawPayments is List && rawPayments.isNotEmpty) {
           var hasCash = false;
           var hasCard = false;
           var hasOnline = false;
           var hasPoints = false;
           var hasOther = false;
-          var slicesCounted = false;
+          final rawSlices = <MapEntry<String, double>>[];
+          const inactiveStates = {
+            'failed',
+            'cancelled',
+            'canceled',
+            'void',
+            'voided',
+            'refunded',
+            'reversed',
+            'pending',
+            'unpaid',
+          };
 
           for (final rawP in rawPayments) {
             if (rawP is! Map) continue;
             final p = Map<String, dynamic>.from(rawP);
-            final nested = p['payments'];
-            final parts = (nested is List && nested.isNotEmpty) ? nested : [p];
+            final parentStatus =
+                (p['status'] ?? '').toString().trim().toLowerCase();
+            if (inactiveStates.contains(parentStatus)) continue;
+            final nestedSplits = p['splits'];
+            final nestedPayments = p['payments'];
+            final List<dynamic> parts =
+                (nestedSplits is List && nestedSplits.isNotEmpty)
+                    ? nestedSplits
+                    : ((nestedPayments is List && nestedPayments.isNotEmpty)
+                        ? nestedPayments
+                        : [p]);
 
             for (final part in parts) {
               if (part is! Map) continue;
               final pMap = Map<String, dynamic>.from(part);
+              final partStatus =
+                  (pMap['status'] ?? '').toString().trim().toLowerCase();
+              if (inactiveStates.contains(partStatus)) continue;
               final m = (pMap['method'] ?? pMap['paymentMethod'] ?? 'other')
                   .toString()
                   .toLowerCase()
@@ -6751,18 +6834,29 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               final applied = (pMap['appliedAmount'] as num?)?.toDouble();
               final amt = (pMap['amount'] as num?)?.toDouble() ?? 0.0;
               final chg = (pMap['change'] as num?)?.toDouble() ?? 0.0;
-              final sliceAmt = (applied != null && applied > 0)
+              final netAmt = applied != null && applied.isFinite
                   ? applied
-                  : (amt - chg > 0 ? amt - chg : amt);
-
+                  : ((amt.isFinite ? amt : 0.0) - (chg.isFinite ? chg : 0.0));
+              final sliceAmt = netAmt > 0 ? netAmt : 0.0;
               if (sliceAmt <= 0) continue;
-              slicesCounted = true;
+              rawSlices.add(MapEntry(m, sliceAmt));
+            }
+          }
 
+          if (rawSlices.isNotEmpty) {
+            final rawSum = rawSlices.fold<double>(0.0, (a, e) => a + e.value);
+            // Scale captured slices proportionally when an order is partially
+            // refunded so tender mix never exceeds refund-adjusted orderTotal.
+            final scale =
+                (rawSum > orderTotal + 0.01 && rawSum > 0) ? orderTotal / rawSum : 1.0;
+            for (final entry in rawSlices) {
+              final m = entry.key;
+              final sliceAmt = entry.value * scale;
+              capturedTenderSum += sliceAmt;
               if (ProfitLossService.isPointsOrLoyaltyMethod(m)) {
                 pointsRevenue += sliceAmt;
                 hasPoints = true;
               } else if (m.contains('wallet')) {
-                // Prepaid cash/company wallet tenders count as online/prepaid cash, not loyalty points.
                 onlineRevenue += sliceAmt;
                 hasOnline = true;
               } else if (m.contains('cash') || m == 'cod') {
@@ -6795,8 +6889,9 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           if (hasPoints) pointsOrderCount++;
           if (hasOther) otherOrderCount++;
 
-          if (!slicesCounted) {
+          if (rawSlices.isEmpty && _isPaidOrderData(data)) {
             final paymentMethod = _paymentMethodKey(data);
+            capturedTenderSum = orderTotal;
             if (ProfitLossService.isPointsOrLoyaltyMethod(paymentMethod)) {
               pointsOrderCount++;
               pointsRevenue += orderTotal;
@@ -6820,13 +6915,14 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 paymentMethod.contains('stripe')) {
               onlineOrderCount++;
               onlineRevenue += orderTotal;
-            } else if (_isPaidOrderData(data)) {
+            } else {
               otherOrderCount++;
               otherRevenue += orderTotal;
             }
           }
-        } else {
+        } else if (_isPaidOrderData(data)) {
           final paymentMethod = _paymentMethodKey(data);
+          capturedTenderSum = orderTotal;
           if (ProfitLossService.isPointsOrLoyaltyMethod(paymentMethod)) {
             pointsOrderCount++;
             pointsRevenue += orderTotal;
@@ -6850,15 +6946,16 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               paymentMethod.contains('stripe')) {
             onlineOrderCount++;
             onlineRevenue += orderTotal;
-          } else if (_isPaidOrderData(data)) {
+          } else {
             otherOrderCount++;
             otherRevenue += orderTotal;
           }
         }
 
-        if (!_isPaidOrderData(data)) {
+        final remainingUnpaid = (orderTotal - capturedTenderSum).clamp(0.0, double.infinity);
+        if (!_isPaidOrderData(data) && remainingUnpaid > 0.01) {
           unpaidOrderCount++;
-          unpaidRevenue += orderTotal;
+          unpaidRevenue += remainingUnpaid;
         }
 
         final charge = AggregatorService.calculateOrderCharge(
@@ -6866,9 +6963,17 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           configs: aggregatorConfigs,
         );
         if (charge.isAggregator) {
+          final refundAmt = _firstMoney(data, const [
+            'refundAmount',
+            'refundedAmount',
+          ]);
+          final rawGross = charge.grossOrderAmount;
+          final aggScale = (refundAmt > 0 && rawGross > 0)
+              ? ((rawGross - refundAmt).clamp(0.0, rawGross) / rawGross)
+              : 1.0;
           aggregatorOrders++;
-          aggregatorGrossSales += charge.grossOrderAmount;
-          aggregatorDeductions += charge.totalAggregatorDeduction;
+          aggregatorGrossSales += rawGross * aggScale;
+          aggregatorDeductions += charge.totalAggregatorDeduction * aggScale;
           ownRiderCost += charge.ownRiderCost;
         }
         
@@ -7029,6 +7134,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       'failed',
       'refunded',
       'void',
+      'voided',
       'rejected',
     };
     return problemStatuses.contains(status);
@@ -7077,8 +7183,18 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         .trim()
         .replaceAll('-', '_')
         .replaceAll(' ', '_');
-        
-    return status == 'paid' || status == 'settled' || status == 'collected';
+    if (status == 'paid' || status == 'settled' || status == 'collected') {
+      return true;
+    }
+    // Completed/delivered aggregator orders are platform-settled receivables
+    // even when paymentStatus is omitted.
+    if ((status == 'delivered' || status == 'completed') &&
+        AggregatorService.isKnownAggregatorSource(
+          AggregatorService.sourceFromOrder(data),
+        )) {
+      return true;
+    }
+    return false;
   }
 
   Widget _th(String text, Color appTextVariant) => Text(

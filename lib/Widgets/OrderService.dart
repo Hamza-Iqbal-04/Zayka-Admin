@@ -271,26 +271,41 @@ class OrderService {
     return query.where('isAvailable', isEqualTo: true).snapshots();
   }
 
-  /// Resolves the canonical revenue total for a single order document,
-  /// matching server-side `dashboardLedger.js` fallback order.
+  /// Resolves the canonical refund-adjusted revenue total for a single order
+  /// document, matching server-side `dashboardLedger.js` fallback order.
   static double orderRevenueAmount(Map<String, dynamic> data) {
+    double gross = 0.0;
     for (final key in const [
       'totalAmount',
       'grandTotal',
       'finalTotal',
+      'netTotal',
       'amount',
       'total',
     ]) {
       final raw = data[key];
+      double? parsed;
       if (raw is num && raw.isFinite) {
-        final v = raw.toDouble();
-        if (v != 0) return v;
+        parsed = raw.toDouble();
       } else if (raw is String) {
-        final parsed = double.tryParse(raw.trim());
-        if (parsed != null && parsed.isFinite && parsed != 0) return parsed;
+        final candidate = double.tryParse(raw.trim());
+        if (candidate != null && candidate.isFinite) parsed = candidate;
+      }
+      if (parsed != null && parsed > 0) {
+        gross = parsed;
+        break;
       }
     }
-    return 0.0;
+    if (gross <= 0) return 0.0;
+    final rawRefund = data['refundAmount'] ?? data['refundedAmount'];
+    double refund = 0.0;
+    if (rawRefund is num && rawRefund.isFinite) {
+      refund = rawRefund.toDouble();
+    } else if (rawRefund is String) {
+      final candidate = double.tryParse(rawRefund.trim());
+      if (candidate != null && candidate.isFinite) refund = candidate;
+    }
+    return (gross - refund.clamp(0.0, gross)).clamp(0.0, gross);
   }
 
   static double calculateRevenue(

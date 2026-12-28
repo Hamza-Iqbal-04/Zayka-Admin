@@ -3691,6 +3691,7 @@ class PayrollService {
 
     // Daily proration based on active days in the selected range (both joiners AND leavers)
     double proratedSalary = 0.0;
+    double activeMonthFraction = 0.0;
     int calendarDaysInPeriod = 0;
     int activeDaysInPeriod = 0;
 
@@ -3708,6 +3709,7 @@ class PayrollService {
         activeDaysInPeriod++;
         final daysInMonth = DateTime(d.year, d.month + 1, 0).day;
         final safeDaysInMonth = daysInMonth > 0 ? daysInMonth : 30;
+        activeMonthFraction += 1.0 / safeDaysInMonth;
         proratedSalary += safeSalary / safeDaysInMonth;
       }
     }
@@ -3996,9 +3998,9 @@ class PayrollService {
         ? activeDaysInPeriod / calendarDaysInPeriod
         : 1.0;
 
-    final double effectiveAllowanceProration = joiningDateRatio < 1.0
-        ? joiningDateRatio
-        : attendanceProrationFactor;
+    final double effectiveAllowanceProration =
+        (joiningDateRatio < 1.0 ? activeMonthFraction : (activeMonthFraction * attendanceProrationFactor))
+            .clamp(0.0, double.infinity);
 
     // [BUG-10 NOTE] Unpaid leave days are always deducted as an absent-equivalent
     // regardless of config.absentDeductionEnabled. This is intentional.

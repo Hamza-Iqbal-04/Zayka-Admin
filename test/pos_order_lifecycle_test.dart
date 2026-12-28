@@ -83,6 +83,8 @@ void main() {
         }),
         39.5,
       );
+      // Stale/understated explicit balanceDue must never allow under-collecting
+      // below (grandTotal - paidAmount).
       expect(
         PosOrderLifecycle.outstandingAmount({
           'status': AppConstants.statusPreparing,
@@ -90,7 +92,26 @@ void main() {
           'grandTotal': 80,
           'paidAmount': 10,
         }),
+        70.0,
+      );
+      // When explicit balanceDue agrees with total - paid, return it cleanly.
+      expect(
+        PosOrderLifecycle.outstandingAmount({
+          'status': AppConstants.statusPreparing,
+          'balanceDue': 12.75,
+          'grandTotal': 80,
+          'paidAmount': 67.25,
+        }),
         12.75,
+      );
+      // Never mask partial balance when status is 'paid' but paidAmount < total.
+      expect(
+        PosOrderLifecycle.outstandingAmount({
+          'status': AppConstants.statusPaid,
+          'totalAmount': 100,
+          'paidAmount': 40,
+        }),
+        60.0,
       );
     });
 

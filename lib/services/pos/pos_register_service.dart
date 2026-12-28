@@ -176,7 +176,7 @@ class PosRegisterSession {
   double get variancePercent {
     final exp = expectedBalance ?? calculatedExpectedCash;
     if (exp == 0) return 0;
-    return (variance / exp) * 100;
+    return (variance / exp.abs()) * 100;
   }
 
   factory PosRegisterSession.fromFirestore(DocumentSnapshot doc) {
@@ -427,6 +427,7 @@ class RegisterSessionMetrics {
   final double totalPartialDeposits;
   final int partialOrderCount;
   final bool metricsTruncated;
+  final bool metricsIncomplete;
   final double totalSales;
   final List<PosCashMovement> cashMovements;
 
@@ -457,6 +458,7 @@ class RegisterSessionMetrics {
     this.totalPartialDeposits = 0.0,
     this.partialOrderCount = 0,
     this.metricsTruncated = false,
+    this.metricsIncomplete = false,
     required this.totalSales,
     this.cashMovements = const [],
   });
@@ -467,17 +469,29 @@ class RegisterSessionMetrics {
           ? totalCashRefunds
           : totalRefunds;
 
-  double get netSales =>
-      (PosMoney.fromDouble(grossSales > 0 ? grossSales : totalSales) -
-              PosMoney.fromDouble(totalDiscounts))
-          .clampZero()
-          .toDouble();
+  double get netSales {
+    // When all orders in this shift were refunded (grossSales == 0, totalRefundedOrders > 0),
+    // never fall back to totalSales tender receipts — net sales is 0.00.
+    final baseGross = grossSales > 0
+        ? grossSales
+        : (totalOrders == 0 && totalRefundedOrders > 0 ? 0.0 : totalSales);
+    return (PosMoney.fromDouble(baseGross) -
+            PosMoney.fromDouble(totalDiscounts))
+        .clampZero()
+        .toDouble();
+  }
 
   double get totalAggregatorSales =>
       aggregatorSales.values.fold(0.0, (acc, v) => acc + v);
 
-  double get averageTicket =>
-      totalOrders > 0 ? totalSales / totalOrders : 0.0;
+  double get averageTicket {
+    if (totalOrders <= 0) return 0.0;
+    // Exclude open partial deposits and refunded orders from completed ticket average.
+    final completedCollected =
+        (totalSales - totalPartialDeposits - totalRefunds)
+            .clamp(0.0, double.infinity);
+    return completedCollected > 0 ? completedCollected / totalOrders : 0.0;
+  }
 
   factory RegisterSessionMetrics.empty() => const RegisterSessionMetrics(
         totalOrders: 0,
@@ -506,6 +520,7 @@ class RegisterSessionMetrics {
         totalPartialDeposits: 0,
         partialOrderCount: 0,
         metricsTruncated: false,
+        metricsIncomplete: false,
         totalSales: 0,
         cashMovements: [],
       );
@@ -537,6 +552,7 @@ class RegisterSessionMetrics {
         'totalPartialDeposits': totalPartialDeposits,
         'partialOrderCount': partialOrderCount,
         'metricsTruncated': metricsTruncated,
+        'metricsIncomplete': metricsIncomplete,
       };
 }
 
@@ -930,6 +946,7 @@ class PosRegisterService {
   }) async {
     const queryLimit = 5000;
     bool truncated = false;
+    bool incomplete = false;
     final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
 
     if (sessionId != null && sessionId.isNotEmpty) {
@@ -960,12 +977,13 @@ class PosRegisterService {
           docsById[doc.id] = doc;
         }
       } catch (e) {
+        incomplete = true;
         debugPrint(
-            '⚠️ paymentRegisterSessionIds lookup skipped (index may be pending): $e');
+            '⚠️ paymentRegisterSessionIds lookup failed — metrics marked incomplete: $e');
       }
     }
 
-    // 3. Fallback for legacy orders created after openedAt without sessionId
+    // 3. Fallback for legacy POS orders created after openedAt without sessionId
     final fallbackSnap = await _db
         .collection(AppConstants.collectionOrders)
         .where('branchIds', arrayContains: branchId)
@@ -984,9 +1002,16 @@ class PosRegisterService {
       if (sessionId != null && sessionId.isNotEmpty) {
         final matchesOrderSession = orderSessionId == sessionId;
         final matchesPaymentSession = paymentSessions.contains(sessionId);
+        final source = (data['source'] ?? data['orderSource'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        // Restrict unattributed fallback strictly to POS-originated orders so
+        // external online/web/QR orders paid online never leak into till cash.
         final isUnattributed =
             (orderSessionId == null || orderSessionId.isEmpty) &&
-                paymentSessions.isEmpty;
+                paymentSessions.isEmpty &&
+                (source == 'pos' || source.isEmpty);
         if (!matchesOrderSession && !matchesPaymentSession && !isUnattributed) {
           continue;
         }
@@ -1000,6 +1025,7 @@ class PosRegisterService {
       sessionId: sessionId,
       sessionOpenedAt: openedAt,
       metricsTruncated: truncated,
+      metricsIncomplete: incomplete,
     );
   }
 
@@ -1073,6 +1099,7 @@ class PosRegisterService {
     String? sessionId,
     DateTime? sessionOpenedAt,
     bool metricsTruncated = false,
+    bool metricsIncomplete = false,
   }) {
     final cleanSessionId = sessionId?.trim() ?? '';
     int totalCompletedOrders = 0;
@@ -1124,6 +1151,12 @@ class PosRegisterService {
       'voided',
       'refunded',
     };
+    const nonVoidedStatesForRefundRebuild = {
+      'failed',
+      'cancelled',
+      'canceled',
+      'voided',
+    };
 
     bool belongsToThisSession(Map<String, dynamic> paymentMap, Map<String, dynamic> orderData) {
       if (cleanSessionId.isEmpty) return true;
@@ -1150,15 +1183,23 @@ class PosRegisterService {
     void accumulatePaymentsForOrder(
       Map<String, dynamic> data,
       double orderTotal, {
+      bool includeRefundedRows = false,
       required void Function(double amt, String method) onLeaf,
     }) {
+      final skipStates = includeRefundedRows
+          ? nonVoidedStatesForRefundRebuild
+          : inactivePaymentStates;
+      final statusLower = (data['status'] ?? data['orderStatus'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
       final payments = data['payments'] as List<dynamic>? ?? [];
       if (payments.isNotEmpty) {
         for (final p in payments) {
           if (p is! Map) continue;
           final pMap = Map<String, dynamic>.from(p);
           final pStatus = (pMap['status'] ?? '').toString().trim().toLowerCase();
-          if (inactivePaymentStates.contains(pStatus)) continue;
+          if (skipStates.contains(pStatus)) continue;
           if (!belongsToThisSession(pMap, data)) continue;
           final method = (pMap['method'] ?? '').toString().toLowerCase();
           final pRawAmt = (pMap['amount'] as num?)?.toDouble() ?? 0.0;
@@ -1174,7 +1215,7 @@ class PosRegisterService {
               final npMap = Map<String, dynamic>.from(np);
               final npStatus =
                   (npMap['status'] ?? '').toString().trim().toLowerCase();
-              if (inactivePaymentStates.contains(npStatus)) continue;
+              if (skipStates.contains(npStatus)) continue;
               if (!belongsToThisSession(npMap, data)) continue;
               final nestedMethod =
                   (npMap['method'] ?? '').toString().toLowerCase();
@@ -1190,7 +1231,8 @@ class PosRegisterService {
           }
         }
       } else if (orderCreatedInThisSession(data) &&
-          (data['isPaid'] == true ||
+          (paidStates.contains(statusLower) ||
+              data['isPaid'] == true ||
               (data['paymentStatus'] ?? '').toString().toLowerCase().trim() ==
                   'paid')) {
         final method = (data['paymentMethod'] ?? '').toString().toLowerCase();
@@ -1226,13 +1268,20 @@ class PosRegisterService {
       final aggregatorName = _detectAggregatorName(data);
       final isAggregatorOrder = aggregatorName != null;
 
-      // Always extract refunds — even when status == 'refunded' or cancelled+refunded
+      // Always extract refunds — even when status == 'refunded' or cancelled+refunded.
+      // Never assume unpaid orderTotal was refunded when paidAmount < orderTotal.
       final explicitRefundAmt =
-          (data['refundedAmount'] as num?)?.toDouble() ?? 0.0;
+          (data['refundedAmount'] as num?)?.toDouble() ??
+              (data['refundAmount'] as num?)?.toDouble() ??
+              0.0;
       final orderTotal = (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
+      final recordedPaidAmt = (data['paidAmount'] as num?)?.toDouble() ?? 0.0;
+      final refundableCap = recordedPaidAmt > 0.005
+          ? (orderTotal > 0 ? recordedPaidAmt.clamp(0.0, orderTotal) : recordedPaidAmt)
+          : orderTotal;
       final refundedAmt = explicitRefundAmt > 0
           ? explicitRefundAmt
-          : (isRefundedStatus && !isCancelled ? orderTotal : 0.0);
+          : (isRefundedStatus && !isCancelled ? refundableCap : 0.0);
 
       if (refundedAmt > 0) {
         totalRefundedOrders++;
@@ -1250,18 +1299,19 @@ class PosRegisterService {
       }
 
       if (isRefundedStatus) {
-        // CRITICAL FIX: If the refunded order was originally paid in THIS
-        // same shift, include its original tender so `+sale - refund = 0.00`
-        // net till impact instead of causing a false shortage on the Z-Report.
+        // Include tenders originally captured in THIS session (by per-payment
+        // belongsToThisSession, NOT orderCreatedInThisSession) so cross-shift
+        // kiosk/QR orders paid & refunded in this shift net to 0.00.
         if (!isAggregatorOrder) {
           final hasPayments =
               (data['payments'] as List<dynamic>?)?.isNotEmpty == true;
           final hadOriginalTender =
               hasPayments || data['isPaid'] == true || paymentStatus == 'paid' || paymentStatus == 'refunded';
-          if (hadOriginalTender && orderCreatedInThisSession(data)) {
+          if (hadOriginalTender) {
             accumulatePaymentsForOrder(
               data,
-              orderTotal,
+              refundableCap,
+              includeRefundedRows: true,
               onLeaf: (amt, method) {
                 _addToMethod(method, amt,
                     cashRef: (v) => totalCash += v,
@@ -1396,24 +1446,32 @@ class PosRegisterService {
           (data['tip'] as num?)?.toDouble() ??
           0.0;
       final rawSubtotal = (data['subtotal'] as num?)?.toDouble() ?? 0.0;
+      // Strip inclusiveTax from itemSubtotal so grossSales/netSales stay ex-tax
+      // matching ProfitLossService and dashboardLedger.js.
       final itemSubtotal = rawSubtotal > 0
-          ? (rawSubtotal + itemDiscounts)
-          : (orderTotal - exclusiveTax - serviceCharge - deliveryFee + discount)
+          ? ((rawSubtotal + itemDiscounts) - inclusiveTax)
+              .clamp(0.0, double.infinity)
+          : (orderTotal - exclusiveTax - inclusiveTax - serviceCharge - deliveryFee + discount)
               .clamp(0.0, double.infinity);
 
-      grossSales += itemSubtotal;
-      totalDiscounts += discount;
-      totalTax += tax;
-      totalExclusiveTax += exclusiveTax;
-      totalInclusiveTax += inclusiveTax;
-      totalServiceCharge += serviceCharge;
-      totalDeliveryFees += deliveryFee;
-      totalTips += tip;
+      // Scale waterfall and channel amounts pro-rata for partial refunds.
+      final partialRefundFactor = (refundedAmt > 0 && orderTotal > 0)
+          ? ((orderTotal - refundedAmt).clamp(0.0, orderTotal) / orderTotal)
+          : 1.0;
+
+      grossSales += itemSubtotal * partialRefundFactor;
+      totalDiscounts += discount * partialRefundFactor;
+      totalTax += tax * partialRefundFactor;
+      totalExclusiveTax += exclusiveTax * partialRefundFactor;
+      totalInclusiveTax += inclusiveTax * partialRefundFactor;
+      totalServiceCharge += serviceCharge * partialRefundFactor;
+      totalDeliveryFees += deliveryFee * partialRefundFactor;
+      totalTips += tip * partialRefundFactor;
 
       // Channel breakdown
       final channel = _detectChannelName(data);
       channelBreakdown[channel] =
-          _round((channelBreakdown[channel] ?? 0.0) + orderTotal);
+          _round((channelBreakdown[channel] ?? 0.0) + (orderTotal * partialRefundFactor));
     }
 
     double totalCashDrops = 0;
@@ -1465,6 +1523,7 @@ class PosRegisterService {
       totalPartialDeposits: _round(totalPartialDeposits),
       partialOrderCount: partialOrderCount,
       metricsTruncated: metricsTruncated,
+      metricsIncomplete: metricsIncomplete,
       totalSales: _round(totalCash + totalCard + totalOnline + totalWallet),
       cashMovements: movements,
     );
@@ -1474,6 +1533,7 @@ class PosRegisterService {
     final candidates = [
       data['aggregator'],
       data['aggregatorName'],
+      data['aggregatorSource'],
       data['platform'],
       data['source'],
       data['channel'],
@@ -1484,7 +1544,18 @@ class PosRegisterService {
       if (val.contains('talabat')) return 'talabat';
       if (val.contains('snoonu')) return 'snoonu';
       if (val.contains('keeta')) return 'keeta';
-      if (val.contains('rafeeq')) return 'rafeeq';
+      if (val.contains('rafeeq') || val.contains('rafeq')) return 'rafeeq';
+    }
+    if (data['isAggregatorOrder'] == true || data['isAggregator'] == true) {
+      final fallback = (data['aggregatorSource'] ??
+              data['aggregatorId'] ??
+              data['aggregatorName'] ??
+              data['source'] ??
+              '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      if (fallback.isNotEmpty) return fallback;
     }
     return null;
   }
@@ -1521,12 +1592,13 @@ class PosRegisterService {
 
     final payments = data['payments'] as List<dynamic>? ?? [];
     if (payments.isNotEmpty) {
+      // Exclude only truly failed/cancelled/voided rows — NOT 'refunded' —
+      // so refunded split orders still reconstruct the original cash share.
       const inactiveStates = {
         'failed',
         'cancelled',
         'canceled',
         'voided',
-        'refunded',
       };
       double cashPaid = 0.0;
       double totalPaid = 0.0;
@@ -1565,6 +1637,59 @@ class PosRegisterService {
     return fallbackMethod == 'cash' ? refundedAmt : 0.0;
   }
 
+  Future<void> _writeCashMovementTransactional({
+    required String branchId,
+    required String sessionId,
+    required String type,
+    required double amount,
+    required String reason,
+    required String category,
+    required String performedBy,
+    String? approvedByManager,
+    String? orderId,
+    String? operationId,
+  }) async {
+    if (!amount.isFinite || amount <= 0) {
+      throw ArgumentError('Movement amount must be a finite number greater than zero.');
+    }
+    final cleanBranchId = branchId.trim();
+    final cleanSessionId = sessionId.trim();
+    if (cleanBranchId.isEmpty || cleanSessionId.isEmpty) {
+      throw ArgumentError('Branch and register session are required.');
+    }
+    final id = operationId?.trim().isNotEmpty == true
+        ? operationId!.trim()
+        : _operationId(type);
+    final movement = PosCashMovement(
+      id: id,
+      registerSessionId: cleanSessionId,
+      branchId: cleanBranchId,
+      type: type,
+      amount: _round(amount),
+      reason: reason,
+      category: category,
+      performedBy: performedBy,
+      approvedByManager: approvedByManager,
+      orderId: orderId,
+      operationId: id,
+      timestamp: TimeUtils.nowQatar(),
+    );
+    final sessionRef = _db.collection('pos_registers').doc(cleanSessionId);
+    final moveRef = _db.collection('pos_cash_movements').doc(movement.id);
+    await _db.runTransaction((tx) async {
+      final existing = await tx.get(moveRef);
+      if (existing.exists) return; // Idempotent retry
+      final sessionSnap = await tx.get(sessionRef);
+      if (!sessionSnap.exists) {
+        throw StateError('Register session not found.');
+      }
+      if (sessionSnap.data()?['closedAt'] != null) {
+        throw StateError('Cannot record a cash movement on a closed register.');
+      }
+      tx.set(moveRef, movement.toMap());
+    });
+  }
+
   /// Records a cash drop (safe drop) from till to back-office safe
   Future<void> recordCashDrop({
     required String branchId,
@@ -1575,24 +1700,17 @@ class PosRegisterService {
     String? approvedByManager,
     String? operationId,
   }) async {
-    if (amount <= 0) throw ArgumentError('Drop amount must be greater than zero.');
-    final id = operationId?.trim().isNotEmpty == true
-        ? operationId!.trim()
-        : _operationId('cash_drop');
-    final movement = PosCashMovement(
-      id: id,
-      registerSessionId: sessionId,
+    await _writeCashMovementTransactional(
       branchId: branchId,
+      sessionId: sessionId,
       type: 'cash_drop',
-      amount: _round(amount),
+      amount: amount,
       reason: reason,
       category: 'bank_drop',
       performedBy: performedBy,
       approvedByManager: approvedByManager,
-      operationId: id,
-      timestamp: TimeUtils.nowQatar(),
+      operationId: operationId,
     );
-    await _db.collection('pos_cash_movements').doc(movement.id).set(movement.toMap());
   }
 
   /// Records a paid out (petty cash expense from till)
@@ -1606,24 +1724,17 @@ class PosRegisterService {
     String? approvedByManager,
     String? operationId,
   }) async {
-    if (amount <= 0) throw ArgumentError('Paid out amount must be greater than zero.');
-    final id = operationId?.trim().isNotEmpty == true
-        ? operationId!.trim()
-        : _operationId('paid_out');
-    final movement = PosCashMovement(
-      id: id,
-      registerSessionId: sessionId,
+    await _writeCashMovementTransactional(
       branchId: branchId,
+      sessionId: sessionId,
       type: 'paid_out',
-      amount: _round(amount),
+      amount: amount,
       reason: reason,
       category: category,
       performedBy: performedBy,
       approvedByManager: approvedByManager,
-      operationId: id,
-      timestamp: TimeUtils.nowQatar(),
+      operationId: operationId,
     );
-    await _db.collection('pos_cash_movements').doc(movement.id).set(movement.toMap());
   }
 
   /// Records a paid in (cash float top-up into till)
@@ -1636,24 +1747,17 @@ class PosRegisterService {
     String? approvedByManager,
     String? operationId,
   }) async {
-    if (amount <= 0) throw ArgumentError('Paid in amount must be greater than zero.');
-    final id = operationId?.trim().isNotEmpty == true
-        ? operationId!.trim()
-        : _operationId('paid_in');
-    final movement = PosCashMovement(
-      id: id,
-      registerSessionId: sessionId,
+    await _writeCashMovementTransactional(
       branchId: branchId,
+      sessionId: sessionId,
       type: 'paid_in',
-      amount: _round(amount),
+      amount: amount,
       reason: reason,
       category: 'float_add',
       performedBy: performedBy,
       approvedByManager: approvedByManager,
-      operationId: id,
-      timestamp: TimeUtils.nowQatar(),
+      operationId: operationId,
     );
-    await _db.collection('pos_cash_movements').doc(movement.id).set(movement.toMap());
   }
 
   /// Records a cash refund paid out from the till (supports cross-shift refunds).
@@ -1667,30 +1771,18 @@ class PosRegisterService {
     String? orderId,
     String? operationId,
   }) async {
-    if (amount <= 0) {
-      throw ArgumentError('Refund amount must be greater than zero.');
-    }
-    final id = operationId?.trim().isNotEmpty == true
-        ? operationId!.trim()
-        : _operationId('cash_refund');
-    final movement = PosCashMovement(
-      id: id,
-      registerSessionId: sessionId,
+    await _writeCashMovementTransactional(
       branchId: branchId,
+      sessionId: sessionId,
       type: 'cash_refund',
-      amount: _round(amount),
+      amount: amount,
       reason: reason,
       category: 'refund',
       performedBy: performedBy,
       approvedByManager: approvedByManager,
       orderId: orderId,
-      operationId: id,
-      timestamp: TimeUtils.nowQatar(),
+      operationId: operationId,
     );
-    await _db
-        .collection('pos_cash_movements')
-        .doc(movement.id)
-        .set(movement.toMap());
   }
 
   /// Closes register with mandatory manager PIN override verification (MOD sign-off)
@@ -1908,6 +2000,7 @@ class PosRegisterService {
               isGreaterThanOrEqualTo: Timestamp.fromDate(startBoundary))
           .where('openedAt',
               isLessThanOrEqualTo: Timestamp.fromDate(endBoundary))
+          .orderBy('openedAt', descending: true)
           .limit(limit)
           .get();
       for (final doc in query.docs) {

@@ -517,6 +517,14 @@ class ProfitLossService {
         for (final rawItem in items) {
           if (rawItem is! Map) continue;
           final item = Map<String, dynamic>.from(rawItem);
+          final itemStatus = (item['status'] ?? '').toString().trim().toLowerCase();
+          if (item['isCancelled'] == true ||
+              itemStatus == 'cancelled' ||
+              itemStatus == 'canceled' ||
+              itemStatus == 'void' ||
+              itemStatus == 'voided') {
+            continue;
+          }
           final qty = _doubleFromValue(item['quantity']);
           if (qty <= 0) continue;
           totalSoldLines++;
@@ -659,11 +667,25 @@ class ProfitLossService {
         }
       }
 
-      // COGS is calculated from completed POS sales + waste loss minus transfer-out credits
-      final rawEffectiveCogs = totalCogs + wasteLoss - transferOutCredit;
+      final bool usePeriodicCogsFallback =
+          (!effectiveRecipeControl || allLinesMissingRecipeCost) &&
+              periodicCogsAmount != null &&
+              periodicCogsAmount > 0;
+      if (usePeriodicCogsFallback) {
+        warnings.add(
+          'Using periodic supplier purchase spend (${periodicCogsAmount.toStringAsFixed(2)}) as COGS proxy for this period because recipe costs are disabled/unavailable.',
+        );
+      }
+
+      // COGS is calculated from:
+      // - Recipe cost + waste - transfer-out credits when recipe tracking is active & populated
+      // - Periodic purchase spend - transfer-out credits when recipes are disabled or 100% missing
+      final rawEffectiveCogs = usePeriodicCogsFallback
+          ? (periodicCogsAmount - transferOutCredit)
+          : (totalCogs + wasteLoss - transferOutCredit);
       if (rawEffectiveCogs < 0) {
         warnings.add(
-          'Inter-branch transfer-out credits (${transferOutCredit.toStringAsFixed(2)}) exceed sales COGS + waste (${(totalCogs + wasteLoss).toStringAsFixed(2)}); COGS floored at 0.00.',
+          'Inter-branch transfer-out credits (${transferOutCredit.toStringAsFixed(2)}) exceed sales COGS (${(usePeriodicCogsFallback ? periodicCogsAmount : (totalCogs + wasteLoss)).toStringAsFixed(2)}); COGS floored at 0.00.',
         );
       }
       final effectiveCogs = rawEffectiveCogs
@@ -681,7 +703,26 @@ class ProfitLossService {
       }
 
       final aggregatorSummary = AggregatorService.summarizeOrders(
-        billableOrderData,
+        billableOrderData.map((o) {
+          final gross = _doubleFromValue(
+            o['totalAmount'] ?? o['grandTotal'] ?? o['amount'],
+          );
+          final ref = _doubleFromValue(o['refundAmount'] ?? o['refundedAmount']);
+          if (ref > 0 && gross > 0) {
+            final scale = ((gross - ref).clamp(0.0, gross)) / gross;
+            return <String, dynamic>{
+              ...o,
+              'totalAmount': gross * scale,
+              if (o['aggregatorCommission'] is num)
+                'aggregatorCommission':
+                    (o['aggregatorCommission'] as num).toDouble() * scale,
+              if (o['commissionAmount'] is num)
+                'commissionAmount':
+                    (o['commissionAmount'] as num).toDouble() * scale,
+            };
+          }
+          return o;
+        }).toList(growable: false),
         configs: aggregatorConfigs,
         billableOnly: false,
       );
@@ -1368,7 +1409,16 @@ class ProfitLossService {
       final rawStatus =
           (rawData['status'] ?? '').toString().toLowerCase().trim();
       final expense = ExpenseModel.fromFirestore(doc);
-      if (_isPayrollExpense(expense)) continue;
+      final sourceType =
+          expense.extraFields['sourceType']?.toString().toLowerCase() ?? '';
+      // Post-payment payroll_correction expenses are NOT rolled into payroll_runs,
+      // so let them flow into P&L instead of vanishing completely.
+      if (_isPayrollExpense(expense) && sourceType != 'payroll_correction') {
+        continue;
+      }
+      // Balance-sheet clearing remittances (VAT / tip payouts) settle liabilities,
+      // NOT operating expenses — exclude to avoid double-hitting Equity.
+      if (_isBalanceSheetRemittanceExpense(expense)) continue;
       if (ExpenseService.isCancelledOrVoided(expense)) continue;
       if (expense.status == ExpenseStatus.paused) continue;
       final payableStatus = (expense.extraFields['payableStatus'] ?? '')
@@ -1513,6 +1563,24 @@ class ProfitLossService {
       }
     }
     return docsById.values.toList();
+  }
+
+  bool _isBalanceSheetRemittanceExpense(ExpenseModel expense) {
+    final sourceType =
+        expense.extraFields['sourceType']?.toString().toLowerCase() ?? '';
+    if (sourceType == 'tax_remittance' ||
+        sourceType == 'vat_remittance' ||
+        sourceType == 'tip_remittance' ||
+        sourceType == 'tips_remittance') {
+      return true;
+    }
+    return expense.tags.any((t) {
+      final tag = t.toLowerCase().trim();
+      return tag == 'tax_remittance' ||
+          tag == 'vat_remittance' ||
+          tag == 'tip_remittance' ||
+          tag == 'tips_remittance';
+    });
   }
 
   bool _isPayrollExpense(ExpenseModel expense) {
@@ -2015,7 +2083,11 @@ class ProfitLossService {
                 end: end,
                 branchIds: branchIds,
               );
-        if (records.isEmpty) continue;
+        // Skip zero-attendance only for non-salaried workers; monthly salaried
+        // staff remain accrued even if attendance rows are absent in a partial slice.
+        if (records.isEmpty && summary.monthlySalary <= 0) {
+          continue;
+        }
 
         final config = _configFromSavedPayrollSummary(run, summary);
         final shiftSnap = await _db

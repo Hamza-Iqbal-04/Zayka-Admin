@@ -1503,6 +1503,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     for (final field in const [
       'tableName',
       'tableNumber',
+      'pagerNumber',
       'customerName',
       'customerPhone',
       'createdBy',
@@ -4191,7 +4192,13 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     final tableName = rawTableName.isNotEmpty
         ? rawTableName
         : (_data['tableNumber']?.toString().trim() ?? '');
-    final tablePrefix = tableName.isNotEmpty ? tableName : 'Order';
+    final pagerNumber = PosOrderLifecycle.pagerNumberFromData(_data);
+    final isCounterDineIn = PosOrderLifecycle.isCounterDineInOrder(_data);
+    final tablePrefix = tableName.isNotEmpty
+        ? tableName
+        : (isCounterDineIn
+            ? (pagerNumber != null ? 'PAGER $pagerNumber' : 'DINE IN')
+            : 'Order');
     final previousTableName = _data['previousTableName']?.toString() ?? '';
     final rawCreatedBy = _firstNonEmptyText([
       _data['createdByName'],

@@ -26,6 +26,7 @@ import '../../theme/app_theme_tokens.dart';
 import '../../utils/app_logger.dart';
 import '../../core/app_scroll_behavior.dart';
 import '../core/ConnectionUtils.dart';
+import 'components/aggregator_manual_punch_sheet.dart';
 import 'itemized_split_bill_dialog.dart';
 
 enum _BillPaymentMode { fullBill, splitBill }
@@ -2187,6 +2188,11 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   Widget _buildPaymentMethodSelector() {
+    final pos = context.read<PosService>();
+    final canPunchAggregator = !widget.returnPaymentOnly &&
+        !_isSplitBill &&
+        widget.existingOrders.isEmpty &&
+        pos.cartItems.isNotEmpty;
     final methods = <({String method, IconData icon, String label})>[
       (method: 'cash', icon: Icons.money, label: 'Cash'),
       (method: 'card', icon: Icons.credit_card, label: 'Card'),
@@ -2209,8 +2215,77 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
             ),
           ),
         ],
+        if (canPunchAggregator) ...[
+          const SizedBox(width: 8),
+          Expanded(
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: _isProcessing ? null : _openAggregatorPunchSheet,
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFF6F00).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: const Color(0xFFFF6F00).withValues(alpha: 0.55),
+                      width: 1.5,
+                    ),
+                  ),
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.hub_rounded,
+                        size: 18,
+                        color: Color(0xFFD84315),
+                      ),
+                      SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          'Aggregator',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFFD84315),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ],
     );
+  }
+
+  Future<void> _openAggregatorPunchSheet() async {
+    if (_isProcessing) return;
+    final pos = context.read<PosService>();
+    final userScope = context.read<UserScopeService>();
+    final aggPayment = await AggregatorManualPunchSheet.show(
+      context,
+      cartItems: pos.cartItems,
+      branchIds: widget.branchIds,
+      existingOrderDiscountPercent: pos.orderDiscount,
+      existingNotes: pos.orderNotes,
+      existingCustomerName: pos.customerName,
+      existingCustomerPhone: pos.customerPhone ?? '',
+      existingDeliveryAddress: pos.deliveryAddress ?? '',
+      existingDeliveryFee: pos.effectiveCartDeliveryFee,
+      canOverrideCommission: PosService.canApproveCancellation(userScope),
+    );
+    if (aggPayment == null || !mounted) return;
+    // Release any open wallet hold before submitting as aggregator receivable.
+    unawaited(_releaseOpenWalletHolds(reason: 'switched_to_aggregator'));
+    await _processPayment(externalPayment: aggPayment);
   }
 
   Widget _buildMethodButton(String method, IconData icon, String label) {
