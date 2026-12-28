@@ -19,6 +19,27 @@ void main() {
       expect(parsed, {'talabat': 28.5, 'snoonu': 27.0});
     });
 
+    test('parses optional per-dish commission overrides (0..100) with aliases', () {
+      final parsed = PosCartItem.parseChannelCommissions({
+        'talabat': '22.5%',
+        'rafeq': 18,
+        'bad': 140,
+        'neg': -2,
+        'zero': 0,
+      });
+      expect(parsed, {'talabat': 22.5, 'rafeq': 18.0, 'zero': 0.0});
+
+      final item = PosCartItem(
+        productId: 'dish_c',
+        name: 'Combo',
+        price: 50.0,
+        channelCommissions: parsed,
+      );
+      expect(item.commissionForChannel('talabat'), 22.5);
+      expect(item.commissionForChannel('rafeeq'), 18.0);
+      expect(item.commissionForChannel('snoonu'), isNull);
+    });
+
     test('resolves platform price with alias support and preserves base price on copyWith', () {
       final item = PosCartItem(
         productId: 'dish_1',
@@ -128,6 +149,33 @@ void main() {
       });
       expect(action?['label'], 'HAND TO AGGREGATOR RIDER');
       expect(action?['nextStatus'], 'pickedUp');
+    });
+
+    test('legacy aggregator order stamped dine_in still hands off to aggregator rider', () {
+      final action = PosOrderLifecycle.kdsPrimaryAction({
+        'Order_type': 'dine_in',
+        'dineInServiceMode': 'counter',
+        'source': 'talabat',
+        'isAggregatorOrder': true,
+        'aggregatorRiderMode': 'aggregator',
+        'usingAggregatorRider': true,
+        'status': 'prepared',
+        'isPaid': true,
+      });
+      expect(action?['label'], 'HAND TO AGGREGATOR RIDER');
+      expect(action?['nextStatus'], 'pickedUp');
+    });
+
+    test('self-pickup aggregator order hands off to customer (collected)', () {
+      final action = PosOrderLifecycle.kdsPrimaryAction({
+        'Order_type': 'pickup',
+        'source': 'talabat',
+        'isAggregatorOrder': true,
+        'status': 'prepared',
+        'isPaid': true,
+      });
+      expect(action?['label'], 'HAND OFF ORDER');
+      expect(action?['nextStatus'], 'collected');
     });
 
     test('AggregatorService recognizes manually punched platform order', () {

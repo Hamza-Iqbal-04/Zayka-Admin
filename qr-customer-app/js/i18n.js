@@ -83,13 +83,22 @@ window.isSafeImageUrl = function(url) {
 // Enforces: discountedPrice > 0 && discountedPrice < price ? discountedPrice : price
 window.effectiveItemPrice = function(item) {
     if (!item || typeof item !== 'object') return 0;
-    const base = Number(item.price ?? item.basePrice ?? 0);
-    const safeBase = Number.isFinite(base) && base >= 0 ? base : 0;
+    const rawBase = Number(item.price ?? item.basePrice ?? 0);
+    const webOverride = Number(item.channelPrices?.web);
+    const base = (Number.isFinite(webOverride) && webOverride > 0)
+        ? webOverride
+        : (Number.isFinite(rawBase) && rawBase >= 0 ? rawBase : 0);
     const disc = Number(item.discountedPrice);
-    if (Number.isFinite(disc) && disc > 0 && disc < safeBase) {
-        return disc;
+    if (Number.isFinite(disc) && disc > 0 && disc < base) {
+        const expRaw = item.discountExpiryDate;
+        const expDate = expRaw
+            ? (typeof expRaw.toDate === 'function' ? expRaw.toDate() : new Date(expRaw))
+            : null;
+        if (!expDate || Number.isNaN(expDate.getTime()) || expDate.getTime() >= new Date().setHours(0, 0, 0, 0)) {
+            return disc;
+        }
     }
-    return safeBase;
+    return base;
 };
 
 // ─── Canonical Modifier Serialization for Safe Comparisons ───────────────────

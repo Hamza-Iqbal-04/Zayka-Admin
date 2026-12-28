@@ -20,7 +20,7 @@ const { mapSnoonuOrder } = require("./snoonuClient");
 const { updateSnoonuStoreStatus, updateRafeeqStoreStatus } = require("./aggregatorStoreStatusClient");
 const { syncSnoonuItemAvailability, syncRafeeqItemAvailability } = require("./aggregatorItemAvailabilityClient");
 
-test("buildSnoonuCatalogPayload applies snoonu channel price override and excludes disabled items", () => {
+test("buildSnoonuCatalogPayload applies snoonu channel price override and marks disabled items unavailable by default", () => {
     const categories = [{ id: "cat_grill", name: "Grills" }];
     const menuItems = [
         {
@@ -39,21 +39,25 @@ test("buildSnoonuCatalogPayload applies snoonu channel price override and exclud
             sku: "SKU-SECRET",
             name: "In-store Special",
             price: 20.0,
-            channelAvailability: { snoonu: false }, // Excluded from Snoonu
+            channelAvailability: { snoonu: false },
             categoryId: "cat_grill",
             isAvailable: true,
         },
     ];
 
-    const result = buildSnoonuCatalogPayload(menuItems, categories, "branch_1");
-    assert.equal(result.totalItems, 1);
-    assert.equal(result.items.length, 1);
-    assert.equal(result.items[0].id, "SKU-KEBAB");
-    assert.equal(result.items[0].price, 34.5);
-    assert.equal(result.items[0].is_available, true);
+    const kept = buildSnoonuCatalogPayload(menuItems, categories, "branch_1");
+    assert.equal(kept.totalItems, 2);
+    assert.equal(kept.items[0].id, "SKU-KEBAB");
+    assert.equal(kept.items[0].price, 34.5);
+    assert.equal(kept.items[0].is_available, true);
+    assert.equal(kept.items[1].id, "SKU-SECRET");
+    assert.equal(kept.items[1].is_available, false);
+
+    const excluded = buildSnoonuCatalogPayload(menuItems, categories, "branch_1", { excludeUnavailable: true });
+    assert.equal(excluded.totalItems, 1);
 });
 
-test("buildTalabatCatalogPayload applies talabat channel price override and excludes disabled items", () => {
+test("buildTalabatCatalogPayload applies talabat channel price override and marks disabled items unavailable instead of dropping them", () => {
     const categories = [
         { id: "cat_main", name: "Main Courses", sortOrder: 1 },
     ];
@@ -74,18 +78,21 @@ test("buildTalabatCatalogPayload applies talabat channel price override and excl
             sku: "SKU-DISH-OFF",
             name: "Secret Dish",
             price: 15.0,
-            channelAvailability: { talabat: false }, // Should be excluded from Talabat catalog
+            channelAvailability: { talabat: false },
             categoryId: "cat_main",
             isAvailable: true,
         },
     ];
 
     const result = buildTalabatCatalogPayload(menuItems, categories, "branch_1");
-    assert.equal(result.totalItems, 1);
+    assert.equal(result.totalItems, 2);
     assert.equal(result.categories.length, 1);
-    assert.equal(result.categories[0].items.length, 1);
+    assert.equal(result.categories[0].items.length, 2);
     assert.equal(result.categories[0].items[0].id, "SKU-BIRYANI");
     assert.equal(result.categories[0].items[0].price, 28.5);
+    assert.equal(result.categories[0].items[0].isAvailable, true);
+    assert.equal(result.categories[0].items[1].id, "SKU-DISH-OFF");
+    assert.equal(result.categories[0].items[1].isAvailable, false);
 });
 
 test("buildKeetaCatalogPayload formats SPU/SKU items with keeta channel price override", () => {
@@ -181,13 +188,14 @@ test("mapSnoonuOrder extracts discountAmount and discountFundedBy", () => {
     assert.equal(mapped.discountFundedBy, "aggregator");
 });
 
-test("Snoonu and Rafeeq status and item 86 stubs return manualActionRequired and audit message", async () => {
+test("Snoonu and Rafeeq status and item 86 stubs return honest non-success flags with manualActionRequired", async () => {
     const snoonuStatus = await updateSnoonuStoreStatus({ merchantId: "m_1", status: "busy" });
     assert.equal(snoonuStatus.success, true);
     assert.equal(snoonuStatus.manualActionRequired, true);
 
     const snoonuItem = await syncSnoonuItemAvailability({ itemId: "item_9", isAvailable: false });
-    assert.equal(snoonuItem.success, true);
+    assert.equal(snoonuItem.success, false);
+    assert.equal(snoonuItem.configured, false);
     assert.equal(snoonuItem.manualActionRequired, true);
 
     const rafeeqStatus = await updateRafeeqStoreStatus({ branchId: "b_1", status: "open" });
@@ -195,7 +203,8 @@ test("Snoonu and Rafeeq status and item 86 stubs return manualActionRequired and
     assert.equal(rafeeqStatus.manualActionRequired, false);
 
     const rafeeqItem = await syncRafeeqItemAvailability({ itemId: "item_9", isAvailable: false });
-    assert.equal(rafeeqItem.success, true);
+    assert.equal(rafeeqItem.success, false);
+    assert.equal(rafeeqItem.configured, false);
     assert.equal(rafeeqItem.manualActionRequired, false);
 });
 

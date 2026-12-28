@@ -352,7 +352,14 @@ function recipeStockControlEnabled(features) {
 }
 
 function customerVisibleMenuItem(item) {
-    return item && item.isActive !== false && item.isAvailable !== false;
+    if (!item || item.isActive === false || item.isAvailable === false) return false;
+    const branchId = String(window.AppState?.branchId || '').trim();
+    if (branchId && item.channelAvailabilityByBranch && typeof item.channelAvailabilityByBranch === 'object') {
+        const branchAvail = item.channelAvailabilityByBranch[branchId];
+        if (branchAvail && branchAvail.web === false) return false;
+    }
+    if (item.channelAvailability && item.channelAvailability.web === false) return false;
+    return true;
 }
 
 // ─── Session Connecting Banner ────────────────────────────────────────────────

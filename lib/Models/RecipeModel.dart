@@ -8,28 +8,39 @@ class RecipeIngredientLine {
   final String ingredientName;
   final double quantity;
   final String unit;
+  /// Optional per-line yield override in (0, 100]. When null, the
+  /// ingredient's own `yieldPercent` is used.
+  final double? yieldPercent;
 
   const RecipeIngredientLine({
     required this.ingredientId,
     required this.ingredientName,
     required this.quantity,
     required this.unit,
+    this.yieldPercent,
   });
 
   factory RecipeIngredientLine.fromMap(Map<String, dynamic> m) {
+    final qty = _safeDouble(m['quantity']);
     return RecipeIngredientLine(
       ingredientId: m['ingredientId']?.toString().trim() ?? '',
       ingredientName: m['ingredientName']?.toString().trim() ?? '',
-      quantity: _safeDouble(m['quantity']),
+      quantity: qty < 0 ? 0.0 : qty,
       unit: m['unit']?.toString().trim() ?? '',
+      yieldPercent: _safeNullableYieldPercent(m['yieldPercent']),
     );
   }
 
   Map<String, dynamic> toMap() => {
         'ingredientId': ingredientId,
         'ingredientName': ingredientName,
-        'quantity': quantity,
+        'quantity': quantity.isFinite && quantity >= 0 ? quantity : 0.0,
         'unit': unit,
+        if (yieldPercent != null &&
+            yieldPercent!.isFinite &&
+            yieldPercent! > 0 &&
+            yieldPercent! <= 100)
+          'yieldPercent': yieldPercent,
       };
 
   RecipeIngredientLine copyWith({
@@ -37,12 +48,16 @@ class RecipeIngredientLine {
     String? ingredientName,
     double? quantity,
     String? unit,
+    Object? yieldPercent = _sentinel,
   }) =>
       RecipeIngredientLine(
         ingredientId: ingredientId ?? this.ingredientId,
         ingredientName: ingredientName ?? this.ingredientName,
         quantity: quantity ?? this.quantity,
         unit: unit ?? this.unit,
+        yieldPercent: yieldPercent == _sentinel
+            ? this.yieldPercent
+            : yieldPercent as double?,
       );
 }
 
@@ -125,7 +140,7 @@ class RecipeModel {
       ingredientIds: storedIngredientIds.isNotEmpty
           ? storedIngredientIds
           : ingredientIdsFromLines(ingredients),
-      totalCost: _safeDouble(d['totalCost']),
+      totalCost: _safeNonNegativeDouble(d['totalCost']),
       instructions: _stringList(d['instructions']),
       instructionsAr: (d['instructions_ar'] ?? d['instructionsAr']) as String?,
       prepTimeMinutes: _safeInt(d['prepTimeMinutes']) ?? 0,
@@ -245,6 +260,31 @@ class RecipeModel {
   List<String> get normalizedIngredientIds =>
       ingredientIdsFromLines(ingredients);
 
+  double get safeTotalCost =>
+      totalCost.isFinite && totalCost > 0 ? totalCost : 0.0;
+
+  bool get isLinkedToMenuItem =>
+      linkedMenuItemId != null && linkedMenuItemId!.trim().isNotEmpty;
+
+  /// Parses the leading positive numeric portion count from [yield_], e.g.
+  /// `"4 portions"` -> `4.0`, `"12 pcs"` -> `12.0`, `""` -> `null`.
+  double? get parsedYieldCount {
+    final trimmed = yield_.trim();
+    if (trimmed.isEmpty) return null;
+    final match = RegExp(r'^(\d+(?:\.\d+)?)').firstMatch(trimmed);
+    if (match == null) return null;
+    final value = double.tryParse(match.group(1)!);
+    if (value == null || !value.isFinite || value <= 0) return null;
+    return value;
+  }
+
+  /// Cost per single yielded portion when [yield_] starts with a positive count.
+  double get costPerPortion {
+    final count = parsedYieldCount;
+    if (count == null || count <= 0) return safeTotalCost;
+    return safeTotalCost / count;
+  }
+
   // ─── Static helpers ────────────────────────────────────────────────────────
 
   static List<String> ingredientIdsFromLines(
@@ -300,12 +340,27 @@ class RecipeModel {
 }
 
 double _safeDouble(dynamic value) {
-  if (value is num) return value.toDouble();
+  if (value is num) {
+    final parsed = value.toDouble();
+    return parsed.isFinite ? parsed : 0.0;
+  }
   if (value is String) {
     final parsed = double.tryParse(value.replaceAll(',', '').trim());
     if (parsed != null && parsed.isFinite) return parsed;
   }
   return 0.0;
+}
+
+double _safeNonNegativeDouble(dynamic value) {
+  final parsed = _safeDouble(value);
+  return parsed > 0 ? parsed : 0.0;
+}
+
+double? _safeNullableYieldPercent(dynamic value) {
+  if (value == null) return null;
+  final parsed = _safeDouble(value);
+  if (!parsed.isFinite || parsed <= 0 || parsed > 100) return null;
+  return parsed;
 }
 
 int? _safeInt(dynamic value) {

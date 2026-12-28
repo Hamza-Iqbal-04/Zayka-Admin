@@ -1081,8 +1081,12 @@ class PosOrderLifecycle {
   }) {
     final stage = stageFromData(data);
     final rawOrderType = orderTypeFromData(data);
+    final isAggregatorPickup = data['isAggregatorOrder'] == true &&
+        (rawOrderType == AppConstants.orderTypePickup ||
+            rawOrderType == AppConstants.orderTypeTakeaway);
     final isAggregatorDeliveryType =
-        AggregatorService.isKnownAggregatorSource(rawOrderType);
+        AggregatorService.isKnownAggregatorSource(rawOrderType) ||
+            (data['isAggregatorOrder'] == true && !isAggregatorPickup);
     final orderType = isAggregatorDeliveryType
         ? AppConstants.orderTypeDelivery
         : rawOrderType;

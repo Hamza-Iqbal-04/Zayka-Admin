@@ -113,6 +113,9 @@ class PosCartItem {
   /// Per-channel menu prices configured in Menu Management (`channelPrices`),
   /// e.g. `{'talabat': 28.0, 'snoonu': 27.0, 'keeta': 26.0, 'rafeeq': 27.5}`.
   final Map<String, double> channelPrices;
+  /// Optional per-dish aggregator commission % overrides (`channelCommissions`).
+  /// Leave empty to inherit live contract commission from Settings → Aggregators.
+  final Map<String, double> channelCommissions;
   /// Optional audit fields recorded when punched via manual Aggregator flow.
   final double? originalPosPrice;
   final String? priceSource; // 'pos_base' | 'channel_auto' | 'manual_override'
@@ -146,6 +149,7 @@ class PosCartItem {
     this.taxLabel = '',
     this.isTaxInclusive = true,
     Map<String, double>? channelPrices,
+    Map<String, double>? channelCommissions,
     this.originalPosPrice,
     this.priceSource,
   })  : _quantity = quantity.clamp(1, 9999),
@@ -154,6 +158,9 @@ class PosCartItem {
         channelPrices = channelPrices == null
             ? const <String, double>{}
             : Map<String, double>.unmodifiable(channelPrices),
+        channelCommissions = channelCommissions == null
+            ? const <String, double>{}
+            : Map<String, double>.unmodifiable(channelCommissions),
         lineId = lineId ?? _generateLineId(productId);
 
   /// Safely extracts a positive numeric channel price map from a Firestore `menu_items` doc.
@@ -193,6 +200,46 @@ class PosCartItem {
     for (final alt in aliases[key] ?? const <String>[]) {
       final v = channelPrices[alt];
       if (v != null && v > 0) return v;
+    }
+    return null;
+  }
+
+  /// Safely extracts optional per-dish commission % overrides (`0..100`) from `menu_items`.
+  static Map<String, double> parseChannelCommissions(dynamic raw) {
+    if (raw is! Map) return const <String, double>{};
+    final out = <String, double>{};
+    raw.forEach((key, value) {
+      final k = key.toString().trim().toLowerCase();
+      if (k.isEmpty) return;
+      double? parsed;
+      if (value is num) {
+        parsed = value.toDouble();
+      } else if (value is String) {
+        parsed = double.tryParse(value.replaceAll('%', '').trim());
+      }
+      if (parsed != null && parsed.isFinite && parsed >= 0 && parsed <= 100) {
+        out[k] = parsed;
+      }
+    });
+    return out;
+  }
+
+  /// Resolves an optional per-dish commission % override for [sourceKey],
+  /// or returns `null` so the order inherits from Settings → Aggregators.
+  double? commissionForChannel(String sourceKey) {
+    final key = sourceKey.trim().toLowerCase();
+    if (key.isEmpty || channelCommissions.isEmpty) return null;
+    final direct = channelCommissions[key];
+    if (direct != null && direct >= 0 && direct <= 100) return direct;
+    const aliases = <String, List<String>>{
+      'rafeeq': ['rafeq'],
+      'keeta': ['keta'],
+      'talabat': ['tlb'],
+      'snoonu': ['snn'],
+    };
+    for (final alt in aliases[key] ?? const <String>[]) {
+      final v = channelCommissions[alt];
+      if (v != null && v >= 0 && v <= 100) return v;
     }
     return null;
   }
@@ -328,6 +375,7 @@ class PosCartItem {
     String? taxLabel,
     bool? isTaxInclusive,
     Map<String, double>? channelPrices,
+    Map<String, double>? channelCommissions,
     double? originalPosPrice,
     String? priceSource,
   }) {
@@ -350,6 +398,7 @@ class PosCartItem {
       taxLabel: taxLabel ?? this.taxLabel,
       isTaxInclusive: isTaxInclusive ?? this.isTaxInclusive,
       channelPrices: channelPrices ?? this.channelPrices,
+      channelCommissions: channelCommissions ?? this.channelCommissions,
       originalPosPrice: originalPosPrice ?? this.originalPosPrice,
       priceSource: priceSource ?? this.priceSource,
     );

@@ -3749,6 +3749,15 @@ class PosService extends ChangeNotifier {
     final aggDetails = payment.aggregatorDetails;
     final isManualAggregator = aggDetails != null;
 
+    if (isManualAggregator) {
+      final aggKey = aggDetails.sourceKey.trim().toLowerCase();
+      if (aggKey.isEmpty ||
+          payment.splits.isNotEmpty ||
+          payment.method.trim().toLowerCase() != aggKey) {
+        throw StateError('Invalid aggregator payment payload: ${payment.method}');
+      }
+    }
+
     try {
       if (savedCartItems.isNotEmpty) {
         final operationId =
@@ -3806,6 +3815,7 @@ class PosService extends ChangeNotifier {
           operationId: operationId,
           reservationId: isManualAggregator ? null : savedReservationId,
           seatingHoldId: isManualAggregator ? null : savedSeatingHoldId,
+          isAggregatorOrder: isManualAggregator,
         );
 
         if (isManualAggregator) {
@@ -4099,6 +4109,7 @@ class PosService extends ChangeNotifier {
     // session leaks when called from background submit after state cleared.
     String? reservationId,
     String? seatingHoldId,
+    bool isAggregatorOrder = false,
   }) {
     final DateTime now = TimeUtils.nowQatar();
     final String? primaryBranchId =
@@ -4167,10 +4178,13 @@ class PosService extends ChangeNotifier {
       'customerName': customerName ?? 'Walk-in Customer',
       if (customerPhone != null) 'customerPhone': customerPhone,
       if (customerEmail != null) 'customerEmail': customerEmail,
-      if (selectedTableId != null) 'tableId': selectedTableId,
-      if (selectedTableName != null) 'tableName': selectedTableName,
-      if (selectedTableName != null) 'tableNumber': selectedTableName,
-      if (orderType == PosOrderType.dineIn) ...() {
+      if (!isAggregatorOrder && selectedTableId != null)
+        'tableId': selectedTableId,
+      if (!isAggregatorOrder && selectedTableName != null)
+        'tableName': selectedTableName,
+      if (!isAggregatorOrder && selectedTableName != null)
+        'tableNumber': selectedTableName,
+      if (!isAggregatorOrder && orderType == PosOrderType.dineIn) ...() {
         final hasTable =
             (selectedTableId != null && selectedTableId.trim().isNotEmpty) ||
                 (selectedTableName != null &&
@@ -4187,15 +4201,20 @@ class PosService extends ChangeNotifier {
           if (clampedPager.isNotEmpty) 'pagerNumber': clampedPager,
         };
       }(),
-      if (seatingHoldId != null && seatingHoldId.trim().isNotEmpty)
+      if (!isAggregatorOrder &&
+          seatingHoldId != null &&
+          seatingHoldId.trim().isNotEmpty)
         'seatingHoldId': seatingHoldId.trim(),
       // Use the explicitly passed reservationId (snapshotted at submit time).
       // Falls back to the current session value only when called from the
       // synchronous _buildOrderData path (direct Firestore submit on same frame).
-      if ((reservationId ?? _selectedReservationId) != null &&
+      if (!isAggregatorOrder &&
+          (reservationId ?? _selectedReservationId) != null &&
           (reservationId ?? _selectedReservationId)!.isNotEmpty)
         'reservationId': (reservationId ?? _selectedReservationId)!,
-      if (effectiveGuestCount != null && effectiveGuestCount > 0) ...{
+      if (!isAggregatorOrder &&
+          effectiveGuestCount != null &&
+          effectiveGuestCount > 0) ...{
         'guestCount': effectiveGuestCount,
         'numberOfGuests': effectiveGuestCount,
       },

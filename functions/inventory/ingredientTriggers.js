@@ -36,8 +36,10 @@ const UNIT_NORMALIZE = {
     cup: 'cup', cups: 'cup',
     tbsp: 'tbsp', tablespoon: 'tbsp', tablespoons: 'tbsp', tbs: 'tbsp',
     tsp: 'tsp', teaspoon: 'tsp', teaspoons: 'tsp', ts: 'tsp',
-    dozen: 'dozen', doz: 'dozen',
-    pieces: 'pieces', pcs: 'pieces', piece: 'pieces', unit: 'pieces', units: 'pieces',
+    dozen: 'dozen', dozens: 'dozen', doz: 'dozen', dz: 'dozen',
+    pieces: 'pieces', pcs: 'pieces', piece: 'pieces', pc: 'pieces', unit: 'pieces', units: 'pieces',
+    bunch: 'bunch', bunches: 'bunch',
+    box: 'box', pkt: 'pkt', packet: 'pkt',
 };
 
 function normalizeUnit(unit) {
@@ -87,8 +89,11 @@ function computeRecipeCost(lines, ingredientDataMap, recipeId = '') {
         }
 
         if (qty > 0 && isFinite(qty)) {
-            const rawYield = Number(line.yieldPercent ?? data.yieldPercent) || 100.0;
-            const effectiveYield = (rawYield > 0 && rawYield <= 100) ? rawYield / 100.0 : 1.0;
+            const parsedYield = Number(line.yieldPercent ?? data.yieldPercent);
+            const effectiveYield =
+                (Number.isFinite(parsedYield) && parsedYield > 0 && parsedYield <= 100)
+                    ? parsedYield / 100.0
+                    : 1.0;
             total += (costPerUnit * qty) / effectiveYield;
         }
     }
@@ -107,18 +112,32 @@ exports.onIngredientUpdated = onDocumentUpdated({
 
     const oldCost = Math.max(0, Number.isFinite(Number(before.costPerUnit)) ? Number(before.costPerUnit) : 0);
     const newCost = Math.max(0, Number.isFinite(Number(after.costPerUnit)) ? Number(after.costPerUnit) : 0);
+    const rawOldYield = Number(before.yieldPercent);
+    const rawNewYield = Number(after.yieldPercent);
+    const oldYield = (Number.isFinite(rawOldYield) && rawOldYield > 0 && rawOldYield <= 100) ? rawOldYield : 100;
+    const newYield = (Number.isFinite(rawNewYield) && rawNewYield > 0 && rawNewYield <= 100) ? rawNewYield : 100;
+    const oldUnit = normalizeUnit(before.unit);
+    const newUnit = normalizeUnit(after.unit);
 
-    // Skip if cost didn't actually change
-    if (Math.abs(oldCost - newCost) < 0.000001) return;
+    const costChanged = Math.abs(oldCost - newCost) >= 0.000001;
+    const yieldChanged = Math.abs(oldYield - newYield) >= 0.01;
+    const unitChanged = oldUnit !== newUnit;
+
+    // Skip if cost, yieldPercent, and unit didn't actually change
+    if (!costChanged && !yieldChanged && !unitChanged) return;
 
     const ingredientName = after.name || 'An ingredient';
     const percentChange = oldCost > 0 ? Math.abs((newCost - oldCost) / oldCost) * 100 : 100;
     const direction = newCost > oldCost ? 'increased' : 'decreased';
 
-    logger.info(`[onIngredientUpdated] ${ingredientName} cost ${direction} from ${oldCost} to ${newCost} (${percentChange.toFixed(1)}%)`);
+    if (costChanged) {
+        logger.info(`[onIngredientUpdated] ${ingredientName} cost ${direction} from ${oldCost} to ${newCost} (${percentChange.toFixed(1)}%)`);
+    } else {
+        logger.info(`[onIngredientUpdated] ${ingredientName} yield/unit changed (yield ${oldYield}% -> ${newYield}%, unit "${oldUnit}" -> "${newUnit}")`);
+    }
 
-    // ─── Step 1: Send alert if change is significant (>5%) ──────────────────
-    if (percentChange > 5) {
+    // ─── Step 1: Send alert if unit cost change is significant (>5%) ────────
+    if (costChanged && percentChange > 5) {
         const message = `Price Alert: ${ingredientName} cost has ${direction} by ${percentChange.toFixed(1)}%. ` +
             `(From ${oldCost.toFixed(3)} to ${newCost.toFixed(3)}). ` +
             `Recipe costs have been automatically recalculated.`;
@@ -236,6 +255,7 @@ exports.onIngredientUpdated = onDocumentUpdated({
 
         writeBatch.update(recipesCol.doc(recipeDoc.id), {
             totalCost: newCostCalc,
+            costCalculatedAt: now,
             updatedAt: now,
         });
         batchCount++;
@@ -244,7 +264,7 @@ exports.onIngredientUpdated = onDocumentUpdated({
         if (linkedMenuItemId && menuExistsMap[linkedMenuItemId]) {
             writeBatch.update(
                 menuItemsCol.doc(linkedMenuItemId),
-                { dishCost: newCostCalc, recipeId: recipeDoc.id },
+                { dishCost: newCostCalc, recipeId: recipeDoc.id, updatedAt: now },
             );
             batchCount++;
         }

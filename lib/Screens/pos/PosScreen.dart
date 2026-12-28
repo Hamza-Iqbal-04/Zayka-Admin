@@ -2846,10 +2846,17 @@ class _PosScreenState extends State<PosScreen> {
                         ? Map<String, dynamic>.from(raw)
                         : <String, dynamic>{};
                 final name = data['name']?.toString() ?? 'Item';
-                // SEC-5 FIX: Validate price is valid, finite, and non-negative
-                final rawPrice = data['price'] is num
-                    ? (data['price'] as num).toDouble()
-                    : double.tryParse(data['price']?.toString() ?? '') ?? 0.0;
+                // SEC-5 FIX: Validate price is valid, finite, and non-negative;
+                // honor optional channelPrices.pos override when configured in Dish Editor.
+                final parsedChannelPrices =
+                    PosCartItem.parseChannelPrices(data['channelPrices']);
+                final rawPosOverride = parsedChannelPrices['pos'];
+                final rawPrice = (rawPosOverride != null && rawPosOverride > 0)
+                    ? rawPosOverride
+                    : (data['price'] is num
+                        ? (data['price'] as num).toDouble()
+                        : double.tryParse(data['price']?.toString() ?? '') ??
+                            0.0);
                 final price = (rawPrice.isNaN || rawPrice.isInfinite || rawPrice < 0) ? 0.0 : rawPrice;
                 final imageUrl = data['imageUrl']?.toString();
                 final sortOrder = _menuSortOrder(data);
@@ -2963,6 +2970,10 @@ class _PosScreenState extends State<PosScreen> {
                               isTaxInclusive: isTaxInclusive,
                               channelPrices: PosCartItem.parseChannelPrices(
                                 data['channelPrices'],
+                              ),
+                              channelCommissions:
+                                  PosCartItem.parseChannelCommissions(
+                                data['channelCommissions'],
                               ),
                             ));
                             if (!added && mounted) {
@@ -3102,6 +3113,10 @@ class _PosScreenState extends State<PosScreen> {
                         channelPrices: PosCartItem.parseChannelPrices(
                           data['channelPrices'],
                         ),
+                        channelCommissions:
+                            PosCartItem.parseChannelCommissions(
+                          data['channelCommissions'],
+                        ),
                       ));
                       if (!added && mounted) {
                         _showPosMessage(
@@ -3131,6 +3146,16 @@ class _PosScreenState extends State<PosScreen> {
     required bool menuInventoryIntegrationEnabled,
   }) {
     final menuEnabled = data['isAvailable'] == true;
+    final rawChannelAvail = data['channelAvailability'];
+    final rawBranchAvail = data['channelAvailabilityByBranch'];
+    final branchChannelAvail = (rawBranchAvail is Map &&
+            activeBranchId.isNotEmpty &&
+            rawBranchAvail[activeBranchId] is Map)
+        ? rawBranchAvail[activeBranchId] as Map
+        : null;
+    final posChannelEnabled = (branchChannelAvail == null ||
+            branchChannelAvail['pos'] != false) &&
+        (rawChannelAvail is! Map || rawChannelAvail['pos'] != false);
     final isManualOut =
         MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
             data, activeBranchId);
@@ -3150,15 +3175,18 @@ class _PosScreenState extends State<PosScreen> {
         ? persistedReason
         : 'Required ingredients are out of stock or expired for this branch.';
 
-    if (!menuEnabled) {
+    if (!menuEnabled || !posChannelEnabled) {
       return _PosItemAvailability(
         canSell: false,
         hasLowStockWarning: hasLowStockWarning,
         label: 'Unavailable',
         popupTitle: 'Dish Unavailable',
-        popupMessage:
-            '"$itemName" is currently disabled in menu settings for this branch.',
-        tooltipReason: 'Disabled in menu settings for this branch.',
+        popupMessage: !menuEnabled
+            ? '"$itemName" is currently disabled in menu settings for this branch.'
+            : '"$itemName" is currently turned off (86) for In-Store POS.',
+        tooltipReason: !menuEnabled
+            ? 'Disabled in menu settings for this branch.'
+            : 'Turned off (86) for In-Store POS.',
       );
     }
 

@@ -80,9 +80,24 @@ class IngredientModel {
     this.notes,
   });
 
-  // ─── Stock status helpers ─────────────────────────────────────────────────
+  // ─── Stock & cost status helpers ──────────────────────────────────────────
+  double get safeCostPerUnit =>
+      costPerUnit.isFinite && costPerUnit > 0 ? costPerUnit : 0.0;
+
+  /// Effective prep/trim yield percentage guaranteed in (0, 100].
+  double get effectiveYieldPercent =>
+      (yieldPercent.isFinite && yieldPercent > 0 && yieldPercent <= 100)
+          ? yieldPercent
+          : 100.0;
+
+  /// Multiplier in (0, 1] used to scale net recipe quantities up to gross stock.
+  double get effectiveYieldFactor => effectiveYieldPercent / 100.0;
+
+  /// Yield-adjusted cost per stock unit (cost of 1 usable unit after trim loss).
+  double get effectiveCostPerUnit => safeCostPerUnit / effectiveYieldFactor;
+
   double get currentStock =>
-      branchStocks.values.fold(0.0, (sum, val) => sum + val);
+      branchStocks.values.fold(0.0, (sum, val) => sum + (val.isFinite ? val : 0.0));
   double get totalStock => currentStock;
   double getStock(String branchId) => branchStocks[branchId] ?? 0.0;
   double getMinThreshold(String branchId) =>
@@ -400,10 +415,10 @@ class IngredientModel {
       isGlobal: data['isGlobal'] as bool? ?? false,
       createdAt: _safeDate(data['createdAt']) ?? DateTime.now(),
       updatedAt: _safeDate(data['updatedAt']) ?? DateTime.now(),
-      yieldPercent: _safeDouble(data['yieldPercent'], fallback: 100.0),
+      yieldPercent: _safeYieldPercent(data['yieldPercent']),
       shelfLifeHours: _safeInt(data['shelfLifeHours']),
       purchaseUnit: data['purchaseUnit'] as String?,
-      purchaseUnitSize: _safeDouble(data['purchaseUnitSize']),
+      purchaseUnitSize: _safeNullablePositiveDouble(data['purchaseUnitSize']),
       reorderLeadTimeDays: _safeInt(data['reorderLeadTimeDays']),
       storageTemp: data['storageTemp'] as String?,
       certifications: _stringList(data['certifications']),
@@ -692,34 +707,42 @@ class IngredientModel {
 
   static double _safeDouble(dynamic value, {double fallback = 0.0}) {
     if (value == null) return fallback;
-    if (value is double) {
-      if (value.isNaN || value.isInfinite) throw Exception("Invalid double value: $value");
-      return value;
+    if (value is num) {
+      final parsed = value.toDouble();
+      return parsed.isFinite ? parsed : fallback;
     }
-    if (value is int) return value.toDouble();
     if (value is String) {
-      final parsed = double.tryParse(value);
-      if (parsed != null) {
-        if (parsed.isNaN || parsed.isInfinite) throw Exception("Invalid double value: $parsed");
-        return parsed;
-      }
+      final parsed = double.tryParse(value.replaceAll(',', '').trim());
+      if (parsed != null && parsed.isFinite) return parsed;
     }
     return fallback;
   }
 
+  static double? _safeNullablePositiveDouble(dynamic value) {
+    if (value == null) return null;
+    final parsed = _safeDouble(value, fallback: double.nan);
+    if (!parsed.isFinite || parsed <= 0) return null;
+    return parsed;
+  }
+
+  static double _safeYieldPercent(dynamic value) {
+    final parsed = _safeDouble(value, fallback: 100.0);
+    if (!parsed.isFinite || parsed <= 0 || parsed > 100) return 100.0;
+    return parsed;
+  }
+
   static int? _safeInt(dynamic value) {
     if (value == null) return null;
-    if (value is int) return value;
-    if (value is double) {
-      if (value.isNaN || value.isInfinite) throw Exception("Invalid int value: $value");
-      return value.toInt();
+    if (value is num) {
+      final parsed = value.toDouble();
+      return parsed.isFinite ? parsed.toInt() : null;
     }
     if (value is String) {
-      final parsed = int.tryParse(value);
+      final cleaned = value.replaceAll(',', '').trim();
+      final parsed = int.tryParse(cleaned);
       if (parsed != null) return parsed;
-      final parsedDouble = double.tryParse(value);
-      if (parsedDouble != null) {
-        if (parsedDouble.isNaN || parsedDouble.isInfinite) throw Exception("Invalid int value: $parsedDouble");
+      final parsedDouble = double.tryParse(cleaned);
+      if (parsedDouble != null && parsedDouble.isFinite) {
         return parsedDouble.toInt();
       }
     }

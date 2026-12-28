@@ -3243,42 +3243,48 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
     _caloriesController = TextEditingController(
         text: (data['calories'] as num?)?.toString() ?? '');
 
-    final channelPricesData = data['channelPrices'] as Map<String, dynamic>? ?? {};
-    _talabatPriceController = TextEditingController(
-      text: (channelPricesData['talabat'] != null && (channelPricesData['talabat'] as num) > 0)
-          ? channelPricesData['talabat'].toString()
-          : '',
-    );
-    _keetaPriceController = TextEditingController(
-      text: (channelPricesData['keeta'] != null && (channelPricesData['keeta'] as num) > 0)
-          ? channelPricesData['keeta'].toString()
-          : '',
-    );
-    _snoonuPriceController = TextEditingController(
-      text: (channelPricesData['snoonu'] != null && (channelPricesData['snoonu'] as num) > 0)
-          ? channelPricesData['snoonu'].toString()
-          : '',
-    );
-    _webPriceController = TextEditingController(
-      text: (channelPricesData['web'] != null && (channelPricesData['web'] as num) > 0)
-          ? channelPricesData['web'].toString()
-          : '',
-    );
-    _posPriceController = TextEditingController(
-      text: (channelPricesData['pos'] != null && (channelPricesData['pos'] as num) > 0)
-          ? channelPricesData['pos'].toString()
-          : '',
-    );
+    final rawChannelPrices = data['channelPrices'];
+    final channelPricesData = rawChannelPrices is Map
+        ? rawChannelPrices.map((k, v) => MapEntry(k.toString(), v))
+        : <String, dynamic>{};
+    String chPriceText(dynamic raw) {
+      final parsed = raw is num
+          ? raw.toDouble()
+          : double.tryParse(raw?.toString().trim() ?? '');
+      return (parsed != null && parsed.isFinite && parsed > 0)
+          ? parsed.toString()
+          : '';
+    }
+    _talabatPriceController =
+        TextEditingController(text: chPriceText(channelPricesData['talabat']));
+    _keetaPriceController =
+        TextEditingController(text: chPriceText(channelPricesData['keeta']));
+    _snoonuPriceController =
+        TextEditingController(text: chPriceText(channelPricesData['snoonu']));
+    _webPriceController =
+        TextEditingController(text: chPriceText(channelPricesData['web']));
+    _posPriceController =
+        TextEditingController(text: chPriceText(channelPricesData['pos']));
     _aggregatorMarkupPercentController = TextEditingController();
 
-    final rawChannelAvail = data['channelAvailability'] as Map<String, dynamic>? ?? {};
+    final rawChannelAvail = data['channelAvailability'];
+    final availMap = rawChannelAvail is Map
+        ? rawChannelAvail.map((k, v) => MapEntry(k.toString(), v))
+        : <String, dynamic>{};
     _channelAvailability = {
-      'pos': rawChannelAvail['pos'] ?? _isAvailable,
-      'web': rawChannelAvail['web'] ?? _isAvailable,
-      'talabat': rawChannelAvail['talabat'] ?? _isAvailable,
-      'keeta': rawChannelAvail['keeta'] ?? _isAvailable,
-      'snoonu': rawChannelAvail['snoonu'] ?? _isAvailable,
+      'pos': availMap['pos'] is bool ? availMap['pos'] as bool : _isAvailable,
+      'kiosk': availMap['kiosk'] is bool ? availMap['kiosk'] as bool : _isAvailable,
+      'web': availMap['web'] is bool ? availMap['web'] as bool : _isAvailable,
+      'talabat': availMap['talabat'] is bool ? availMap['talabat'] as bool : _isAvailable,
+      'keeta': availMap['keeta'] is bool ? availMap['keeta'] as bool : _isAvailable,
+      'snoonu': availMap['snoonu'] is bool ? availMap['snoonu'] as bool : _isAvailable,
     };
+    availMap.forEach((k, v) {
+      final clean = k.trim().toLowerCase();
+      if (clean.isNotEmpty && !_channelAvailability.containsKey(clean) && v is bool) {
+        _channelAvailability[clean] = v;
+      }
+    });
 
     final userScope = context.read<UserScopeService>();
     _selectedCategoryId = data['categoryId'];
@@ -3514,16 +3520,13 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
       final ingredient =
           _allIngredients.where((i) => i.id == line.ingredientId).firstOrNull;
       if (ingredient != null) {
-        double qty = line.quantity;
-        final lineUnit = line.unit.trim();
-        final ingUnit = ingredient.unit.trim();
-        if (lineUnit.isNotEmpty && ingUnit.isNotEmpty && lineUnit != ingUnit) {
-          final converted =
-              IngredientService.convertUnit(qty, lineUnit, ingUnit);
-          if (converted == null) continue;
-          qty = converted;
+        final lineCost = RecipeService.computeLineCost(
+          line: line,
+          ingredient: ingredient,
+        );
+        if (lineCost != null) {
+          cost += lineCost;
         }
-        cost += ingredient.costPerUnit * qty;
       }
     }
     if (!mounted || !_menuInventoryIntegrationEnabled) return;
@@ -3656,7 +3659,20 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
     final double? discountedPrice =
         double.tryParse(_discountedPriceController.text);
 
+    final existingRawPrices = widget.doc?.data() is Map
+        ? (widget.doc!.data() as Map)['channelPrices']
+        : null;
     final Map<String, dynamic> channelPricesMap = {};
+    if (existingRawPrices is Map) {
+      // Preserve extra dynamic aggregator prices edited in DishEditScreenLarge.
+      existingRawPrices.forEach((k, v) {
+        final key = k.toString().trim().toLowerCase();
+        if (!const {'talabat', 'keeta', 'snoonu', 'web', 'pos'}.contains(key) &&
+            v != null) {
+          channelPricesMap[key] = v;
+        }
+      });
+    }
     final tPrice = double.tryParse(_talabatPriceController.text.trim());
     if (tPrice != null && tPrice > 0) channelPricesMap['talabat'] = tPrice;
     final kPrice = double.tryParse(_keetaPriceController.text.trim());
@@ -3683,7 +3699,9 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
       'sortOrder': int.tryParse(_sortOrderController.text) ?? 0,
       'isAvailable': _isAvailable,
       'channelAvailability': _channelAvailability,
-      'channelPrices': channelPricesMap.isNotEmpty ? channelPricesMap : null,
+      'channelPrices': channelPricesMap.isNotEmpty
+          ? channelPricesMap
+          : (widget.doc != null ? FieldValue.delete() : null),
       'isPopular': _isPopular,
       'isVeg': _isVeg,
       'calories': int.tryParse(_caloriesController.text.trim()),

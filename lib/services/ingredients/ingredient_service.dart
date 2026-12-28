@@ -369,11 +369,24 @@ class IngredientService {
 
     await batch.commit();
 
-    // Trigger cascading recipe cost recalculation in the background if unit cost changed
+    // Trigger cascading recipe cost recalculation in the background if
+    // unit cost, yield percentage, or stock unit changed.
     if (previousSnap.exists) {
-      final previousCost =
-          _safeStockDouble(previousSnap.data()?['costPerUnit']);
-      if ((previousCost - normalized.costPerUnit).abs() > 0.0001) {
+      final prevData = previousSnap.data() ?? const <String, dynamic>{};
+      final previousCost = _safeStockDouble(prevData['costPerUnit']);
+      final previousYield = _safeStockDouble(prevData['yieldPercent']);
+      final normalizedPrevYield =
+          (previousYield > 0 && previousYield <= 100) ? previousYield : 100.0;
+      final nextYield = (normalized.yieldPercent > 0 &&
+              normalized.yieldPercent <= 100)
+          ? normalized.yieldPercent
+          : 100.0;
+      final previousUnit = normalizeUnit((prevData['unit'] ?? '').toString());
+      final nextUnit = normalizeUnit(normalized.unit);
+      final costChanged = (previousCost - normalized.costPerUnit).abs() > 0.000001;
+      final yieldChanged = (normalizedPrevYield - nextYield).abs() > 0.01;
+      final unitChanged = previousUnit != nextUnit;
+      if (costChanged || yieldChanged || unitChanged) {
         unawaited(
           RecipeService()
               .recalculateCosts(
@@ -1187,7 +1200,9 @@ class IngredientService {
       'gram': 'g',
       'grams': 'g',
       'l': 'L',
+      'lt': 'L',
       'ltr': 'L',
+      'ltrs': 'L',
       'litre': 'L',
       'liter': 'L',
       'litres': 'L',
@@ -1195,19 +1210,26 @@ class IngredientService {
       'ml': 'mL',
       'millilitre': 'mL',
       'milliliter': 'mL',
+      'millilitres': 'mL',
+      'milliliters': 'mL',
       'pieces': 'pieces',
       'pcs': 'pieces',
       'piece': 'pieces',
+      'pc': 'pieces',
       'unit': 'pieces',
       'units': 'pieces',
       'dozen': 'dozen',
+      'dozens': 'dozen',
       'doz': 'dozen',
+      'dz': 'dozen',
       'bunch': 'bunch',
+      'bunches': 'bunch',
       'lb': 'lb',
       'lbs': 'lb',
       'pound': 'lb',
       'pounds': 'lb',
       'oz': 'oz',
+      'ozs': 'oz',
       'ounce': 'oz',
       'ounces': 'oz',
       'gal': 'gal',
@@ -1220,9 +1242,11 @@ class IngredientService {
       'cup': 'cup',
       'cups': 'cup',
       'tbsp': 'tbsp',
+      'tbs': 'tbsp',
       'tablespoon': 'tbsp',
       'tablespoons': 'tbsp',
       'tsp': 'tsp',
+      'ts': 'tsp',
       'teaspoon': 'tsp',
       'teaspoons': 'tsp',
       'pinch': 'pinch',
@@ -1247,13 +1271,14 @@ class IngredientService {
 
   /// Converts [quantity] from [fromUnit] to [toUnit].
   /// Returns null if no conversion is possible (incompatible unit families).
-  /// Case-insensitive and alias-aware for industry-grade robustness.
+  /// Case-insensitive and alias-aware; factors match Cloud Functions exactly
+  /// (`functions/inventory/ingredientTriggers.js` and `functions/posInventoryOutbox.js`).
   static double? convertUnit(double quantity, String fromUnit, String toUnit) {
     final from = _normalizeUnit(fromUnit);
     final to = _normalizeUnit(toUnit);
     if (from == to) return quantity;
 
-    // Comprehensive conversion factors: from → to → factor
+    // Comprehensive conversion factors: from → to → factor (US volume standard: 1 cup = 236.588 mL)
     const conversions = <String, Map<String, double>>{
       // ── Weight ──────────────────────────────────
       'kg': {'g': 1000, 'lb': 2.20462, 'oz': 35.274},
@@ -1266,26 +1291,28 @@ class IngredientService {
         'gal': 0.264172,
         'quart': 1.05669,
         'pint': 2.11338,
-        'cup': 4.16667,
+        'cup': 4.22675,
         'tbsp': 67.628,
-        'tsp': 202.884
+        'tsp': 202.884,
       },
-      'mL': {'L': 0.001, 'tsp': 0.202884, 'tbsp': 0.067628, 'cup': 0.00416667},
-      'gal': {'L': 3.78541, 'mL': 3785.41, 'quart': 4, 'pint': 8, 'cup': 16},
-      'quart': {'L': 0.946353, 'mL': 946.353, 'gal': 0.25, 'pint': 2, 'cup': 4},
-      'pint': {
-        'L': 0.473176,
-        'mL': 473.176,
-        'gal': 0.125,
-        'quart': 0.5,
-        'cup': 2
+      'mL': {
+        'L': 0.001,
+        'gal': 0.000264172,
+        'quart': 0.00105669,
+        'pint': 0.00211338,
+        'cup': 1 / 236.588,
+        'tbsp': 0.067628,
+        'tsp': 0.202884,
       },
-      'cup': {'mL': 240, 'L': 0.24, 'tbsp': 16, 'tsp': 48},
-      'tbsp': {'mL': 14.787, 'L': 0.014787, 'tsp': 3, 'cup': 0.0625},
-      'tsp': {'mL': 4.929, 'L': 0.004929, 'tbsp': 0.333333, 'cup': 0.0208333},
+      'gal': {'L': 3.78541, 'mL': 3785.41, 'quart': 4, 'pint': 8, 'cup': 16, 'tbsp': 256, 'tsp': 768},
+      'quart': {'L': 0.946353, 'mL': 946.353, 'gal': 0.25, 'pint': 2, 'cup': 4, 'tbsp': 64, 'tsp': 192},
+      'pint': {'L': 0.473176, 'mL': 473.176, 'gal': 0.125, 'quart': 0.5, 'cup': 2, 'tbsp': 32, 'tsp': 96},
+      'cup': {'mL': 236.588, 'L': 0.236588, 'gal': 1 / 16, 'quart': 0.25, 'pint': 0.5, 'tbsp': 16, 'tsp': 48},
+      'tbsp': {'mL': 14.7868, 'L': 0.0147868, 'gal': 1 / 256, 'quart': 1 / 64, 'pint': 1 / 32, 'cup': 0.0625, 'tsp': 3},
+      'tsp': {'mL': 4.92892, 'L': 0.00492892, 'gal': 1 / 768, 'quart': 1 / 192, 'pint': 1 / 96, 'cup': 1 / 48, 'tbsp': 1 / 3},
       // ── Count ───────────────────────────────────
       'dozen': {'pieces': 12},
-      'pieces': {'dozen': 0.0833333},
+      'pieces': {'dozen': 1 / 12},
     };
 
     final factor = conversions[from]?[to];
@@ -1309,6 +1336,7 @@ class IngredientService {
     final recipesSnap = await _db
         .collection(AppConstants.collectionRecipes)
         .where('isActive', isEqualTo: true)
+        .where('ingredientIds', arrayContains: ingredientId)
         .get();
 
     WriteBatch batch = _db.batch();

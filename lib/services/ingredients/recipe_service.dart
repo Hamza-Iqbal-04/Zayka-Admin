@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../../constants.dart';
+import '../../Models/IngredientModel.dart';
 import '../../Models/RecipeModel.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../inventory/offline_inventory_queue.dart';
@@ -73,7 +74,62 @@ class RecipeService {
     return _computeCostFromData(lines, ingredientData);
   }
 
-  /// ✅ CORE: Compute cost with full unit-aware conversion.
+  /// Shared static cost helper using in-memory [IngredientModel]s so UI forms
+  /// and services stay perfectly aligned with Firestore/Cloud Functions math.
+  /// Returns `totalCost` rounded to 4 decimals plus `unconvertibleCount`.
+  static ({double totalCost, int unconvertibleCount}) computeCostBreakdown({
+    required List<RecipeIngredientLine> lines,
+    required Map<String, IngredientModel> ingredientsById,
+  }) {
+    double total = 0.0;
+    int unconvertibleCount = 0;
+    for (final line in lines) {
+      final id = line.ingredientId.trim();
+      if (id.isEmpty || !line.quantity.isFinite || line.quantity <= 0) continue;
+      final ing = ingredientsById[id];
+      if (ing == null) continue;
+
+      final lineCost = computeLineCost(line: line, ingredient: ing);
+      if (lineCost == null) {
+        unconvertibleCount++;
+        continue;
+      }
+      total += lineCost;
+    }
+    return (
+      totalCost: double.parse(total.toStringAsFixed(4)),
+      unconvertibleCount: unconvertibleCount,
+    );
+  }
+
+  /// Computes the yield-adjusted, unit-converted cost for a single recipe line.
+  /// Returns `null` if the line unit cannot be converted to the ingredient unit.
+  static double? computeLineCost({
+    required RecipeIngredientLine line,
+    required IngredientModel ingredient,
+  }) {
+    if (!line.quantity.isFinite || line.quantity <= 0) return 0.0;
+    double qty = line.quantity;
+    final lineUnit = line.unit.trim();
+    final ingUnit = ingredient.unit.trim();
+    if (lineUnit.isNotEmpty &&
+        ingUnit.isNotEmpty &&
+        !IngredientService.unitsAreEquivalent(lineUnit, ingUnit)) {
+      final converted = IngredientService.convertUnit(qty, lineUnit, ingUnit);
+      if (converted == null) return null;
+      qty = converted;
+    }
+    if (!qty.isFinite || qty <= 0) return 0.0;
+    final unitCost = ingredient.safeCostPerUnit;
+    final rawYield = line.yieldPercent ?? ingredient.yieldPercent;
+    final effectiveYield =
+        (rawYield.isFinite && rawYield > 0 && rawYield <= 100)
+            ? rawYield / 100.0
+            : 1.0;
+    return (unitCost * qty) / effectiveYield;
+  }
+
+  /// ✅ CORE: Compute cost with full unit-aware conversion and yield override support.
   /// Used by both calculateCost() and recalculateAllCosts() to ensure consistency.
   double _computeCostFromData(
     List<RecipeIngredientLine> lines,
@@ -81,20 +137,25 @@ class RecipeService {
   ) {
     double total = 0.0;
     for (final line in lines) {
-      if (line.ingredientId.trim().isEmpty || line.quantity <= 0) continue;
+      if (line.ingredientId.trim().isEmpty ||
+          !line.quantity.isFinite ||
+          line.quantity <= 0) {
+        continue;
+      }
       final data = ingredientData[line.ingredientId];
       if (data == null) continue;
 
-      final costPerUnit = (data['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+      final rawCost = (data['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+      final costPerUnit = (rawCost.isFinite && rawCost > 0) ? rawCost : 0.0;
       final ingUnit = (data['unit'] ?? '').toString().trim();
 
       double qty = line.quantity;
 
       // ✅ Unit-aware conversion: recipe line unit → ingredient base unit
-      // Example: line has 0.002 kg, ingredient unit is kg → no conversion needed.
-      //          line has 2 g, ingredient unit is kg → 2 × 0.001 = 0.002 kg ✅
       final lineUnit = line.unit.trim();
-      if (lineUnit.isNotEmpty && ingUnit.isNotEmpty && lineUnit != ingUnit) {
+      if (lineUnit.isNotEmpty &&
+          ingUnit.isNotEmpty &&
+          !IngredientService.unitsAreEquivalent(lineUnit, ingUnit)) {
         final converted = IngredientService.convertUnit(qty, lineUnit, ingUnit);
         if (converted == null) {
           debugPrint(
@@ -107,10 +168,13 @@ class RecipeService {
       }
 
       if (qty.isFinite && qty > 0) {
-        // ✅ Yield-aware cost: adjusts for prep loss / trimming
-        final rawYield = (data['yieldPercent'] as num?)?.toDouble() ?? 100.0;
+        // ✅ Yield-aware cost: line override first, then ingredient yieldPercent
+        final rawYield =
+            line.yieldPercent ?? (data['yieldPercent'] as num?)?.toDouble() ?? 100.0;
         final effectiveYield =
-            (rawYield > 0 && rawYield <= 100) ? rawYield / 100.0 : 1.0;
+            (rawYield.isFinite && rawYield > 0 && rawYield <= 100)
+                ? rawYield / 100.0
+                : 1.0;
         total += (costPerUnit * qty) / effectiveYield;
       }
     }
@@ -399,12 +463,33 @@ class RecipeService {
       }
     }
 
+    // Pre-check linked menu_items existence so deleted items aren't resurrected as stub docs.
+    final menuItemsCol = _db.collection(AppConstants.collectionMenuItems);
+    final linkedMenuIds = recipes
+        .map((r) => (r.linkedMenuItemId ?? '').trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+    final existingMenuItemIds = <String>{};
+    for (int i = 0; i < linkedMenuIds.length; i += chunkSize) {
+      final chunk = linkedMenuIds.sublist(
+        i,
+        i + chunkSize > linkedMenuIds.length
+            ? linkedMenuIds.length
+            : i + chunkSize,
+      );
+      final snaps =
+          await Future.wait(chunk.map((id) => menuItemsCol.doc(id).get()));
+      for (final s in snaps) {
+        if (s.exists) existingMenuItemIds.add(s.id);
+      }
+    }
+
     // Atomic batch execution with 490 op guard
     const maxOpsPerBatch = 490;
     WriteBatch batch = _db.batch();
     int batchOpCount = 0;
     int updatedCount = 0;
-    final menuItemsCol = _db.collection(AppConstants.collectionMenuItems);
     final now = Timestamp.fromDate(DateTime.now());
 
     for (final recipe in recipes) {
@@ -417,15 +502,15 @@ class RecipeService {
       });
       batchOpCount++;
 
-      if (recipe.linkedMenuItemId?.isNotEmpty == true) {
-        batch.set(
-          menuItemsCol.doc(recipe.linkedMenuItemId!),
+      final linkedId = (recipe.linkedMenuItemId ?? '').trim();
+      if (linkedId.isNotEmpty && existingMenuItemIds.contains(linkedId)) {
+        batch.update(
+          menuItemsCol.doc(linkedId),
           {
             'dishCost': newCost,
             'recipeId': recipe.id,
             'updatedAt': now,
           },
-          SetOptions(merge: true),
         );
         batchOpCount++;
       }
@@ -481,20 +566,39 @@ class RecipeService {
     }
 
     final menuItemsCol = _db.collection(AppConstants.collectionMenuItems);
+    final linkedMenuIds = recipes
+        .map((r) => (r.linkedMenuItemId ?? '').trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+    final existingMenuItemIds = <String>{};
+    for (int i = 0; i < linkedMenuIds.length; i += chunkSize) {
+      final chunk = linkedMenuIds.sublist(
+          i, i + chunkSize > linkedMenuIds.length ? linkedMenuIds.length : i + chunkSize);
+      final snaps =
+          await Future.wait(chunk.map((id) => menuItemsCol.doc(id).get()));
+      for (final s in snaps) {
+        if (s.exists) existingMenuItemIds.add(s.id);
+      }
+    }
+
     WriteBatch batch = _db.batch();
     int batchCount = 0;
     int synced = 0;
+    final now = Timestamp.fromDate(DateTime.now());
 
     for (final recipe in recipes) {
-      if (recipe.linkedMenuItemId?.isNotEmpty != true) continue;
+      final linkedId = (recipe.linkedMenuItemId ?? '').trim();
+      if (linkedId.isEmpty || !existingMenuItemIds.contains(linkedId)) continue;
       final newCost = _computeCostFromData(recipe.ingredients, ingredientData);
-      batch.set(
-          menuItemsCol.doc(recipe.linkedMenuItemId!),
-          {
-            'dishCost': newCost,
-            'recipeId': recipe.id,
-          },
-          SetOptions(merge: true));
+      batch.update(
+        menuItemsCol.doc(linkedId),
+        {
+          'dishCost': newCost,
+          'recipeId': recipe.id,
+          'updatedAt': now,
+        },
+      );
       batchCount++;
       synced++;
 

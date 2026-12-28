@@ -2854,16 +2854,22 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       if (status == AppConstants.statusPreparing ||
           status == AppConstants.statusNeedsAssignment) {
         buttons.add(_actionBtn(
-            'Handed to ${aggregatorCharge.displayName}',
-            Icons.handshake_outlined,
-            Colors.teal.shade700,
+            'Mark as Ready',
+            Icons.kitchen,
+            Colors.blue.shade700,
             () => _updateStatus(AppConstants.statusPrepared),
             actionKey: 'status:${AppConstants.statusPrepared}'));
       }
-      if (!isRafeeqApiActive &&
-          (status == AppConstants.statusPrepared ||
-              status == AppConstants.statusRiderAssigned ||
-              status == AppConstants.statusPickedUp)) {
+      if (status == AppConstants.statusPrepared ||
+          status == AppConstants.statusRiderAssigned) {
+        buttons.add(_actionBtn(
+            'Hand to Aggregator Rider',
+            Icons.handshake_outlined,
+            const Color(0xFF1565C0),
+            () => _updateStatus(AppConstants.statusPickedUp),
+            actionKey: 'status:${AppConstants.statusPickedUp}'));
+      }
+      if (!isRafeeqApiActive && status == AppConstants.statusPickedUp) {
         buttons.add(_actionBtn(
             'Mark Delivered',
             Icons.done_all,

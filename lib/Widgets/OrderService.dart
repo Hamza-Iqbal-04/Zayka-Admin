@@ -803,7 +803,6 @@ class OrderService {
               const internalRiderStatuses = {
                 AppConstants.statusNeedsAssignment,
                 AppConstants.statusRiderAssigned,
-                AppConstants.statusPickedUp,
               };
               if (internalRiderStatuses.contains(normalizedNewStatus)) {
                 throw Exception(
@@ -814,7 +813,8 @@ class OrderService {
               updateData['autoAssignStarted'] = FieldValue.delete();
               updateData['assignmentNotes'] =
                   'Aggregator rider order - handled by third party';
-              if (normalizedNewStatus == AppConstants.statusPrepared) {
+              if (normalizedNewStatus == AppConstants.statusPickedUp) {
+                updateData['pickedUpAt'] = FieldValue.serverTimestamp();
                 updateData['aggregatorHandoffStatus'] = 'handed_to_aggregator';
                 updateData['aggregatorHandedAt'] = FieldValue.serverTimestamp();
               } else if (normalizedNewStatus == AppConstants.statusDelivered) {

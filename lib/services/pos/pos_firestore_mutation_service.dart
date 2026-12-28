@@ -20,6 +20,7 @@ import 'bulk_order_service.dart';
 import '../../Widgets/RiderAssignment.dart';
 import '../inventory/inventory_service.dart';
 import '../promotions/discount_engine.dart';
+import '../aggregators/aggregator_service.dart';
 import 'offline_pos_storage_queue.dart';
 
 List<String> _stringList(dynamic value) =>
@@ -6477,9 +6478,22 @@ class PosFirestoreMutationService {
           }
         }
         if (normalized == AppConstants.statusServed ||
+            normalized == AppConstants.statusPickedUp ||
             normalized == AppConstants.statusPaid ||
             normalized == AppConstants.statusCollected) {
           update['hasActiveAddOns'] = false;
+        }
+        if (normalized == AppConstants.statusPickedUp) {
+          update['pickedUpAt'] = now;
+          final aggCharge = AggregatorService.calculateOrderCharge(data);
+          final isAggRider = aggCharge.isThirdPartyRiderFlow ||
+              data['usingAggregatorRider'] == true ||
+              data['aggregatorRiderMode'] == 'aggregator' ||
+              data['riderMode'] == 'aggregator';
+          if (isAggRider) {
+            update['aggregatorHandoffStatus'] = 'handed_to_aggregator';
+            update['aggregatorHandedAt'] = now;
+          }
         }
         if (normalized == AppConstants.statusPaid ||
             normalized == AppConstants.statusCollected ||
@@ -7276,6 +7290,16 @@ class PosFirestoreMutationService {
   }
 
   static void _assertRecordedTenderOnly(PosPayment payment) {
+    if (payment.isAggregator) {
+      final aggKey =
+          payment.aggregatorDetails!.sourceKey.trim().toLowerCase();
+      if (aggKey.isEmpty ||
+          payment.splits.isNotEmpty ||
+          payment.method.trim().toLowerCase() != aggKey) {
+        throw StateError('Unsupported POS tender method: ${payment.method}');
+      }
+      return;
+    }
     final parts =
         payment.splits.isNotEmpty ? payment.splits : <PosPayment>[payment];
     for (final part in parts) {

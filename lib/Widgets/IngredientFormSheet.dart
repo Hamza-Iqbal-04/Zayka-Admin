@@ -17,6 +17,7 @@ import 'BarcodeScannerListener.dart';
 import 'inventory_barcode_scanner.dart';
 import 'SafeDropdown.dart';
 import '../theme/app_theme_tokens.dart';
+import '../utils/currency_formatter.dart';
 import '../utils/perishable_batch_utils.dart';
 import '../main.dart';
 import 'Permissions.dart';
@@ -115,7 +116,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
     final e = widget.existing;
     _nameCtr.text = e?.name ?? '';
     _nameArCtr.text = e?.nameAr ?? '';
-    _costCtr.text = e != null ? e.costPerUnit.toStringAsFixed(2) : '';
+    _costCtr.text = e != null ? _formatUnitCostForInput(e.costPerUnit) : '';
     final targetBranch = _primaryBranchId();
     _stockCtr.text = e != null && targetBranch != null
         ? e.getStock(targetBranch).toString()
@@ -130,10 +131,13 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
     _initialExpiryDate = e?.expiryDate;
     _skuCtr.text = e?.sku ?? '';
     _barcodeCtr.text = e?.barcode ?? widget.prefilledBarcode ?? '';
-    _yieldPercentageCtr.text = (e?.yieldPercent ?? 100.0).toStringAsFixed(2);
-    _purchaseUnitSizeCtr.text = e?.purchaseUnitSize != null ? e!.purchaseUnitSize!.toStringAsFixed(2) : '';
+    _yieldPercentageCtr.text = _formatTrimmedNumber(e?.effectiveYieldPercent ?? 100.0);
+    _purchaseUnitSizeCtr.text =
+        (e?.purchaseUnitSize != null && e!.purchaseUnitSize! > 0)
+            ? _formatTrimmedNumber(e.purchaseUnitSize!)
+            : '';
     _storageLocationCtr.text = e?.storageZone ?? '';
-    _purchaseUnitType = e?.purchaseUnit;
+    _purchaseUnitType = _canonicalPurchaseUnit(e?.purchaseUnit);
 
     // Fix for assertion error: value must be in items.
     // If the database has an unknown value like "Burger", we fallback to "other".
@@ -175,7 +179,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
       _isExistingFromMaster = true;
       _selectedMasterId = master.id;
       _nameCtr.text = master.name;
-      _costCtr.text = master.costPerUnit.toString();
+      _costCtr.text = _formatUnitCostForInput(master.costPerUnit);
       _skuCtr.text = master.sku ?? '';
       _barcodeCtr.text = master.barcode ?? '';
 
@@ -191,12 +195,14 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
       _shelfLifeCtr.text = master.shelfLifeDays?.toString() ?? '';
       _existingImageUrl = master.imageUrl;
       _supplierIds = List.from(master.supplierIds);
-      _yieldPercentageCtr.text = master.yieldPercent.toStringAsFixed(2);
-      _purchaseUnitSizeCtr.text = master.purchaseUnitSize != null
-          ? master.purchaseUnitSize!.toStringAsFixed(2)
-          : '';
+      _yieldPercentageCtr.text =
+          _formatTrimmedNumber(master.effectiveYieldPercent);
+      _purchaseUnitSizeCtr.text =
+          (master.purchaseUnitSize != null && master.purchaseUnitSize! > 0)
+              ? _formatTrimmedNumber(master.purchaseUnitSize!)
+              : '';
       _storageLocationCtr.text = master.storageZone ?? '';
-      _purchaseUnitType = master.purchaseUnit;
+      _purchaseUnitType = _canonicalPurchaseUnit(master.purchaseUnit);
 
       // Note: branchStocks and branchMinThresholds are NOT copied fully,
       // as they are branch-specific. We only care about linking the ID.
@@ -216,6 +222,9 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
     _initialBatchIdCtr.dispose();
     _skuCtr.dispose();
     _barcodeCtr.dispose();
+    _yieldPercentageCtr.dispose();
+    _purchaseUnitSizeCtr.dispose();
+    _storageLocationCtr.dispose();
     super.dispose();
   }
 
@@ -474,6 +483,26 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
         widget.branchIds.map((id) => id.trim()).where((id) => id.isNotEmpty),
       );
 
+      final parsedYieldText = _yieldPercentageCtr.text.trim();
+      final parsedYield =
+          parsedYieldText.isEmpty ? 100.0 : double.tryParse(parsedYieldText);
+      if (parsedYield == null ||
+          !parsedYield.isFinite ||
+          parsedYield <= 0 ||
+          parsedYield > 100) {
+        throw Exception('Yield percentage must be between 0.01% and 100%.');
+      }
+      final parsedPurchaseSizeText = _purchaseUnitSizeCtr.text.trim();
+      final double? parsedPurchaseUnitSize = parsedPurchaseSizeText.isEmpty
+          ? null
+          : double.tryParse(parsedPurchaseSizeText);
+      if (parsedPurchaseSizeText.isNotEmpty &&
+          (parsedPurchaseUnitSize == null ||
+              !parsedPurchaseUnitSize.isFinite ||
+              parsedPurchaseUnitSize <= 0)) {
+        throw Exception('Purchase unit size must be greater than 0.');
+      }
+
       final nameArVal = _nameArCtr.text.trim();
       final i = IngredientModel(
         id: docId,
@@ -501,8 +530,8 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
         isGlobal: _isGlobal,
         sku: _skuCtr.text.trim(),
         barcode: barcode,
-        yieldPercent: double.tryParse(_yieldPercentageCtr.text.trim()) ?? 100.0,
-        purchaseUnitSize: double.tryParse(_purchaseUnitSizeCtr.text.trim()),
+        yieldPercent: parsedYield,
+        purchaseUnitSize: parsedPurchaseUnitSize,
         purchaseUnit: _purchaseUnitType,
         storageZone: _storageLocationCtr.text.trim().isNotEmpty
             ? _storageLocationCtr.text.trim()
@@ -560,14 +589,18 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
         }
         if (mounted) {
           final previousCost = widget.existing?.costPerUnit ?? 0.0;
-          final costChanged = (previousCost - i.costPerUnit).abs() > 0.0001;
+          final previousYield = widget.existing?.effectiveYieldPercent ?? 100.0;
+          final costOrYieldChanged =
+              (previousCost - i.costPerUnit).abs() > 0.000001 ||
+                  (previousYield - i.effectiveYieldPercent).abs() > 0.01;
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text(costChanged
+              content: Text(costOrYieldChanged
                   ? 'Ingredient updated. Recalculating recipe costs in the background...'
                   : 'Ingredient Updated'),
-              backgroundColor: costChanged ? Colors.blue.shade700 : Colors.green,
-              duration: Duration(seconds: costChanged ? 4 : 2),
+              backgroundColor:
+                  costOrYieldChanged ? Colors.blue.shade700 : Colors.green,
+              duration: Duration(seconds: costOrYieldChanged ? 4 : 2),
             ),
           );
         }
@@ -1531,7 +1564,62 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
 );
   }
 
+  static const List<String> _purchaseUnitOptions = [
+    'kg',
+    'g',
+    'L',
+    'mL',
+    'pieces',
+    'dozen',
+    'bunch',
+    'box',
+    'bag',
+    'bottle',
+  ];
+
+  String? _canonicalPurchaseUnit(String? raw) {
+    final clean = (raw ?? '').trim();
+    if (clean.isEmpty) return null;
+    if (_purchaseUnitOptions.contains(clean)) return clean;
+    final normalized = IngredientService.normalizeUnit(clean);
+    if (_purchaseUnitOptions.contains(normalized)) return normalized;
+    return null;
+  }
+
+  /// Preserves sub-cent unit costs like `0.005` QAR/g instead of rounding to `0.01`.
+  String _formatUnitCostForInput(double value) {
+    if (!value.isFinite || value <= 0) return '0.00';
+    final fixed = value.toStringAsFixed(6);
+    final trimmed = fixed.replaceFirst(RegExp(r'0+$'), '');
+    if (trimmed.endsWith('.')) return '${trimmed}00';
+    final dotIdx = trimmed.indexOf('.');
+    if (dotIdx >= 0 && trimmed.length - dotIdx - 1 < 2) {
+      return value.toStringAsFixed(2);
+    }
+    return trimmed;
+  }
+
+  String _formatTrimmedNumber(double value) {
+    if (!value.isFinite) return '';
+    return value
+        .toStringAsFixed(2)
+        .replaceFirst(RegExp(r'\.?0+$'), '');
+  }
+
   Widget _buildAdvancedSettingsSection() {
+    final colors = context.appColors;
+    final costValue = double.tryParse(_costCtr.text.trim()) ?? 0.0;
+    final yieldValue = double.tryParse(_yieldPercentageCtr.text.trim()) ?? 100.0;
+    final hasValidYield = yieldValue.isFinite && yieldValue > 0 && yieldValue <= 100;
+    final effectiveCost =
+        (costValue.isFinite && costValue > 0 && hasValidYield)
+            ? costValue / (yieldValue / 100.0)
+            : 0.0;
+    final purchaseItems = SafeDropdown.uniqueItems(
+      _purchaseUnitOptions.map(
+        (u) => DropdownMenuItem<String>(value: u, child: Text(u)),
+      ),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1540,7 +1628,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
           style: TextStyle(
             fontSize: 16,
             fontWeight: FontWeight.bold,
-            color: Theme.of(context).textTheme.titleLarge?.color,
+            color: colors.textPrimary,
           ),
         ),
         const SizedBox(height: 16),
@@ -1550,12 +1638,24 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
               child: TextFormField(
                 controller: _yieldPercentageCtr,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))
+                ],
+                onChanged: (_) => setState(() {}),
                 decoration: InputDecoration(
                   labelText: 'Yield Percentage (%)',
-                  hintText: 'e.g. 100.0',
+                  hintText: 'e.g. 85',
                   prefixIcon: const Icon(Icons.percent, size: 20),
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                 ),
+                validator: (v) {
+                  if (v == null || v.trim().isEmpty) return null;
+                  final val = double.tryParse(v.trim());
+                  if (val == null || !val.isFinite || val <= 0 || val > 100) {
+                    return 'Enter 0.01–100';
+                  }
+                  return null;
+                },
               ),
             ),
             const SizedBox(width: 16),
@@ -1572,6 +1672,25 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
             ),
           ],
         ),
+        if (costValue > 0 && hasValidYield && yieldValue < 100) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: colors.surfaceSubtle,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: colors.border),
+            ),
+            child: Text(
+              'Effective usable cost after ${(100 - yieldValue).toStringAsFixed(1)}% trim loss: ${CurrencyFormatter.format(effectiveCost)} / $_unit',
+              style: TextStyle(
+                fontSize: 12,
+                color: colors.textSecondary,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 16),
         Row(
           children: [
@@ -1579,26 +1698,35 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
               child: TextFormField(
                 controller: _purchaseUnitSizeCtr,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))
+                ],
                 decoration: InputDecoration(
                   labelText: 'Purchase Unit Size',
                   hintText: 'e.g. 25',
                   prefixIcon: const Icon(Icons.straighten, size: 20),
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                 ),
+                validator: (v) {
+                  if (v == null || v.trim().isEmpty) return null;
+                  final val = double.tryParse(v.trim());
+                  if (val == null || !val.isFinite || val <= 0) {
+                    return 'Must be > 0';
+                  }
+                  return null;
+                },
               ),
             ),
             const SizedBox(width: 16),
             Expanded(
               child: DropdownButtonFormField<String>(
-                value: _purchaseUnitType,
+                value: SafeDropdown.value(_purchaseUnitType, purchaseItems),
                 decoration: InputDecoration(
                   labelText: 'Purchase Unit Type',
                   prefixIcon: const Icon(Icons.shopping_bag_outlined, size: 20),
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                 ),
-                items: ['kg', 'g', 'L', 'ml', 'pcs', 'box', 'bag', 'bottle']
-                    .map((u) => DropdownMenuItem(value: u, child: Text(u)))
-                    .toList(),
+                items: purchaseItems,
                 onChanged: (v) => setState(() => _purchaseUnitType = v),
               ),
             ),

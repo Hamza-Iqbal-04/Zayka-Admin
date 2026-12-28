@@ -95,11 +95,51 @@ function _canManagePromotions(staffData) {
     return PROMOTION_PERMISSION_KEYS.some((key) => perms[key] === true);
 }
 
+function _canManageMenu(staffData) {
+    if (!isActiveStaff(staffData)) return false;
+    const role = String(staffData?.role || staffData?.roleNormalized || staffData?.staffType || "")
+        .toLowerCase()
+        .replace(/[\s_-]/g, "");
+    if ([
+        "superadmin", "devadmin", "developer", "developeradmin", "master", "owner", "admin",
+        "branchadmin", "branchmanager", "manager", "chef",
+    ].includes(role)) {
+        return true;
+    }
+    const rawPerms = staffData?.permissions;
+    const perms = rawPerms && typeof rawPerms === "object"
+        ? (rawPerms.permissions && typeof rawPerms.permissions === "object" ? rawPerms.permissions : rawPerms)
+        : {};
+    return perms.menu === true || perms.manageMenu === true || perms.canEditMenu === true || perms.inventory === true;
+}
+
 function _assertBranchAccess(staffData, branchId) {
     if (!branchId || _isSuperAdmin(staffData)) return;
     if (!hasAssignedBranchAccess(staffData, [branchId])) {
         throw new HttpsError("permission-denied", `Staff member does not have access to branch ${branchId}`);
     }
+}
+
+function _assertMenuItemAccess(staffData, itemData, branchId, actionName) {
+    if (_isSuperAdmin(staffData)) return;
+    if (!_canManageMenu(staffData)) {
+        throw new HttpsError("permission-denied", `Menu management permission is required for ${actionName}`);
+    }
+    if (branchId) {
+        _assertBranchAccess(staffData, branchId);
+        return;
+    }
+    const itemBranches = Array.isArray(itemData?.branchIds) ? itemData.branchIds.filter(Boolean) : [];
+    if (itemBranches.length > 0 && !hasAssignedBranchAccess(staffData, itemBranches)) {
+        throw new HttpsError("permission-denied", `Staff member does not have access to this menu item's branches`);
+    }
+}
+
+function _deriveMasterAvailability(channelMap, fallback = true) {
+    if (!channelMap || typeof channelMap !== "object") return fallback;
+    const values = Object.values(channelMap).filter((v) => typeof v === "boolean");
+    if (values.length === 0) return fallback;
+    return values.some((v) => v === true);
 }
 
 async function _loadAggregatorBySource(sourceKey) {
@@ -351,38 +391,53 @@ async function handleSyncItemAvailability(request) {
     const avail = Boolean(isAvailable);
     const targetChannels = Array.isArray(channels) && channels.length > 0
         ? channels
-        : ["pos", "web", "talabat", "keeta", "snoonu"];
+        : ["pos", "kiosk", "web", "talabat", "keeta", "snoonu"];
 
     const initiatedBy = staff.data?.email || staff.data?.name || staff.id || "staff";
 
-    // 1. Fetch menu item
+    // 1. Fetch menu item & enforce menu/branch authorization
     const itemRef = db.collection("menu_items").doc(itemId);
     const itemSnap = await itemRef.get();
     if (!itemSnap.exists) {
         throw new HttpsError("not-found", `Menu item ${itemId} not found`);
     }
     const itemData = itemSnap.data() || {};
+    if (request?._isInternalWorker !== true) {
+        _assertMenuItemAccess(staff.data, itemData, branchId, "syncItemAvailability");
+    }
     const sku = itemData.sku || itemSnap.id;
 
-    // 2. Update Firestore channelAvailability map & auto-restore metadata
-    const existingAvail = itemData.channelAvailability || {};
+    // 2. Update Firestore channelAvailability (plus branch-scoped map when branchId is given)
+    const existingAvail = itemData.channelAvailability && typeof itemData.channelAvailability === "object"
+        ? itemData.channelAvailability
+        : {};
     const updatedAvail = { ...existingAvail };
     targetChannels.forEach((ch) => {
         updatedAvail[ch] = avail;
     });
 
+    const branchKey = typeof branchId === "string" ? branchId.trim() : "";
+    const existingByBranch = itemData.channelAvailabilityByBranch && typeof itemData.channelAvailabilityByBranch === "object"
+        ? itemData.channelAvailabilityByBranch
+        : {};
     const updatePayload = {
         channelAvailability: updatedAvail,
-        isAvailable: updatedAvail.pos !== false || updatedAvail.web !== false,
+        isAvailable: _deriveMasterAvailability(updatedAvail, itemData.isAvailable !== false),
         lastUpdated: FieldValue.serverTimestamp(),
         lastUpdatedBy: initiatedBy,
         ...(autoRestoreDaily !== undefined ? { autoRestoreDaily: Boolean(autoRestoreDaily) } : {}),
         ...(autoRestoreAt ? { autoRestoreAt: autoRestoreAt } : {}),
     };
+    if (branchKey && branchKey !== "all") {
+        updatePayload[`channelAvailabilityByBranch.${branchKey}`] = {
+            ...(existingByBranch[branchKey] || {}),
+            ...Object.fromEntries(targetChannels.map((ch) => [ch, avail])),
+        };
+    }
     await itemRef.update(updatePayload);
 
     // 3. Concurrently broadcast to external aggregator APIs using Promise.allSettled
-    const externalChannels = targetChannels.filter((ch) => ["talabat", "keeta", "snoonu"].includes(ch));
+    const externalChannels = targetChannels.filter((ch) => ["talabat", "keeta", "snoonu", "rafeeq"].includes(ch));
 
     const broadcastTasks = externalChannels.map(async (channel) => {
         try {
@@ -405,10 +460,10 @@ async function handleSyncItemAvailability(request) {
                             authMode: orderApi.authMode || "",
                         });
                         await _writeSyncLog("talabat", "sync_item_86", branchId || "all", res, initiatedBy);
-                        return { success: true, aggregator: "talabat", ...res };
+                        return { ...res, aggregator: "talabat", branchId: branchKey || "all" };
                     }
                 }
-                return { success: false, aggregator: "talabat", configured: false, message: "Talabat credentials not active" };
+                return { success: false, aggregator: "talabat", branchId: branchKey || "all", configured: false, message: "Talabat credentials not active" };
             }
 
             if (channel === "keeta") {
@@ -428,10 +483,10 @@ async function handleSyncItemAvailability(request) {
                             apiProfile: orderApi.apiProfile || "",
                         });
                         await _writeSyncLog("keeta", "sync_item_86", branchId || "all", res, initiatedBy);
-                        return { success: true, aggregator: "keeta", ...res };
+                        return { ...res, aggregator: "keeta", branchId: branchKey || "all" };
                     }
                 }
-                return { success: false, aggregator: "keeta", configured: false, message: "Keeta credentials or Shop ID not active" };
+                return { success: false, aggregator: "keeta", branchId: branchKey || "all", configured: false, message: "Keeta credentials or Shop ID not active" };
             }
 
             if (channel === "snoonu") {
@@ -440,10 +495,18 @@ async function handleSyncItemAvailability(request) {
                     isAvailable: avail,
                 });
                 await _writeSyncLog("snoonu", "sync_item_86", branchId || "all", res, initiatedBy);
-                return { success: true, aggregator: "snoonu", ...res };
+                return { ...res, aggregator: "snoonu", branchId: branchKey || "all" };
             }
 
-            return { success: false, aggregator: channel, error: "Unsupported channel" };
+            if (channel === "rafeeq") {
+                const res = await syncRafeeqItemAvailability({
+                    itemId: sku,
+                    isAvailable: avail,
+                });
+                return { ...res, aggregator: "rafeeq", branchId: branchKey || "all" };
+            }
+
+            return { success: false, aggregator: channel, branchId: branchKey || "all", configured: false, manualActionRequired: true, message: `Automated availability sync is not supported for ${channel}. Saved in database.` };
         } catch (err) {
             const errRes = {
                 success: false,
@@ -700,50 +763,83 @@ async function handlePushCouponToAggregator(request) {
 
 async function handleSyncMenuItemToAggregators(request) {
     const staff = await _assertStaffUser(request, "syncMenuItemToAggregators");
-    const { itemId, branchId, channelPrices, channelAvailability, aggregatorIds } = request.data || {};
+    const {
+        itemId,
+        branchId,
+        channelPrices,
+        channelAvailability,
+        aggregatorIds,
+        replaceChannelPrices = false,
+        currency: requestedCurrency,
+    } = request.data || {};
 
     if (!itemId) {
         throw new HttpsError("invalid-argument", "itemId is required");
     }
 
     const initiatedBy = staff.data?.email || staff.data?.name || staff.id || "staff";
+    const branchKey = typeof branchId === "string" ? branchId.trim() : "";
 
-    // 1. Fetch menu item
+    // 1. Fetch menu item & enforce menu/branch authorization
     const itemRef = db.collection("menu_items").doc(itemId);
     const itemSnap = await itemRef.get();
     if (!itemSnap.exists) {
         throw new HttpsError("not-found", `Menu item ${itemId} not found`);
     }
     const itemData = itemSnap.data() || {};
+    if (request?._isInternalWorker !== true) {
+        _assertMenuItemAccess(staff.data, itemData, branchKey, "syncMenuItemToAggregators");
+    }
     const sku = itemData.sku || itemSnap.id;
     const basePrice = Number(itemData.price || 0);
-    const foodCost = Number(itemData.cost || itemData.ingredientCost || 0);
-    const currency = itemData.currency || "QAR";
+    // Support dishCost saved by DishEditScreenLarge as well as legacy cost/ingredientCost fields
+    const foodCost = Number(itemData.dishCost ?? itemData.cost ?? itemData.ingredientCost ?? 0);
+    const currency = String(requestedCurrency || itemData.currency || "QAR").trim().toUpperCase();
 
-    // 2. Validate and sanitize channel prices (Profit Protection & Floor/Ceiling Bounds Guard)
-    const mergedPrices = { ...(itemData.channelPrices || {}) };
-    if (channelPrices && typeof channelPrices === "object") {
+    // 2. Validate and sanitize channel prices (supports deletion of cleared overrides)
+    const hasPricePayload = channelPrices !== undefined && channelPrices !== null && typeof channelPrices === "object";
+    const mergedPrices = replaceChannelPrices ? {} : { ...(itemData.channelPrices || {}) };
+    if (hasPricePayload) {
         for (const [ch, p] of Object.entries(channelPrices)) {
-            if (p !== null && p !== undefined && p !== "") {
-                mergedPrices[ch] = validateChannelPrice(p, basePrice, foodCost, currency);
+            const cleanCh = String(ch).trim().toLowerCase();
+            if (!cleanCh) continue;
+            if (p === null || p === undefined || p === "") {
+                delete mergedPrices[cleanCh];
+            } else {
+                mergedPrices[cleanCh] = validateChannelPrice(p, basePrice, foodCost, currency);
             }
         }
     }
 
     const mergedAvail = {
-        ...(itemData.channelAvailability || {}),
-        ...(channelAvailability || {}),
+        ...(itemData.channelAvailability && typeof itemData.channelAvailability === "object"
+            ? itemData.channelAvailability
+            : {}),
+        ...(channelAvailability && typeof channelAvailability === "object"
+            ? channelAvailability
+            : {}),
     };
+    const derivedMasterAvail = _deriveMasterAvailability(mergedAvail, itemData.isAvailable !== false);
 
     // Update Firestore if new prices or availability are passed
-    if (channelPrices || channelAvailability) {
-        await itemRef.set({
-            channelPrices: mergedPrices,
+    if (hasPricePayload || channelAvailability) {
+        const writePayload = {
+            ...(hasPricePayload ? { channelPrices: Object.keys(mergedPrices).length > 0 ? mergedPrices : FieldValue.delete() } : {}),
             channelAvailability: mergedAvail,
-            isAvailable: mergedAvail.pos !== false || mergedAvail.web !== false,
+            isAvailable: derivedMasterAvail,
             lastUpdated: FieldValue.serverTimestamp(),
             lastUpdatedBy: initiatedBy,
-        }, { merge: true });
+        };
+        if (channelAvailability && branchKey && branchKey !== "all") {
+            const existingByBranch = itemData.channelAvailabilityByBranch && typeof itemData.channelAvailabilityByBranch === "object"
+                ? itemData.channelAvailabilityByBranch
+                : {};
+            writePayload[`channelAvailabilityByBranch.${branchKey}`] = {
+                ...(existingByBranch[branchKey] || {}),
+                ...channelAvailability,
+            };
+        }
+        await itemRef.update(writePayload);
     }
 
     const targetItem = {
@@ -752,54 +848,67 @@ async function handleSyncMenuItemToAggregators(request) {
         sku: sku,
         channelPrices: mergedPrices,
         channelAvailability: mergedAvail,
-        isAvailable: mergedAvail.pos !== false || mergedAvail.web !== false,
+        isAvailable: derivedMasterAvail,
     };
 
     const targetAggregators = Array.isArray(aggregatorIds) && aggregatorIds.length > 0
         ? aggregatorIds
         : ["talabat", "keeta", "snoonu"];
 
+    const isPricePush = hasPricePayload;
+
     // 3. Concurrently execute sync tasks with Promise.allSettled (Isolated Failure Blast Radius)
-    const syncTasks = targetAggregators.map(async (aggId) => {
+    const syncTasks = targetAggregators.map(async (rawAggId) => {
+        const aggId = String(rawAggId || "").trim().toLowerCase();
         try {
             if (aggId === "keeta") {
                 const config = await _loadAggregatorBySource("keeta");
                 if (config) {
                     const orderApi = config.orderApiConfig || {};
-                    const shopId = (branchId && orderApi.branchStoreIds?.[branchId]) || orderApi.storeId;
+                    const shopId = (branchKey && orderApi.branchStoreIds?.[branchKey]) || orderApi.storeId;
                     if (orderApi.enabled && orderApi.apiKey && orderApi.apiSecret && shopId) {
-                        const res = await pushKeetaCatalog({
-                            apiKey: orderApi.apiKey,
-                            apiSecret: orderApi.apiSecret,
-                            storeId: shopId,
-                            menuItems: [targetItem],
-                            categories: [],
-                            branchId,
-                            environment: orderApi.environment || "sandbox",
-                            baseUrlOverride: orderApi.baseUrl || "",
-                            apiProfile: orderApi.apiProfile || "",
-                        });
-                        await _writeSyncLog("keeta", "sync_menu_item", branchId || "all", res, initiatedBy);
-                        return { success: true, aggregator: "keeta", ...res };
-                    } else {
-                        return {
-                            success: false,
-                            aggregator: "keeta",
-                            configured: false,
-                            message: "Keeta API credentials or Shop ID not configured in settings",
-                        };
+                        const res = isPricePush
+                            ? await pushKeetaCatalog({
+                                apiKey: orderApi.apiKey,
+                                apiSecret: orderApi.apiSecret,
+                                storeId: shopId,
+                                menuItems: [targetItem],
+                                categories: [],
+                                branchId: branchKey,
+                                environment: orderApi.environment || "sandbox",
+                                baseUrlOverride: orderApi.baseUrl || "",
+                                apiProfile: orderApi.apiProfile || "",
+                            })
+                            : await syncKeetaItemAvailability({
+                                apiKey: orderApi.apiKey,
+                                apiSecret: orderApi.apiSecret,
+                                storeId: shopId,
+                                skuId: sku,
+                                isAvailable: mergedAvail.keeta !== false,
+                                environment: orderApi.environment || "sandbox",
+                                baseUrlOverride: orderApi.baseUrl || "",
+                                apiProfile: orderApi.apiProfile || "",
+                            });
+                        await _writeSyncLog("keeta", isPricePush ? "sync_menu_item" : "sync_item_86", branchKey || "all", res, initiatedBy);
+                        return { ...res, aggregator: "keeta", branchId: branchKey || "all" };
                     }
+                    return {
+                        success: false,
+                        aggregator: "keeta",
+                        branchId: branchKey || "all",
+                        configured: false,
+                        message: "Keeta API credentials or Shop ID not configured in settings",
+                    };
                 }
-                return { success: false, aggregator: "keeta", configured: false, message: "Keeta configuration not found" };
+                return { success: false, aggregator: "keeta", branchId: branchKey || "all", configured: false, message: "Keeta configuration not found" };
             }
 
             if (aggId === "talabat") {
                 const config = await _loadAggregatorBySource("talabat");
                 if (config) {
                     const orderApi = config.orderApiConfig || {};
-                    const vendorId = (branchId && orderApi.branchStoreIds?.[branchId]) || orderApi.storeId;
+                    const vendorId = (branchKey && orderApi.branchStoreIds?.[branchKey]) || orderApi.storeId;
                     if (orderApi.enabled && orderApi.apiKey && orderApi.apiSecret && vendorId) {
-                        // Sync live 86 availability via item availability API (never overwrite full catalog with categories: [])
                         const isAvail = mergedAvail.talabat !== false;
                         const availRes = await syncTalabatItemAvailability({
                             apiKey: orderApi.apiKey,
@@ -815,7 +924,7 @@ async function handleSyncMenuItemToAggregators(request) {
                         });
 
                         let res = availRes;
-                        if (channelPrices) {
+                        if (isPricePush) {
                             const [allItemsSnap, catsSnap] = await Promise.all([
                                 db.collection("menu_items").get(),
                                 db.collection("menu_categories").get(),
@@ -829,57 +938,81 @@ async function handleSyncMenuItemToAggregators(request) {
                                 vendorId: vendorId,
                                 menuItems: allItems,
                                 categories,
-                                branchId,
+                                branchId: branchKey,
                                 environment: orderApi.environment || "sandbox",
                                 baseUrlOverride: orderApi.baseUrl || "",
                                 authMode: orderApi.authMode || "",
                             });
                         }
-                        await _writeSyncLog("talabat", "sync_menu_item", branchId || "all", res, initiatedBy);
-                        return { success: true, aggregator: "talabat", ...res };
-                    } else {
-                        return {
-                            success: false,
-                            aggregator: "talabat",
-                            configured: false,
-                            message: "Talabat API credentials or Vendor ID not configured in settings",
-                        };
+                        await _writeSyncLog("talabat", isPricePush ? "sync_menu_item" : "sync_item_86", branchKey || "all", res, initiatedBy);
+                        return { ...res, aggregator: "talabat", branchId: branchKey || "all" };
                     }
+                    return {
+                        success: false,
+                        aggregator: "talabat",
+                        branchId: branchKey || "all",
+                        configured: false,
+                        message: "Talabat API credentials or Vendor ID not configured in settings",
+                    };
                 }
-                return { success: false, aggregator: "talabat", configured: false, message: "Talabat configuration not found" };
+                return { success: false, aggregator: "talabat", branchId: branchKey || "all", configured: false, message: "Talabat configuration not found" };
             }
 
             if (aggId === "snoonu") {
                 const config = await _loadAggregatorBySource("snoonu");
                 if (config) {
                     const orderApi = config.orderApiConfig || {};
-                    const merchantId = (branchId && orderApi.branchStoreIds?.[branchId]) || orderApi.storeId;
-                    if (orderApi.enabled && orderApi.apiKey && merchantId) {
+                    const merchantId = (branchKey && orderApi.branchStoreIds?.[branchKey]) || orderApi.storeId;
+                    if (orderApi.enabled && orderApi.apiKey && merchantId && isPricePush) {
                         const res = await pushSnoonuCatalog({
                             apiKey: orderApi.apiKey,
                             storeId: merchantId,
                             menuItems: [targetItem],
                             categories: [],
-                            branchId,
+                            branchId: branchKey,
                             environment: orderApi.environment || "sandbox",
                             baseUrlOverride: orderApi.baseUrl || "",
                         });
-                        await _writeSyncLog("snoonu", "sync_menu_item", branchId || "all", res, initiatedBy);
-                        return { success: true, aggregator: "snoonu", ...res };
-                    } else {
-                        return {
-                            success: true,
-                            aggregator: "snoonu",
-                            configured: false,
-                            manualActionRequired: true,
-                            message: "Snoonu direct API credentials not yet configured in settings. Saved in database for POS & Web.",
-                        };
+                        await _writeSyncLog("snoonu", "sync_menu_item", branchKey || "all", res, initiatedBy);
+                        return { ...res, aggregator: "snoonu", branchId: branchKey || "all" };
                     }
+                    const stubRes = await syncSnoonuItemAvailability({
+                        itemId: sku,
+                        merchantId: merchantId || "",
+                        isAvailable: mergedAvail.snoonu !== false,
+                    });
+                    await _writeSyncLog("snoonu", isPricePush ? "sync_menu_item" : "sync_item_86", branchKey || "all", stubRes, initiatedBy);
+                    return {
+                        ...stubRes,
+                        aggregator: "snoonu",
+                        branchId: branchKey || "all",
+                        message: isPricePush
+                            ? "Snoonu direct API credentials not configured. Saved in database for POS & Web; update Snoonu Merchant Portal manually."
+                            : stubRes.message,
+                    };
                 }
-                return { success: false, aggregator: "snoonu", configured: false, message: "Snoonu configuration not found" };
+                return { success: false, aggregator: "snoonu", branchId: branchKey || "all", configured: false, message: "Snoonu configuration not found" };
             }
 
-            return { success: false, aggregator: aggId, error: "Unsupported aggregator" };
+            if (aggId === "rafeeq") {
+                return {
+                    success: false,
+                    aggregator: "rafeeq",
+                    branchId: branchKey || "all",
+                    configured: false,
+                    manualActionRequired: false,
+                    message: "Rafeeq is last-mile dispatch only; catalog sync is not applicable.",
+                };
+            }
+
+            return {
+                success: false,
+                aggregator: aggId,
+                branchId: branchKey || "all",
+                configured: false,
+                manualActionRequired: true,
+                message: `Automated catalog sync is not configured for ${aggId}. Changes are saved in database for POS & Web.`,
+            };
         } catch (err) {
             const errRes = {
                 success: false,

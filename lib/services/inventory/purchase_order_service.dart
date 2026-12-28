@@ -1409,17 +1409,19 @@ class PurchaseOrderService {
             ((ing['costPerUnit'] as num?)?.toDouble() ?? 0.0);
         // Weighted Average Cost (WAC) so a small receipt at a different price
         // never wipes out the cost basis of existing on-hand stock.
+        final double positiveCurrent = current > 0 ? current : 0.0;
         final double weightedUnitCost = stockUnitCost > 0
-            ? (current > 0 && currentCost > 0
+            ? (positiveCurrent > 0 && currentCost > 0 && newStock > 0
                 ? double.parse(
-                    (((current * currentCost) + (stockDeltaQty * stockUnitCost)) /
-                            newStock)
-                        .toStringAsFixed(4),
+                    (((positiveCurrent * currentCost) +
+                                (stockDeltaQty * stockUnitCost)) /
+                            (positiveCurrent + stockDeltaQty))
+                        .toStringAsFixed(6),
                   )
                 : stockUnitCost)
             : currentCost;
         runningPoCost[ingredientId] = weightedUnitCost;
-        if (weightedUnitCost > 0 && (currentCost - weightedUnitCost).abs() > 0.0001) {
+        if (weightedUnitCost > 0 && (currentCost - weightedUnitCost).abs() > 0.000001) {
           costChangedIngredientIds.add(ingredientId);
         }
 
@@ -2250,17 +2252,19 @@ class PurchaseOrderService {
         final currentCost = runningCost[ingredientId] ??
             ((ing['costPerUnit'] as num?)?.toDouble() ?? 0.0);
         // Weighted Average Cost (WAC) so a small receipt never wipes out existing cost basis.
+        final double positiveCurrent = current > 0 ? current : 0.0;
         final double weightedUnitCost = stockUnitCost > 0
-            ? (current > 0 && currentCost > 0 && newStock > 0
+            ? (positiveCurrent > 0 && currentCost > 0 && newStock > 0
                 ? double.parse(
-                    (((current * currentCost) + (stockQty * stockUnitCost)) /
-                            newStock)
-                        .toStringAsFixed(4),
+                    (((positiveCurrent * currentCost) +
+                                (stockQty * stockUnitCost)) /
+                            (positiveCurrent + stockQty))
+                        .toStringAsFixed(6),
                   )
                 : stockUnitCost)
             : currentCost;
         runningCost[ingredientId] = weightedUnitCost;
-        if (weightedUnitCost > 0 && (currentCost - weightedUnitCost).abs() > 0.0001) {
+        if (weightedUnitCost > 0 && (currentCost - weightedUnitCost).abs() > 0.000001) {
           directCostChangedIngredientIds.add(ingredientId);
         }
 

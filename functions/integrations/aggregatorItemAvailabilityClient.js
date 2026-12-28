@@ -182,7 +182,8 @@ async function syncSnoonuItemAvailability({
     const targetItemId = toStr(itemId);
     logger.info(`[SnoonuItem86] Item 86 status logged for item ${targetItemId} (available=${isAvailable}). Snoonu automated item availability API is not available.`);
     return {
-        success: true,
+        success: false,
+        configured: false,
         aggregator: "snoonu",
         storeId: merchantId,
         itemId: targetItemId,
@@ -201,7 +202,8 @@ async function syncRafeeqItemAvailability({
     isAvailable,
 }) {
     return {
-        success: true,
+        success: false,
+        configured: false,
         aggregator: "rafeeq",
         itemId: toStr(itemId),
         isAvailable: Boolean(isAvailable),

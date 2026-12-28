@@ -27,7 +27,10 @@ import '../../services/inventory/menu_item_stock_assessment_service.dart';
 import '../../services/inventory/out_of_stock_resolver.dart';
 import '../../services/upload/image_upload_service.dart';
 import '../../utils/currency_formatter.dart';
+import '../../constants.dart';
+import '../../services/pos/pos_order_lifecycle.dart';
 import '../../services/aggregators/aggregator_controls_service.dart';
+import '../../services/aggregators/aggregator_service.dart';
 
 // ─── Desktop Numpad & Keyboard Intents ──────────────────────────────────────
 class SaveDishIntent extends Intent {
@@ -142,9 +145,23 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   Timer? _confirm86Timer;
 
   late Map<String, bool> _channelAvailability;
+  Map<String, bool> _initialChannelAvailability = const {};
+  Map<String, bool>? _channelAvailSnapshotBeforeMasterOff;
+  bool _initialIsOutOfStock = false;
   bool _isLiveSyncingChannels = false;
   bool _isSyncingPrices = false;
+  bool _salesTruncated = false;
+  int _unconvertibleUnitCount = 0;
+  final ScrollController _leftScrollController = ScrollController();
+  final ScrollController _rightScrollController = ScrollController();
   final AggregatorControlsService _aggregatorControlsService = AggregatorControlsService();
+  final AggregatorService _aggregatorService = AggregatorService();
+  List<AggregatorConfig> _aggregatorConfigs = const [];
+  bool _loadingAggregatorConfigs = false;
+  final Map<String, TextEditingController> _extraChannelPriceControllers = {};
+  final Map<String, TextEditingController> _channelCommissionControllers = {};
+  Map<String, dynamic> _initialChannelCommissions = const {};
+  bool _showDishCommissionOverrides = false;
 
   // Memory-safe controller maps
   final Map<int, TextEditingController> _ingredientQtyControllers = {};
@@ -252,49 +269,72 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
   Future<void> _fetchWeeklySales() async {
     if (widget.doc == null) return;
-    setState(() => _isLoadingSales = true);
+    setState(() {
+      _isLoadingSales = true;
+      _salesTruncated = false;
+    });
     try {
       final now = TimeUtils.nowQatar();
-      // start of day 6 days ago
-      final weekAgoDate = now.subtract(const Duration(days: 6));
-      final weekAgo =
-          DateTime(weekAgoDate.year, weekAgoDate.month, weekAgoDate.day);
+      final todayStart = TimeUtils.startOfRestaurantDay(now);
+      final weekAgoStart = todayStart.subtract(const Duration(days: 6));
+      final filter = context.read<BranchFilterService>();
+      final selectedBranch = filter.selectedBranchId;
+      final useBranchFilter = selectedBranch != null &&
+          selectedBranch.isNotEmpty &&
+          selectedBranch != BranchFilterService.allBranchesValue;
 
-      final snap = await FirebaseFirestore.instance
-          .collection('orders')
+      Query<Map<String, dynamic>> query = FirebaseFirestore.instance
+          .collection(AppConstants.collectionOrders)
           .where('timestamp',
-              isGreaterThanOrEqualTo: Timestamp.fromDate(weekAgo))
-          .limit(2000) // Safety net: cap weekly sales query
-          .get();
+              isGreaterThanOrEqualTo: Timestamp.fromDate(weekAgoStart));
+      if (useBranchFilter) {
+        query = query.where('branchIds', arrayContains: selectedBranch);
+      }
+      final snap = await query.limit(2000).get();
 
+      final targetId = widget.doc!.id;
       final sales = List.filled(7, 0.0);
-      for (var doc in snap.docs) {
+      for (final doc in snap.docs) {
         final data = doc.data();
-        final items = data['items'] as List<dynamic>? ?? [];
-        final rawTimestamp = data['timestamp'];
+        if (PosOrderLifecycle.isCancelled(data)) continue;
+        final rawStatus = (data['status'] ?? '').toString().trim().toLowerCase();
+        if (rawStatus == AppConstants.statusRefunded ||
+            rawStatus == 'void' ||
+            rawStatus == 'voided') {
+          continue;
+        }
+        final rawTimestamp = data['timestamp'] ?? data['createdAt'];
         final createdAt = rawTimestamp is Timestamp
             ? TimeUtils.getRestaurantTime(rawTimestamp.toDate())
             : rawTimestamp is DateTime
                 ? TimeUtils.getRestaurantTime(rawTimestamp)
                 : null;
         if (createdAt == null) continue;
-        final daysAgo = TimeUtils.startOfRestaurantDay(now)
-            .difference(TimeUtils.startOfRestaurantDay(createdAt))
-            .inDays;
+        final daysAgo =
+            todayStart.difference(TimeUtils.startOfRestaurantDay(createdAt)).inDays;
+        if (daysAgo < 0 || daysAgo >= 7) continue;
 
-        if (daysAgo >= 0 && daysAgo < 7) {
-          for (var item in items) {
-            if (item['menuItemId'] == widget.doc!.id) {
-              final qty = (item['quantity'] as num?)?.toDouble() ?? 1.0;
-              final idx = 6 - daysAgo; // 6 is today, 0 is 6 days ago
-              sales[idx] += qty;
-            }
-          }
+        final rawItems = data['items'];
+        if (rawItems is! Iterable) continue;
+        for (final rawItem in rawItems) {
+          if (rawItem is! Map) continue;
+          final item = Map<String, dynamic>.from(rawItem);
+          if (PosOrderLifecycle.isItemCancelled(item)) continue;
+          final itemId =
+              (item['menuItemId'] ?? item['productId'] ?? item['itemId'] ?? '')
+                  .toString()
+                  .trim();
+          if (itemId != targetId) continue;
+          final qty = _safeDouble(item['quantity']) ?? 1.0;
+          if (qty <= 0) continue;
+          final idx = 6 - daysAgo;
+          sales[idx] += qty;
         }
       }
       if (mounted) {
         setState(() {
           _weeklySalesData = sales;
+          _salesTruncated = snap.docs.length >= 2000;
         });
       }
     } catch (e) {
@@ -302,6 +342,86 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     } finally {
       if (mounted) setState(() => _isLoadingSales = false);
     }
+  }
+
+  static double? _safeDouble(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is num) {
+      final v = raw.toDouble();
+      return v.isFinite ? v : null;
+    }
+    if (raw is String) {
+      final v = double.tryParse(raw.replaceAll(',', '').trim());
+      return (v != null && v.isFinite) ? v : null;
+    }
+    return null;
+  }
+
+  static Map<String, dynamic> _safeMap(dynamic raw) {
+    if (raw is Map<String, dynamic>) return raw;
+    if (raw is Map) {
+      return raw.map((k, v) => MapEntry(k.toString(), v));
+    }
+    return <String, dynamic>{};
+  }
+
+  String get _currencyCode => CurrencyFormatter.defaultSymbol.trim();
+
+  String get _currencyPrefix => CurrencyFormatter.defaultSymbol;
+
+  /// Effective active selling price (respects a non-expired positive discount).
+  double get _effectiveSellingPrice {
+    final base = _safeDouble(_priceController.text) ?? 0.0;
+    final disc = _safeDouble(_discountedPriceController.text);
+    if (disc != null && disc > 0 && base > 0 && disc < base) {
+      final now = TimeUtils.nowQatar();
+      final today = DateTime(now.year, now.month, now.day);
+      if (_discountExpiryDate == null || !_discountExpiryDate!.isBefore(today)) {
+        return disc;
+      }
+    }
+    return base;
+  }
+
+  /// Single shared margin classification used by both sticky footer and sidebar.
+  ({double foodCostPct, double marginPct, String label, Color color, IconData icon})
+      _classifyMargin(double sellingPrice, double cost) {
+    if (sellingPrice <= 0 || cost <= 0) {
+      return (
+        foodCostPct: 0.0,
+        marginPct: sellingPrice > 0 ? 100.0 : 0.0,
+        label: 'No Recipe',
+        color: Colors.grey,
+        icon: Icons.remove_rounded,
+      );
+    }
+    final fc = (cost / sellingPrice) * 100;
+    final margin = ((sellingPrice - cost) / sellingPrice) * 100;
+    if (fc <= 28) {
+      return (
+        foodCostPct: fc,
+        marginPct: margin,
+        label: 'Optimal',
+        color: Colors.green.shade700,
+        icon: Icons.trending_up_rounded,
+      );
+    }
+    if (fc <= 35) {
+      return (
+        foodCostPct: fc,
+        marginPct: margin,
+        label: 'Healthy',
+        color: Colors.teal.shade700,
+        icon: Icons.trending_flat_rounded,
+      );
+    }
+    return (
+      foodCostPct: fc,
+      marginPct: margin,
+      label: 'High FC',
+      color: Colors.red.shade700,
+      icon: Icons.trending_down_rounded,
+    );
   }
 
   // Keep original data for diff detection
@@ -377,32 +497,26 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     _sortOrderController.addListener(_markDirty);
     _caloriesController.addListener(_markDirty);
 
-    final channelPricesData = data['channelPrices'] as Map<String, dynamic>? ?? {};
-    _talabatPriceController = TextEditingController(
-      text: (channelPricesData['talabat'] != null && (channelPricesData['talabat'] as num) > 0)
-          ? channelPricesData['talabat'].toString()
-          : '',
-    );
-    _keetaPriceController = TextEditingController(
-      text: (channelPricesData['keeta'] != null && (channelPricesData['keeta'] as num) > 0)
-          ? channelPricesData['keeta'].toString()
-          : '',
-    );
-    _snoonuPriceController = TextEditingController(
-      text: (channelPricesData['snoonu'] != null && (channelPricesData['snoonu'] as num) > 0)
-          ? channelPricesData['snoonu'].toString()
-          : '',
-    );
-    _webPriceController = TextEditingController(
-      text: (channelPricesData['web'] != null && (channelPricesData['web'] as num) > 0)
-          ? channelPricesData['web'].toString()
-          : '',
-    );
-    _posPriceController = TextEditingController(
-      text: (channelPricesData['pos'] != null && (channelPricesData['pos'] as num) > 0)
-          ? channelPricesData['pos'].toString()
-          : '',
-    );
+    final channelPricesData = _safeMap(data['channelPrices']);
+    final rawChannelCommissions = data['channelCommissions'];
+    _initialChannelCommissions = rawChannelCommissions is Map
+        ? Map<String, dynamic>.from(_safeMap(rawChannelCommissions))
+        : <String, dynamic>{};
+    _showDishCommissionOverrides = _initialChannelCommissions.isNotEmpty;
+    String priceText(dynamic raw) {
+      final parsed = _safeDouble(raw);
+      return (parsed != null && parsed > 0) ? parsed.toString() : '';
+    }
+    _talabatPriceController =
+        TextEditingController(text: priceText(channelPricesData['talabat']));
+    _keetaPriceController =
+        TextEditingController(text: priceText(channelPricesData['keeta']));
+    _snoonuPriceController =
+        TextEditingController(text: priceText(channelPricesData['snoonu']));
+    _webPriceController =
+        TextEditingController(text: priceText(channelPricesData['web']));
+    _posPriceController =
+        TextEditingController(text: priceText(channelPricesData['pos']));
     _aggregatorMarkupPercentController = TextEditingController();
 
     _talabatPriceController.addListener(_markDirty);
@@ -415,6 +529,27 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     _webPriceController.addListener(_onPriceChanged);
     _posPriceController.addListener(_markDirty);
     _posPriceController.addListener(_onPriceChanged);
+
+    // Seed controllers for any non-default channelPrices / channelCommissions
+    // already stored on this dish (e.g. rafeeq, sendit, custom aggregators).
+    channelPricesData.forEach((rawKey, rawVal) {
+      final key = rawKey.toString().trim().toLowerCase();
+      if (const {'talabat', 'keeta', 'snoonu', 'web', 'pos'}.contains(key)) {
+        return;
+      }
+      final parsed = (rawVal is num)
+          ? rawVal.toDouble()
+          : double.tryParse(rawVal?.toString() ?? '');
+      if (parsed != null && parsed > 0) {
+        _ensureExtraChannelPriceController(key, initialValue: parsed.toString());
+      }
+    });
+    for (final key in {'talabat', 'keeta', 'snoonu'}) {
+      _ensureChannelCommissionController(key);
+    }
+    _initialChannelCommissions.forEach((rawKey, _) {
+      _ensureChannelCommissionController(rawKey.toString().trim().toLowerCase());
+    });
 
     // ── Initialize FocusNodes for Numpad & Keyboard Traversal ──
     _nameFocusNode = FocusNode();
@@ -438,15 +573,23 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       }
     });
 
-    final rawChannelAvail = data['channelAvailability'] as Map<String, dynamic>? ?? {};
-    final isBaseAvail = data['isAvailable'] ?? true;
+    final rawChannelAvail = _safeMap(data['channelAvailability']);
+    final isBaseAvail = data['isAvailable'] != false;
     _channelAvailability = {
-      'pos': rawChannelAvail['pos'] ?? isBaseAvail,
-      'web': rawChannelAvail['web'] ?? isBaseAvail,
-      'talabat': rawChannelAvail['talabat'] ?? isBaseAvail,
-      'keeta': rawChannelAvail['keeta'] ?? isBaseAvail,
-      'snoonu': rawChannelAvail['snoonu'] ?? isBaseAvail,
+      'pos': rawChannelAvail['pos'] is bool ? rawChannelAvail['pos'] as bool : isBaseAvail,
+      'kiosk': rawChannelAvail['kiosk'] is bool ? rawChannelAvail['kiosk'] as bool : isBaseAvail,
+      'web': rawChannelAvail['web'] is bool ? rawChannelAvail['web'] as bool : isBaseAvail,
+      'talabat': rawChannelAvail['talabat'] is bool ? rawChannelAvail['talabat'] as bool : isBaseAvail,
+      'keeta': rawChannelAvail['keeta'] is bool ? rawChannelAvail['keeta'] as bool : isBaseAvail,
+      'snoonu': rawChannelAvail['snoonu'] is bool ? rawChannelAvail['snoonu'] as bool : isBaseAvail,
     };
+    rawChannelAvail.forEach((key, val) {
+      final clean = key.trim().toLowerCase();
+      if (clean.isNotEmpty && !_channelAvailability.containsKey(clean) && val is bool) {
+        _channelAvailability[clean] = val;
+      }
+    });
+    _initialChannelAvailability = Map<String, bool>.from(_channelAvailability);
 
     final expiryTimestamp = data['discountExpiryDate'] as Timestamp?;
     _discountExpiryDate = expiryTimestamp?.toDate();
@@ -472,6 +615,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       }
     }
     _linkedAllergens = List<String>.from(data['allergenWarnings'] ?? []);
+    unawaited(_loadAggregatorConfigs());
 
     final rawVariants = data['variants'] ??
         data['addons'] ??
@@ -571,6 +715,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     }
 
     // Load existing recipe link
+    _initialIsOutOfStock = _isOutOfStock;
     _linkedRecipeId = data['recipeId'] as String?;
 
     if (_menuInventoryIntegrationEnabled) {
@@ -756,6 +901,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
     final Map<String, double> requiredByIngredient = {};
     final Map<String, IngredientModel> ingredientLookup = {};
+    int unconvertibleCount = 0;
 
     for (final line in _ingredientLines) {
       if (line.ingredientId.isEmpty) continue;
@@ -769,14 +915,20 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       final ingUnit = ingredient.unit.trim();
       if (lineUnit.isNotEmpty && ingUnit.isNotEmpty && lineUnit != ingUnit) {
         final converted = IngredientService.convertUnit(qty, lineUnit, ingUnit);
-        if (converted == null) continue;
+        if (converted == null) {
+          unconvertibleCount++;
+          continue;
+        }
         qty = converted;
       }
-      final rawYield = ingredient.yieldPercent;
+      final rawYield = line.yieldPercent ?? ingredient.yieldPercent;
       final effectiveYield =
-          (rawYield > 0 && rawYield <= 100) ? rawYield / 100.0 : 1.0;
+          (rawYield.isFinite && rawYield > 0 && rawYield <= 100)
+              ? rawYield / 100.0
+              : 1.0;
       final grossQty = qty / effectiveYield;
-      cost += ingredient.costPerUnit * grossQty;
+      final unitCost = ingredient.safeCostPerUnit;
+      cost += unitCost * grossQty;
 
       if (grossQty > 0) {
         requiredByIngredient[ingredient.id] =
@@ -790,8 +942,11 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       final grossQty = entry.value;
       final filter = context.read<BranchFilterService>();
       final activeBranch = filter.selectedBranchId;
+      final hasSpecificBranch = activeBranch != null &&
+          activeBranch.isNotEmpty &&
+          activeBranch != BranchFilterService.allBranchesValue;
       double availableStock;
-      if (activeBranch != null && activeBranch.isNotEmpty) {
+      if (hasSpecificBranch) {
         availableStock = ingredient.getAvailable(activeBranch);
       } else if (_selectedBranchIds.isNotEmpty) {
         // Bottleneck across selected branches to avoid false pooled stock
@@ -804,7 +959,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       } else {
         availableStock = ingredient.currentStock;
       }
-      final possible = (availableStock / grossQty).floor();
+      final safeStock = availableStock.isFinite ? availableStock : 0.0;
+      final possible = safeStock > 0 ? (safeStock / grossQty).floor() : 0;
       final statusColor = possible <= 0
           ? Colors.red
           : possible < 10
@@ -813,7 +969,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
       forecastRows.add({
         'name': ingredient.name,
-        'stock': availableStock,
+        'stock': safeStock,
         'unit': ingredient.unit,
         'possible': possible,
         'statusColor': statusColor,
@@ -826,7 +982,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     }
     setState(() {
       _liveRecipeCost = cost;
-      final currentPrice = double.tryParse(_priceController.text) ?? 0.0;
+      _unconvertibleUnitCount = unconvertibleCount;
+      final currentPrice = _safeDouble(_priceController.text) ?? 0.0;
       _foodCostPct =
           (currentPrice > 0 && cost > 0) ? (cost / currentPrice) * 100 : 0.0;
       _cachedForecastRows = forecastRows;
@@ -958,6 +1115,18 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     _webPriceController.dispose();
     _posPriceController.dispose();
     _aggregatorMarkupPercentController.dispose();
+    for (final ctrl in _extraChannelPriceControllers.values) {
+      ctrl.removeListener(_markDirty);
+      ctrl.removeListener(_onPriceChanged);
+      ctrl.dispose();
+    }
+    _extraChannelPriceControllers.clear();
+    for (final ctrl in _channelCommissionControllers.values) {
+      ctrl.removeListener(_markDirty);
+      ctrl.removeListener(_onPriceChanged);
+      ctrl.dispose();
+    }
+    _channelCommissionControllers.clear();
 
     // ── Dispose FocusNodes & Timers ──
     _nameFocusNode.dispose();
@@ -974,6 +1143,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     _variantDeleteTimer?.cancel();
     _ingredientDeleteTimer?.cancel();
     _confirm86Timer?.cancel();
+    _leftScrollController.dispose();
+    _rightScrollController.dispose();
 
     for (var controller in _ingredientQtyControllers.values) {
       controller.dispose();
@@ -1085,22 +1256,16 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       changes.add('Allergens');
     }
 
-    // Channel prices
-    final oldChannelPrices = Map<String, dynamic>.from(_originalData['channelPrices'] ?? {});
-    final currentChannelPrices = <String, double>{};
-    final tP = double.tryParse(_talabatPriceController.text.trim());
-    if (tP != null && tP > 0) currentChannelPrices['talabat'] = tP;
-    final kP = double.tryParse(_keetaPriceController.text.trim());
-    if (kP != null && kP > 0) currentChannelPrices['keeta'] = kP;
-    final sP = double.tryParse(_snoonuPriceController.text.trim());
-    if (sP != null && sP > 0) currentChannelPrices['snoonu'] = sP;
-    final wP = double.tryParse(_webPriceController.text.trim());
-    if (wP != null && wP > 0) currentChannelPrices['web'] = wP;
-    final pP = double.tryParse(_posPriceController.text.trim());
-    if (pP != null && pP > 0) currentChannelPrices['pos'] = pP;
+    // Channel prices & optional per-dish commission overrides
+    final oldChannelPrices = _safeMap(_originalData['channelPrices']);
+    final currentChannelPrices = _collectChannelPricesMap();
     bool channelPriceDiff = false;
-    for (final k in {'talabat', 'keeta', 'snoonu', 'web', 'pos'}) {
-      final oldVal = (oldChannelPrices[k] as num?)?.toDouble() ?? 0.0;
+    final allPriceKeys = <String>{
+      ...oldChannelPrices.keys.map((k) => k.toString().trim().toLowerCase()),
+      ...currentChannelPrices.keys,
+    };
+    for (final k in allPriceKeys) {
+      final oldVal = _safeDouble(oldChannelPrices[k]) ?? 0.0;
       final newVal = currentChannelPrices[k] ?? 0.0;
       if ((oldVal - newVal).abs() > 0.001) {
         channelPriceDiff = true;
@@ -1108,6 +1273,41 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       }
     }
     if (channelPriceDiff) changes.add('Aggregator Prices');
+
+    // Channel availability (86 flags) & manual stock toggle
+    bool channelAvailDiff = false;
+    final allAvailKeys = <String>{
+      ..._initialChannelAvailability.keys,
+      ..._channelAvailability.keys,
+    };
+    for (final k in allAvailKeys) {
+      if ((_initialChannelAvailability[k] ?? true) !=
+          (_channelAvailability[k] ?? true)) {
+        channelAvailDiff = true;
+        break;
+      }
+    }
+    if (channelAvailDiff) changes.add('Channel Availability');
+    if (_isOutOfStock != _initialIsOutOfStock) {
+      changes.add('Out of Stock');
+    }
+
+    final currentCommissions = _collectChannelCommissionsMap();
+    final allCommKeys = <String>{
+      ..._initialChannelCommissions.keys.map((k) => k.toString().trim().toLowerCase()),
+      ...currentCommissions.keys,
+    };
+    bool commDiff = false;
+    for (final k in allCommKeys) {
+      final oldVal = _safeDouble(_initialChannelCommissions[k]);
+      final newVal = currentCommissions[k];
+      if ((oldVal == null) != (newVal == null) ||
+          (oldVal != null && newVal != null && (oldVal - newVal).abs() > 0.001)) {
+        commDiff = true;
+        break;
+      }
+    }
+    if (commDiff) changes.add('Channel Commissions');
 
     // Variants
     final oldVariants = _originalData['variants'] as Map? ?? {};
@@ -1215,18 +1415,9 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     final double? discountedPrice =
         double.tryParse(_discountedPriceController.text);
 
-    // Build channel prices map
-    final Map<String, dynamic> channelPricesMap = {};
-    final tPrice = double.tryParse(_talabatPriceController.text.trim());
-    if (tPrice != null && tPrice > 0) channelPricesMap['talabat'] = tPrice;
-    final kPrice = double.tryParse(_keetaPriceController.text.trim());
-    if (kPrice != null && kPrice > 0) channelPricesMap['keeta'] = kPrice;
-    final sPrice = double.tryParse(_snoonuPriceController.text.trim());
-    if (sPrice != null && sPrice > 0) channelPricesMap['snoonu'] = sPrice;
-    final wPrice = double.tryParse(_webPriceController.text.trim());
-    if (wPrice != null && wPrice > 0) channelPricesMap['web'] = wPrice;
-    final pPrice = double.tryParse(_posPriceController.text.trim());
-    if (pPrice != null && pPrice > 0) channelPricesMap['pos'] = pPrice;
+    // Build channel prices & optional per-dish commission overrides maps
+    final Map<String, dynamic> channelPricesMap = _collectChannelPricesMap();
+    final Map<String, dynamic> channelCommissionsMap = _collectChannelCommissionsMap();
 
     final data = {
       'name': _nameController.text.trim(),
@@ -1244,7 +1435,12 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       'sortOrder': int.tryParse(_sortOrderController.text) ?? 0,
       'isAvailable': _isAvailable,
       'channelAvailability': _channelAvailability,
-      'channelPrices': channelPricesMap.isNotEmpty ? channelPricesMap : null,
+      'channelPrices': channelPricesMap.isNotEmpty
+          ? channelPricesMap
+          : (_isEdit ? FieldValue.delete() : null),
+      'channelCommissions': channelCommissionsMap.isNotEmpty
+          ? channelCommissionsMap
+          : (_isEdit ? FieldValue.delete() : null),
       'isPopular': _isPopular,
       'isVeg': _isVeg,
       'calories': int.tryParse(_caloriesController.text.trim()),
@@ -1501,27 +1697,83 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
         });
       }
 
+      List<dynamic> postSaveSyncResults = const [];
+      bool postSaveSyncHadError = false;
+      String? postSaveSyncErrorMsg;
       if (pushToAggregators) {
+        final targetBranches = _resolveSyncTargetBranches(
+          userScope,
+          branchIdsToSave,
+        );
+        final collected = <dynamic>[];
         try {
-          final filterService = context.read<BranchFilterService>();
-          final effBranch = filterService.effectiveSelectedBranchId(userScope.branchIds) ??
-              (branchIdsToSave.isNotEmpty ? branchIdsToSave.first : '');
-          await _aggregatorControlsService.syncMenuItemToAggregators(
-            itemId: docId,
-            branchId: effBranch,
-            channelPrices: channelPricesMap,
-            channelAvailability: _channelAvailability,
-          );
+          for (final bid in targetBranches) {
+            final res = await _aggregatorControlsService.syncMenuItemToAggregators(
+              itemId: docId,
+              branchId: bid,
+              channelPrices: channelPricesMap,
+              replaceChannelPrices: true,
+              currency: _currencyCode,
+              channelAvailability: _channelAvailability,
+            );
+            final rawResults = res['results'];
+            if (rawResults is List) {
+              for (final entry in rawResults) {
+                if (entry is Map) {
+                  collected.add({
+                    ...Map<String, dynamic>.from(entry),
+                    'branchId': entry['branchId'] ?? bid,
+                  });
+                }
+              }
+            }
+          }
         } catch (e) {
-          debugPrint('[DishEditScreenLarge] Post-save aggregator sync warning: $e');
+          postSaveSyncHadError = true;
+          postSaveSyncErrorMsg = e.toString();
+        }
+        postSaveSyncResults = collected;
+      }
+
+      if (!mounted) return;
+      _originalData = Map<String, dynamic>.from(data);
+      _initialChannelAvailability = Map<String, bool>.from(_channelAvailability);
+      _initialChannelCommissions = Map<String, dynamic>.from(channelCommissionsMap);
+      _initialIsOutOfStock = _isOutOfStock;
+      _isDirty = false;
+
+      if (pushToAggregators) {
+        final hasIssues = postSaveSyncHadError ||
+            postSaveSyncResults.isEmpty ||
+            postSaveSyncResults.any((r) => r is Map && r['success'] != true);
+        if (hasIssues) {
+          await _showSyncResultsDialog(
+            title: postSaveSyncHadError
+                ? 'Saved — Aggregator Sync Incomplete'
+                : 'Saved — Aggregator Sync Results',
+            results: postSaveSyncHadError && postSaveSyncResults.isEmpty
+                ? [
+                    {
+                      'aggregator': 'Aggregators',
+                      'success': false,
+                      'configured': true,
+                      'error': postSaveSyncErrorMsg ?? 'Sync request failed',
+                    }
+                  ]
+                : postSaveSyncResults,
+            branchCount: _resolveSyncTargetBranches(userScope, branchIdsToSave).length,
+            isPricePush: true,
+          );
+          if (mounted) Navigator.of(context).pop();
+          return;
         }
       }
 
       _showSuccess(pushToAggregators
-          ? 'Menu item saved and pushed to connected aggregators!'
+          ? 'Dish saved and synced across connected aggregators.'
           : (_isEdit
-              ? 'Menu item updated successfully!'
-              : 'Menu item added successfully!'));
+              ? 'Dish updated successfully.'
+              : 'Dish created successfully.'));
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
       _showError('Error saving menu item: $e');
@@ -1939,7 +2191,9 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
         'name': '',
         'variantprice': 0.0,
       });
+      _isDirty = true;
     });
+    _markDirty();
   }
 
   Future<bool> _confirmDiscardIfNeeded() async {
@@ -1985,6 +2239,13 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
   Future<void> _handlePop() async {
     if (await _confirmDiscardIfNeeded()) {
+      // Clean up freshly uploaded image if the user discards without saving.
+      final tempUpload = _uploadedImageResult;
+      if (tempUpload != null &&
+          tempUpload.storagePath.startsWith('menu_items/') &&
+          tempUpload.downloadUrl != (_originalData['imageUrl'] ?? '').toString()) {
+        unawaited(_imageUploadService.deleteImageByPath(tempUpload.storagePath));
+      }
       if (mounted) Navigator.of(context).pop();
     }
   }
@@ -1996,7 +2257,11 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     _variantNameControllers.remove(varId)?.dispose();
     _variantPriceControllers.remove(varId)?.dispose();
     _variantIngredientQtyControllers.remove(varId)?.dispose();
-    setState(() => _variants.removeAt(index));
+    setState(() {
+      _variants.removeAt(index);
+      _isDirty = true;
+    });
+    _markDirty();
   }
 
   // ─── 2-Step Interaction Handlers (Ergonomic Touch Protection) ─────────────
@@ -2038,7 +2303,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     }
   }
 
-  void _handleToggle86All() {
+  Future<void> _handleToggle86All() async {
     final allAreOff = _channelAvailability.values.every((v) => !v);
     if (_confirm86Stage == 0) {
       setState(() => _confirm86Stage = allAreOff ? 2 : 1);
@@ -2046,26 +2311,54 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       _confirm86Timer = Timer(const Duration(seconds: 4), () {
         if (mounted) setState(() => _confirm86Stage = 0);
       });
-    } else {
-      _confirm86Timer?.cancel();
-      final enable = _confirm86Stage == 2;
-      setState(() {
-        _channelAvailability.updateAll((key, _) => enable);
-        _confirm86Stage = 0;
-        _isDirty = true;
-      });
-      _markDirty();
-      HapticFeedback.heavyImpact();
+      return;
+    }
+
+    _confirm86Timer?.cancel();
+    final enable = _confirm86Stage == 2;
+    setState(() {
+      _channelAvailability.updateAll((key, _) => enable);
+      _isAvailable = enable;
+      _confirm86Stage = 0;
+      _isDirty = true;
+    });
+    _markDirty();
+    HapticFeedback.mediumImpact();
+
+    final count = _channelAvailability.length;
+    if (!_isEdit || widget.doc == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(enable
-              ? 'All 5 channels restored to ACTIVE.'
-              : 'EMERGENCY 86: All 5 channels set to SOLD OUT!'),
-          backgroundColor:
-              enable ? Colors.green.shade800 : Colors.red.shade900,
-          duration: const Duration(seconds: 2),
+              ? 'All $count channels enabled locally — save the dish to apply.'
+              : 'All $count channels marked sold out locally — save the dish to apply.'),
+          backgroundColor: enable ? Colors.green.shade800 : Colors.grey.shade900,
+          duration: const Duration(seconds: 3),
         ),
       );
+      return;
+    }
+
+    // In edit mode, persist immediately & sync live so staff are never misled
+    // into thinking an emergency 86 happened when it only toggled local state.
+    try {
+      await FirebaseFirestore.instance
+          .collection(AppConstants.collectionMenuItems)
+          .doc(widget.doc!.id)
+          .update({
+        'channelAvailability': _channelAvailability,
+        'isAvailable': enable,
+        'lastUpdated': FieldValue.serverTimestamp(),
+        'lastUpdatedBy': context.read<UserScopeService>().userIdentifier,
+      });
+      _initialChannelAvailability = Map<String, bool>.from(_channelAvailability);
+      _originalData['channelAvailability'] = Map<String, bool>.from(_channelAvailability);
+      _originalData['isAvailable'] = enable;
+      if (mounted) {
+        await _sync86Now();
+      }
+    } catch (e) {
+      _showError('Could not update 86 status across channels: $e');
     }
   }
 
@@ -2146,10 +2439,14 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
               const SaveDishIntent(),
           LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.keyS):
               const SaveDishIntent(),
-          LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.keyP):
-              const PushAggregatorsIntent(),
-          LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.keyP):
-              const PushAggregatorsIntent(),
+          LogicalKeySet(
+              LogicalKeyboardKey.control,
+              LogicalKeyboardKey.shift,
+              LogicalKeyboardKey.keyP): const PushAggregatorsIntent(),
+          LogicalKeySet(
+              LogicalKeyboardKey.meta,
+              LogicalKeyboardKey.shift,
+              LogicalKeyboardKey.keyP): const PushAggregatorsIntent(),
           LogicalKeySet(LogicalKeyboardKey.alt, LogicalKeyboardKey.digit8):
               const Toggle86AllIntent(),
           LogicalKeySet(LogicalKeyboardKey.escape): const CancelOrPopIntent(),
@@ -2259,8 +2556,10 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                                 Expanded(
                                   flex: 58,
                                   child: Scrollbar(
+                                    controller: _leftScrollController,
                                     thumbVisibility: true,
                                     child: SingleChildScrollView(
+                                      controller: _leftScrollController,
                                       physics: const ClampingScrollPhysics(),
                                       padding: const EdgeInsets.only(right: 12, bottom: 20),
                                       child: leftCol,
@@ -2272,8 +2571,10 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                                 Expanded(
                                   flex: 42,
                                   child: Scrollbar(
+                                    controller: _rightScrollController,
                                     thumbVisibility: true,
                                     child: SingleChildScrollView(
+                                      controller: _rightScrollController,
                                       physics: const ClampingScrollPhysics(),
                                       padding: const EdgeInsets.only(left: 4, bottom: 20),
                                       child: rightCol,
@@ -2454,31 +2755,15 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     );
   }
 
-  // ─── STICKY DOCKED FOOTER (Real-time Ledger & Pinned Actions) ───────────────
+  // ─── STICKY DOCKED FOOTER (Clean ERP Financial Strip & Pinned Actions) ─────
   Widget _buildStickyDockedFooter() {
-    final basePrice = double.tryParse(_priceController.text.trim()) ?? 0.0;
-    final grossProfit = basePrice > 0
-        ? (basePrice - _liveRecipeCost).clamp(0.0, double.infinity)
+    final basePrice = _safeDouble(_priceController.text) ?? 0.0;
+    final effectivePrice = _effectiveSellingPrice;
+    final hasDiscount = effectivePrice > 0 && basePrice > 0 && effectivePrice < basePrice;
+    final grossProfit = effectivePrice > 0 && _liveRecipeCost > 0
+        ? (effectivePrice - _liveRecipeCost)
         : 0.0;
-    final foodCostRatio =
-        basePrice > 0 ? (_liveRecipeCost / basePrice) * 100 : 0.0;
-
-    Color marginColor;
-    String marginLabel;
-    if (foodCostRatio <= 0) {
-      marginColor = Colors.grey;
-      marginLabel = 'No Recipe Linked';
-    } else if (foodCostRatio <= 28) {
-      marginColor = Colors.green.shade700;
-      marginLabel = 'Optimal Margin';
-    } else if (foodCostRatio <= 35) {
-      marginColor = Colors.amber.shade800;
-      marginLabel = 'Target Margin';
-    } else {
-      marginColor = Colors.red.shade700;
-      marginLabel = 'High Food Cost';
-    }
-
+    final marginInfo = _classifyMargin(effectivePrice, _liveRecipeCost);
     final all86 = _channelAvailability.values.every((v) => !v);
 
     return Container(
@@ -2488,230 +2773,243 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
         border: Border(top: BorderSide(color: _border)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.06),
-            offset: const Offset(0, -3),
+            color: Colors.black.withValues(alpha: 0.05),
+            offset: const Offset(0, -2),
             blurRadius: 8,
           ),
         ],
       ),
-      child: Row(
-        children: [
-          // ── Real-time Financial Ledger ──
-          Expanded(
-            child: Wrap(
-              spacing: 16,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                // In-store Price
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final metrics = Wrap(
+            spacing: 16,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(hasDiscount ? 'Promo: ' : 'Price: ',
+                      style: TextStyle(fontSize: 12, color: _textMuted)),
+                  Text(
+                    CurrencyFormatter.format(effectivePrice),
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: _text,
+                    ),
+                  ),
+                ],
+              ),
+              if (_menuInventoryIntegrationEnabled) ...[
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text('Price: ',
-                        style: TextStyle(fontSize: 12, color: _textMuted)),
-                    Text('QAR ${basePrice.toStringAsFixed(2)}',
-                        style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.bold,
-                            color: _text)),
-                  ],
-                ),
-                // Recipe Cost
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text('Recipe Cost: ',
+                    Text('Cost: ',
                         style: TextStyle(fontSize: 12, color: _textMuted)),
                     Text(
                       _liveRecipeCost > 0
-                          ? 'QAR ${_liveRecipeCost.toStringAsFixed(2)}'
+                          ? CurrencyFormatter.format(_liveRecipeCost)
                           : '--',
                       style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: _text),
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: _text,
+                      ),
                     ),
                   ],
                 ),
-                // Food Cost Margin Pill
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
-                    color: marginColor.withOpacity(0.12),
+                    color: marginInfo.color.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: marginColor.withOpacity(0.3)),
+                    border: Border.all(
+                      color: marginInfo.color.withValues(alpha: 0.25),
+                    ),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Container(
-                          width: 7,
-                          height: 7,
-                          decoration: BoxDecoration(
-                              shape: BoxShape.circle, color: marginColor)),
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: marginInfo.color,
+                        ),
+                      ),
                       const SizedBox(width: 6),
                       Text(
-                        foodCostRatio > 0
-                            ? '${foodCostRatio.toStringAsFixed(1)}% FC ($marginLabel)'
-                            : marginLabel,
+                        _liveRecipeCost > 0 && effectivePrice > 0
+                            ? '${marginInfo.foodCostPct.toStringAsFixed(1)}% FC · ${marginInfo.label}'
+                            : marginInfo.label,
                         style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            color: marginColor),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: marginInfo.color,
+                        ),
                       ),
                     ],
                   ),
                 ),
-                // Gross Profit
-                if (basePrice > 0 && _liveRecipeCost > 0)
+                if (effectivePrice > 0 && _liveRecipeCost > 0)
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text('Profit: ',
                           style: TextStyle(fontSize: 12, color: _textMuted)),
-                      Text('+QAR ${grossProfit.toStringAsFixed(2)}',
-                          style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.green.shade700)),
+                      Text(
+                        '${grossProfit >= 0 ? '+' : '-'}${CurrencyFormatter.format(grossProfit.abs())}',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: grossProfit >= 0
+                              ? Colors.green.shade700
+                              : Colors.red.shade700,
+                        ),
+                      ),
                     ],
                   ),
-                // Max Servings / Bottleneck
                 if (_cachedMaxServings != null)
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
+                  Text(
+                    '${_cachedMaxServings!} servings${_cachedBottleneck != null ? ' · $_cachedBottleneck' : ''}',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
                       color: _cachedMaxServings! > 0
-                          ? Colors.blue.withOpacity(0.1)
-                          : Colors.red.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                          color: _cachedMaxServings! > 0
-                              ? Colors.blue.withOpacity(0.3)
-                              : Colors.red.withOpacity(0.3)),
-                    ),
-                    child: Text(
-                      '${_cachedMaxServings!} Servings Avail${_cachedBottleneck != null ? " (${_cachedBottleneck!})" : ""}',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: _cachedMaxServings! > 0
-                            ? Colors.blue.shade800
-                            : Colors.red.shade800,
-                      ),
+                          ? _textMuted
+                          : Colors.red.shade700,
                     ),
                   ),
               ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          // ── Operational Pinned Actions ──
-          // Emergency 2-Step 86 All Toggle
-          OutlinedButton.icon(
-            onPressed: _handleToggle86All,
-            icon: Icon(
-              _confirm86Stage > 0
-                  ? Icons.warning_amber_rounded
-                  : (all86
-                      ? Icons.check_circle_outline
-                      : Icons.block_flipped),
-              size: 16,
-              color: _confirm86Stage > 0
-                  ? Colors.white
-                  : (all86 ? Colors.green : Colors.red),
-            ),
-            label: Text(
-              _confirm86Stage == 1
-                  ? 'TAP AGAIN TO CONFIRM 86 ALL'
-                  : _confirm86Stage == 2
-                      ? 'TAP TO ENABLE ALL'
+            ],
+          );
+
+          final actions = Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.end,
+            children: [
+              OutlinedButton.icon(
+                onPressed: _handleToggle86All,
+                icon: Icon(
+                  _confirm86Stage > 0
+                      ? Icons.warning_amber_rounded
                       : (all86
-                          ? 'Enable All Channels'
-                          : '86 All Channels (Alt+8)'),
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-                color: _confirm86Stage > 0
-                    ? Colors.white
-                    : (all86 ? Colors.green : Colors.red),
+                          ? Icons.check_circle_outline
+                          : Icons.block_outlined),
+                  size: 15,
+                  color: _confirm86Stage > 0
+                      ? Colors.white
+                      : (all86 ? Colors.green.shade700 : Colors.red.shade700),
+                ),
+                label: Text(
+                  _confirm86Stage == 1
+                      ? 'Confirm 86 All'
+                      : _confirm86Stage == 2
+                          ? 'Confirm Restore'
+                          : (all86 ? 'Restore All' : '86 All (Alt+8)'),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: _confirm86Stage > 0
+                        ? Colors.white
+                        : (all86 ? Colors.green.shade700 : Colors.red.shade700),
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: _confirm86Stage > 0
+                      ? (_confirm86Stage == 1
+                          ? Colors.red.shade800
+                          : Colors.green.shade800)
+                      : Colors.transparent,
+                  side: BorderSide(
+                    color: _confirm86Stage > 0
+                        ? Colors.transparent
+                        : (all86 ? Colors.green.shade300 : Colors.red.shade300),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  minimumSize: const Size(110, 42),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
               ),
-            ),
-            style: OutlinedButton.styleFrom(
-              backgroundColor: _confirm86Stage > 0
-                  ? (_confirm86Stage == 1
-                      ? Colors.red.shade800
-                      : Colors.green.shade800)
-                  : Colors.transparent,
-              side: BorderSide(
-                color: _confirm86Stage > 0
-                    ? Colors.transparent
-                    : (all86
-                        ? Colors.green.shade400
-                        : Colors.red.shade400),
-                width: 1.5,
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              minimumSize: const Size(120, 48),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10)),
-            ),
-          ),
-          const SizedBox(width: 10),
-          // Push to Aggregators Now
-          if (_isEdit) ...[
-            FilledButton.tonalIcon(
-              onPressed: _isSyncingPrices ? null : _syncPricesNow,
-              icon: _isSyncingPrices
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.cloud_upload_rounded, size: 16),
-              label: const Text('Push Aggregators (Ctrl+P)',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(130, 48),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10)),
-              ),
-            ),
-            const SizedBox(width: 10),
-          ],
-          // Primary Save Changes
-          ElevatedButton.icon(
-            onPressed: _isLoading ? null : _saveMenuItem,
-            icon: _isLoading
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      valueColor: AlwaysStoppedAnimation(Colors.white),
+              if (_isEdit)
+                OutlinedButton.icon(
+                  onPressed: _isSyncingPrices ? null : _syncPricesNow,
+                  icon: _isSyncingPrices
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.sync_rounded, size: 15),
+                  label: const Text(
+                    'Push Aggregators',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: _text,
+                    side: BorderSide(color: _border),
+                    minimumSize: const Size(120, 42),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
                     ),
-                  )
-                : const Icon(Icons.save_rounded, size: 18),
-            label: Text(
-                _isEdit
-                    ? 'Save Changes (Ctrl+S)'
-                    : 'Create Dish (Ctrl+S)',
-                style: const TextStyle(fontWeight: FontWeight.bold)),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: _primary,
-              foregroundColor: Colors.white,
-              minimumSize: const Size(140, 48),
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10)),
-              elevation: 1,
-            ),
-          ),
-        ],
+                  ),
+                ),
+              ElevatedButton.icon(
+                onPressed: _isLoading ? null : _saveMenuItem,
+                icon: _isLoading
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          valueColor: AlwaysStoppedAnimation(Colors.white),
+                        ),
+                      )
+                    : const Icon(Icons.save_rounded, size: 16),
+                label: Text(
+                  _isEdit ? 'Save (Ctrl+S)' : 'Create (Ctrl+S)',
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _primary,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(124, 42),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  elevation: 0,
+                ),
+              ),
+            ],
+          );
+
+          if (constraints.maxWidth < 960) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                metrics,
+                const SizedBox(height: 8),
+                actions,
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: metrics),
+              const SizedBox(width: 16),
+              actions,
+            ],
+          );
+        },
       ),
     );
   }
@@ -2764,7 +3062,13 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                   child: CategoryDropdown(
                     selectedId: _selectedCategoryId,
                     userScope: userScope,
-                    onChanged: (id) => setState(() => _selectedCategoryId = id),
+                    onChanged: (id) {
+                      setState(() {
+                        _selectedCategoryId = id;
+                        _isDirty = true;
+                      });
+                      _markDirty();
+                    },
                   ),
                 ),
               ),
@@ -2776,8 +3080,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                     controller: _priceController,
                     focusNode: _priceFocusNode,
                     nextFocusNode: _prepTimeFocusNode,
-                    label: 'Price (QAR) *',
-                    prefixText: 'QAR ',
+                    label: 'Price ($_currencyCode) *',
+                    prefixText: _currencyPrefix,
                     keyboardType:
                         const TextInputType.numberWithOptions(decimal: true),
                     inputFormatters: [UsbNumpadDecimalFormatter()],
@@ -2805,7 +3109,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                     controller: _discountedPriceController,
                     focusNode: _discountPriceFocusNode,
                     label: 'Discounted Price',
-                    prefixText: 'QAR ',
+                    prefixText: _currencyPrefix,
                     helperText: 'Optional',
                     keyboardType:
                         const TextInputType.numberWithOptions(decimal: true),
@@ -2887,7 +3191,13 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                       ),
                     ),
                     onChanged: (v) {
-                      if (v != null) setState(() => _preparationTime = v);
+                      if (v != null) {
+                        setState(() {
+                          _preparationTime = v;
+                          _isDirty = true;
+                        });
+                        _markDirty();
+                      }
                     },
                   ),
                 ),
@@ -3122,11 +3432,11 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                           flex: 2,
                           child: TextField(
                             controller: priceCtrl,
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               labelText: 'Extra Price',
-                              border: OutlineInputBorder(),
-                              prefixText: 'QAR ',
-                              contentPadding: EdgeInsets.symmetric(
+                              border: const OutlineInputBorder(),
+                              prefixText: _currencyPrefix,
+                              contentPadding: const EdgeInsets.symmetric(
                                   horizontal: 12, vertical: 10),
                             ),
                             keyboardType: const TextInputType.numberWithOptions(
@@ -3593,9 +3903,21 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
             setState(() {
               _isAvailable = val;
               if (!val) {
+                // Snapshot prior per-channel settings so turning Master back ON
+                // restores deliberately disabled channels instead of wiping them.
+                _channelAvailSnapshotBeforeMasterOff =
+                    Map<String, bool>.from(_channelAvailability);
                 _channelAvailability.updateAll((key, value) => false);
               } else {
-                _channelAvailability.updateAll((key, value) => true);
+                final snapshot = _channelAvailSnapshotBeforeMasterOff;
+                if (snapshot != null && snapshot.values.any((v) => v)) {
+                  _channelAvailability.forEach((key, _) {
+                    _channelAvailability[key] = snapshot[key] ?? true;
+                  });
+                } else {
+                  _channelAvailability.updateAll((key, value) => true);
+                }
+                _channelAvailSnapshotBeforeMasterOff = null;
               }
               _isDirty = true;
             });
@@ -3677,33 +3999,38 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           const Divider(height: 1),
           const SizedBox(height: 12),
 
-          // Channel specific section
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          // Channel specific section (responsive Wrap prevents narrow-pane overflow)
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    'Channel Availability (86 Control)',
+                    'Channel Availability',
                     style: TextStyle(
                       fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                      color: _textMuted,
+                      fontWeight: FontWeight.w700,
+                      color: _text,
                     ),
                   ),
                   const SizedBox(width: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                     decoration: BoxDecoration(
-                      color: _primary.withOpacity(0.12),
-                      borderRadius: BorderRadius.circular(12),
+                      color: _subtleSurface,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: _border),
                     ),
                     child: Text(
-                      '${_channelAvailability.values.where((v) => v).length} of 5 Active',
+                      '${_channelAvailability.values.where((v) => v).length} / ${_channelAvailability.length} active',
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
-                        color: _primary,
+                        color: _textMuted,
                       ),
                     ),
                   ),
@@ -3711,13 +4038,13 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
               ),
               Wrap(
                 spacing: 8,
+                runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  // Fast 2-step 86 All Toggle Pill
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      minimumSize: const Size(100, 36),
+                      minimumSize: const Size(88, 36),
                       backgroundColor: _confirm86Stage > 0
                           ? (_confirm86Stage == 1
                               ? Colors.red.shade800
@@ -3726,35 +4053,37 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                       side: BorderSide(
                         color: _confirm86Stage > 0
                             ? Colors.transparent
-                            : Colors.orange.shade400,
+                            : _border,
                       ),
                     ),
                     icon: Icon(
                       _confirm86Stage > 0
                           ? Icons.warning_amber_rounded
-                          : Icons.power_settings_new_rounded,
+                          : Icons.block_outlined,
                       size: 14,
-                      color: _confirm86Stage > 0 ? Colors.white : Colors.orange.shade800,
+                      color: _confirm86Stage > 0 ? Colors.white : _textMuted,
                     ),
                     label: Text(
                       _confirm86Stage == 1
-                          ? 'CONFIRM 86 ALL?'
+                          ? 'Confirm 86 All'
                           : _confirm86Stage == 2
-                              ? 'CONFIRM ENABLE ALL?'
-                              : '86 All Channels',
+                              ? 'Confirm Restore'
+                              : '86 All',
                       style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        color: _confirm86Stage > 0 ? Colors.white : Colors.orange.shade900,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: _confirm86Stage > 0 ? Colors.white : _text,
                       ),
                     ),
                     onPressed: _handleToggle86All,
                   ),
                   if (_isEdit)
-                    FilledButton.tonalIcon(
-                      style: FilledButton.styleFrom(
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        minimumSize: const Size(90, 36),
+                        minimumSize: const Size(88, 36),
+                        side: BorderSide(color: _border),
+                        foregroundColor: _text,
                       ),
                       icon: _isLiveSyncingChannels
                           ? const SizedBox(
@@ -3763,35 +4092,50 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Icon(Icons.sync_rounded, size: 14),
-                      label: const Text('Live Sync 86',
-                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                      label: const Text('Live Sync',
+                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
                       onPressed: _isLiveSyncingChannels ? null : _sync86Now,
                     ),
                 ],
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
 
-          _buildChannelSwitch('pos', 'In-Store POS', Icons.point_of_sale_rounded, Colors.blue, 'In-Store / Dine-in'),
-          _buildChannelSwitch('web', 'Web & Mobile App', Icons.language_rounded, Colors.teal, 'Direct (0% Commission)'),
-          _buildChannelSwitch('talabat', 'Talabat', Icons.delivery_dining_rounded, Colors.orange, 'Delivery Hero Partner API'),
-          _buildChannelSwitch('keeta', 'Keeta', Icons.shopping_bag_outlined, Colors.amber.shade800, 'Keeta Open API v1'),
-          _buildChannelSwitch('snoonu', 'Snoonu', Icons.storefront_rounded, Colors.red, 'S-Cloud / Webhooks'),
+          _buildChannelSwitch('pos', 'In-Store POS', Icons.point_of_sale_rounded, 'Cashier register & dine-in'),
+          _buildChannelSwitch('kiosk', 'Self-Service Kiosk', Icons.touch_app_outlined, 'Tablet ordering kiosks'),
+          _buildChannelSwitch('web', 'Web & QR Ordering', Icons.language_rounded, 'Direct online & table QR'),
+          _buildChannelSwitch('talabat', 'Talabat', Icons.delivery_dining_rounded, 'Delivery Hero API'),
+          _buildChannelSwitch('keeta', 'Keeta', Icons.shopping_bag_outlined, 'Keeta Open API'),
+          _buildChannelSwitch('snoonu', 'Snoonu', Icons.storefront_rounded, 'Merchant portal / S-Cloud'),
+          ..._allAggregatorSourceKeys
+              .where((k) => !const {'talabat', 'keeta', 'snoonu'}.contains(k))
+              .map((k) => _buildChannelSwitch(
+                    k,
+                    _aggregatorDisplayName(k),
+                    Icons.delivery_dining_outlined,
+                    'Configured aggregator channel',
+                  )),
         ],
       ),
     );
   }
 
-  Widget _buildChannelSwitch(String channelKey, String label, IconData icon, Color color, String subtitle) {
+  Widget _buildChannelSwitch(
+    String channelKey,
+    String label,
+    IconData icon,
+    String subtitle,
+  ) {
     final isEnabled = _channelAvailability[channelKey] ?? true;
+    final statusColor = isEnabled ? Colors.green.shade700 : Colors.red.shade700;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3.5),
+      padding: const EdgeInsets.symmetric(vertical: 3),
       child: Material(
-        color: isEnabled ? color.withOpacity(0.04) : _subtleSurface,
-        borderRadius: BorderRadius.circular(10),
+        color: isEnabled ? _surface : _subtleSurface,
+        borderRadius: BorderRadius.circular(8),
         child: InkWell(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(8),
           onTap: () {
             setState(() {
               _channelAvailability[channelKey] = !isEnabled;
@@ -3800,19 +4144,18 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
             _markDirty();
           },
           child: Container(
-            constraints: const BoxConstraints(minHeight: 52),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            constraints: const BoxConstraints(minHeight: 50),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(8),
               border: Border.all(
-                color: isEnabled ? color.withOpacity(0.3) : _border,
-                width: 1.5,
+                color: isEnabled ? _border : Colors.red.shade200,
               ),
             ),
             child: Row(
               children: [
-                Icon(icon, size: 20, color: color),
-                const SizedBox(width: 12),
+                Icon(icon, size: 18, color: isEnabled ? _text : _textMuted),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -3822,7 +4165,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                         label,
                         style: TextStyle(
                           fontSize: 13,
-                          fontWeight: isEnabled ? FontWeight.bold : FontWeight.w500,
+                          fontWeight: FontWeight.w600,
                           color: isEnabled ? _text : _textMuted,
                         ),
                       ),
@@ -3833,30 +4176,18 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                     ],
                   ),
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  margin: const EdgeInsets.only(right: 8),
-                  decoration: BoxDecoration(
-                    color: isEnabled
-                        ? Colors.green.withOpacity(0.14)
-                        : Colors.red.withOpacity(0.12),
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(
-                      color: isEnabled ? Colors.green.shade400 : Colors.red.shade400,
-                    ),
-                  ),
-                  child: Text(
-                    isEnabled ? 'ACTIVE' : 'SOLD OUT (86)',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                      color: isEnabled ? Colors.green.shade700 : Colors.red.shade700,
-                    ),
+                Text(
+                  isEnabled ? 'Active' : '86 / Off',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: statusColor,
                   ),
                 ),
+                const SizedBox(width: 6),
                 Switch.adaptive(
                   value: isEnabled,
-                  activeColor: color,
+                  activeColor: _primary,
                   onChanged: (val) {
                     setState(() {
                       _channelAvailability[channelKey] = val;
@@ -3873,50 +4204,318 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     );
   }
 
-  Future<void> _sync86Now() async {
+  List<String> _resolveSyncTargetBranches(
+    UserScopeService userScope,
+    List<String> branchPool,
+  ) {
+    final filter = context.read<BranchFilterService>();
+    final candidates = userScope.isSuperAdmin
+        ? branchPool
+        : branchPool.where((b) => userScope.branchIds.contains(b)).toList();
+    final cleaned = candidates.where((b) => b.trim().isNotEmpty).toSet().toList();
+    if (cleaned.isNotEmpty) return cleaned;
+    final fallback = filter.effectiveSelectedBranchId(userScope.branchIds) ??
+        (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '');
+    return fallback.isNotEmpty ? <String>[fallback] : <String>[''];
+  }
+
+  Future<void> _sync86Now({
+    List<String>? onlyAggregators,
+    String? onlyBranchId,
+  }) async {
     if (widget.doc == null) return;
     setState(() => _isLiveSyncingChannels = true);
     final userScope = context.read<UserScopeService>();
-    final filter = context.read<BranchFilterService>();
 
-    final List<String> targetBranches = userScope.isSuperAdmin
-        ? (_selectedBranchIds.isNotEmpty
-            ? _selectedBranchIds
-            : [filter.effectiveSelectedBranchId(userScope.branchIds) ?? ''])
-        : _selectedBranchIds.where((b) => userScope.branchIds.contains(b)).toList();
-
-    if (targetBranches.isEmpty) {
-      final fallbackBranch = filter.effectiveSelectedBranchId(userScope.branchIds) ??
-          (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '');
-      if (fallbackBranch.isNotEmpty) targetBranches.add(fallbackBranch);
-    }
+    final targetBranches = (onlyBranchId != null && onlyBranchId.isNotEmpty)
+        ? <String>[onlyBranchId]
+        : _resolveSyncTargetBranches(userScope, _selectedBranchIds);
 
     try {
       final List<dynamic> allResults = [];
       for (final branchId in targetBranches) {
-        if (branchId.isEmpty) continue;
         final res = await _aggregatorControlsService.syncMenuItemToAggregators(
           itemId: widget.doc!.id,
           branchId: branchId,
           channelAvailability: _channelAvailability,
+          aggregatorIds: onlyAggregators,
         );
         if (res['results'] is List) {
-          allResults.addAll(res['results'] as List);
+          for (final entry in res['results'] as List) {
+            if (entry is Map) {
+              allResults.add({
+                ...Map<String, dynamic>.from(entry),
+                'branchId': entry['branchId'] ?? branchId,
+              });
+            }
+          }
         }
       }
       if (!mounted) return;
-      _showSyncResultsDialog(
-        title: 'Channel Availability (86) Sync Results',
+      await _showSyncResultsDialog(
+        title: 'Channel Availability Sync',
         results: allResults,
         branchCount: targetBranches.length,
+        isPricePush: false,
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: const Text('Sync failed. Please try again.'), backgroundColor: Colors.red),
-      );
+      _showError('Availability sync failed: $e');
     } finally {
       if (mounted) setState(() => _isLiveSyncingChannels = false);
+    }
+  }
+
+  String get _activeAggregatorBranchId {
+    final filter = context.read<BranchFilterService>();
+    final sel = filter.selectedBranchId;
+    if (sel != null &&
+        sel.isNotEmpty &&
+        sel != BranchFilterService.allBranchesValue) {
+      return sel;
+    }
+    if (_selectedBranchIds.isNotEmpty) return _selectedBranchIds.first;
+    final userScope = context.read<UserScopeService>();
+    return userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '';
+  }
+
+  TextEditingController _ensureExtraChannelPriceController(
+    String sourceKey, {
+    String initialValue = '',
+  }) {
+    final key = sourceKey.trim().toLowerCase();
+    return _extraChannelPriceControllers.putIfAbsent(key, () {
+      final ctrl = TextEditingController(text: initialValue);
+      ctrl.addListener(_markDirty);
+      ctrl.addListener(_onPriceChanged);
+      return ctrl;
+    });
+  }
+
+  TextEditingController _ensureChannelCommissionController(String sourceKey) {
+    final key = sourceKey.trim().toLowerCase();
+    return _channelCommissionControllers.putIfAbsent(key, () {
+      final raw = _initialChannelCommissions[key];
+      final parsed = raw is num
+          ? raw.toDouble()
+          : double.tryParse(raw?.toString() ?? '');
+      final text = (parsed != null && parsed >= 0 && parsed <= 100)
+          ? (parsed == parsed.roundToDouble()
+              ? parsed.toStringAsFixed(0)
+              : parsed.toStringAsFixed(1))
+          : '';
+      final ctrl = TextEditingController(text: text);
+      ctrl.addListener(_markDirty);
+      ctrl.addListener(_onPriceChanged);
+      return ctrl;
+    });
+  }
+
+  TextEditingController? _priceControllerForChannel(String sourceKey) {
+    switch (sourceKey.trim().toLowerCase()) {
+      case 'talabat':
+        return _talabatPriceController;
+      case 'keeta':
+        return _keetaPriceController;
+      case 'snoonu':
+        return _snoonuPriceController;
+      default:
+        return _extraChannelPriceControllers[sourceKey.trim().toLowerCase()];
+    }
+  }
+
+  List<String> get _allAggregatorSourceKeys {
+    final ordered = <String>['talabat', 'keeta', 'snoonu'];
+    for (final cfg in _aggregatorConfigs) {
+      if (!cfg.isActive) continue;
+      final key = AggregatorService.normalizeSource(cfg.sourceKey);
+      if (key.isEmpty || key == 'web' || key == 'pos') continue;
+      if (!ordered.contains(key)) ordered.add(key);
+    }
+    for (final key in _extraChannelPriceControllers.keys) {
+      if (!ordered.contains(key)) ordered.add(key);
+    }
+    return ordered;
+  }
+
+  String _aggregatorDisplayName(String sourceKey) {
+    return AggregatorService.displayNameForSource(
+      sourceKey,
+      configs: _aggregatorConfigs,
+    );
+  }
+
+  Future<void> _loadAggregatorConfigs() async {
+    if (_loadingAggregatorConfigs) return;
+    if (mounted) setState(() => _loadingAggregatorConfigs = true);
+    try {
+      final configs = await _aggregatorService
+          .getConfigsOnce()
+          .timeout(const Duration(seconds: 6));
+      if (!mounted) return;
+      final oldPrices = _safeMap(_originalData['channelPrices']);
+      final oldAvail = _safeMap(_originalData['channelAvailability']);
+      final baseAvail = _originalData['isAvailable'] != false;
+      for (final cfg in configs) {
+        if (!cfg.isActive) continue;
+        final key = AggregatorService.normalizeSource(cfg.sourceKey);
+        if (key.isEmpty || key == 'web' || key == 'pos' || key == 'kiosk') {
+          continue;
+        }
+        if (!const {'talabat', 'keeta', 'snoonu'}.contains(key)) {
+          final parsed = _safeDouble(oldPrices[key]);
+          _ensureExtraChannelPriceController(
+            key,
+            initialValue: (parsed != null && parsed > 0) ? parsed.toString() : '',
+          );
+          if (!_channelAvailability.containsKey(key)) {
+            final initialVal =
+                oldAvail[key] is bool ? oldAvail[key] as bool : baseAvail;
+            _channelAvailability[key] = initialVal;
+            _initialChannelAvailability = {
+              ..._initialChannelAvailability,
+              key: initialVal,
+            };
+          }
+        }
+        _ensureChannelCommissionController(key);
+      }
+      setState(() {
+        _aggregatorConfigs = configs;
+        _loadingAggregatorConfigs = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingAggregatorConfigs = false);
+    }
+  }
+
+  Map<String, double> _collectChannelPricesMap() {
+    final map = <String, double>{};
+    final tPrice = double.tryParse(_talabatPriceController.text.trim());
+    if (tPrice != null && tPrice > 0) map['talabat'] = tPrice;
+    final kPrice = double.tryParse(_keetaPriceController.text.trim());
+    if (kPrice != null && kPrice > 0) map['keeta'] = kPrice;
+    final sPrice = double.tryParse(_snoonuPriceController.text.trim());
+    if (sPrice != null && sPrice > 0) map['snoonu'] = sPrice;
+    _extraChannelPriceControllers.forEach((key, ctrl) {
+      final v = double.tryParse(ctrl.text.trim());
+      if (v != null && v > 0) map[key] = v;
+    });
+    final wPrice = double.tryParse(_webPriceController.text.trim());
+    if (wPrice != null && wPrice > 0) map['web'] = wPrice;
+    final pPrice = double.tryParse(_posPriceController.text.trim());
+    if (pPrice != null && pPrice > 0) map['pos'] = pPrice;
+    return map;
+  }
+
+  Map<String, double> _collectChannelCommissionsMap() {
+    final map = <String, double>{};
+    _channelCommissionControllers.forEach((key, ctrl) {
+      final raw = ctrl.text.replaceAll('%', '').trim();
+      if (raw.isEmpty) return;
+      final v = double.tryParse(raw);
+      if (v != null && v.isFinite && v >= 0 && v <= 100) {
+        map[key] = v;
+      }
+    });
+    return map;
+  }
+
+  ({double percent, double fixedPerOrder, String sourceLabel, bool configured})
+      _effectiveCommissionForChannel(String sourceKey) {
+    final key = sourceKey.trim().toLowerCase();
+    final branchId = _activeAggregatorBranchId;
+    final cfg = AggregatorService.resolveConfigForSource(
+      key,
+      _aggregatorConfigs,
+      includeInactive: true,
+    );
+    final branchRate =
+        (cfg != null && branchId.isNotEmpty) ? cfg.branchRates[branchId] : null;
+    final activeBranchRate =
+        (branchRate != null && branchRate.isEnabled) ? branchRate : null;
+    final fixed =
+        activeBranchRate?.commissionPerOrder ?? cfg?.commissionPerOrder ?? 0.0;
+
+    final dishCtrl = _channelCommissionControllers[key];
+    final dishRaw = dishCtrl?.text.replaceAll('%', '').trim() ?? '';
+    final dishPct = dishRaw.isNotEmpty ? double.tryParse(dishRaw) : null;
+    if (dishPct != null && dishPct.isFinite && dishPct >= 0 && dishPct <= 100) {
+      return (
+        percent: dishPct,
+        fixedPerOrder: fixed,
+        sourceLabel: 'Dish override',
+        configured: true,
+      );
+    }
+
+    if (activeBranchRate != null && activeBranchRate.hasAnyRate) {
+      return (
+        percent: activeBranchRate.commissionPercent,
+        fixedPerOrder: fixed,
+        sourceLabel: 'Branch rate',
+        configured: true,
+      );
+    }
+    if (cfg != null) {
+      return (
+        percent: cfg.commissionPercent,
+        fixedPerOrder: fixed,
+        sourceLabel: 'Aggregator Settings',
+        configured: cfg.commissionPercent > 0 || fixed > 0,
+      );
+    }
+    return (
+      percent: 0.0,
+      fixedPerOrder: 0.0,
+      sourceLabel: 'Not set in Settings',
+      configured: false,
+    );
+  }
+
+  void _applyConfiguredAggregatorPrices({required bool netNeutral}) {
+    final base = _safeDouble(_priceController.text) ?? 0.0;
+    if (base <= 0) return;
+    final decimals = CurrencyFormatter.decimalPlaces;
+    bool appliedAny = false;
+    final cappedChannels = <String>[];
+    setState(() {
+      for (final key in _allAggregatorSourceKeys) {
+        final ctrl = _priceControllerForChannel(key);
+        if (ctrl == null) continue;
+        final info = _effectiveCommissionForChannel(key);
+        if (!info.configured || (info.percent <= 0 && info.fixedPerOrder <= 0)) {
+          continue;
+        }
+        double target;
+        if (netNeutral) {
+          if (info.percent >= 85.0) {
+            cappedChannels.add(_aggregatorDisplayName(key));
+            continue;
+          }
+          target = (base + info.fixedPerOrder) / (1.0 - (info.percent / 100.0));
+        } else {
+          target = base * (1.0 + (info.percent / 100.0)) + info.fixedPerOrder;
+        }
+        if (target > base * 2.5) {
+          cappedChannels.add(_aggregatorDisplayName(key));
+        }
+        ctrl.text = target.toStringAsFixed(decimals);
+        appliedAny = true;
+      }
+      if (appliedAny) _isDirty = true;
+    });
+    if (appliedAny) _markDirty();
+    if (cappedChannels.isNotEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Check ${cappedChannels.join(", ")}: commission >= 85% or price exceeds 2.5× base ceiling.',
+          ),
+          backgroundColor: Colors.orange.shade900,
+        ),
+      );
     }
   }
 
@@ -3925,6 +4524,12 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   // ─────────────────────────────────────────────────────────────────────────────
   Widget _buildAggregatorPricingCard() {
     final basePrice = double.tryParse(_priceController.text.trim()) ?? 0.0;
+    final extraKeys = _allAggregatorSourceKeys
+        .where((k) => !const {'talabat', 'keeta', 'snoonu'}.contains(k))
+        .toList(growable: false);
+    final configuredCount = _allAggregatorSourceKeys
+        .where((k) => _effectiveCommissionForChannel(k).configured)
+        .length;
 
     return _card(
       icon: Icons.price_change_outlined,
@@ -3937,9 +4542,21 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
             children: [
               Expanded(
                 child: Text(
-                  'Set platform-specific menu prices. (Leave 0 or empty to inherit base price)',
+                  'Synced with Settings → Aggregators ($configuredCount configured). Leave price empty to inherit base price.',
                   style: TextStyle(fontSize: 12, color: _textMuted),
                 ),
+              ),
+              IconButton(
+                tooltip: 'Refresh rates from Aggregator Settings',
+                icon: _loadingAggregatorConfigs
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.sync_rounded, size: 18),
+                onPressed:
+                    _loadingAggregatorConfigs ? null : _loadAggregatorConfigs,
               ),
               if (_isEdit)
                 FilledButton.icon(
@@ -3979,13 +4596,13 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: _text),
                 ),
                 Text(
-                  'QAR ${basePrice.toStringAsFixed(2)}',
+                  CurrencyFormatter.format(basePrice),
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: _primary),
                 ),
                 const Spacer(),
                 Flexible(
                   child: Text(
-                    'Aggregator markups calculated against base price',
+                    'Commission & net receivable update live',
                     style: TextStyle(fontSize: 11, color: _textMuted),
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -4010,12 +4627,14 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                   children: [
                     Icon(Icons.calculate_outlined, size: 18, color: _primary),
                     const SizedBox(width: 8),
-                    Text(
-                      'Quick Markup Presets (Apply to Delivery Aggregators)',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: _text,
+                    Expanded(
+                      child: Text(
+                        'Live Commission Pricing (from Settings → Aggregators) & Manual Presets',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: _text,
+                        ),
                       ),
                     ),
                   ],
@@ -4026,61 +4645,105 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                   runSpacing: 10,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(128, 42),
+                        backgroundColor: _primary,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        elevation: 0,
+                      ),
+                      icon: const Icon(Icons.sync_rounded, size: 15),
+                      label: const Text('Apply Markup', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                      onPressed: configuredCount > 0 && basePrice > 0
+                          ? () => _applyConfiguredAggregatorPrices(netNeutral: false)
+                          : null,
+                    ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(128, 42),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        side: BorderSide(color: _border),
+                        foregroundColor: _text,
+                      ),
+                      icon: const Icon(Icons.balance_rounded, size: 15),
+                      label: const Text('Net-Neutral', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                      onPressed: configuredCount > 0 && basePrice > 0
+                          ? () => _applyConfiguredAggregatorPrices(netNeutral: true)
+                          : null,
+                    ),
                     _buildPresetChip('+10%', 10.0),
                     _buildPresetChip('+15%', 15.0),
                     _buildPresetChip('+20%', 20.0),
                     _buildPresetChip('+25%', 25.0),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(110, 48),
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        minimumSize: const Size(100, 42),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        side: BorderSide(color: _border),
+                        foregroundColor: _text,
                       ),
-                      icon: const Icon(Icons.exposure_zero_rounded, size: 16),
-                      label: const Text('Round .50', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                      icon: const Icon(Icons.exposure_zero_rounded, size: 15),
+                      label: Text(
+                        CurrencyFormatter.decimalPlaces == 3 ? 'Round .050' : 'Round .50',
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
                       onPressed: () {
-                        final base = double.tryParse(_priceController.text.trim()) ?? 0.0;
+                        final base = _safeDouble(_priceController.text) ?? 0.0;
                         if (base <= 0) return;
                         setState(() {
                           _roundControllerToHalf(_talabatPriceController);
                           _roundControllerToHalf(_keetaPriceController);
                           _roundControllerToHalf(_snoonuPriceController);
+                          for (final c in _extraChannelPriceControllers.values) {
+                            _roundControllerToHalf(c);
+                          }
                           _isDirty = true;
                         });
                         _markDirty();
                       },
                     ),
                     SizedBox(
-                      width: 90,
-                      height: 48,
+                      width: 84,
+                      height: 42,
                       child: TextField(
                         controller: _aggregatorMarkupPercentController,
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                         decoration: const InputDecoration(
                           hintText: 'Custom %',
-                          contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 10),
                           border: OutlineInputBorder(),
                         ),
                       ),
                     ),
-                    FilledButton.tonal(
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(110, 48),
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(76, 42),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        side: BorderSide(color: _border),
+                        foregroundColor: _text,
                       ),
                       onPressed: () {
-                        final pct = double.tryParse(
+                        final pct = _safeDouble(
                             _aggregatorMarkupPercentController.text.replaceAll('%', '').trim());
                         if (pct != null && pct > 0) {
                           _applyPresetMarkup(pct);
                         }
                       },
-                      child: const Text('Apply Custom', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                      child: const Text('Apply', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
                     ),
                   ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Tip: Net-Neutral uses Base ÷ (1 − comm%) so you still keep your full base price after commission.',
+                  style: TextStyle(fontSize: 11, color: _textMuted),
                 ),
               ],
             ),
@@ -4100,14 +4763,14 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                         controller: _talabatPriceController,
                         focusNode: _talabatPriceFocusNode,
                         nextFocusNode: _keetaPriceFocusNode,
-                        label: 'Talabat Price (QAR)',
-                        prefixText: 'QAR ',
+                        label: 'Talabat Price ($_currencyCode)',
+                        prefixText: _currencyPrefix,
                         helperText: 'Talabat Delivery Hero menu price',
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         inputFormatters: [UsbNumpadDecimalFormatter()],
                       ),
                     ),
-                    _buildMarkupBadge(_talabatPriceController),
+                    _buildAggregatorChannelBadge('talabat', _talabatPriceController),
                   ],
                 ),
               ),
@@ -4122,14 +4785,14 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                         controller: _keetaPriceController,
                         focusNode: _keetaPriceFocusNode,
                         nextFocusNode: _snoonuPriceFocusNode,
-                        label: 'Keeta Price (QAR)',
-                        prefixText: 'QAR ',
+                        label: 'Keeta Price ($_currencyCode)',
+                        prefixText: _currencyPrefix,
                         helperText: 'Keeta Open API merchant price',
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         inputFormatters: [UsbNumpadDecimalFormatter()],
                       ),
                     ),
-                    _buildMarkupBadge(_keetaPriceController),
+                    _buildAggregatorChannelBadge('keeta', _keetaPriceController),
                   ],
                 ),
               ),
@@ -4150,14 +4813,14 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                         controller: _snoonuPriceController,
                         focusNode: _snoonuPriceFocusNode,
                         nextFocusNode: _webPriceFocusNode,
-                        label: 'Snoonu Price (QAR)',
-                        prefixText: 'QAR ',
+                        label: 'Snoonu Price ($_currencyCode)',
+                        prefixText: _currencyPrefix,
                         helperText: 'Snoonu S-Cloud catalog price',
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         inputFormatters: [UsbNumpadDecimalFormatter()],
                       ),
                     ),
-                    _buildMarkupBadge(_snoonuPriceController),
+                    _buildAggregatorChannelBadge('snoonu', _snoonuPriceController),
                   ],
                 ),
               ),
@@ -4172,8 +4835,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                         controller: _webPriceController,
                         focusNode: _webPriceFocusNode,
                         nextFocusNode: _posPriceFocusNode,
-                        label: 'Direct Web / App Price (QAR)',
-                        prefixText: 'QAR ',
+                        label: 'Direct Web / App Price ($_currencyCode)',
+                        prefixText: _currencyPrefix,
                         helperText: 'Direct customer ordering price (0% commission)',
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         inputFormatters: [UsbNumpadDecimalFormatter()],
@@ -4185,6 +4848,34 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
               ),
             ],
           ),
+          if (extraKeys.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: 16,
+              runSpacing: 16,
+              children: extraKeys.map((key) {
+                final ctrl = _ensureExtraChannelPriceController(key);
+                final display = _aggregatorDisplayName(key);
+                return SizedBox(
+                  width: 320,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _textField(
+                        controller: ctrl,
+                        label: '$display Price ($_currencyCode)',
+                        prefixText: _currencyPrefix,
+                        helperText: '$display configured aggregator price',
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        inputFormatters: [UsbNumpadDecimalFormatter()],
+                      ),
+                      _buildAggregatorChannelBadge(key, ctrl),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
+          ],
           const SizedBox(height: 16),
 
           Row(
@@ -4199,8 +4890,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                       child: _textField(
                         controller: _posPriceController,
                         focusNode: _posPriceFocusNode,
-                        label: 'POS Price Override (QAR)',
-                        prefixText: 'QAR ',
+                        label: 'POS Price Override ($_currencyCode)',
+                        prefixText: _currencyPrefix,
                         helperText: 'Optional special in-store price override',
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         inputFormatters: [UsbNumpadDecimalFormatter()],
@@ -4211,6 +4902,93 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 16),
+
+          // Optional Per-Dish Commission Overrides (inherits live from Settings → Aggregators when blank)
+          Container(
+            decoration: BoxDecoration(
+              color: _subtleSurface,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: _border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () => setState(() =>
+                      _showDishCommissionOverrides = !_showDishCommissionOverrides),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    child: Row(
+                      children: [
+                        Icon(Icons.percent_rounded, size: 17, color: _primary),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Per-Dish Commission Overrides (Optional — blank inherits Settings → Aggregators)',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: _text,
+                            ),
+                          ),
+                        ),
+                        Icon(
+                          _showDishCommissionOverrides
+                              ? Icons.expand_less_rounded
+                              : Icons.expand_more_rounded,
+                          color: _textMuted,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (_showDishCommissionOverrides)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: _allAggregatorSourceKeys.map((key) {
+                        final ctrl = _ensureChannelCommissionController(key);
+                        final display = _aggregatorDisplayName(key);
+                        final info = _effectiveCommissionForChannel(key);
+                        final cfg = AggregatorService.resolveConfigForSource(
+                          key,
+                          _aggregatorConfigs,
+                          includeInactive: true,
+                        );
+                        final branchId = _activeAggregatorBranchId;
+                        final bRate = (cfg != null && branchId.isNotEmpty)
+                            ? cfg.branchRates[branchId]
+                            : null;
+                        final inheritedPct = (bRate != null && bRate.isEnabled && bRate.hasAnyRate)
+                            ? bRate.commissionPercent
+                            : (cfg?.commissionPercent ?? 0.0);
+                        return SizedBox(
+                          width: 210,
+                          child: TextField(
+                            controller: ctrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              labelText: '$display Comm. %',
+                              hintText: 'Inherit ${inheritedPct.toStringAsFixed(1)}%',
+                              helperText: info.sourceLabel,
+                              suffixText: '%',
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ],
       ),
@@ -4238,28 +5016,118 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       _talabatPriceController.text = markedUp;
       _keetaPriceController.text = markedUp;
       _snoonuPriceController.text = markedUp;
+      for (final c in _extraChannelPriceControllers.values) {
+        c.text = markedUp;
+      }
       _isDirty = true;
     });
     _markDirty();
   }
 
+  Widget _buildAggregatorChannelBadge(
+    String sourceKey,
+    TextEditingController controller,
+  ) {
+    final basePrice = _safeDouble(_priceController.text) ?? 0.0;
+    final enteredPrice = _safeDouble(controller.text);
+    final effectivePrice =
+        (enteredPrice != null && enteredPrice > 0) ? enteredPrice : basePrice;
+    final commInfo = _effectiveCommissionForChannel(sourceKey);
+    final commPct = commInfo.percent;
+    final fixedFee = commInfo.fixedPerOrder;
+    final netAfterComm = (effectivePrice * (1.0 - (commPct / 100.0))) - fixedFee;
+    final netDiff = netAfterComm - basePrice;
+    final isLossVsBase =
+        basePrice > 0 && (commPct > 0 || fixedFee > 0) && netDiff < -0.01;
+    final hasRecipeCost = _menuInventoryIntegrationEnabled && _liveRecipeCost > 0;
+    final netProfitAfterFood = hasRecipeCost ? (netAfterComm - _liveRecipeCost) : null;
+    final exceedsCeiling =
+        basePrice > 0 && enteredPrice != null && enteredPrice > basePrice * 2.5;
+
+    final fixedLabel = fixedFee > 0
+        ? ' + ${CurrencyFormatter.format(fixedFee)}'
+        : '';
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, left: 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildMarkupBadge(controller),
+          const SizedBox(height: 2),
+          Wrap(
+            spacing: 6,
+            runSpacing: 2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                'Comm ${commPct.toStringAsFixed(1)}%$fixedLabel · ${commInfo.sourceLabel}',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w500,
+                  color: commInfo.configured
+                      ? _textMuted
+                      : Colors.amber.shade800,
+                ),
+              ),
+              if (effectivePrice > 0 && (commPct > 0 || fixedFee > 0))
+                Text(
+                  '· Net ${CurrencyFormatter.format(netAfterComm)}${basePrice > 0 ? ' (${netDiff >= 0 ? '+' : '-'}${CurrencyFormatter.format(netDiff.abs())} vs base)' : ''}',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: isLossVsBase
+                        ? Colors.red.shade700
+                        : Colors.green.shade700,
+                  ),
+                ),
+              if (netProfitAfterFood != null && (commPct > 0 || fixedFee > 0))
+                Text(
+                  '· Margin ${netProfitAfterFood >= 0 ? '+' : '-'}${CurrencyFormatter.format(netProfitAfterFood.abs())}',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: netProfitAfterFood < 0
+                        ? Colors.red.shade700
+                        : _textMuted,
+                  ),
+                ),
+              if (exceedsCeiling)
+                Text(
+                  '· Exceeds 2.5× base limit',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.red.shade700,
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   void _roundControllerToHalf(TextEditingController controller) {
-    final val = double.tryParse(controller.text.trim());
-    if (val != null && val > 0) {
-      final rounded = ((val * 2).round() / 2).toStringAsFixed(2);
-      controller.text = rounded;
-    }
+    final val = _safeDouble(controller.text);
+    if (val == null || val <= 0) return;
+    final decimals = CurrencyFormatter.decimalPlaces;
+    final step = decimals == 3 ? 0.05 : 0.5;
+    final rounded = ((val / step).round() * step).toStringAsFixed(decimals);
+    controller.text = rounded;
   }
 
   Widget _buildMarkupBadge(TextEditingController controller) {
-    final basePrice = double.tryParse(_priceController.text.trim()) ?? 0.0;
-    final channelPrice = double.tryParse(controller.text.trim());
+    final basePrice = _safeDouble(_priceController.text) ?? 0.0;
+    final channelPrice = _safeDouble(controller.text);
 
     if (channelPrice == null || channelPrice <= 0) {
       return Padding(
-        padding: const EdgeInsets.only(top: 4, left: 4),
+        padding: const EdgeInsets.only(top: 4, left: 2),
         child: Text(
-          basePrice > 0 ? 'Uses base price (QAR ${basePrice.toStringAsFixed(2)})' : 'Enter price override',
+          basePrice > 0
+              ? 'Inherits base (${CurrencyFormatter.format(basePrice)})'
+              : 'Enter price override',
           style: TextStyle(fontSize: 11, color: _textMuted),
         ),
       );
@@ -4267,9 +5135,9 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
     if (basePrice <= 0) {
       return Padding(
-        padding: const EdgeInsets.only(top: 4, left: 4),
+        padding: const EdgeInsets.only(top: 4, left: 2),
         child: Text(
-          'QAR ${channelPrice.toStringAsFixed(2)}',
+          CurrencyFormatter.format(channelPrice),
           style: TextStyle(fontSize: 11, color: _textMuted),
         ),
       );
@@ -4277,17 +5145,14 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
     final diff = channelPrice - basePrice;
     final pct = (diff / basePrice) * 100;
+    if (!pct.isFinite) return const SizedBox.shrink();
 
     if (diff.abs() < 0.01) {
       return Padding(
-        padding: const EdgeInsets.only(top: 4, left: 4),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.check_circle_outline, size: 12, color: Colors.blue),
-            const SizedBox(width: 4),
-            Text('Matches base price', style: TextStyle(fontSize: 11, color: Colors.blue.shade700)),
-          ],
+        padding: const EdgeInsets.only(top: 4, left: 2),
+        child: Text(
+          'Matches base price',
+          style: TextStyle(fontSize: 11, color: _textMuted),
         ),
       );
     }
@@ -4297,14 +5162,18 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     final sign = isHigher ? '+' : '';
 
     return Padding(
-      padding: const EdgeInsets.only(top: 4, left: 4),
+      padding: const EdgeInsets.only(top: 4, left: 2),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(isHigher ? Icons.trending_up_rounded : Icons.trending_down_rounded, size: 13, color: color),
+          Icon(
+            isHigher ? Icons.trending_up_rounded : Icons.trending_down_rounded,
+            size: 13,
+            color: color,
+          ),
           const SizedBox(width: 4),
           Text(
-            '$sign${pct.toStringAsFixed(1)}% ($sign${CurrencyFormatter.format(diff)} vs base)',
+            '$sign${pct.toStringAsFixed(1)}% (${isHigher ? '+' : '-'}${CurrencyFormatter.format(diff.abs())} vs base)',
             style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color),
           ),
         ],
@@ -4312,43 +5181,77 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     );
   }
 
-  Future<void> _syncPricesNow() async {
+  Future<void> _syncPricesNow({
+    List<String>? onlyAggregators,
+    String? onlyBranchId,
+  }) async {
     if (widget.doc == null) {
-      _showError('Please save the dish before pushing prices to aggregators.');
+      _showError('Save the dish before pushing prices to aggregators.');
       return;
     }
+    if (_isDirty && onlyAggregators == null) {
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: _surface,
+          title: Text('Unsaved Changes', style: TextStyle(color: _text)),
+          content: Text(
+            'Push uses the saved dish name, base price, and variants in Firestore. Save first or push current saved data with the price overrides shown here?',
+            style: TextStyle(color: _textMuted),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Push Now'),
+            ),
+          ],
+        ),
+      );
+      if (proceed != true || !mounted) return;
+    }
+
     setState(() => _isSyncingPrices = true);
     final userScope = context.read<UserScopeService>();
-    final filter = context.read<BranchFilterService>();
-    final effBranch = filter.effectiveSelectedBranchId(userScope.branchIds) ??
-        (_selectedBranchIds.isNotEmpty
-            ? _selectedBranchIds.first
-            : (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : ''));
-
-    final Map<String, dynamic> pricesMap = {};
-    final tP = double.tryParse(_talabatPriceController.text.trim());
-    if (tP != null && tP > 0) pricesMap['talabat'] = tP;
-    final kP = double.tryParse(_keetaPriceController.text.trim());
-    if (kP != null && kP > 0) pricesMap['keeta'] = kP;
-    final sP = double.tryParse(_snoonuPriceController.text.trim());
-    if (sP != null && sP > 0) pricesMap['snoonu'] = sP;
-    final wP = double.tryParse(_webPriceController.text.trim());
-    if (wP != null && wP > 0) pricesMap['web'] = wP;
-    final pP = double.tryParse(_posPriceController.text.trim());
-    if (pP != null && pP > 0) pricesMap['pos'] = pP;
+    final targetBranches = (onlyBranchId != null && onlyBranchId.isNotEmpty)
+        ? <String>[onlyBranchId]
+        : _resolveSyncTargetBranches(userScope, _selectedBranchIds);
+    final Map<String, dynamic> pricesMap = _collectChannelPricesMap();
 
     try {
-      final res = await _aggregatorControlsService.syncMenuItemToAggregators(
-        itemId: widget.doc!.id,
-        branchId: effBranch,
-        channelPrices: pricesMap,
-        channelAvailability: _channelAvailability,
-      );
+      final allResults = <dynamic>[];
+      for (final bid in targetBranches) {
+        final res = await _aggregatorControlsService.syncMenuItemToAggregators(
+          itemId: widget.doc!.id,
+          branchId: bid,
+          channelPrices: pricesMap,
+          replaceChannelPrices: true,
+          currency: _currencyCode,
+          channelAvailability: _channelAvailability,
+          aggregatorIds: onlyAggregators,
+        );
+        final rawResults = res['results'];
+        if (rawResults is List) {
+          for (final entry in rawResults) {
+            if (entry is Map) {
+              allResults.add({
+                ...Map<String, dynamic>.from(entry),
+                'branchId': entry['branchId'] ?? bid,
+              });
+            }
+          }
+        }
+      }
 
       if (!mounted) return;
-      _showSyncResultsDialog(
-        title: 'Price & Availability Push Results',
-        results: res['results'] as List<dynamic>? ?? [],
+      await _showSyncResultsDialog(
+        title: 'Price & Availability Sync',
+        results: allResults,
+        branchCount: targetBranches.length,
+        isPricePush: true,
       );
     } catch (e) {
       if (!mounted) return;
@@ -4358,12 +5261,14 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     }
   }
 
-  void _showSyncResultsDialog({
+  Future<void> _showSyncResultsDialog({
     required String title,
     required List<dynamic> results,
     int? branchCount,
-  }) {
-    showDialog(
+    bool isPricePush = true,
+  }) async {
+    final filterService = context.read<BranchFilterService>();
+    await showDialog<void>(
       context: context,
       builder: (ctx) {
         return Shortcuts(
@@ -4379,19 +5284,19 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
             child: AlertDialog(
               backgroundColor: _surface,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(14),
                 side: BorderSide(color: _border),
               ),
               title: Row(
                 children: [
-                  Icon(Icons.cloud_done_rounded, color: _primary),
+                  Icon(Icons.sync_rounded, color: _primary, size: 20),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       title,
                       style: TextStyle(
                         fontSize: 16,
-                        fontWeight: FontWeight.bold,
+                        fontWeight: FontWeight.w700,
                         color: _text,
                       ),
                     ),
@@ -4400,8 +5305,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
               ),
               content: ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxWidth: 480,
-                  maxHeight: (MediaQuery.sizeOf(ctx).height * 0.6).clamp(240.0, 420.0),
+                  maxWidth: 500,
+                  maxHeight: (MediaQuery.sizeOf(ctx).height * 0.6).clamp(240.0, 440.0),
                 ),
                 child: SingleChildScrollView(
                   child: Column(
@@ -4409,7 +5314,9 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Real-time omnichannel synchronization status across connected platforms:',
+                        branchCount != null && branchCount > 1
+                            ? 'Results across $branchCount branches:'
+                            : 'Platform sync status:',
                         style: TextStyle(fontSize: 12, color: _textMuted),
                       ),
                       const SizedBox(height: 12),
@@ -4417,59 +5324,64 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                         Container(
                           padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
-                            color: Colors.green.withOpacity(0.1),
+                            color: _subtleSurface,
                             borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: _border),
                           ),
-                          child: const Row(
-                            children: [
-                              Icon(Icons.check_circle_outline, color: Colors.green, size: 20),
-                              SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'Updated locally and in database. Connect aggregator API keys in Settings to push live.',
-                                  style: TextStyle(fontSize: 12, color: Colors.green),
-                                ),
-                              ),
-                            ],
+                          child: Text(
+                            'Saved in database. Connect aggregator API credentials in Settings to push live.',
+                            style: TextStyle(fontSize: 12, color: _textMuted),
                           ),
                         )
                       else
                         ...results.map((r) {
                           final map = r is Map ? Map<String, dynamic>.from(r) : <String, dynamic>{};
-                          final agg = (map['aggregator'] ?? 'Aggregator').toString().toUpperCase();
+                          final rawAgg = (map['aggregator'] ?? '').toString().trim().toLowerCase();
+                          final agg = rawAgg.isNotEmpty ? rawAgg.toUpperCase() : 'AGGREGATOR';
+                          final rawBranchId = (map['branchId'] ?? '').toString().trim();
+                          final branchLabel = (rawBranchId.isNotEmpty && rawBranchId != 'all')
+                              ? filterService.getBranchName(rawBranchId)
+                              : '';
                           final isSuccess = map['success'] == true;
                           final isConfigured = map['configured'] != false;
                           final isManual = map['manualActionRequired'] == true;
-                          final msg = (map['message'] ?? map['error'] ?? (isSuccess ? 'Successfully synchronized' : 'Sync error')).toString();
+                          final msg = (map['message'] ?? map['error'] ?? (isSuccess ? 'Synchronized' : 'Sync failed')).toString();
 
                           Color statusColor;
                           IconData statusIcon;
-                          if (!isConfigured) {
-                            statusColor = Colors.grey;
+                          String statusBadge;
+                          if (!isConfigured && !isManual) {
+                            statusColor = Colors.grey.shade600;
                             statusIcon = Icons.info_outline;
+                            statusBadge = 'NOT SETUP';
                           } else if (isManual) {
-                            statusColor = Colors.amber.shade700;
-                            statusIcon = Icons.announcement_outlined;
+                            statusColor = Colors.amber.shade800;
+                            statusIcon = Icons.open_in_new_rounded;
+                            statusBadge = 'MANUAL PORTAL';
                           } else if (isSuccess) {
-                            statusColor = Colors.green;
+                            statusColor = Colors.green.shade700;
                             statusIcon = Icons.check_circle_rounded;
+                            statusBadge = 'SYNCED';
                           } else {
-                            statusColor = Colors.red;
+                            statusColor = Colors.red.shade700;
                             statusIcon = Icons.error_outline_rounded;
+                            statusBadge = (map['retryable'] == true || map['statusCode'] == 429)
+                                ? 'QUEUED RETRY'
+                                : 'FAILED';
                           }
 
                           return Container(
                             margin: const EdgeInsets.only(bottom: 8),
                             padding: const EdgeInsets.all(12),
                             decoration: BoxDecoration(
-                              color: statusColor.withOpacity(0.08),
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: statusColor.withOpacity(0.3)),
+                              color: _subtleSurface,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: _border),
                             ),
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Icon(statusIcon, color: statusColor, size: 20),
+                                Icon(statusIcon, color: statusColor, size: 18),
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: Column(
@@ -4477,60 +5389,63 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                                     children: [
                                       Row(
                                         children: [
-                                          Text(
-                                            agg,
-                                            style: TextStyle(
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 13,
-                                              color: statusColor,
+                                          Expanded(
+                                            child: Text(
+                                              branchLabel.isNotEmpty
+                                                  ? '$agg · $branchLabel'
+                                                  : agg,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: 12.5,
+                                                color: _text,
+                                              ),
+                                              overflow: TextOverflow.ellipsis,
                                             ),
                                           ),
-                                          const Spacer(),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                            decoration: BoxDecoration(
-                                              color: statusColor.withOpacity(0.2),
-                                              borderRadius: BorderRadius.circular(4),
-                                            ),
-                                            child: Text(
-                                              !isConfigured
-                                                  ? 'NOT SETUP'
-                                                  : (isManual
-                                                      ? 'MANUAL / S-CLOUD'
-                                                      : (isSuccess
-                                                          ? 'SYNCED'
-                                                          : (map['retryable'] == true || map['statusCode'] == 429
-                                                              ? 'QUEUED RETRY'
-                                                              : 'FAILED'))),
-                                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: statusColor),
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            statusBadge,
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: statusColor,
                                             ),
                                           ),
                                         ],
                                       ),
-                                      const SizedBox(height: 4),
+                                      const SizedBox(height: 3),
                                       Text(
                                         msg,
-                                        style: TextStyle(fontSize: 12, color: _text),
+                                        style: TextStyle(fontSize: 12, color: _textMuted),
                                       ),
-                                      if (!isSuccess && isConfigured) ...[
+                                      if (!isSuccess && isConfigured && rawAgg.isNotEmpty) ...[
                                         const SizedBox(height: 6),
-                                        Row(
-                                          children: [
-                                            OutlinedButton.icon(
-                                              icon: const Icon(Icons.refresh_rounded, size: 14),
-                                              label: const Text('Retry Channel', style: TextStyle(fontSize: 11)),
-                                              style: OutlinedButton.styleFrom(
-                                                visualDensity: VisualDensity.compact,
-                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                                foregroundColor: Colors.red.shade700,
-                                                side: BorderSide(color: Colors.red.shade300),
-                                              ),
-                                              onPressed: () {
-                                                Navigator.of(ctx).pop();
-                                                _syncPricesNow();
-                                              },
-                                            ),
-                                          ],
+                                        OutlinedButton.icon(
+                                          icon: const Icon(Icons.refresh_rounded, size: 14),
+                                          label: const Text('Retry', style: TextStyle(fontSize: 11)),
+                                          style: OutlinedButton.styleFrom(
+                                            visualDensity: VisualDensity.compact,
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                            foregroundColor: Colors.red.shade700,
+                                            side: BorderSide(color: Colors.red.shade300),
+                                          ),
+                                          onPressed: () {
+                                            Navigator.of(ctx).pop();
+                                            final retryBranch = (rawBranchId.isNotEmpty && rawBranchId != 'all')
+                                                ? rawBranchId
+                                                : null;
+                                            if (isPricePush) {
+                                              _syncPricesNow(
+                                                onlyAggregators: [rawAgg],
+                                                onlyBranchId: retryBranch,
+                                              );
+                                            } else {
+                                              _sync86Now(
+                                                onlyAggregators: [rawAgg],
+                                                onlyBranchId: retryBranch,
+                                              );
+                                            }
+                                          },
                                         ),
                                       ],
                                     ],
@@ -4540,27 +5455,6 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                             ),
                           );
                         }),
-                      const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: _subtleSurface,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: _border),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(Icons.point_of_sale_rounded, color: Colors.blue, size: 16),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'POS & Web Apps: Updated live in database and instantly active.',
-                                style: TextStyle(fontSize: 11, color: _textMuted),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
                     ],
                   ),
                 ),
@@ -4568,7 +5462,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
               actions: [
                 FilledButton(
                   style: FilledButton.styleFrom(
-                    minimumSize: const Size(100, 48),
+                    minimumSize: const Size(90, 42),
                     backgroundColor: _primary,
                   ),
                   onPressed: () => Navigator.pop(ctx),
@@ -5630,7 +6524,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                                                 : _primary)
                                             : _text)),
                                 subtitle: Text(
-                                  '$ingCount ingredients Â· QAR ${((recipe['totalCost'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
+                                  '$ingCount ingredients · ${CurrencyFormatter.format(((recipe['totalCost'] as num?)?.toDouble() ?? 0.0))}',
                                   style: const TextStyle(
                                       fontSize: 12, color: Colors.grey),
                                 ),
@@ -5708,7 +6602,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     );
 
     try {
-      await _recipeService.addRecipe(newRecipe);
+      await _recipeService.addRecipe(newRecipe, syncMenuItem: _isEdit);
       if (!mounted) return;
 
       final recipeMap = {'id': newRecipeId, ...newRecipe.toFirestore()};
@@ -6029,7 +6923,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                       final isPercentage = sale['discountType'] == 'percentage';
                       final discountStr = isPercentage
                           ? '${discountVal.toStringAsFixed(0)}% OFF'
-                          : 'QAR ${discountVal.toStringAsFixed(2)} OFF';
+                          : '${CurrencyFormatter.format(discountVal)} OFF';
                       final endDate = sale['endDate'] as DateTime?;
                       final expiryText = endDate != null
                           ? 'Ends ${intl.DateFormat('MMM dd').format(endDate)}'
@@ -6125,7 +7019,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    'In Bundle @ QAR ${price.toStringAsFixed(2)} (Save QAR ${saving.toStringAsFixed(2)}) · $expiryText',
+                                    'In Bundle @ ${CurrencyFormatter.format(price)} (Save ${CurrencyFormatter.format(saving)}) · $expiryText',
                                     style: TextStyle(
                                       fontSize: 11,
                                       color: Colors.amber.shade800,
@@ -6150,33 +7044,13 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   }
 
   Widget _buildCostSummaryCard() {
-    final sellingPrice = double.tryParse(_priceController.text) ?? 0.0;
+    final basePrice = _safeDouble(_priceController.text) ?? 0.0;
+    final sellingPrice = _effectiveSellingPrice;
+    final hasDiscount =
+        sellingPrice > 0 && basePrice > 0 && sellingPrice < basePrice;
     final dishCost = _liveRecipeCost;
-    final margin = sellingPrice > 0
-        ? ((sellingPrice - dishCost) / sellingPrice) * 100
-        : 0.0;
-    final foodCostPct = sellingPrice > 0 && dishCost > 0
-        ? (dishCost / sellingPrice) * 100
-        : 0.0;
+    final marginInfo = _classifyMargin(sellingPrice, dishCost);
     final hasRecipe = _ingredientLines.isNotEmpty;
-
-    Color marginColor;
-    String marginLabel;
-    IconData marginIcon;
-    if (margin >= 60) {
-      marginColor = Colors.green;
-      marginLabel = 'Healthy';
-      marginIcon = Icons.trending_up_rounded;
-    } else if (margin >= 40) {
-      marginColor = Colors.orange;
-      marginLabel = 'Moderate';
-      marginIcon = Icons.trending_flat_rounded;
-    } else {
-      marginColor = Colors.red;
-      marginLabel = margin > 0 ? 'Low' : 'N/A';
-      marginIcon =
-          margin > 0 ? Icons.trending_down_rounded : Icons.remove_rounded;
-    }
 
     return Container(
       padding: const EdgeInsets.all(20),
@@ -6205,41 +7079,68 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
             Text('Add recipe ingredients to see cost analysis.',
                 style: TextStyle(color: _rTextSubtle, fontSize: 12))
           else ...[
-            // Selling Price
-            _costRow('Selling Price', CurrencyFormatter.format(sellingPrice),
-                Colors.blue),
+            if (_unconvertibleUnitCount > 0) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: Colors.amber.shade300),
+                ),
+                child: Text(
+                  '$_unconvertibleUnitCount ingredient unit mismatch(es) excluded from cost. Fix units to get exact margin.',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: Colors.amber.shade900,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+            _costRow(
+              hasDiscount ? 'Promo Price' : 'Selling Price',
+              CurrencyFormatter.format(sellingPrice),
+              _rTextMain,
+            ),
+            if (hasDiscount) ...[
+              const SizedBox(height: 6),
+              _costRow(
+                'Base Price',
+                CurrencyFormatter.format(basePrice),
+                _rTextSubtle,
+              ),
+            ],
             const SizedBox(height: 10),
-            // Dish Cost
             _costRow('Total Dish Cost', CurrencyFormatter.format(dishCost),
-                Colors.deepOrange),
+                Colors.deepOrange.shade700),
             const SizedBox(height: 10),
-            // Food Cost %
-            _costRow('Food Cost', '${foodCostPct.toStringAsFixed(1)}%',
-                Colors.amber.shade700),
+            _costRow('Food Cost', '${marginInfo.foodCostPct.toStringAsFixed(1)}%',
+                marginInfo.color),
             const SizedBox(height: 14),
-            // Margin Banner
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
-                color: marginColor.withValues(alpha: 0.08),
+                color: marginInfo.color.withValues(alpha: 0.08),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: marginColor.withValues(alpha: 0.3)),
+                border:
+                    Border.all(color: marginInfo.color.withValues(alpha: 0.25)),
               ),
               child: Row(
                 children: [
-                  Icon(marginIcon, color: marginColor, size: 20),
+                  Icon(marginInfo.icon, color: marginInfo.color, size: 20),
                   const SizedBox(width: 10),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text('Profit Margin',
                           style: TextStyle(
-                              color: marginColor,
+                              color: marginInfo.color,
                               fontSize: 11,
                               fontWeight: FontWeight.w500)),
-                      Text('${margin.toStringAsFixed(1)}%',
+                      Text('${marginInfo.marginPct.toStringAsFixed(1)}%',
                           style: TextStyle(
-                              color: marginColor,
+                              color: marginInfo.color,
                               fontSize: 20,
                               fontWeight: FontWeight.bold)),
                     ],
@@ -6249,12 +7150,12 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(
-                      color: marginColor.withValues(alpha: 0.15),
+                      color: marginInfo.color.withValues(alpha: 0.14),
                       borderRadius: BorderRadius.circular(6),
                     ),
-                    child: Text(marginLabel,
+                    child: Text(marginInfo.label,
                         style: TextStyle(
-                            color: marginColor,
+                            color: marginInfo.color,
                             fontSize: 11,
                             fontWeight: FontWeight.bold)),
                   ),
@@ -6690,6 +7591,13 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                                   color: _rTextSubtle, fontSize: 10)))))
                   .toList(),
             ),
+            if (_salesTruncated) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Based on latest 2,000 orders',
+                style: TextStyle(fontSize: 10, color: _rTextSubtle),
+              ),
+            ],
           ],
         ],
       ),

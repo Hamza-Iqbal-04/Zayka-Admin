@@ -2374,9 +2374,182 @@ service cloud.firestore {
     // 9. PUBLIC STOREFRONT: MENU, CATEGORIES, COMBOS, OFFERS & PROMOTIONS
     // =========================================================================
 
+    // Menu item & category RBAC and validation helpers
+    // - Full create/update: super_admin, dev_admin, branch_admin/manager, or staff with
+    //   inventory/menu permissions (aligned with canManageMenu()), plus dev_admins UIDs.
+    // - Live 86 / availability update: any active staff, strictly scoped to availability fields.
+    // - POS/KDS/waste portion-stock update: active POS/kitchen/orders/waste staff, strictly
+    //   scoped to branchPortionStocks + updatedAt (InventoryService/DishStockService).
+    function isValidMenuOptString(data, key, maxLen) {
+      return !(key in data) || data[key] == null ||
+        (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidMenuOptMap(data, key, maxLen) {
+      return !(key in data) || data[key] == null ||
+        (data[key] is map && data[key].size() <= maxLen);
+    }
+
+    function isValidMenuOptList(data, key, maxLen) {
+      return !(key in data) || data[key] == null ||
+        (data[key] is list && data[key].size() <= maxLen);
+    }
+
+    function isValidMenuOptTimestamp(data, key) {
+      return !(key in data) || data[key] == null || data[key] is timestamp;
+    }
+
+    function canManageMenuFromStaff(staffData) {
+      let p = staffPerms(staffData);
+      return isActiveStaffDoc(staffData) && (
+        isAdminOrBranchFromStaffData(staffData) ||
+        hasInventoryManagePerm(p) ||
+        hasPerm(p, 'canManageMenu') ||
+        hasPerm(p, 'menu')
+      );
+    }
+
+    function canAdjustPortionStockFromStaff(staffData) {
+      let role = staffRole('', staffData);
+      let effRole = role != '' ? role : tokenRole();
+      let p = staffPerms(staffData);
+      return isActiveStaffDoc(staffData) && (
+        isCashierRole(effRole) ||
+        isKitchenRole(effRole) ||
+        hasPosPerm(p) ||
+        hasKdsPerm(p) ||
+        hasOrdersPerm(p) ||
+        hasWastePerm(p)
+      );
+    }
+
+    function isValidMenuPriceCreate(data) {
+      return (!('price' in data) || isValidNumber(data.price, 0, 999999.99)) &&
+        (!('discountedPrice' in data) || data.discountedPrice == null || isValidNumber(data.discountedPrice, 0, 999999.99)) &&
+        isValidMenuOptMap(data, 'channelPrices', 30) &&
+        isValidMenuOptMap(data, 'channelCommissions', 30);
+    }
+
+    function isValidMenuPriceUpdate(oldData, newData) {
+      let changed = newData.diff(oldData).affectedKeys();
+      return (!changed.hasAny(['price']) || ('price' in newData && isValidNumber(newData.price, 0, 999999.99))) &&
+        (!changed.hasAny(['discountedPrice']) || !('discountedPrice' in newData) || newData.discountedPrice == null || isValidNumber(newData.discountedPrice, 0, 999999.99)) &&
+        (!changed.hasAny(['channelPrices']) || isValidMenuOptMap(newData, 'channelPrices', 30)) &&
+        (!changed.hasAny(['channelCommissions']) || isValidMenuOptMap(newData, 'channelCommissions', 30));
+    }
+
+    function isValidMenuItemBounds(data) {
+      return isValidMenuOptString(data, 'name', 200) &&
+        isValidMenuOptString(data, 'name_ar', 200) &&
+        isValidMenuOptString(data, 'nameAr', 200) &&
+        isValidMenuOptString(data, 'description', 5000) &&
+        isValidMenuOptString(data, 'description_ar', 5000) &&
+        isValidMenuOptString(data, 'descriptionAr', 5000) &&
+        isValidMenuOptString(data, 'imageUrl', 2048) &&
+        isValidMenuOptString(data, 'categoryId', 200) &&
+        isValidMenuOptList(data, 'branchIds', 200) &&
+        (!('tags' in data) || data.tags == null ||
+          ((data.tags is list || data.tags is map) && data.tags.size() <= 100)) &&
+        isValidMenuOptMap(data, 'branchPortionStocks', 200) &&
+        isValidMenuOptList(data, 'outOfStockBranches', 200) &&
+        isValidMenuOptList(data, 'manualOutOfStockBranches', 200) &&
+        isValidMenuOptString(data, 'outOfStockOverrideSource', 50) &&
+        isValidMenuOptTimestamp(data, 'outOfStockOverrideUpdatedAt') &&
+        isValidMenuOptString(data, 'outOfStockOverrideUpdatedBy', 200) &&
+        isValidMenuOptTimestamp(data, 'outOfStockUpdatedAt') &&
+        isValidMenuOptString(data, 'outOfStockUpdatedBy', 200) &&
+        (!('isAvailable' in data) || data.isAvailable == null || data.isAvailable is bool) &&
+        isValidMenuOptMap(data, 'channelAvailability', 30) &&
+        isValidMenuOptMap(data, 'channelAvailabilityByBranch', 200) &&
+        (!('autoRestoreDaily' in data) || data.autoRestoreDaily == null || data.autoRestoreDaily is bool) &&
+        isValidMenuOptList(data, 'autoRestoreChannels', 30) &&
+        (!('autoRestoreAt' in data) || data.autoRestoreAt == null ||
+          data.autoRestoreAt is timestamp || (data.autoRestoreAt is string && data.autoRestoreAt.size() <= 64)) &&
+        isValidMenuOptTimestamp(data, 'lastUpdated') &&
+        isValidMenuOptString(data, 'lastUpdatedBy', 200) &&
+        isValidMenuOptTimestamp(data, 'updatedAt');
+    }
+
+    function isValidMenuItemAvailabilityUpdate(oldData, newData) {
+      let changed = newData.diff(oldData).affectedKeys();
+      return changed.hasOnly([
+        'isAvailable',
+        'channelAvailability',
+        'channelAvailabilityByBranch',
+        'outOfStockBranches',
+        'manualOutOfStockBranches',
+        'outOfStockOverrideSource',
+        'outOfStockOverrideUpdatedAt',
+        'outOfStockOverrideUpdatedBy',
+        'outOfStockUpdatedAt',
+        'outOfStockUpdatedBy',
+        'autoRestoreDaily',
+        'autoRestoreChannels',
+        'autoRestoreAt',
+        'lastUpdated',
+        'lastUpdatedBy'
+      ]) &&
+        (!changed.hasAny(['isAvailable']) || !('isAvailable' in newData) || newData.isAvailable == null || newData.isAvailable is bool) &&
+        (!changed.hasAny(['channelAvailability']) || isValidMenuOptMap(newData, 'channelAvailability', 30)) &&
+        (!changed.hasAny(['channelAvailabilityByBranch']) || isValidMenuOptMap(newData, 'channelAvailabilityByBranch', 200)) &&
+        (!changed.hasAny(['outOfStockBranches']) || isValidMenuOptList(newData, 'outOfStockBranches', 200)) &&
+        (!changed.hasAny(['manualOutOfStockBranches']) || isValidMenuOptList(newData, 'manualOutOfStockBranches', 200)) &&
+        (!changed.hasAny(['outOfStockOverrideSource']) || isValidMenuOptString(newData, 'outOfStockOverrideSource', 50)) &&
+        (!changed.hasAny(['outOfStockOverrideUpdatedAt']) || isValidMenuOptTimestamp(newData, 'outOfStockOverrideUpdatedAt')) &&
+        (!changed.hasAny(['outOfStockOverrideUpdatedBy']) || isValidMenuOptString(newData, 'outOfStockOverrideUpdatedBy', 200)) &&
+        (!changed.hasAny(['outOfStockUpdatedAt']) || isValidMenuOptTimestamp(newData, 'outOfStockUpdatedAt')) &&
+        (!changed.hasAny(['outOfStockUpdatedBy']) || isValidMenuOptString(newData, 'outOfStockUpdatedBy', 200)) &&
+        (!changed.hasAny(['autoRestoreDaily']) || !('autoRestoreDaily' in newData) || newData.autoRestoreDaily == null || newData.autoRestoreDaily is bool) &&
+        (!changed.hasAny(['autoRestoreChannels']) || isValidMenuOptList(newData, 'autoRestoreChannels', 30)) &&
+        (!changed.hasAny(['autoRestoreAt']) || !('autoRestoreAt' in newData) || newData.autoRestoreAt == null ||
+          newData.autoRestoreAt is timestamp || (newData.autoRestoreAt is string && newData.autoRestoreAt.size() <= 64)) &&
+        (!changed.hasAny(['lastUpdated']) || isValidMenuOptTimestamp(newData, 'lastUpdated')) &&
+        (!changed.hasAny(['lastUpdatedBy']) || isValidMenuOptString(newData, 'lastUpdatedBy', 200));
+    }
+
+    function isValidMenuItemPortionStockUpdate(oldData, newData) {
+      let changed = newData.diff(oldData).affectedKeys();
+      return changed.hasOnly(['branchPortionStocks', 'updatedAt']) &&
+        (!changed.hasAny(['branchPortionStocks']) || isValidMenuOptMap(newData, 'branchPortionStocks', 200)) &&
+        (!changed.hasAny(['updatedAt']) || isValidMenuOptTimestamp(newData, 'updatedAt'));
+    }
+
+    function canUpdateMenuItem(oldData, newData) {
+      let staffData = getStaffData();
+      return isAuthenticated() && (
+        (canManageMenuFromStaff(staffData) &&
+          isValidMenuPriceUpdate(oldData, newData) &&
+          isValidMenuItemBounds(newData)) ||
+        (isActiveStaffDoc(staffData) && (
+          isValidMenuItemAvailabilityUpdate(oldData, newData) ||
+          (canAdjustPortionStockFromStaff(staffData) &&
+            isValidMenuItemPortionStockUpdate(oldData, newData))
+        )) ||
+        (isDevAdminConfigUid() &&
+          isValidMenuPriceUpdate(oldData, newData) &&
+          isValidMenuItemBounds(newData))
+      );
+    }
+
+    function isValidMenuCategoryData(data) {
+      return isValidMenuOptString(data, 'name', 200) &&
+        isValidMenuOptString(data, 'name_ar', 200) &&
+        isValidMenuOptString(data, 'nameAr', 200) &&
+        isValidMenuOptString(data, 'description', 5000) &&
+        isValidMenuOptString(data, 'imageUrl', 2048) &&
+        isValidMenuOptList(data, 'branchIds', 200) &&
+        (!('isActive' in data) || data.isActive == null || data.isActive is bool) &&
+        (!('sortOrder' in data) || data.sortOrder == null || isValidNumber(data.sortOrder, -1000, 100000)) &&
+        isValidMenuOptTimestamp(data, 'createdAt') &&
+        isValidMenuOptTimestamp(data, 'updatedAt');
+    }
+
     match /menu_items/{itemId} {
       allow read: if true;
-      allow create, update: if isStaff();
+      allow create: if canManageMenu() &&
+        isValidMenuPriceCreate(request.resource.data) &&
+        isValidMenuItemBounds(request.resource.data);
+      allow update: if canUpdateMenuItem(resource.data, request.resource.data);
       allow delete: if isSuperAdmin() || isBranchAdmin();
 
       match /edit_history/{historyId} {
@@ -2390,7 +2563,8 @@ service cloud.firestore {
 
     match /menu_categories/{categoryId} {
       allow read: if true;
-      allow create, update, delete: if isStaff();
+      allow create, update: if canManageMenu() && isValidMenuCategoryData(request.resource.data);
+      allow delete: if isSuperAdmin() || isBranchAdmin();
     }
 
     match /menu_snapshots/{branchId} {

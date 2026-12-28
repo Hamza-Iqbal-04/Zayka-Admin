@@ -10,6 +10,44 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+const String _localFirebaseProjectId =
+    String.fromEnvironment('LOCAL_FIREBASE_PROJECT_ID');
+const String _localFirebaseApiKey =
+    String.fromEnvironment('LOCAL_FIREBASE_API_KEY');
+const String _localFirebaseAppId =
+    String.fromEnvironment('LOCAL_FIREBASE_APP_ID');
+const String _localFirebaseMessagingSenderId =
+    String.fromEnvironment('LOCAL_FIREBASE_MESSAGING_SENDER_ID');
+const String _localFirebaseAuthDomain =
+    String.fromEnvironment('LOCAL_FIREBASE_AUTH_DOMAIN');
+const String _localFirebaseStorageBucket =
+    String.fromEnvironment('LOCAL_FIREBASE_STORAGE_BUCKET');
+const String _localFirebaseMeasurementId =
+    String.fromEnvironment('LOCAL_FIREBASE_MEASUREMENT_ID');
+
+FirebaseOptions? _localDevOverrideOptions() {
+  if (_localFirebaseProjectId.isEmpty ||
+      _localFirebaseApiKey.isEmpty ||
+      _localFirebaseAppId.isEmpty ||
+      _localFirebaseMessagingSenderId.isEmpty) {
+    return null;
+  }
+  return FirebaseOptions(
+    apiKey: _localFirebaseApiKey,
+    appId: _localFirebaseAppId,
+    messagingSenderId: _localFirebaseMessagingSenderId,
+    projectId: _localFirebaseProjectId,
+    authDomain:
+        _localFirebaseAuthDomain.isEmpty ? null : _localFirebaseAuthDomain,
+    storageBucket: _localFirebaseStorageBucket.isEmpty
+        ? null
+        : _localFirebaseStorageBucket,
+    measurementId: _localFirebaseMeasurementId.isEmpty
+        ? null
+        : _localFirebaseMeasurementId,
+  );
+}
+
 /// Fetches the Firebase config served by Firebase Hosting at runtime.
 /// Retries on transient network hiccups. On non-localhost web origins, throws
 /// rather than silently falling back to the compiled production project.
@@ -18,6 +56,17 @@ Future<FirebaseOptions?> fetchHostingFirebaseConfig() async {
   if (!kIsWeb) return null;
   final host = Uri.base.host.toLowerCase();
   final isLocalhost = host == 'localhost' || host == '127.0.0.1' || host.isEmpty;
+
+  // Localhost-only --dart-define override (never used on deployed origins).
+  if (isLocalhost) {
+    final override = _localDevOverrideOptions();
+    if (override != null) {
+      debugPrint(
+        '✅ [Firebase] Local dev override loaded for project: ${override.projectId}',
+      );
+      return override;
+    }
+  }
 
   Object? lastError;
   for (int attempt = 1; attempt <= 2; attempt++) {

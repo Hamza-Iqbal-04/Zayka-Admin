@@ -26,15 +26,44 @@ const {
 // Payload Builders
 // ─────────────────────────────────────────────────────────────────────────────
 
+function _resolveBranchChannelAvailable(item, channel, branchId = "") {
+    if (item.isAvailable === false) return false;
+    if (branchId && Array.isArray(item.outOfStockBranches) && item.outOfStockBranches.includes(branchId)) {
+        return false;
+    }
+    if (branchId && Array.isArray(item.manualOutOfStockBranches) && item.manualOutOfStockBranches.includes(branchId)) {
+        return false;
+    }
+    if (branchId && Array.isArray(item.computedIngredientOutOfStockBranches) && item.computedIngredientOutOfStockBranches.includes(branchId)) {
+        return false;
+    }
+    if (branchId && item.channelAvailabilityByBranch && typeof item.channelAvailabilityByBranch === "object") {
+        const branchAvail = item.channelAvailabilityByBranch[branchId];
+        if (branchAvail && typeof branchAvail === "object" && branchAvail[channel] === false) {
+            return false;
+        }
+    }
+    if (item.channelAvailability && item.channelAvailability[channel] === false) {
+        return false;
+    }
+    return true;
+}
+
 /**
  * Build Delivery Hero v2 catalog JSON payload.
+ *
+ * By default (`excludeUnavailable: false`), 86'd / channel-disabled items remain
+ * in the catalog payload with `isAvailable: false` so `PUT /catalog` never
+ * permanently deletes them from the aggregator menu.
  *
  * @param {Array<object>} menuItems
  * @param {Array<object>} categories
  * @param {string} branchId
+ * @param {{ excludeUnavailable?: boolean }} [options]
  * @returns {object} Delivery Hero Catalog payload
  */
-function buildTalabatCatalogPayload(menuItems = [], categories = [], branchId = "") {
+function buildTalabatCatalogPayload(menuItems = [], categories = [], branchId = "", options = {}) {
+    const excludeUnavailable = options.excludeUnavailable === true;
     const categoryMap = new Map();
     categories.forEach((cat) => {
         categoryMap.set(cat.id, {
@@ -62,8 +91,8 @@ function buildTalabatCatalogPayload(menuItems = [], categories = [], branchId = 
             if (!item.branchIds.includes(branchId)) return;
         }
 
-        // Channel availability check
-        if (item.channelAvailability && item.channelAvailability.talabat === false) {
+        const isTalabatAvailable = _resolveBranchChannelAvailable(item, "talabat", branchId);
+        if (!isTalabatAvailable && excludeUnavailable) {
             return;
         }
 
@@ -82,19 +111,19 @@ function buildTalabatCatalogPayload(menuItems = [], categories = [], branchId = 
         // Variants / Modifiers
         const modifierGroups = [];
         if (item.variants && typeof item.variants === "object") {
-            const options = Object.entries(item.variants).map(([vId, vData]) => ({
+            const optionsList = Object.entries(item.variants).map(([vId, vData]) => ({
                 id: vId,
                 name: toStr(vData.name, "Variant"),
                 price: toPositiveNumber(vData.variantprice || vData.price),
                 available: true,
             }));
-            if (options.length > 0) {
+            if (optionsList.length > 0) {
                 modifierGroups.push({
                     id: `group_${sku}`,
                     name: "Options",
                     minChoices: 0,
                     maxChoices: 1,
-                    options,
+                    options: optionsList,
                 });
             }
         }
@@ -106,7 +135,7 @@ function buildTalabatCatalogPayload(menuItems = [], categories = [], branchId = 
             description,
             description_ar: descriptionAr,
             price,
-            isAvailable: item.isAvailable !== false,
+            isAvailable: isTalabatAvailable,
             imageUrl: toStr(item.imageUrl),
             modifierGroups: modifierGroups.length > 0 ? modifierGroups : undefined,
         };
@@ -141,7 +170,8 @@ function buildTalabatCatalogPayload(menuItems = [], categories = [], branchId = 
  * @param {string} branchId
  * @returns {object} Keeta Merchant Catalog payload
  */
-function buildKeetaCatalogPayload(menuItems = [], categories = [], branchId = "") {
+function buildKeetaCatalogPayload(menuItems = [], categories = [], branchId = "", options = {}) {
+    const excludeUnavailable = options.excludeUnavailable === true;
     const items = [];
 
     menuItems.forEach((item) => {
@@ -149,7 +179,8 @@ function buildKeetaCatalogPayload(menuItems = [], categories = [], branchId = ""
             if (!item.branchIds.includes(branchId)) return;
         }
 
-        if (item.channelAvailability && item.channelAvailability.keeta === false) {
+        const isKeetaAvailable = _resolveBranchChannelAvailable(item, "keeta", branchId);
+        if (!isKeetaAvailable && excludeUnavailable) {
             return;
         }
 
@@ -166,7 +197,7 @@ function buildKeetaCatalogPayload(menuItems = [], categories = [], branchId = ""
             skuId: skuId,
             name: name,
             price: price,
-            status: item.isAvailable !== false ? "available" : "sold_out",
+            status: isKeetaAvailable ? "available" : "sold_out",
             categoryId: toStr(item.categoryId),
             description: toStr(item.description),
             imageUrl: toStr(item.imageUrl),
@@ -185,9 +216,11 @@ function buildKeetaCatalogPayload(menuItems = [], categories = [], branchId = ""
  * @param {Array<object>} menuItems
  * @param {Array<object>} categories
  * @param {string} branchId
+ * @param {{ excludeUnavailable?: boolean }} [options]
  * @returns {object} Snoonu Catalog payload
  */
-function buildSnoonuCatalogPayload(menuItems = [], categories = [], branchId = "") {
+function buildSnoonuCatalogPayload(menuItems = [], categories = [], branchId = "", options = {}) {
+    const excludeUnavailable = options.excludeUnavailable === true;
     const items = [];
 
     menuItems.forEach((item) => {
@@ -195,7 +228,8 @@ function buildSnoonuCatalogPayload(menuItems = [], categories = [], branchId = "
             if (!item.branchIds.includes(branchId)) return;
         }
 
-        if (item.channelAvailability && item.channelAvailability.snoonu === false) {
+        const isSnoonuAvailable = _resolveBranchChannelAvailable(item, "snoonu", branchId);
+        if (!isSnoonuAvailable && excludeUnavailable) {
             return;
         }
 
@@ -217,7 +251,7 @@ function buildSnoonuCatalogPayload(menuItems = [], categories = [], branchId = "
             description,
             description_ar: descriptionAr,
             price,
-            is_available: item.isAvailable !== false,
+            is_available: isSnoonuAvailable,
             image_url: toStr(item.imageUrl),
             category_id: toStr(item.categoryId),
         });

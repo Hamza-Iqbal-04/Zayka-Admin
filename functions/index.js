@@ -7518,8 +7518,8 @@ exports.validateOrderStatusTransition = onDocumentUpdated(
         const oldStatus = beforeData.status;
         const newStatus = afterData.status;
 
-        // Only validate if status actually changed
-        if (oldStatus === newStatus) return null;
+        // Only validate if status actually changed and both statuses are defined
+        if (!oldStatus || !newStatus || oldStatus === newStatus) return null;
 
         // Skip validation for Cloud Function-initiated changes
         if (afterData._cloudFunctionUpdate) {
@@ -7534,13 +7534,15 @@ exports.validateOrderStatusTransition = onDocumentUpdated(
         // Normalize statuses for comparison
         const normalizedOld = normalizeStatus(oldStatus);
         const normalizedNew = normalizeStatus(newStatus);
+        if (normalizedOld === normalizedNew) return null;
         const isExternalAggregatorRider = await aggregatorUsesAggregatorRider(afterData);
 
         // Aggregator-rider orders are handled by the third party. They must not
-        // enter the internal rider queue or rider lifecycle statuses.
+        // enter the internal rider assignment queue, but `pickedUp` IS the
+        // canonical "HAND TO AGGREGATOR RIDER" handoff step from KDS / Orders.
         if (isExternalAggregatorRider &&
-            [STATUS.NEEDS_ASSIGNMENT, STATUS.RIDER_ASSIGNED, STATUS.PICKED_UP].includes(normalizedNew)) {
-            const correctedStatus = [STATUS.NEEDS_ASSIGNMENT, STATUS.RIDER_ASSIGNED, STATUS.PICKED_UP]
+            [STATUS.NEEDS_ASSIGNMENT, STATUS.RIDER_ASSIGNED].includes(normalizedNew)) {
+            const correctedStatus = [STATUS.NEEDS_ASSIGNMENT, STATUS.RIDER_ASSIGNED]
                 .includes(normalizedOld)
                 ? STATUS.PREPARING
                 : (normalizedOld || STATUS.PREPARING);
@@ -7583,25 +7585,46 @@ exports.validateOrderStatusTransition = onDocumentUpdated(
             baseTransitions.includes(newStatus) ||
             baseTransitions.includes(normalizedNew);
 
-        // Additional safety: Always allow transitions to new non-delivery statuses
-        const isNewNonDeliveryStatus = ['prepared', 'served', 'paid', 'collected'].includes(newStatus);
-        const fromPreparing = normalizedOld === 'preparing';
-        const fromPrepared = normalizedOld === 'prepared';
+        // Additional safety: Always allow valid operational & aggregator flows
+        const fromPending = normalizedOld === STATUS.PENDING;
+        const fromPreparing = normalizedOld === STATUS.PREPARING;
+        const fromPrepared = normalizedOld === STATUS.PREPARED;
+        const fromPickedUp = normalizedOld === STATUS.PICKED_UP;
+        const fromDelivered = normalizedOld === STATUS.DELIVERED;
         const fromServed = normalizedOld === 'served';
-        const isAggregatorExternalDeliveryFlow = isExternalAggregatorRider &&
-            orderType === ORDER_TYPE.DELIVERY &&
+        const fromLegacyInternalDispatch = [
+            STATUS.NEEDS_ASSIGNMENT,
+            STATUS.RIDER_ASSIGNED,
+        ].includes(normalizedOld);
+        const isAggregatorOrder = afterData.isAggregatorOrder === true ||
+            isExternalAggregatorRider;
+        const isAggregatorRecall = isAggregatorOrder &&
+            afterData.isRecall === true &&
+            normalizedNew === STATUS.PREPARING &&
+            (fromPrepared || fromPickedUp || fromDelivered || fromLegacyInternalDispatch);
+        const isAggregatorPickupOrder = isAggregatorOrder &&
+            [ORDER_TYPE.PICKUP, ORDER_TYPE.TAKEAWAY].includes(orderType);
+
+        const isAggregatorExternalDeliveryFlow =
+            (isExternalAggregatorRider || isAggregatorOrder) &&
             (
-                (fromPreparing && normalizedNew === STATUS.PREPARED) ||
-                (fromPrepared && normalizedNew === STATUS.DELIVERED) ||
-                (normalizedOld === STATUS.NEEDS_ASSIGNMENT &&
-                    [STATUS.PREPARED, STATUS.DELIVERED].includes(normalizedNew))
+                (fromPending && [STATUS.PREPARING, STATUS.CANCELLED].includes(normalizedNew)) ||
+                (fromPreparing && [STATUS.PREPARED, STATUS.CANCELLED].includes(normalizedNew)) ||
+                (fromPrepared && (
+                    [STATUS.PICKED_UP, STATUS.DELIVERED, STATUS.CANCELLED].includes(normalizedNew) ||
+                    (isAggregatorPickupOrder && ['collected', 'paid'].includes(normalizedNew))
+                )) ||
+                (fromPickedUp && [STATUS.DELIVERED, STATUS.CANCELLED].includes(normalizedNew)) ||
+                (fromLegacyInternalDispatch && [STATUS.PREPARED, STATUS.PICKED_UP, STATUS.DELIVERED, STATUS.CANCELLED].includes(normalizedNew)) ||
+                isAggregatorRecall
             );
 
-        // Always allow: preparing -> prepared, prepared -> served/paid/collected, served -> paid
+        // Always allow: preparing -> prepared, prepared -> served/paid/collected, served -> paid, and explicit KDS recall -> preparing
         const isValidNonDeliveryFlow =
-            (fromPreparing && newStatus === 'prepared') ||
-            (fromPrepared && ['served', 'paid', 'collected'].includes(newStatus)) ||
-            (fromServed && newStatus === 'paid');
+            (fromPreparing && normalizedNew === STATUS.PREPARED) ||
+            (fromPrepared && ['served', 'paid', 'collected'].includes(normalizedNew)) ||
+            (fromPrepared && afterData.isRecall === true && normalizedNew === STATUS.PREPARING) ||
+            (fromServed && normalizedNew === 'paid');
 
         if (!isValidTransition && !isValidNonDeliveryFlow && !isAggregatorExternalDeliveryFlow) {
             logger.warn(`⚠️ [${orderId}] Invalid status transition for ${orderType}: ${oldStatus} → ${newStatus}. Reverting...`);
@@ -7625,6 +7648,7 @@ exports.validateOrderStatusTransition = onDocumentUpdated(
 
             await event.data.after.ref.update({
                 'status': correctedStatus,
+                'orderStatus': correctedStatus,
                 '_cloudFunctionUpdate': true,
                 '_invalidTransitionLog': FieldValue.arrayUnion({
                     attemptedTransition: `${oldStatus} → ${newStatus}`,

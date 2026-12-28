@@ -791,11 +791,20 @@ exports.scheduledAggregatorAutoUn86Reset = onSchedule(
                 const itemsToRestore = [];
                 for (const doc of snapshot.docs) {
                     const data = doc.data() || {};
-                    const channels = Object.keys(data.channelAvailability || {}).filter(
+                    // Prefer explicit autoRestoreChannels so permanently-disabled channels stay off.
+                    const allowedChannels = Array.isArray(data.autoRestoreChannels) && data.autoRestoreChannels.length > 0
+                        ? data.autoRestoreChannels.map((c) => String(c).trim().toLowerCase())
+                        : Object.keys(data.channelAvailability || {});
+                    const channels = allowedChannels.filter(
                         (ch) => data.channelAvailability?.[ch] === false
                     );
                     if (channels.length > 0) {
-                        itemsToRestore.push({ id: doc.id, data, channels });
+                        const branches = Array.isArray(data.branchIds) && data.branchIds.length > 0
+                            ? data.branchIds.filter((b) => typeof b === "string" && b.trim())
+                            : [""];
+                        for (const bid of branches) {
+                            itemsToRestore.push({ id: doc.id, data, channels, branchId: bid });
+                        }
                     }
                 }
 
@@ -806,7 +815,7 @@ exports.scheduledAggregatorAutoUn86Reset = onSchedule(
                             auth: { uid: "system_cron", token: { email: "system@zayka.internal" } },
                             data: {
                                 itemId: item.id,
-                                branchId: item.data.branchIds?.[0] || "",
+                                branchId: item.branchId,
                                 isAvailable: true,
                                 channels: item.channels,
                             },

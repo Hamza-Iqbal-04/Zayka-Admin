@@ -179,6 +179,8 @@ class AggregatorControlsService {
     required String itemId,
     required String branchId,
     Map<String, dynamic>? channelPrices,
+    bool replaceChannelPrices = false,
+    String? currency,
     Map<String, dynamic>? channelAvailability,
     List<String>? aggregatorIds,
   }) async {
@@ -187,7 +189,10 @@ class AggregatorControlsService {
       final response = await callable.call<Map<String, dynamic>>({
         'itemId': itemId,
         'branchId': branchId,
-        if (channelPrices != null && channelPrices.isNotEmpty) 'channelPrices': channelPrices,
+        if (channelPrices != null) 'channelPrices': channelPrices,
+        if (replaceChannelPrices) 'replaceChannelPrices': true,
+        if (currency != null && currency.trim().isNotEmpty)
+          'currency': currency.trim().toUpperCase(),
         if (channelAvailability != null && channelAvailability.isNotEmpty)
           'channelAvailability': channelAvailability,
         if (aggregatorIds != null && aggregatorIds.isNotEmpty) 'aggregatorIds': aggregatorIds,

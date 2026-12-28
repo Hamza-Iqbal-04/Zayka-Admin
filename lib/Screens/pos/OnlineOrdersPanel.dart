@@ -534,7 +534,8 @@ class _OnlineOrdersPanelState extends State<OnlineOrdersPanel> {
           'riderId': FieldValue.delete(),
           'autoAssignStarted': FieldValue.delete(),
           'assignmentNotes': 'Aggregator rider order - handled by third party',
-          if (targetStatus == AppConstants.statusPrepared) ...{
+          if (targetStatus == AppConstants.statusPickedUp) ...{
+            'pickedUpAt': FieldValue.serverTimestamp(),
             'aggregatorHandoffStatus': 'handed_to_aggregator',
             'aggregatorHandedAt': FieldValue.serverTimestamp(),
           } else if (targetStatus == AppConstants.statusDelivered) ...{
@@ -2000,11 +2001,7 @@ class _OnlineOrdersPanelState extends State<OnlineOrdersPanel> {
                             AppConstants.statusPrepared,
                           ),
                   icon: const Icon(Icons.inventory_2_rounded, size: 18),
-                  label: Text(
-                    charge.isThirdPartyRiderFlow
-                        ? 'READY / HAND TO AGGREGATOR'
-                        : 'MARK AS READY',
-                  ),
+                  label: const Text('MARK AS READY'),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFF2563EB),
                     foregroundColor: Colors.white,
@@ -2012,21 +2009,69 @@ class _OnlineOrdersPanelState extends State<OnlineOrdersPanel> {
                   ),
                 ),
               ] else if (stage == OnlineOrderStage.ready) ...[
-                ElevatedButton.icon(
-                  onPressed: _isUpdating
-                      ? null
-                      : () => _transitionOnlineOrder(
-                            doc,
-                            AppConstants.statusDelivered,
-                          ),
-                  icon: const Icon(Icons.done_all_rounded, size: 18),
-                  label: const Text('MARK DELIVERED'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF16A34A),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 13),
-                  ),
-                ),
+                Builder(builder: (_) {
+                  final rawOrderStatus = AppConstants.normalizeStatus(
+                    (data['status'] ?? data['orderStatus'] ?? '').toString(),
+                  ).toLowerCase();
+                  final rawOrderType = AppConstants.normalizeOrderType(
+                    (data['Order_type'] ?? data['orderType'] ?? '').toString(),
+                  );
+                  final isPickup = rawOrderType == AppConstants.orderTypePickup ||
+                      rawOrderType == AppConstants.orderTypeTakeaway;
+                  final needsAggregatorHandoff = !isPickup &&
+                      charge.isThirdPartyRiderFlow &&
+                      (rawOrderStatus == AppConstants.statusPrepared ||
+                          rawOrderStatus == AppConstants.statusRiderAssigned);
+                  if (isPickup) {
+                    return ElevatedButton.icon(
+                      onPressed: _isUpdating
+                          ? null
+                          : () => _transitionOnlineOrder(
+                                doc,
+                                AppConstants.statusCollected,
+                              ),
+                      icon: const Icon(Icons.shopping_bag_outlined, size: 18),
+                      label: const Text('HAND TO CUSTOMER'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF16A34A),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                      ),
+                    );
+                  }
+                  if (needsAggregatorHandoff) {
+                    return ElevatedButton.icon(
+                      onPressed: _isUpdating
+                          ? null
+                          : () => _transitionOnlineOrder(
+                                doc,
+                                AppConstants.statusPickedUp,
+                              ),
+                      icon: const Icon(Icons.handshake_outlined, size: 18),
+                      label: const Text('HAND TO AGGREGATOR RIDER'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF1565C0),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                      ),
+                    );
+                  }
+                  return ElevatedButton.icon(
+                    onPressed: _isUpdating
+                        ? null
+                        : () => _transitionOnlineOrder(
+                              doc,
+                              AppConstants.statusDelivered,
+                            ),
+                    icon: const Icon(Icons.done_all_rounded, size: 18),
+                    label: const Text('MARK DELIVERED'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF16A34A),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                    ),
+                  );
+                }),
               ],
               const SizedBox(height: 8),
               Row(

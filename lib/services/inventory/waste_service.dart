@@ -655,13 +655,28 @@ class WasteService {
             if (recipeQty <= 0) continue;
 
             double requiredQty = recipeQty * remainingDishWasteQty;
-            if (lineUnit.isNotEmpty && lineUnit != ingUnit) {
+            if (lineUnit.isNotEmpty &&
+                ingUnit.isNotEmpty &&
+                !IngredientService.unitsAreEquivalent(lineUnit, ingUnit)) {
               final converted =
                   IngredientService.convertUnit(requiredQty, lineUnit, ingUnit);
-              if (converted != null) {
-                requiredQty = converted;
+              if (converted == null) {
+                debugPrint(
+                  '⚠️ [WasteService] Skipping incompatible unit "$lineUnit" → "$ingUnit" for "$ingName" ($ingId).',
+                );
+                continue;
               }
+              requiredQty = converted;
             }
+            final rawYield = (line['yieldPercent'] as num?)?.toDouble() ??
+                (ingData['yieldPercent'] as num?)?.toDouble() ??
+                100.0;
+            final effectiveYield =
+                (rawYield.isFinite && rawYield > 0 && rawYield <= 100)
+                    ? rawYield / 100.0
+                    : 1.0;
+            requiredQty = requiredQty / effectiveYield;
+            if (!requiredQty.isFinite || requiredQty <= 0) continue;
 
             final currentStock =
                 ((ingData['branchStocks'] as Map?)?[targetBranch] as num?)

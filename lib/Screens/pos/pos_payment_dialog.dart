@@ -1238,6 +1238,40 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
     if (items.isEmpty) return const SizedBox.shrink();
 
+    double lineItemsSubtotal = 0.0;
+    for (final item in items) {
+      final rawTotal = (item['total'] as num?)?.toDouble();
+      if (rawTotal != null && rawTotal > 0) {
+        lineItemsSubtotal += rawTotal;
+      } else {
+        final unitPrice = (item['price'] as num?)?.toDouble() ?? 0.0;
+        final qty = (item['quantity'] as num?)?.toInt() ?? 1;
+        final rawAddons = item['addons'] ??
+            item['addOns'] ??
+            item['modifiers'] ??
+            item['extras'];
+        double addonTotal = 0.0;
+        if (rawAddons is Iterable) {
+          for (final a in rawAddons) {
+            if (a is Map) {
+              final rawCount = a['count'] ?? a['quantity'] ?? a['qty'] ?? 1;
+              final count = rawCount is num
+                  ? rawCount.toInt()
+                  : (int.tryParse(rawCount?.toString() ?? '') ?? 1);
+              final aPrice = ((a['price'] ?? a['amount'] ?? a['variantprice'])
+                          as num?)
+                      ?.toDouble() ??
+                  0.0;
+              addonTotal += aPrice * (count > 0 ? count : 1);
+            }
+          }
+        }
+        lineItemsSubtotal += (unitPrice + addonTotal) * qty;
+      }
+    }
+    final displaySubtotal =
+        _calculatedSubtotal > 0.005 ? _calculatedSubtotal : lineItemsSubtotal;
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: _cardDecoration(color: _surfaceRaised, radius: 12),
@@ -1351,7 +1385,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           const SizedBox(height: 4),
           Divider(height: 1, color: _border),
           const SizedBox(height: 6),
-          _buildInvoiceTotalRow('Subtotal', _calculatedSubtotal),
+          _buildInvoiceTotalRow('Subtotal', displaySubtotal),
           if (discountAmount > 0)
             _buildInvoiceTotalRow('Discount', -discountAmount, color: _success),
           if (taxAmount > 0)

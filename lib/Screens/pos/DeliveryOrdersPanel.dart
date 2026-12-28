@@ -2650,46 +2650,52 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
       statusIcon = Icons.check_circle;
     } else if (status == AppConstants.statusPreparing) {
       nextStatus = AppConstants.statusPrepared;
-      statusLabel =
-          usesAggregatorRider ? 'HANDED TO AGGREGATOR' : 'MARK AS READY';
+      statusLabel = 'MARK AS READY';
       statusColor = Colors.blue;
-      statusIcon =
-          usesAggregatorRider ? Icons.handshake_outlined : Icons.kitchen;
+      statusIcon = Icons.kitchen;
     } else if (status == AppConstants.statusPrepared) {
-      if (normalizedOrderType == AppConstants.orderTypeDineIn) {
+      final isAggregatorPickup = isAggregator &&
+          (normalizedOrderType == AppConstants.orderTypeTakeaway ||
+              normalizedOrderType == AppConstants.orderTypePickup);
+      if (isAggregatorPickup) {
+        nextStatus = AppConstants.statusCollected;
+        statusLabel = isPaid ? 'HAND TO CUSTOMER' : 'HAND OFF (COLLECT)';
+        statusColor = isPaid ? Colors.green.shade700 : Colors.orange.shade700;
+        statusIcon = Icons.shopping_bag_outlined;
+      } else if (usesAggregatorRider) {
+        nextStatus = AppConstants.statusPickedUp;
+        statusLabel = 'HAND TO AGGREGATOR RIDER';
+        statusColor = const Color(0xFF1565C0);
+        statusIcon = Icons.handshake_outlined;
+      } else if (normalizedOrderType == AppConstants.orderTypeDineIn &&
+          !isAggregator) {
         nextStatus = AppConstants.statusServed;
         statusLabel = 'MARK SERVED';
         statusColor = Colors.green.shade600;
         statusIcon = Icons.restaurant_menu;
-      } else if (normalizedOrderType == AppConstants.orderTypeTakeaway ||
-                 normalizedOrderType == AppConstants.orderTypePickup) {
+      } else if ((normalizedOrderType == AppConstants.orderTypeTakeaway ||
+              normalizedOrderType == AppConstants.orderTypePickup) &&
+          !isAggregator) {
         nextStatus = AppConstants.statusCollected;
         statusLabel = isPaid ? 'HAND TO CUSTOMER' : 'HAND OFF (COLLECT)';
         statusColor = isPaid ? Colors.green.shade700 : Colors.orange.shade700;
         statusIcon = Icons.shopping_bag_outlined;
       } else {
-        if (usesAggregatorRider && !isRafeeqApiActive) {
+        final hasRider = (data['riderId'] ?? '').toString().isNotEmpty;
+        if (hasRider) {
+          nextStatus = AppConstants.statusPickedUp;
+          statusLabel = 'HAND TO RIDER';
+          statusColor = Colors.orange;
+          statusIcon = Icons.local_shipping;
+        } else {
           nextStatus = AppConstants.statusDelivered;
-          statusLabel = 'MARK DELIVERED';
-          statusColor = Colors.green.shade700;
+          statusLabel = (!isPaid && !isAggregator)
+              ? 'MARK DELIVERED (COLLECT)'
+              : 'MARK DELIVERED';
+          statusColor = (!isPaid && !isAggregator)
+              ? Colors.orange.shade700
+              : Colors.green.shade700;
           statusIcon = Icons.done_all;
-        } else if (!usesAggregatorRider) {
-          final hasRider = (data['riderId'] ?? '').toString().isNotEmpty;
-          if (hasRider) {
-            nextStatus = AppConstants.statusPickedUp;
-            statusLabel = 'HAND TO RIDER';
-            statusColor = Colors.orange;
-            statusIcon = Icons.local_shipping;
-          } else {
-            nextStatus = AppConstants.statusDelivered;
-            statusLabel = (!isPaid && !isAggregator)
-                ? 'MARK DELIVERED (COLLECT)'
-                : 'MARK DELIVERED';
-            statusColor = (!isPaid && !isAggregator)
-                ? Colors.orange.shade700
-                : Colors.green.shade700;
-            statusIcon = Icons.done_all;
-          }
         }
       }
     } else if (status == AppConstants.statusRiderAssigned) {
@@ -3646,7 +3652,8 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
           'riderId': FieldValue.delete(),
           'autoAssignStarted': FieldValue.delete(),
           'assignmentNotes': 'Aggregator rider order - handled by third party',
-          if (newStatus == AppConstants.statusPrepared) ...{
+          if (newStatus == AppConstants.statusPickedUp) ...{
+            'pickedUpAt': FieldValue.serverTimestamp(),
             'aggregatorHandoffStatus': 'handed_to_aggregator',
             'aggregatorHandedAt': FieldValue.serverTimestamp(),
           } else if (newStatus == AppConstants.statusDelivered) ...{

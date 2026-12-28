@@ -1141,8 +1141,16 @@ class CustomerKioskService {
         final isMasterAvailable = (data['isAvailable'] != false) &&
             (data['availableForOrder'] != false);
         final channelAvail = data['channelAvailability'];
-        final isKioskChannelAllowed = channelAvail == null ||
-            (channelAvail is Map && channelAvail['kiosk'] != false);
+        final rawBranchAvail = data['channelAvailabilityByBranch'];
+        final branchChannelAvail = (rawBranchAvail is Map &&
+                scopedIds.length == 1 &&
+                rawBranchAvail[scopedIds.first] is Map)
+            ? rawBranchAvail[scopedIds.first] as Map
+            : null;
+        final isKioskChannelAllowed =
+            (branchChannelAvail == null || branchChannelAvail['kiosk'] != false) &&
+                (channelAvail == null ||
+                    (channelAvail is Map && channelAvail['kiosk'] != false));
 
         if (!isMasterAvailable || !isKioskChannelAllowed) {
           // Completely hide from kiosk menu!
@@ -1467,8 +1475,16 @@ class CustomerKioskService {
 
     bool isMenuItemDataSoldOut(Map<String, dynamic> data) {
       final channelAvail = data['channelAvailability'];
-      final isKioskChannelAllowed = channelAvail == null ||
-          (channelAvail is Map && channelAvail['kiosk'] != false);
+      final rawBranchAvail = data['channelAvailabilityByBranch'];
+      final branchChannelAvail = (rawBranchAvail is Map &&
+              branchId.isNotEmpty &&
+              rawBranchAvail[branchId] is Map)
+          ? rawBranchAvail[branchId] as Map
+          : null;
+      final isKioskChannelAllowed =
+          (branchChannelAvail == null || branchChannelAvail['kiosk'] != false) &&
+              (channelAvail == null ||
+                  (channelAvail is Map && channelAvail['kiosk'] != false));
       return OutOfStockResolver.isOutOfStockForAnyBranch(
             data,
             [branchId],

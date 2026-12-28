@@ -94,6 +94,7 @@ class _AggregatorManualPunchSheetState
 
   final Map<String, TextEditingController> _itemPriceCtrls = {};
   final Map<String, Map<String, double>> _fetchedChannelPrices = {};
+  final Map<String, Map<String, double>> _fetchedChannelCommissions = {};
   final Map<String, double> _manualItemOverrides = {};
 
   List<AggregatorConfig> _configs = const [];
@@ -191,10 +192,12 @@ class _AggregatorManualPunchSheetState
       });
     }
 
-    // Backfill channelPrices for any cart items loaded from legacy orders
-    // that didn't include channelPrices on the PosCartItem snapshot.
+    // Backfill channelPrices and channelCommissions for any cart items loaded
+    // from legacy orders that didn't carry them on the PosCartItem snapshot.
     final missingIds = widget.cartItems
-        .where((i) => i.channelPrices.isEmpty && i.productId.trim().isNotEmpty)
+        .where((i) =>
+            (i.channelPrices.isEmpty || i.channelCommissions.isEmpty) &&
+            i.productId.trim().isNotEmpty)
         .map((i) => i.productId.trim())
         .toSet();
     if (missingIds.isNotEmpty) {
@@ -206,14 +209,20 @@ class _AggregatorManualPunchSheetState
               .get()
               .timeout(const Duration(seconds: 4));
           if (snap.exists && snap.data() != null) {
-            final parsed =
+            final parsedPrices =
                 PosCartItem.parseChannelPrices(snap.data()!['channelPrices']);
-            if (parsed.isNotEmpty) {
-              _fetchedChannelPrices[pid] = parsed;
+            if (parsedPrices.isNotEmpty) {
+              _fetchedChannelPrices[pid] = parsedPrices;
+            }
+            final parsedComms = PosCartItem.parseChannelCommissions(
+              snap.data()!['channelCommissions'],
+            );
+            if (parsedComms.isNotEmpty) {
+              _fetchedChannelCommissions[pid] = parsedComms;
             }
           }
         } catch (_) {
-          // Graceful offline fallback — keep base POS price
+          // Graceful offline fallback — keep base POS price & platform rate
         }
       }));
     }
@@ -273,20 +282,74 @@ class _AggregatorManualPunchSheetState
     return null;
   }
 
+  double? _dishCommissionOverrideFor(PosCartItem item, String sourceKey) {
+    final direct = item.commissionForChannel(sourceKey);
+    if (direct != null) return direct;
+    final fetched = _fetchedChannelCommissions[item.productId.trim()];
+    if (fetched != null && fetched.isNotEmpty) {
+      final probe = item.copyWith(channelCommissions: fetched);
+      return probe.commissionForChannel(sourceKey);
+    }
+    return null;
+  }
+
+  ({double percent, String sourceLabel, bool hasDishOverride, bool configured})
+      _resolveOrderCommissionMeta(List<PosCartItem> effectiveItems) {
+    final cfg = _selectedConfig;
+    final rate = _selectedBranchRate;
+    final hasBranchRate = rate != null && rate.hasAnyRate;
+    final basePlatformPct =
+        hasBranchRate ? rate.commissionPercent : (cfg?.commissionPercent ?? 0.0);
+    final baseSourceLabel = hasBranchRate
+        ? 'Branch Rate'
+        : (cfg != null ? 'Aggregator Settings' : 'Not set in Settings');
+
+    if (_commissionOverridden && widget.canOverrideCommission) {
+      return (
+        percent: _parseDouble(_commissionPctCtrl.text).clamp(0.0, 100.0),
+        sourceLabel: 'Manual Override',
+        hasDishOverride: false,
+        configured: true,
+      );
+    }
+
+    bool anyDishOverride = false;
+    double weightedTotal = 0.0;
+    double weightedComm = 0.0;
+    for (final item in effectiveItems) {
+      final lineTotal = item.subtotal;
+      if (lineTotal <= 0) continue;
+      final dishOverride = _dishCommissionOverrideFor(item, _selectedSourceKey);
+      if (dishOverride != null) anyDishOverride = true;
+      final pct = dishOverride ?? basePlatformPct;
+      weightedTotal += lineTotal;
+      weightedComm += lineTotal * pct;
+    }
+    if (anyDishOverride && weightedTotal > 0) {
+      return (
+        percent: (weightedComm / weightedTotal).clamp(0.0, 100.0),
+        sourceLabel: 'Dish Override',
+        hasDishOverride: true,
+        configured: true,
+      );
+    }
+    return (
+      percent: basePlatformPct,
+      sourceLabel: baseSourceLabel,
+      hasDishOverride: false,
+      configured: hasBranchRate || (cfg != null && cfg.commissionPercent > 0),
+    );
+  }
+
   void _applyPlatformDefaults({required bool resetManualOverrides}) {
     final cfg = _selectedConfig;
     final rate = _selectedBranchRate;
     final defaultRider = AggregatorService.normalizeRiderMode(
       rate?.riderMode ?? cfg?.riderMode ?? AggregatorService.riderModeAggregator,
     );
-    final defaultPct =
-        rate?.commissionPercent ?? cfg?.commissionPercent ?? 0.0;
 
     setState(() {
       _riderMode = defaultRider;
-      if (!_commissionOverridden) {
-        _commissionPctCtrl.text = defaultPct.toStringAsFixed(1);
-      }
       if (resetManualOverrides) {
         _manualItemOverrides.clear();
       }
@@ -300,6 +363,11 @@ class _AggregatorManualPunchSheetState
         if (ctrl != null) {
           ctrl.text = effective.toStringAsFixed(2);
         }
+      }
+      if (!_commissionOverridden) {
+        final effectiveItems = _buildEffectiveItems(onFlags: (_, __) {});
+        final commMeta = _resolveOrderCommissionMeta(effectiveItems);
+        _commissionPctCtrl.text = commMeta.percent.toStringAsFixed(1);
       }
     });
     _scheduleDuplicateCheck();
@@ -390,11 +458,15 @@ class _AggregatorManualPunchSheetState
         priceSource = 'channel_auto';
         usedAuto = true;
       }
-      final fetched = _fetchedChannelPrices[item.productId.trim()];
+      final fetchedPrices = _fetchedChannelPrices[item.productId.trim()];
+      final fetchedComms = _fetchedChannelCommissions[item.productId.trim()];
       list.add(item.copyWith(
         price: effectivePrice,
         channelPrices:
-            item.channelPrices.isNotEmpty ? item.channelPrices : fetched,
+            item.channelPrices.isNotEmpty ? item.channelPrices : fetchedPrices,
+        channelCommissions: item.channelCommissions.isNotEmpty
+            ? item.channelCommissions
+            : fetchedComms,
         originalPosPrice: item.price,
         priceSource: priceSource,
       ));
@@ -454,10 +526,8 @@ class _AggregatorManualPunchSheetState
     final grossTotal = (netAfterDisc + exclTax + deliveryFee).clampZero();
 
     final cfg = _selectedConfig;
-    final rate = _selectedBranchRate;
-    final commissionPct = _commissionOverridden && widget.canOverrideCommission
-        ? _parseDouble(_commissionPctCtrl.text).clamp(0.0, 100.0)
-        : (rate?.commissionPercent ?? cfg?.commissionPercent ?? 0.0);
+    final commMeta = _resolveOrderCommissionMeta(items);
+    final commissionPct = commMeta.percent;
 
     final effectiveRiderMode = _fulfillmentType == 'pickup'
         ? AggregatorService.riderModeAggregator
@@ -930,6 +1000,52 @@ class _AggregatorManualPunchSheetState
                                                     color: colors.textMuted,
                                                   ),
                                                 ),
+                                                Builder(builder: (_) {
+                                                  final currentVal = _parseDouble(
+                                                    _itemPriceCtrls[item.lineId]
+                                                            ?.text ??
+                                                        '',
+                                                  );
+                                                  final dishComm =
+                                                      _dishCommissionOverrideFor(
+                                                          item,
+                                                          _selectedSourceKey);
+                                                  final parts = <String>[];
+                                                  if (item.price > 0 &&
+                                                      currentVal > 0 &&
+                                                      (currentVal - item.price)
+                                                              .abs() >=
+                                                          0.01) {
+                                                    final mp =
+                                                        ((currentVal - item.price) /
+                                                                item.price) *
+                                                            100;
+                                                    parts.add(
+                                                        '${mp >= 0 ? '+' : ''}${mp.toStringAsFixed(1)}%');
+                                                  }
+                                                  if (dishComm != null) {
+                                                    parts.add(
+                                                        'Comm ${dishComm.toStringAsFixed(1)}% (Dish)');
+                                                  }
+                                                  if (parts.isEmpty) {
+                                                    return const SizedBox
+                                                        .shrink();
+                                                  }
+                                                  return Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                            left: 6),
+                                                    child: Text(
+                                                      '• ${parts.join(' • ')}',
+                                                      style: TextStyle(
+                                                        fontSize: 10.5,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        color: badgeColor,
+                                                      ),
+                                                    ),
+                                                  );
+                                                }),
                                               ],
                                             ),
                                           ],
@@ -1044,7 +1160,7 @@ class _AggregatorManualPunchSheetState
                               if (widget.canOverrideCommission) ...[
                                 const SizedBox(width: 10),
                                 SizedBox(
-                                  width: 140,
+                                  width: 165,
                                   child: TextField(
                                     controller: _commissionPctCtrl,
                                     keyboardType:
@@ -1054,6 +1170,9 @@ class _AggregatorManualPunchSheetState
                                         () => _commissionOverridden = true),
                                     decoration: InputDecoration(
                                       labelText: 'Comm. %',
+                                      helperText: _resolveOrderCommissionMeta(
+                                        preview.items,
+                                      ).sourceLabel,
                                       isDense: true,
                                       border: OutlineInputBorder(
                                         borderRadius: BorderRadius.circular(10),

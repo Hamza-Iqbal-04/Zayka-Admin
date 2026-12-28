@@ -66,6 +66,13 @@ class PosDirectWriteGuard {
       if (method == 'wallet_points' && part.change > 0) {
         throw StateError('Wallet payments cannot include cash change.');
       }
+      if (payment.isAggregator) {
+        final aggKey =
+            payment.aggregatorDetails!.sourceKey.trim().toLowerCase();
+        if (aggKey.isEmpty || payment.splits.isNotEmpty || method != aggKey) {
+          throw StateError('Invalid aggregator payment payload: ${part.method}');
+        }
+      }
       _requireFiniteMoney(part.amount, 'Payment amount');
       _requireFiniteMoney(part.change, 'Payment change');
       _requireFiniteMoney(part.appliedAmount, 'Payment applied amount');

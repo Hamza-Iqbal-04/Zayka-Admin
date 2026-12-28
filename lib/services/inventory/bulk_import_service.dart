@@ -11,7 +11,6 @@ import '../../Models/inventory/supplier.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../constants.dart';
-import '../ingredients/ingredient_service.dart';
 import '../ingredients/recipe_service.dart';
 import '../../utils/perishable_batch_utils.dart';
 
@@ -1602,6 +1601,8 @@ class BulkImportService {
       // Re-fetch all ingredients so we have latest IDs
       final allIngredients = await _fetchExistingIngredients(branchIds);
       final allIngLookup = _IngredientLookup(allIngredients);
+      final existingMenuItemsForLink = await _fetchExistingMenuItems(branchIds);
+      final linkMenuLookup = _MenuItemLookup(existingMenuItemsForLink);
 
       var batch = _firestore.batch();
       var pendingWrites = 0;
@@ -1622,6 +1623,16 @@ class BulkImportService {
         }).toList();
 
         final existing = latestLookup.find(name: draft.name, nameAr: draft.nameAr);
+        final matchedLinkedMenuItem =
+            (draft.linkedMenuItemName != null &&
+                    draft.linkedMenuItemName!.trim().isNotEmpty)
+                ? linkMenuLookup.find(name: draft.linkedMenuItemName!)
+                : null;
+        final resolvedLinkedMenuId = matchedLinkedMenuItem?['id']?.toString();
+        final resolvedLinkedMenuName = matchedLinkedMenuItem != null
+            ? (matchedLinkedMenuItem['name']?.toString() ??
+                draft.linkedMenuItemName)
+            : draft.linkedMenuItemName;
 
         if (existing != null) {
           createdRecipeIdsByName[normName] = existing.id;
@@ -1648,8 +1659,9 @@ class BulkImportService {
             categoryTags: draft.categoryTags.isNotEmpty ? draft.categoryTags : existing.categoryTags,
             allergenTags: draft.allergenTags.isNotEmpty ? draft.allergenTags : existing.allergenTags,
             photoUrls: finalImageUrl != null ? [finalImageUrl] : existing.photoUrls,
-            linkedMenuItemId: draft.linkedMenuItemName ?? existing.linkedMenuItemId,
-            linkedMenuItemName: draft.linkedMenuItemName ?? existing.linkedMenuItemName,
+            linkedMenuItemId: resolvedLinkedMenuId ?? existing.linkedMenuItemId,
+            linkedMenuItemName:
+                resolvedLinkedMenuName ?? existing.linkedMenuItemName,
             isGlobal: draft.isGlobal ?? existing.isGlobal,
             isActive: draft.isActive ?? existing.isActive,
             updatedAt: TimeUtils.nowQatar(),
@@ -1691,8 +1703,8 @@ class BulkImportService {
             categoryTags: draft.categoryTags,
             allergenTags: draft.allergenTags,
             photoUrls: finalImageUrl != null ? [finalImageUrl] : [],
-            linkedMenuItemId: draft.linkedMenuItemName,
-            linkedMenuItemName: draft.linkedMenuItemName,
+            linkedMenuItemId: resolvedLinkedMenuId,
+            linkedMenuItemName: resolvedLinkedMenuName,
             isGlobal: draft.isGlobal ?? true,
             isActive: draft.isActive ?? true,
             createdAt: TimeUtils.nowQatar(),
@@ -2172,28 +2184,13 @@ class BulkImportService {
   }
 
   double _calculateRecipeCost(List<RecipeIngredientLine> lines, List<IngredientModel> ingredients) {
-    double total = 0.0;
-    for (final line in lines) {
-      if (line.ingredientId.trim().isEmpty || line.quantity <= 0) continue;
-      final ing = ingredients.where((i) => i.id == line.ingredientId).firstOrNull;
-      if (ing != null) {
-        double qty = line.quantity;
-        final lineUnit = line.unit.trim();
-        final ingUnit = ing.unit.trim();
-        if (lineUnit.isNotEmpty && ingUnit.isNotEmpty && lineUnit != ingUnit) {
-          final converted = IngredientService.convertUnit(qty, lineUnit, ingUnit);
-          if (converted == null) continue;
-          qty = converted;
-        }
-        if (qty.isFinite && qty > 0) {
-          final rawYield = ing.yieldPercent;
-          final effectiveYield =
-              (rawYield > 0 && rawYield <= 100) ? rawYield / 100.0 : 1.0;
-          total += (ing.costPerUnit * qty) / effectiveYield;
-        }
-      }
-    }
-    return double.parse(total.toStringAsFixed(4));
+    final ingredientsById = <String, IngredientModel>{
+      for (final ing in ingredients) ing.id: ing,
+    };
+    return RecipeService.computeCostBreakdown(
+      lines: lines,
+      ingredientsById: ingredientsById,
+    ).totalCost;
   }
 
   Map<String, dynamic> _buildNewIngredientData(

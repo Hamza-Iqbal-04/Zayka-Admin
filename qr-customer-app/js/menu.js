@@ -306,6 +306,12 @@ function renderMenu(searchQuery = '', updateQty = false) {
 function isCustomerItemUnavailable(item) {
     if (!item) return true;
     if (item.isActive === false || item.isAvailable === false) return true;
+    if (item.channelAvailability && item.channelAvailability.web === false) return true;
+    const branchId = String(window.AppState?.branchId || '').trim();
+    if (branchId && item.channelAvailabilityByBranch && typeof item.channelAvailabilityByBranch === 'object') {
+        const branchAvail = item.channelAvailabilityByBranch[branchId];
+        if (branchAvail && branchAvail.web === false) return true;
+    }
     if (item.isOutOfStock === true) return true;
     if (item.availability && item.availability.isAvailable === false) return true;
     return false;
