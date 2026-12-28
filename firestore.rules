@@ -169,10 +169,11 @@ service cloud.firestore {
     }
 
     function isDevAdminConfigUid() {
-      let path = /databases/$(database)/documents/admin_config/dev_admins;
-      return isAuthenticated() && exists(path) &&
-        get(path).data.get('uids', []) is list &&
-        request.auth.uid in get(path).data.get('uids', []);
+      let doc = get(/databases/$(database)/documents/admin_config/dev_admins);
+      return isAuthenticated() && doc != null &&
+        'uids' in doc.data &&
+        doc.data.uids is list &&
+        request.auth.uid in doc.data.uids;
     }
 
     // Flat, short-circuiting staff resolution (<= 4-5 lookups across /staff and /Staff).
@@ -552,7 +553,7 @@ service cloud.firestore {
     // =========================================================================
 
     function hasPerm(permissions, key) {
-      return permissions is map && isTruthyFlag(permissions.get(key, false));
+      return permissions is map && key in permissions && isTruthyFlag(permissions[key]);
     }
 
     function isAdminOrBranchFromStaffData(staffData) {
@@ -562,99 +563,99 @@ service cloud.firestore {
     }
 
     function hasDashboardPerm(p) {
-      return hasPerm(p, 'canViewDashboard') || hasPerm(p, 'dashboard') ||
+      return p.size() > 0 && (hasPerm(p, 'canViewDashboard') || hasPerm(p, 'dashboard') ||
         hasPerm(p, 'analytics') || hasPerm(p, 'canViewAnalytics') ||
-        hasPerm(p, 'canManageAnalytics');
+        hasPerm(p, 'canManageAnalytics'));
     }
 
     function hasAnalyticsPerm(p) {
-      return hasPerm(p, 'canViewAnalytics') || hasPerm(p, 'canManageAnalytics') ||
+      return p.size() > 0 && (hasPerm(p, 'canViewAnalytics') || hasPerm(p, 'canManageAnalytics') ||
         hasPerm(p, 'analytics') || hasPerm(p, 'reports') ||
-        hasPerm(p, 'canViewReports') || hasPerm(p, 'canViewDashboard');
+        hasPerm(p, 'canViewReports') || hasPerm(p, 'canViewDashboard'));
     }
 
     function hasPosPerm(p) {
-      return hasPerm(p, 'canManagePOS') || hasPerm(p, 'canAccessPOS') ||
+      return p.size() > 0 && (hasPerm(p, 'canManagePOS') || hasPerm(p, 'canAccessPOS') ||
         hasPerm(p, 'canUsePOS') || hasPerm(p, 'pos') ||
-        hasPerm(p, 'cashier') || hasPerm(p, 'sales');
+        hasPerm(p, 'cashier') || hasPerm(p, 'sales'));
     }
 
     function hasKdsPerm(p) {
-      return hasPerm(p, 'canViewKitchenDisplay') || hasPerm(p, 'canManageKDS') ||
+      return p.size() > 0 && (hasPerm(p, 'canViewKitchenDisplay') || hasPerm(p, 'canManageKDS') ||
         hasPerm(p, 'canManageKitchenDisplay') || hasPerm(p, 'canAccessKDS') ||
-        hasPerm(p, 'kds') || hasPerm(p, 'kitchen') || hasPerm(p, 'kitchenDisplay');
+        hasPerm(p, 'kds') || hasPerm(p, 'kitchen') || hasPerm(p, 'kitchenDisplay'));
     }
 
     function hasOrdersPerm(p) {
-      return hasPerm(p, 'canManageOrders') || hasPerm(p, 'canViewOrders') ||
-        hasPerm(p, 'orders') || hasPerm(p, 'order');
+      return p.size() > 0 && (hasPerm(p, 'canManageOrders') || hasPerm(p, 'canViewOrders') ||
+        hasPerm(p, 'orders') || hasPerm(p, 'order'));
     }
 
     function hasInventoryManagePerm(p) {
-      return hasPerm(p, 'canManageInventory') || hasPerm(p, 'inventory') ||
+      return p.size() > 0 && (hasPerm(p, 'canManageInventory') || hasPerm(p, 'inventory') ||
         hasPerm(p, 'stock') || hasPerm(p, 'canManageIngredients') ||
         hasPerm(p, 'ingredients') || hasPerm(p, 'recipes') ||
         hasPerm(p, 'canManageCentralKitchen') || hasPerm(p, 'centralKitchen') ||
-        hasPerm(p, 'central_kitchen') || hasPerm(p, 'ck');
+        hasPerm(p, 'central_kitchen') || hasPerm(p, 'ck'));
     }
 
     function hasPurchasesPerm(p) {
-      return hasPerm(p, 'canManagePurchases') || hasPerm(p, 'canMakePurchaseOrder') ||
+      return p.size() > 0 && (hasPerm(p, 'canManagePurchases') || hasPerm(p, 'canMakePurchaseOrder') ||
         hasPerm(p, 'purchases') || hasPerm(p, 'purchase') ||
         hasPerm(p, 'procurement') || hasPerm(p, 'suppliers') ||
         hasPerm(p, 'canMakePurchase') || hasPerm(p, 'canCreatePurchaseOrder') ||
-        hasPerm(p, 'purchaseOrder');
+        hasPerm(p, 'purchaseOrder'));
     }
 
     function hasWastePerm(p) {
-      return hasInventoryManagePerm(p) || hasPerm(p, 'canManageWaste') ||
-        hasPerm(p, 'waste') || hasPerm(p, 'spoilage');
+      return p.size() > 0 && (hasInventoryManagePerm(p) || hasPerm(p, 'canManageWaste') ||
+        hasPerm(p, 'waste') || hasPerm(p, 'spoilage'));
     }
 
     function hasExpensesPerm(p) {
-      return hasPerm(p, 'canManageExpenses') || hasPerm(p, 'expenses') ||
-        hasPerm(p, 'expense') || hasPerm(p, 'finance');
+      return p.size() > 0 && (hasPerm(p, 'canManageExpenses') || hasPerm(p, 'expenses') ||
+        hasPerm(p, 'expense') || hasPerm(p, 'finance'));
     }
 
     function hasStaffManagePerm(p) {
-      return hasPerm(p, 'canManageStaff') || hasPerm(p, 'staff') ||
-        hasPerm(p, 'hr') || hasPerm(p, 'employees');
+      return p.size() > 0 && (hasPerm(p, 'canManageStaff') || hasPerm(p, 'staff') ||
+        hasPerm(p, 'hr') || hasPerm(p, 'employees'));
     }
 
     function hasAttendancePerm(p) {
-      return hasStaffManagePerm(p) || hasPerm(p, 'canManageAttendance') ||
-        hasPerm(p, 'attendance') || hasPerm(p, 'timeClock') || hasPerm(p, 'clock');
+      return p.size() > 0 && (hasStaffManagePerm(p) || hasPerm(p, 'canManageAttendance') ||
+        hasPerm(p, 'attendance') || hasPerm(p, 'timeClock') || hasPerm(p, 'clock'));
     }
 
     function hasPayrollPerm(p) {
-      return hasPerm(p, 'canManagePayroll') || hasPerm(p, 'payroll') ||
-        hasPerm(p, 'salary');
+      return p.size() > 0 && (hasPerm(p, 'canManagePayroll') || hasPerm(p, 'payroll') ||
+        hasPerm(p, 'salary'));
     }
 
     function hasSettingsPerm(p) {
-      return hasPerm(p, 'canManageSettings') || hasPerm(p, 'settings') ||
-        hasPerm(p, 'setup');
+      return p.size() > 0 && (hasPerm(p, 'canManageSettings') || hasPerm(p, 'settings') ||
+        hasPerm(p, 'setup'));
     }
 
     function hasPromotionsPerm(p) {
-      return hasPerm(p, 'canManagePromotions') || hasPerm(p, 'canManageCoupons') ||
+      return p.size() > 0 && (hasPerm(p, 'canManagePromotions') || hasPerm(p, 'canManageCoupons') ||
         hasPerm(p, 'canManageCustomerOutreach') || hasPerm(p, 'promotions') ||
-        hasPerm(p, 'coupons') || hasPerm(p, 'offers');
+        hasPerm(p, 'coupons') || hasPerm(p, 'offers'));
     }
 
     function hasWalletPerm(p) {
-      return hasPerm(p, 'canManageWallet') || hasPerm(p, 'wallet') ||
-        hasPerm(p, 'finance.wallet');
+      return p.size() > 0 && (hasPerm(p, 'canManageWallet') || hasPerm(p, 'wallet') ||
+        hasPerm(p, 'finance.wallet'));
     }
 
     function hasRidersPerm(p) {
-      return hasPerm(p, 'canManageRiders') || hasPerm(p, 'riders') ||
-        hasPerm(p, 'drivers') || hasPerm(p, 'delivery');
+      return p.size() > 0 && (hasPerm(p, 'canManageRiders') || hasPerm(p, 'riders') ||
+        hasPerm(p, 'drivers') || hasPerm(p, 'delivery'));
     }
 
     function hasManualAssignmentPerm(p) {
-      return hasPerm(p, 'canManageManualAssignment') || hasPerm(p, 'manualAssignment') ||
-        hasPerm(p, 'assignment') || hasPerm(p, 'riderAssignment');
+      return p.size() > 0 && (hasPerm(p, 'canManageManualAssignment') || hasPerm(p, 'manualAssignment') ||
+        hasPerm(p, 'assignment') || hasPerm(p, 'riderAssignment'));
     }
 
     function canViewDashboard() {
@@ -720,9 +721,11 @@ service cloud.firestore {
       return isAuthenticated() && (
         (isActiveStaffDoc(staffData) && (
           isAdminOrBranchFromStaffData(staffData) ||
-          hasInventoryManagePerm(p) ||
-          hasPerm(p, 'canManageMenu') ||
-          hasPerm(p, 'menu')
+          (p.size() > 0 && (
+            hasInventoryManagePerm(p) ||
+            hasPerm(p, 'canManageMenu') ||
+            hasPerm(p, 'menu')
+          ))
         )) ||
         isDevAdminConfigUid()
       );
@@ -1185,43 +1188,43 @@ service cloud.firestore {
     }
 
     function isValidPosRegisterStrings(data) {
-      return optS(data.get('openedBy', null), 254) &&
-        optS(data.get('notes', null), 1000) &&
-        optS(data.get('openingPackNo', null), 100) &&
-        optS(data.get('closingPackNo', null), 100) &&
-        optS(data.get('zReportNumber', null), 64) &&
-        optS(data.get('modApprovedBy', null), 254) &&
-        optS(data.get('modApprovedUid', null), 200) &&
-        optS(data.get('businessDate', null), 20) &&
-        optS(data.get('forceClosedReason', null), 200) &&
-        optS(data.get('overriddenBy', null), 254);
+      return (!('openedBy' in data) || optS(data.openedBy, 254)) &&
+        (!('notes' in data) || optS(data.notes, 1000)) &&
+        (!('openingPackNo' in data) || optS(data.openingPackNo, 100)) &&
+        (!('closingPackNo' in data) || optS(data.closingPackNo, 100)) &&
+        (!('zReportNumber' in data) || optS(data.zReportNumber, 64)) &&
+        (!('modApprovedBy' in data) || optS(data.modApprovedBy, 254)) &&
+        (!('modApprovedUid' in data) || optS(data.modApprovedUid, 200)) &&
+        (!('businessDate' in data) || optS(data.businessDate, 20)) &&
+        (!('forceClosedReason' in data) || optS(data.forceClosedReason, 200)) &&
+        (!('overriddenBy' in data) || optS(data.overriddenBy, 254));
     }
 
     function isValidPosRegisterNums(data) {
-      return optN(data.get('openingBalance', null), 0, 999999.99) &&
-        optN(data.get('closingBalance', null), 0, 999999.99) &&
-        optN(data.get('expectedBalance', null), -999999.99, 999999.99) &&
-        optN(data.get('variance', null), -999999.99, 999999.99) &&
-        optN(data.get('totalSales', null), -9999999.99, 9999999.99) &&
-        optN(data.get('cashSales', null), -9999999.99, 9999999.99) &&
-        optN(data.get('cardSales', null), -9999999.99, 9999999.99) &&
-        optN(data.get('totalCashSales', null), -9999999.99, 9999999.99) &&
-        optN(data.get('totalCardSales', null), -9999999.99, 9999999.99) &&
-        optN(data.get('totalOnlineSales', null), -9999999.99, 9999999.99) &&
-        optN(data.get('totalWalletSales', null), -9999999.99, 9999999.99) &&
-        optN(data.get('totalPaidIns', null), 0, 999999.99) &&
-        optN(data.get('totalPaidOuts', null), 0, 999999.99) &&
-        optN(data.get('totalCashDrops', null), 0, 999999.99) &&
-        optN(data.get('totalOrders', null), 0, 1000000) &&
-        optN(data.get('totalCancelled', null), 0, 1000000) &&
-        optN(data.get('initialBlindCount', null), 0, 999999.99) &&
-        optN(data.get('recountCount', null), 0, 100) &&
-        optN(data.get('totalPartialDeposits', null), 0, 999999.99) &&
-        optN(data.get('partialOrderCount', null), 0, 100000) &&
-        optN(data.get('cashRefunds', null), -999999.99, 999999.99) &&
-        optN(data.get('totalCashRefunds', null), -999999.99, 999999.99) &&
-        optN(data.get('totalNonCashRefunds', null), -999999.99, 999999.99) &&
-        optN(data.get('totalRefunds', null), -999999.99, 999999.99);
+      return (!('openingBalance' in data) || optN(data.openingBalance, 0, 999999.99)) &&
+        (!('closingBalance' in data) || optN(data.closingBalance, 0, 999999.99)) &&
+        (!('expectedBalance' in data) || optN(data.expectedBalance, -999999.99, 999999.99)) &&
+        (!('variance' in data) || optN(data.variance, -999999.99, 999999.99)) &&
+        (!('totalSales' in data) || optN(data.totalSales, -9999999.99, 9999999.99)) &&
+        (!('cashSales' in data) || optN(data.cashSales, -9999999.99, 9999999.99)) &&
+        (!('cardSales' in data) || optN(data.cardSales, -9999999.99, 9999999.99)) &&
+        (!('totalCashSales' in data) || optN(data.totalCashSales, -9999999.99, 9999999.99)) &&
+        (!('totalCardSales' in data) || optN(data.totalCardSales, -9999999.99, 9999999.99)) &&
+        (!('totalOnlineSales' in data) || optN(data.totalOnlineSales, -9999999.99, 9999999.99)) &&
+        (!('totalWalletSales' in data) || optN(data.totalWalletSales, -9999999.99, 9999999.99)) &&
+        (!('totalPaidIns' in data) || optN(data.totalPaidIns, 0, 999999.99)) &&
+        (!('totalPaidOuts' in data) || optN(data.totalPaidOuts, 0, 999999.99)) &&
+        (!('totalCashDrops' in data) || optN(data.totalCashDrops, 0, 999999.99)) &&
+        (!('totalOrders' in data) || optN(data.totalOrders, 0, 1000000)) &&
+        (!('totalCancelled' in data) || optN(data.totalCancelled, 0, 1000000)) &&
+        (!('initialBlindCount' in data) || optN(data.initialBlindCount, 0, 999999.99)) &&
+        (!('recountCount' in data) || optN(data.recountCount, 0, 100)) &&
+        (!('totalPartialDeposits' in data) || optN(data.totalPartialDeposits, 0, 999999.99)) &&
+        (!('partialOrderCount' in data) || optN(data.partialOrderCount, 0, 100000)) &&
+        (!('cashRefunds' in data) || optN(data.cashRefunds, -999999.99, 999999.99)) &&
+        (!('totalCashRefunds' in data) || optN(data.totalCashRefunds, -999999.99, 999999.99)) &&
+        (!('totalNonCashRefunds' in data) || optN(data.totalNonCashRefunds, -999999.99, 999999.99)) &&
+        (!('totalRefunds' in data) || optN(data.totalRefunds, -999999.99, 999999.99));
     }
 
     function isValidPosRegisterOther(data) {
@@ -2374,105 +2377,14 @@ service cloud.firestore {
     // 9. PUBLIC STOREFRONT: MENU, CATEGORIES, COMBOS, OFFERS & PROMOTIONS
     // =========================================================================
 
-    // Menu item & category RBAC and validation helpers
+    // Menu item & category RBAC and validation helpers (flattened to stay well under CEL 1000-expr limit)
     // - Full create/update: super_admin, dev_admin, branch_admin/manager, or staff with
     //   inventory/menu permissions (aligned with canManageMenu()), plus dev_admins UIDs.
     // - Live 86 / availability update: any active staff, strictly scoped to availability fields.
     // - POS/KDS/waste portion-stock update: active POS/kitchen/orders/waste staff, strictly
     //   scoped to branchPortionStocks + updatedAt (InventoryService/DishStockService).
-    function isValidMenuOptString(data, key, maxLen) {
-      return !(key in data) || data[key] == null ||
-        (data[key] is string && data[key].size() <= maxLen);
-    }
-
-    function isValidMenuOptMap(data, key, maxLen) {
-      return !(key in data) || data[key] == null ||
-        (data[key] is map && data[key].size() <= maxLen);
-    }
-
-    function isValidMenuOptList(data, key, maxLen) {
-      return !(key in data) || data[key] == null ||
-        (data[key] is list && data[key].size() <= maxLen);
-    }
-
-    function isValidMenuOptTimestamp(data, key) {
-      return !(key in data) || data[key] == null || data[key] is timestamp;
-    }
-
-    function canManageMenuFromStaff(staffData) {
-      let p = staffPerms(staffData);
-      return isActiveStaffDoc(staffData) && (
-        isAdminOrBranchFromStaffData(staffData) ||
-        hasInventoryManagePerm(p) ||
-        hasPerm(p, 'canManageMenu') ||
-        hasPerm(p, 'menu')
-      );
-    }
-
-    function canAdjustPortionStockFromStaff(staffData) {
-      let role = staffRole('', staffData);
-      let effRole = role != '' ? role : tokenRole();
-      let p = staffPerms(staffData);
-      return isActiveStaffDoc(staffData) && (
-        isCashierRole(effRole) ||
-        isKitchenRole(effRole) ||
-        hasPosPerm(p) ||
-        hasKdsPerm(p) ||
-        hasOrdersPerm(p) ||
-        hasWastePerm(p)
-      );
-    }
-
-    function isValidMenuPriceCreate(data) {
-      return (!('price' in data) || isValidNumber(data.price, 0, 999999.99)) &&
-        (!('discountedPrice' in data) || data.discountedPrice == null || isValidNumber(data.discountedPrice, 0, 999999.99)) &&
-        isValidMenuOptMap(data, 'channelPrices', 30) &&
-        isValidMenuOptMap(data, 'channelCommissions', 30);
-    }
-
-    function isValidMenuPriceUpdate(oldData, newData) {
-      let changed = newData.diff(oldData).affectedKeys();
-      return (!changed.hasAny(['price']) || ('price' in newData && isValidNumber(newData.price, 0, 999999.99))) &&
-        (!changed.hasAny(['discountedPrice']) || !('discountedPrice' in newData) || newData.discountedPrice == null || isValidNumber(newData.discountedPrice, 0, 999999.99)) &&
-        (!changed.hasAny(['channelPrices']) || isValidMenuOptMap(newData, 'channelPrices', 30)) &&
-        (!changed.hasAny(['channelCommissions']) || isValidMenuOptMap(newData, 'channelCommissions', 30));
-    }
-
-    function isValidMenuItemBounds(data) {
-      return isValidMenuOptString(data, 'name', 200) &&
-        isValidMenuOptString(data, 'name_ar', 200) &&
-        isValidMenuOptString(data, 'nameAr', 200) &&
-        isValidMenuOptString(data, 'description', 5000) &&
-        isValidMenuOptString(data, 'description_ar', 5000) &&
-        isValidMenuOptString(data, 'descriptionAr', 5000) &&
-        isValidMenuOptString(data, 'imageUrl', 2048) &&
-        isValidMenuOptString(data, 'categoryId', 200) &&
-        isValidMenuOptList(data, 'branchIds', 200) &&
-        (!('tags' in data) || data.tags == null ||
-          ((data.tags is list || data.tags is map) && data.tags.size() <= 100)) &&
-        isValidMenuOptMap(data, 'branchPortionStocks', 200) &&
-        isValidMenuOptList(data, 'outOfStockBranches', 200) &&
-        isValidMenuOptList(data, 'manualOutOfStockBranches', 200) &&
-        isValidMenuOptString(data, 'outOfStockOverrideSource', 50) &&
-        isValidMenuOptTimestamp(data, 'outOfStockOverrideUpdatedAt') &&
-        isValidMenuOptString(data, 'outOfStockOverrideUpdatedBy', 200) &&
-        isValidMenuOptTimestamp(data, 'outOfStockUpdatedAt') &&
-        isValidMenuOptString(data, 'outOfStockUpdatedBy', 200) &&
-        (!('isAvailable' in data) || data.isAvailable == null || data.isAvailable is bool) &&
-        isValidMenuOptMap(data, 'channelAvailability', 30) &&
-        isValidMenuOptMap(data, 'channelAvailabilityByBranch', 200) &&
-        (!('autoRestoreDaily' in data) || data.autoRestoreDaily == null || data.autoRestoreDaily is bool) &&
-        isValidMenuOptList(data, 'autoRestoreChannels', 30) &&
-        (!('autoRestoreAt' in data) || data.autoRestoreAt == null ||
-          data.autoRestoreAt is timestamp || (data.autoRestoreAt is string && data.autoRestoreAt.size() <= 64)) &&
-        isValidMenuOptTimestamp(data, 'lastUpdated') &&
-        isValidMenuOptString(data, 'lastUpdatedBy', 200) &&
-        isValidMenuOptTimestamp(data, 'updatedAt');
-    }
-
-    function isValidMenuItemAvailabilityUpdate(oldData, newData) {
-      let changed = newData.diff(oldData).affectedKeys();
-      return changed.hasOnly([
+    function menuAvailabilityKeys() {
+      return [
         'isAvailable',
         'channelAvailability',
         'channelAvailabilityByBranch',
@@ -2488,60 +2400,135 @@ service cloud.firestore {
         'autoRestoreAt',
         'lastUpdated',
         'lastUpdatedBy'
-      ]) &&
-        (!changed.hasAny(['isAvailable']) || !('isAvailable' in newData) || newData.isAvailable == null || newData.isAvailable is bool) &&
-        (!changed.hasAny(['channelAvailability']) || isValidMenuOptMap(newData, 'channelAvailability', 30)) &&
-        (!changed.hasAny(['channelAvailabilityByBranch']) || isValidMenuOptMap(newData, 'channelAvailabilityByBranch', 200)) &&
-        (!changed.hasAny(['outOfStockBranches']) || isValidMenuOptList(newData, 'outOfStockBranches', 200)) &&
-        (!changed.hasAny(['manualOutOfStockBranches']) || isValidMenuOptList(newData, 'manualOutOfStockBranches', 200)) &&
-        (!changed.hasAny(['outOfStockOverrideSource']) || isValidMenuOptString(newData, 'outOfStockOverrideSource', 50)) &&
-        (!changed.hasAny(['outOfStockOverrideUpdatedAt']) || isValidMenuOptTimestamp(newData, 'outOfStockOverrideUpdatedAt')) &&
-        (!changed.hasAny(['outOfStockOverrideUpdatedBy']) || isValidMenuOptString(newData, 'outOfStockOverrideUpdatedBy', 200)) &&
-        (!changed.hasAny(['outOfStockUpdatedAt']) || isValidMenuOptTimestamp(newData, 'outOfStockUpdatedAt')) &&
-        (!changed.hasAny(['outOfStockUpdatedBy']) || isValidMenuOptString(newData, 'outOfStockUpdatedBy', 200)) &&
-        (!changed.hasAny(['autoRestoreDaily']) || !('autoRestoreDaily' in newData) || newData.autoRestoreDaily == null || newData.autoRestoreDaily is bool) &&
-        (!changed.hasAny(['autoRestoreChannels']) || isValidMenuOptList(newData, 'autoRestoreChannels', 30)) &&
-        (!changed.hasAny(['autoRestoreAt']) || !('autoRestoreAt' in newData) || newData.autoRestoreAt == null ||
-          newData.autoRestoreAt is timestamp || (newData.autoRestoreAt is string && newData.autoRestoreAt.size() <= 64)) &&
-        (!changed.hasAny(['lastUpdated']) || isValidMenuOptTimestamp(newData, 'lastUpdated')) &&
-        (!changed.hasAny(['lastUpdatedBy']) || isValidMenuOptString(newData, 'lastUpdatedBy', 200));
+      ];
     }
 
-    function isValidMenuItemPortionStockUpdate(oldData, newData) {
-      let changed = newData.diff(oldData).affectedKeys();
-      return changed.hasOnly(['branchPortionStocks', 'updatedAt']) &&
-        (!changed.hasAny(['branchPortionStocks']) || isValidMenuOptMap(newData, 'branchPortionStocks', 200)) &&
-        (!changed.hasAny(['updatedAt']) || isValidMenuOptTimestamp(newData, 'updatedAt'));
+    // Assumes caller already verified isActiveStaffDoc(staffData).
+    function canManageMenuFromStaff(staffData) {
+      let p = staffPerms(staffData);
+      return isAdminOrBranchFromStaffData(staffData) || (
+        p.size() > 0 && (
+          hasInventoryManagePerm(p) ||
+          hasPerm(p, 'canManageMenu') ||
+          hasPerm(p, 'menu')
+        )
+      );
+    }
+
+    // Assumes caller already verified isActiveStaffDoc(staffData) and !canManageMenuFromStaff(staffData)
+    // (so hasInventoryManagePerm(p) is already false and need not be re-evaluated).
+    function canAdjustPortionStockFromStaff(staffData) {
+      let role = staffRole('', staffData);
+      let effRole = role != '' ? role : tokenRole();
+      let p = staffPerms(staffData);
+      return isCashierRole(effRole) ||
+        isKitchenRole(effRole) || (
+          p.size() > 0 && (
+            hasPosPerm(p) ||
+            hasKdsPerm(p) ||
+            hasOrdersPerm(p) ||
+            hasPerm(p, 'canManageWaste') ||
+            hasPerm(p, 'waste') ||
+            hasPerm(p, 'spoilage')
+          )
+        );
+    }
+
+    function isValidMenuPriceCreate(data) {
+      return (!('price' in data) || (data.price is number && data.price >= 0 && data.price <= 999999.99)) &&
+        (!('discountedPrice' in data) || data.discountedPrice == null || (data.discountedPrice is number && data.discountedPrice >= 0 && data.discountedPrice <= 999999.99)) &&
+        (!('channelPrices' in data) || data.channelPrices == null || (data.channelPrices is map && data.channelPrices.size() <= 30)) &&
+        (!('channelCommissions' in data) || data.channelCommissions == null || (data.channelCommissions is map && data.channelCommissions.size() <= 30));
+    }
+
+    function isValidMenuPriceUpdate(changed, newData) {
+      return (!('price' in changed) || ('price' in newData && newData.price is number && newData.price >= 0 && newData.price <= 999999.99)) &&
+        (!('discountedPrice' in changed) || !('discountedPrice' in newData) || newData.discountedPrice == null || (newData.discountedPrice is number && newData.discountedPrice >= 0 && newData.discountedPrice <= 999999.99)) &&
+        (!('channelPrices' in changed) || !('channelPrices' in newData) || newData.channelPrices == null || (newData.channelPrices is map && newData.channelPrices.size() <= 30)) &&
+        (!('channelCommissions' in changed) || !('channelCommissions' in newData) || newData.channelCommissions == null || (newData.channelCommissions is map && newData.channelCommissions.size() <= 30));
+    }
+
+    function isValidMenuItemBounds(data) {
+      return (!('name' in data) || data.name == null || (data.name is string && data.name.size() <= 200)) &&
+        (!('name_ar' in data) || data.name_ar == null || (data.name_ar is string && data.name_ar.size() <= 200)) &&
+        (!('nameAr' in data) || data.nameAr == null || (data.nameAr is string && data.nameAr.size() <= 200)) &&
+        (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 5000)) &&
+        (!('description_ar' in data) || data.description_ar == null || (data.description_ar is string && data.description_ar.size() <= 5000)) &&
+        (!('descriptionAr' in data) || data.descriptionAr == null || (data.descriptionAr is string && data.descriptionAr.size() <= 5000)) &&
+        (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 2048)) &&
+        (!('categoryId' in data) || data.categoryId == null || (data.categoryId is string && data.categoryId.size() <= 200)) &&
+        (!('branchIds' in data) || data.branchIds == null || (data.branchIds is list && data.branchIds.size() <= 200)) &&
+        (!('tags' in data) || data.tags == null || ((data.tags is list || data.tags is map) && data.tags.size() <= 100)) &&
+        (!('branchPortionStocks' in data) || data.branchPortionStocks == null || (data.branchPortionStocks is map && data.branchPortionStocks.size() <= 200)) &&
+        (!('outOfStockBranches' in data) || data.outOfStockBranches == null || (data.outOfStockBranches is list && data.outOfStockBranches.size() <= 200)) &&
+        (!('manualOutOfStockBranches' in data) || data.manualOutOfStockBranches == null || (data.manualOutOfStockBranches is list && data.manualOutOfStockBranches.size() <= 200)) &&
+        (!('outOfStockOverrideSource' in data) || data.outOfStockOverrideSource == null || (data.outOfStockOverrideSource is string && data.outOfStockOverrideSource.size() <= 50)) &&
+        (!('outOfStockOverrideUpdatedAt' in data) || data.outOfStockOverrideUpdatedAt == null || data.outOfStockOverrideUpdatedAt is timestamp) &&
+        (!('outOfStockOverrideUpdatedBy' in data) || data.outOfStockOverrideUpdatedBy == null || (data.outOfStockOverrideUpdatedBy is string && data.outOfStockOverrideUpdatedBy.size() <= 200)) &&
+        (!('outOfStockUpdatedAt' in data) || data.outOfStockUpdatedAt == null || data.outOfStockUpdatedAt is timestamp) &&
+        (!('outOfStockUpdatedBy' in data) || data.outOfStockUpdatedBy == null || (data.outOfStockUpdatedBy is string && data.outOfStockUpdatedBy.size() <= 200)) &&
+        (!('isAvailable' in data) || data.isAvailable == null || data.isAvailable is bool) &&
+        (!('channelAvailability' in data) || data.channelAvailability == null || (data.channelAvailability is map && data.channelAvailability.size() <= 30)) &&
+        (!('channelAvailabilityByBranch' in data) || data.channelAvailabilityByBranch == null || (data.channelAvailabilityByBranch is map && data.channelAvailabilityByBranch.size() <= 200)) &&
+        (!('autoRestoreDaily' in data) || data.autoRestoreDaily == null || data.autoRestoreDaily is bool) &&
+        (!('autoRestoreChannels' in data) || data.autoRestoreChannels == null || (data.autoRestoreChannels is list && data.autoRestoreChannels.size() <= 30)) &&
+        (!('autoRestoreAt' in data) || data.autoRestoreAt == null || data.autoRestoreAt is timestamp || (data.autoRestoreAt is string && data.autoRestoreAt.size() <= 64)) &&
+        (!('lastUpdated' in data) || data.lastUpdated == null || data.lastUpdated is timestamp) &&
+        (!('lastUpdatedBy' in data) || data.lastUpdatedBy == null || (data.lastUpdatedBy is string && data.lastUpdatedBy.size() <= 200)) &&
+        (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp);
+    }
+
+    function isValidMenuItemAvailabilityUpdate(changed, newData) {
+      return (!('isAvailable' in changed) || !('isAvailable' in newData) || newData.isAvailable == null || newData.isAvailable is bool) &&
+        (!('channelAvailability' in changed) || !('channelAvailability' in newData) || newData.channelAvailability == null || (newData.channelAvailability is map && newData.channelAvailability.size() <= 30)) &&
+        (!('channelAvailabilityByBranch' in changed) || !('channelAvailabilityByBranch' in newData) || newData.channelAvailabilityByBranch == null || (newData.channelAvailabilityByBranch is map && newData.channelAvailabilityByBranch.size() <= 200)) &&
+        (!('outOfStockBranches' in changed) || !('outOfStockBranches' in newData) || newData.outOfStockBranches == null || (newData.outOfStockBranches is list && newData.outOfStockBranches.size() <= 200)) &&
+        (!('manualOutOfStockBranches' in changed) || !('manualOutOfStockBranches' in newData) || newData.manualOutOfStockBranches == null || (newData.manualOutOfStockBranches is list && newData.manualOutOfStockBranches.size() <= 200)) &&
+        (!('outOfStockOverrideSource' in changed) || !('outOfStockOverrideSource' in newData) || newData.outOfStockOverrideSource == null || (newData.outOfStockOverrideSource is string && newData.outOfStockOverrideSource.size() <= 50)) &&
+        (!('outOfStockOverrideUpdatedAt' in changed) || !('outOfStockOverrideUpdatedAt' in newData) || newData.outOfStockOverrideUpdatedAt == null || newData.outOfStockOverrideUpdatedAt is timestamp) &&
+        (!('outOfStockOverrideUpdatedBy' in changed) || !('outOfStockOverrideUpdatedBy' in newData) || newData.outOfStockOverrideUpdatedBy == null || (newData.outOfStockOverrideUpdatedBy is string && newData.outOfStockOverrideUpdatedBy.size() <= 200)) &&
+        (!('outOfStockUpdatedAt' in changed) || !('outOfStockUpdatedAt' in newData) || newData.outOfStockUpdatedAt == null || newData.outOfStockUpdatedAt is timestamp) &&
+        (!('outOfStockUpdatedBy' in changed) || !('outOfStockUpdatedBy' in newData) || newData.outOfStockUpdatedBy == null || (newData.outOfStockUpdatedBy is string && newData.outOfStockUpdatedBy.size() <= 200)) &&
+        (!('autoRestoreDaily' in changed) || !('autoRestoreDaily' in newData) || newData.autoRestoreDaily == null || newData.autoRestoreDaily is bool) &&
+        (!('autoRestoreChannels' in changed) || !('autoRestoreChannels' in newData) || newData.autoRestoreChannels == null || (newData.autoRestoreChannels is list && newData.autoRestoreChannels.size() <= 30)) &&
+        (!('autoRestoreAt' in changed) || !('autoRestoreAt' in newData) || newData.autoRestoreAt == null || newData.autoRestoreAt is timestamp || (newData.autoRestoreAt is string && newData.autoRestoreAt.size() <= 64)) &&
+        (!('lastUpdated' in changed) || !('lastUpdated' in newData) || newData.lastUpdated == null || newData.lastUpdated is timestamp) &&
+        (!('lastUpdatedBy' in changed) || !('lastUpdatedBy' in newData) || newData.lastUpdatedBy == null || (newData.lastUpdatedBy is string && newData.lastUpdatedBy.size() <= 200));
+    }
+
+    function isValidMenuItemPortionStockUpdate(changed, newData) {
+      return (!('branchPortionStocks' in changed) || !('branchPortionStocks' in newData) || newData.branchPortionStocks == null || (newData.branchPortionStocks is map && newData.branchPortionStocks.size() <= 200)) &&
+        (!('updatedAt' in changed) || !('updatedAt' in newData) || newData.updatedAt == null || newData.updatedAt is timestamp);
     }
 
     function canUpdateMenuItem(oldData, newData) {
       let staffData = getStaffData();
-      return isAuthenticated() && (
-        (canManageMenuFromStaff(staffData) &&
-          isValidMenuPriceUpdate(oldData, newData) &&
-          isValidMenuItemBounds(newData)) ||
-        (isActiveStaffDoc(staffData) && (
-          isValidMenuItemAvailabilityUpdate(oldData, newData) ||
-          (canAdjustPortionStockFromStaff(staffData) &&
-            isValidMenuItemPortionStockUpdate(oldData, newData))
-        )) ||
-        (isDevAdminConfigUid() &&
-          isValidMenuPriceUpdate(oldData, newData) &&
-          isValidMenuItemBounds(newData))
-      );
+      let active = isActiveStaffDoc(staffData);
+      let changed = newData.diff(oldData).affectedKeys();
+      return (active && canManageMenuFromStaff(staffData))
+        ? (isValidMenuPriceUpdate(changed, newData) &&
+            isValidMenuItemBounds(newData))
+        : (active && changed.size() > 0 && changed.hasOnly(['branchPortionStocks', 'updatedAt'])
+            ? (isValidMenuItemPortionStockUpdate(changed, newData) &&
+                (canAdjustPortionStockFromStaff(staffData) || isDevAdminConfigUid()))
+            : (active && changed.hasOnly(menuAvailabilityKeys())
+                ? isValidMenuItemAvailabilityUpdate(changed, newData)
+                : (isDevAdminConfigUid() &&
+                    isValidMenuPriceUpdate(changed, newData) &&
+                    isValidMenuItemBounds(newData))));
     }
 
     function isValidMenuCategoryData(data) {
-      return isValidMenuOptString(data, 'name', 200) &&
-        isValidMenuOptString(data, 'name_ar', 200) &&
-        isValidMenuOptString(data, 'nameAr', 200) &&
-        isValidMenuOptString(data, 'description', 5000) &&
-        isValidMenuOptString(data, 'imageUrl', 2048) &&
-        isValidMenuOptList(data, 'branchIds', 200) &&
+      return (!('name' in data) || data.name == null || (data.name is string && data.name.size() <= 200)) &&
+        (!('name_ar' in data) || data.name_ar == null || (data.name_ar is string && data.name_ar.size() <= 200)) &&
+        (!('nameAr' in data) || data.nameAr == null || (data.nameAr is string && data.nameAr.size() <= 200)) &&
+        (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 5000)) &&
+        (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 2048)) &&
+        (!('branchIds' in data) || data.branchIds == null || (data.branchIds is list && data.branchIds.size() <= 200)) &&
         (!('isActive' in data) || data.isActive == null || data.isActive is bool) &&
-        (!('sortOrder' in data) || data.sortOrder == null || isValidNumber(data.sortOrder, -1000, 100000)) &&
-        isValidMenuOptTimestamp(data, 'createdAt') &&
-        isValidMenuOptTimestamp(data, 'updatedAt');
+        (!('sortOrder' in data) || data.sortOrder == null || (data.sortOrder is number && data.sortOrder >= -1000 && data.sortOrder <= 100000)) &&
+        (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp) &&
+        (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp);
     }
 
     match /menu_items/{itemId} {
@@ -2549,8 +2536,9 @@ service cloud.firestore {
       allow create: if canManageMenu() &&
         isValidMenuPriceCreate(request.resource.data) &&
         isValidMenuItemBounds(request.resource.data);
-      allow update: if canUpdateMenuItem(resource.data, request.resource.data);
-      allow delete: if isSuperAdmin() || isBranchAdmin();
+      allow update: if isAuthenticated() &&
+        canUpdateMenuItem(resource.data, request.resource.data);
+      allow delete: if isBranchAdmin();
 
       match /edit_history/{historyId} {
         allow read: if isStaff();
@@ -2564,7 +2552,7 @@ service cloud.firestore {
     match /menu_categories/{categoryId} {
       allow read: if true;
       allow create, update: if canManageMenu() && isValidMenuCategoryData(request.resource.data);
-      allow delete: if isSuperAdmin() || isBranchAdmin();
+      allow delete: if isBranchAdmin();
     }
 
     match /menu_snapshots/{branchId} {

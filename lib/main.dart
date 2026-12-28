@@ -283,7 +283,15 @@ void main() async {
       // so the same compiled build can serve 100+ client databases with zero
       // credential mixing. Falls back to compiled options for local dev.
       // On mobile: always uses the compiled DefaultFirebaseOptions (unchanged).
-      if (Firebase.apps.isEmpty) {
+      bool isFirebaseMissing;
+      try {
+        isFirebaseMissing = Firebase.apps.isEmpty;
+      } catch (_) {
+        // Safari/WebKit throws "undefined is not an object (evaluating 'firebase_core.getApps')"
+        // before firebase-app.js is injected; firebase_core_web only catches Chrome's "of undefined".
+        isFirebaseMissing = true;
+      }
+      if (isFirebaseMissing) {
         try {
           final FirebaseOptions? dynamicOptions =
               await fetchHostingFirebaseConfig();

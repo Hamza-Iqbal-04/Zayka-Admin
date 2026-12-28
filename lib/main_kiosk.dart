@@ -110,7 +110,14 @@ Future<void> main() async {
       };
 
       Object? initError;
-      if (Firebase.apps.isEmpty) {
+      bool isFirebaseMissing;
+      try {
+        isFirebaseMissing = Firebase.apps.isEmpty;
+      } catch (_) {
+        // Safari/WebKit throws before firebase-app.js is injected; safe to initialize.
+        isFirebaseMissing = true;
+      }
+      if (isFirebaseMissing) {
         try {
           final dynamicOptions = await fetchHostingFirebaseConfig();
           await Firebase.initializeApp(

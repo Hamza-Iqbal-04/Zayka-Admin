@@ -258,42 +258,6 @@
   </div>
 
   <script>
-    // FlutterFire Safari getApps() crash compatibility mock
-    // Returns a mock for the first access (Firebase.apps check) to prevent Safari crash,
-    // and defines a setter so globalContext['firebase_core'] = module never throws
-    // "TypeError: Attempted to assign to readonly property" in Safari before cleanup runs.
-    (function() {
-      var mockCore = {
-        getApps: function() { return []; }
-      };
-      var accessed = false;
-      var replaced = false;
-      Object.defineProperty(window, 'firebase_core', {
-        get: function() {
-          if (!accessed) {
-            accessed = true;
-            setTimeout(function() {
-              if (!replaced) {
-                try { delete window.firebase_core; } catch (_) {}
-              }
-            }, 0);
-            return mockCore;
-          }
-          return undefined;
-        },
-        set: function(val) {
-          replaced = true;
-          Object.defineProperty(window, 'firebase_core', {
-            value: val,
-            writable: true,
-            enumerable: true,
-            configurable: true
-          });
-        },
-        configurable: true
-      });
-    })();
-
     // --- SAFARI DIAGNOSTICS & RESILIENCE LOGGER ---
     (function() {
       var diagBox = document.getElementById('safari-diagnostics');
