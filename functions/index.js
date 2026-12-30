@@ -12292,6 +12292,14 @@ exports.rotateQrToken = onCall({ region: 'us-central1' }, async (request) => {
     return { tokenId: newTokenRef.id, qrUrl, token: signature };
 });
 
+require("./mailDispatcher").registerMailDispatcherFunctions(exports, {
+    onDocumentCreated,
+    FIRESTORE_TRIGGER_REGION,
+    db,
+    FieldValue,
+    logger,
+});
+
 require("./tailExports").registerTailExports(exports, {
     FIRESTORE_TRIGGER_REGION,
     FieldValue,

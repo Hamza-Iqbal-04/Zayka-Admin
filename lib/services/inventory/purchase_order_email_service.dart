@@ -168,6 +168,10 @@ class PurchaseOrderEmailService {
     final text = buildEmailText(order: order, supplier: supplier);
     final mailPayload = <String, dynamic>{
       'to': recipient,
+      if (order.branchIds.isNotEmpty) 'branchIds': order.branchIds,
+      if (scope.userEmail.trim().isNotEmpty) 'replyTo': scope.userEmail.trim(),
+      if (scope.userEmail.trim().isNotEmpty)
+        'requestedByEmail': scope.userEmail.trim(),
       'message': {
         'subject': subject,
         'html': html,

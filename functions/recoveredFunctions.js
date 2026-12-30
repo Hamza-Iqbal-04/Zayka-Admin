@@ -1659,10 +1659,21 @@ function buildSupplierMail(supplier, subject, body, senderName) {
     };
 }
 
-async function createMailDoc(ctx, mailPayload) {
+async function createMailDoc(ctx, mailPayload, meta = {}) {
     const ref = ctx.db.collection("mail").doc();
+    const base = asMap(mailPayload);
+    const branchIds = ctx.normalizeIdList(meta.branchIds?.length ? meta.branchIds : base.branchIds);
+    const requestedByEmail = cleanString(meta.requestedByEmail || base.requestedByEmail || "", 260).toLowerCase();
+    const replyTo = cleanString(meta.replyTo || base.replyTo || requestedByEmail || "", 260).toLowerCase();
+    const branchName = cleanString(meta.branchName || base.branchName || "", 120);
+    const fromName = cleanString(meta.fromName || base.fromName || "", 120);
     await ref.set({
-        ...asMap(mailPayload),
+        ...base,
+        ...(branchIds.length ? { branchIds } : {}),
+        ...(requestedByEmail && emailRegexValid(requestedByEmail) ? { requestedByEmail } : {}),
+        ...(replyTo && emailRegexValid(replyTo) ? { replyTo } : {}),
+        ...(branchName ? { branchName } : {}),
+        ...(fromName ? { fromName } : {}),
         createdAt: ctx.FieldValue.serverTimestamp(),
         source: "qore_admin",
     }, { merge: true });
@@ -1685,11 +1696,30 @@ async function supplierSendOrRequestEmail(ctx, request) {
     const branchIds = ctx.normalizeIdList(supplier.branchIds);
     if (branchIds.length) assertBranchAccess(ctx, staffData, branchIds, "supplierSendOrRequestEmail");
     const mail = buildSupplierMail(supplier, subject, body, actor.name);
-    const payload = { to, message: { subject, html: mail.html, text: mail.text } };
+    const replyTo = emailRegexValid(data.replyTo) ? cleanString(data.replyTo, 260).toLowerCase() : actor.email;
+    const branchName = cleanString(data.branchName || "", 120);
+    const fromName = cleanString(data.fromName || "", 120);
+    const payload = {
+        to,
+        message: { subject, html: mail.html, text: mail.text },
+        ...(branchIds.length ? { branchIds } : {}),
+        ...(replyTo ? { replyTo } : {}),
+        ...(actor.email ? { requestedByEmail: actor.email } : {}),
+        ...(branchName ? { branchName } : {}),
+        ...(fromName ? { fromName } : {}),
+    };
     const direct = staffCanApprove(actor.role);
     const requestRef = ctx.db.collection("supplier_email_requests").doc();
     let mailDocumentId = "";
-    if (direct) mailDocumentId = await createMailDoc(ctx, payload);
+    if (direct) {
+        mailDocumentId = await createMailDoc(ctx, payload, {
+            branchIds,
+            replyTo,
+            requestedByEmail: actor.email,
+            branchName,
+            fromName,
+        });
+    }
     await requestRef.set({
         supplierId,
         supplierName: cleanString(supplier.companyName || supplier.name || "", 180),
@@ -1745,7 +1775,13 @@ async function reviewEmailRequest(ctx, request, kind, approved) {
     if (!payload.to || !asMap(payload.message).subject) {
         throw makeHttpsError(ctx, "failed-precondition", "Stored email request is incomplete.", "invalid_email_payload");
     }
-    const mailDocumentId = await createMailDoc(ctx, payload);
+    const mailDocumentId = await createMailDoc(ctx, payload, {
+        branchIds,
+        replyTo: cleanString(row.replyTo || row.requestedByEmail || actor.email || "", 260).toLowerCase(),
+        requestedByEmail: cleanString(row.requestedByEmail || actor.email || "", 260).toLowerCase(),
+        branchName: cleanString(row.branchName || "", 120),
+        fromName: cleanString(row.fromName || "", 120),
+    });
     await ref.set({
         status: "sent",
         reviewedByName: actor.name,
@@ -1775,9 +1811,21 @@ async function poSendOrRequestEmail(ctx, request) {
         throw makeHttpsError(ctx, "invalid-argument", "Mail payload is incomplete.", "invalid_email_payload");
     }
     const direct = staffCanApprove(actor.role);
+    const requestedByEmail = cleanString(data.requestedByEmail || actor.email, 260).toLowerCase();
+    const replyTo = cleanString(data.replyTo || mailPayload.replyTo || requestedByEmail, 260).toLowerCase();
+    const branchName = cleanString(data.branchName || poData.branchName || "", 120);
+    const fromName = cleanString(data.fromName || mailPayload.fromName || "", 120);
     const ref = ctx.db.collection("po_email_requests").doc();
     let mailDocumentId = "";
-    if (direct) mailDocumentId = await createMailDoc(ctx, mailPayload);
+    if (direct) {
+        mailDocumentId = await createMailDoc(ctx, mailPayload, {
+            branchIds,
+            replyTo,
+            requestedByEmail,
+            branchName,
+            fromName,
+        });
+    }
     await ref.set({
         poId,
         poNumber: cleanString(data.poNumber || poData.poNumber || poId, 120),
