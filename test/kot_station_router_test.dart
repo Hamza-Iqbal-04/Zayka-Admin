@@ -52,22 +52,39 @@ void main() {
       expect(batches[1].items, [juice]);
     });
 
-    test('Juice-only order produces only Drinks batch (no blank Kitchen KOT)', () {
+    test('Juice-only order produces only combined Drinks & Desserts batch (no blank Kitchen KOT)', () {
       final batches = KotStationRouter.partitionItems(
         items: [juice],
         separateDrinks: true,
         separateDesserts: true,
       );
       expect(batches.length, 1);
-      expect(batches.first.station, KotStation.drinks);
+      expect(batches.first.station, KotStation.drinksAndDesserts);
       expect(batches.first.items, [juice]);
     });
 
-    test('Burger + Juice + Dessert with both ON splits into 3 ordered batches', () {
+    test('Burger + Juice + Dessert with both ON defaults to 2 tickets (Kitchen + Drinks & Desserts)', () {
       final batches = KotStationRouter.partitionItems(
         items: [juice, iceCream, burger],
         separateDrinks: true,
         separateDesserts: true,
+      );
+      expect(batches.map((b) => b.station).toList(), [
+        KotStation.kitchen,
+        KotStation.drinksAndDesserts,
+      ]);
+      expect(batches[0].items, [burger]);
+      expect(batches[1].items, [juice, iceCream]);
+      expect(KotStation.drinksAndDesserts.ticketTitle, 'DRINKS & DESSERTS KOT');
+      expect(KotStation.drinksAndDesserts.jobSuffix, '_DRINKS_DESSERTS');
+    });
+
+    test('Burger + Juice + Dessert with combine OFF splits into 3 ordered batches', () {
+      final batches = KotStationRouter.partitionItems(
+        items: [juice, iceCream, burger],
+        separateDrinks: true,
+        separateDesserts: true,
+        combineDrinksAndDesserts: false,
       );
       expect(batches.map((b) => b.station).toList(), [
         KotStation.kitchen,

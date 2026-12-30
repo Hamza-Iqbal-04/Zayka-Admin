@@ -3205,6 +3205,7 @@ class PrintingService {
         items: kotSelection.items,
         separateDrinks: config.separateDrinksKot,
         separateDesserts: config.separateDessertsKot,
+        combineDrinksAndDesserts: config.combineDrinksAndDessertsKot,
         lookup: categoryLookup,
         drinksCategoryIds: config.drinksCategoryIds.toSet(),
         dessertsCategoryIds: config.dessertsCategoryIds.toSet(),

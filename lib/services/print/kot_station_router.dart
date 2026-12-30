@@ -4,6 +4,7 @@ enum KotStation {
   kitchen,
   drinks,
   desserts,
+  drinksAndDesserts,
 }
 
 extension KotStationLabels on KotStation {
@@ -15,6 +16,8 @@ extension KotStationLabels on KotStation {
         return 'DRINKS / BEVERAGES KOT';
       case KotStation.desserts:
         return 'DESSERTS KOT';
+      case KotStation.drinksAndDesserts:
+        return 'DRINKS & DESSERTS KOT';
     }
   }
 
@@ -26,6 +29,8 @@ extension KotStationLabels on KotStation {
         return '_DRINKS';
       case KotStation.desserts:
         return '_DESSERTS';
+      case KotStation.drinksAndDesserts:
+        return '_DRINKS_DESSERTS';
     }
   }
 }
@@ -336,11 +341,14 @@ class KotStationRouter {
   }
 
   /// Splits order items into ordered non-empty station batches:
-  /// `Kitchen` -> `Drinks / Beverages` -> `Desserts`.
+  /// - When `combineDrinksAndDesserts` is true (default) and both toggles are ON:
+  ///   `Kitchen` -> `Drinks & Desserts` (2 tickets max)
+  /// - Otherwise: `Kitchen` -> `Drinks / Beverages` -> `Desserts` (3 tickets max)
   static List<KotStationBatch> partitionItems({
     required List<Map<String, dynamic>> items,
     required bool separateDrinks,
     required bool separateDesserts,
+    bool combineDrinksAndDesserts = true,
     KotMenuCategoryLookup lookup = KotMenuCategoryLookup.empty,
     Set<String> drinksCategoryIds = const {},
     Set<String> dessertsCategoryIds = const {},
@@ -373,7 +381,23 @@ class KotStationRouter {
         case KotStation.desserts:
           dessertItems.add(item);
           break;
+        case KotStation.drinksAndDesserts:
+          drinkItems.add(item);
+          break;
       }
+    }
+
+    if (combineDrinksAndDesserts && separateDrinks && separateDesserts) {
+      final combined = [...drinkItems, ...dessertItems];
+      return [
+        if (kitchenItems.isNotEmpty)
+          KotStationBatch(station: KotStation.kitchen, items: kitchenItems),
+        if (combined.isNotEmpty)
+          KotStationBatch(
+            station: KotStation.drinksAndDesserts,
+            items: combined,
+          ),
+      ];
     }
 
     return [

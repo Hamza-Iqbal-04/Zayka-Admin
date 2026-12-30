@@ -115,6 +115,8 @@ class PrinterConfigService extends ChangeNotifier {
       'printer_config_separate_drinks_kot';
   static const String _keySeparateDessertsKot =
       'printer_config_separate_desserts_kot';
+  static const String _keyCombineDrinksAndDessertsKot =
+      'printer_config_combine_drinks_desserts_kot';
   static const String _keyDrinksCategoryIds =
       'printer_config_drinks_category_ids';
   static const String _keyDessertsCategoryIds =
@@ -181,6 +183,7 @@ class PrinterConfigService extends ChangeNotifier {
   bool _silentPrintDesserts = false;
   bool _separateDrinksKot = false;
   bool _separateDessertsKot = false;
+  bool _combineDrinksAndDessertsKot = true;
   List<String> _drinksCategoryIds = [];
   List<String> _dessertsCategoryIds = [];
   bool _autoPrintKotOnAccept = true;
@@ -257,6 +260,7 @@ class PrinterConfigService extends ChangeNotifier {
   bool get silentPrintDesserts => _silentPrintDesserts;
   bool get separateDrinksKot => _separateDrinksKot;
   bool get separateDessertsKot => _separateDessertsKot;
+  bool get combineDrinksAndDessertsKot => _combineDrinksAndDessertsKot;
   List<String> get drinksCategoryIds => List.unmodifiable(_drinksCategoryIds);
   List<String> get dessertsCategoryIds =>
       List.unmodifiable(_dessertsCategoryIds);
@@ -435,11 +439,15 @@ class PrinterConfigService extends ChangeNotifier {
     if (station == KotStation.kitchen) {
       return resolveKotTargetSlots();
     }
+    // Combined Drinks & Desserts ticket routes to Drinks printer (fallback Kitchen).
     final dedicatedSlot =
-        station == KotStation.drinks ? PrinterSlot.drinks : PrinterSlot.desserts;
+        station == KotStation.desserts ? PrinterSlot.desserts : PrinterSlot.drinks;
     final slots = <PrinterSlot>[];
     if (isConfigured(dedicatedSlot)) {
       slots.add(dedicatedSlot);
+    } else if (station == KotStation.drinksAndDesserts &&
+        isConfigured(PrinterSlot.desserts)) {
+      slots.add(PrinterSlot.desserts);
     } else if (isConfigured(PrinterSlot.kitchen)) {
       slots.add(PrinterSlot.kitchen);
     }
@@ -490,6 +498,8 @@ class PrinterConfigService extends ChangeNotifier {
       _silentPrintDesserts = _prefs?.getBool(_keySilentDesserts) ?? false;
       _separateDrinksKot = _prefs?.getBool(_keySeparateDrinksKot) ?? false;
       _separateDessertsKot = _prefs?.getBool(_keySeparateDessertsKot) ?? false;
+      _combineDrinksAndDessertsKot =
+          _prefs?.getBool(_keyCombineDrinksAndDessertsKot) ?? true;
       _drinksCategoryIds =
           List<String>.from(_prefs?.getStringList(_keyDrinksCategoryIds) ?? const []);
       _dessertsCategoryIds =
@@ -626,6 +636,7 @@ class PrinterConfigService extends ChangeNotifier {
         'requireDrawerCloseBeforePayment': _requireDrawerCloseBeforePayment,
         'separateDrinksKot': _separateDrinksKot,
         'separateDessertsKot': _separateDessertsKot,
+        'combineDrinksAndDessertsKot': _combineDrinksAndDessertsKot,
         'drinksCategoryIds': _drinksCategoryIds,
         'dessertsCategoryIds': _dessertsCategoryIds,
       };
@@ -808,6 +819,8 @@ class PrinterConfigService extends ChangeNotifier {
         (v) => _separateDrinksKot = v, _keySeparateDrinksKot);
     syncField('separateDessertsKot', _separateDessertsKot,
         (v) => _separateDessertsKot = v, _keySeparateDessertsKot);
+    syncField('combineDrinksAndDessertsKot', _combineDrinksAndDessertsKot,
+        (v) => _combineDrinksAndDessertsKot = v, _keyCombineDrinksAndDessertsKot);
 
     void syncStringList(
       String key,
@@ -1573,6 +1586,14 @@ class PrinterConfigService extends ChangeNotifier {
     _prefs ??= await SharedPreferences.getInstance();
     _separateDessertsKot = value;
     await _prefs?.setBool(_keySeparateDessertsKot, value);
+    notifyListeners();
+    await _pushWorkflowToFirestore();
+  }
+
+  Future<void> setCombineDrinksAndDessertsKot(bool value) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _combineDrinksAndDessertsKot = value;
+    await _prefs?.setBool(_keyCombineDrinksAndDessertsKot, value);
     notifyListeners();
     await _pushWorkflowToFirestore();
   }

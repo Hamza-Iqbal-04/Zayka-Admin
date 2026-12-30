@@ -213,9 +213,16 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                         colors: colors,
                         printerService: printerService,
                         slot: PrinterSlot.drinks,
-                        title: 'Drinks / Beverages Printer',
-                        subtitle:
-                            'Separate ticket for drinks & beverages (or use Kitchen printer)',
+                        title: (printerService.separateDrinksKot &&
+                                printerService.separateDessertsKot &&
+                                printerService.combineDrinksAndDessertsKot)
+                            ? 'Drinks & Desserts Printer'
+                            : 'Drinks / Beverages Printer',
+                        subtitle: (printerService.separateDrinksKot &&
+                                printerService.separateDessertsKot &&
+                                printerService.combineDrinksAndDessertsKot)
+                            ? 'Prints Drinks & Desserts together on one ticket (or use Kitchen printer)'
+                            : 'Separate ticket for drinks & beverages (or use Kitchen printer)',
                         icon: Icons.local_bar_rounded,
                         accentColor: const Color(0xFF0EA5E9),
                         noneLabel: 'Same as Kitchen Printer (KOT)',
@@ -236,7 +243,9 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                       ),
                     ],
 
-                    if (printerService.separateDessertsKot) ...[
+                    if (printerService.separateDessertsKot &&
+                        (!printerService.separateDrinksKot ||
+                            !printerService.combineDrinksAndDessertsKot)) ...[
                       const SizedBox(height: 16),
                       _buildSlotSection(
                         context: context,
@@ -1375,6 +1384,29 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
               otherStationIds: printerService.drinksCategoryIds,
               accentColor: const Color(0xFFEC4899),
               onChanged: (ids) => printerService.setDessertsCategoryIds(ids),
+            ),
+          ],
+          if (printerService.separateDrinksKot &&
+              printerService.separateDessertsKot) ...[
+            const Divider(height: 16),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: printerService.combineDrinksAndDessertsKot,
+              activeThumbColor: colors.primary,
+              title: Text(
+                'Combine Drinks & Desserts on one KOT',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: colors.textPrimary,
+                ),
+              ),
+              subtitle: Text(
+                'ON (default): 2 tickets total — Kitchen KOT + Drinks & Desserts KOT. OFF: 3 separate tickets with a dedicated Desserts printer.',
+                style: TextStyle(fontSize: 11, color: colors.textSecondary),
+              ),
+              onChanged: (val) =>
+                  printerService.setCombineDrinksAndDessertsKot(val),
             ),
           ],
         ],
