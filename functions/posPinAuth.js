@@ -640,5 +640,6 @@ module.exports = {
   createSaltedPinSecret,
   verifySaltedPinSecret,
   canManageTargetStaff,
+  findStaffDoc,
   registerPosPinAuthFunctions,
 };

@@ -8,6 +8,9 @@ const {
   staffRoleKey,
   computeLegacyForceClearPinHash,
   isManagerOrAdminStaff,
+  isManagerOverrideRole,
+  evaluatePersonalManagerPinMatch,
+  lookupPersonalManagerPinCandidate,
   branchAssignments,
   branchNameAliases,
   canStaffAccessBranch,
@@ -318,4 +321,87 @@ test('resolveBranchTableTarget resolves exact key or falls back to table name/nu
     resolvedTableId: 'missing',
     roots: [],
   });
+});
+
+test('isManagerOverrideRole follows industry standard (managers/supervisors yes, cashier/team_leader no unless permitted)', () => {
+  assert.equal(isManagerOverrideRole({ role: 'super_admin' }), true);
+  assert.equal(isManagerOverrideRole({ role: 'owner' }), true);
+  assert.equal(isManagerOverrideRole({ role: 'branch_admin' }), true);
+  assert.equal(isManagerOverrideRole({ role: 'manager' }), true);
+  assert.equal(isManagerOverrideRole({ role: 'supervisor' }), true);
+  assert.equal(isManagerOverrideRole({ role: 'store_supervisor' }), true);
+  assert.equal(isManagerOverrideRole({ role: 'cashier' }), false);
+  assert.equal(isManagerOverrideRole({ role: 'waiter' }), false);
+  assert.equal(isManagerOverrideRole({ role: 'chef' }), false);
+  assert.equal(isManagerOverrideRole({ role: 'team_leader' }), false);
+  assert.equal(
+    isManagerOverrideRole({ role: 'team_leader', permissions: { canApproveOverrides: true } }),
+    true
+  );
+  assert.equal(
+    isManagerOverrideRole({ role: 'team_leader', permissions: { canManageStaff: true } }),
+    true
+  );
+});
+
+test('evaluatePersonalManagerPinMatch approves two distinct managers and returns exact approver identity', () => {
+  const mgrASecret = createSaltedPinSecret('2468');
+  const mgrBSecret = createSaltedPinSecret('1357');
+  const cashierSecret = createSaltedPinSecret('9876');
+
+  const resA = evaluatePersonalManagerPinMatch({
+    pin: '2468',
+    branchId: 'branch_1',
+    matchedCred: { id: 'mgrA@ck.com', email: 'mgrA@ck.com', uid: 'uid-a', pinSalt: mgrASecret.salt, pinHash: mgrASecret.hash },
+    staffDoc: { id: 'mgrA@ck.com', data: { name: 'Alice Manager', email: 'mgrA@ck.com', uid: 'uid-a', role: 'manager', branchIds: ['branch_1'], isActive: true } },
+  });
+  assert.equal(resA.valid, true);
+  assert.equal(resA.matchedSource, 'manager_login_pin');
+  assert.equal(resA.approver.name, 'Alice Manager');
+  assert.equal(resA.approver.uid, 'uid-a');
+  assert.equal(resA.approver.email, 'mgra@ck.com');
+
+  const resB = evaluatePersonalManagerPinMatch({
+    pin: '1357',
+    branchId: 'branch_1',
+    matchedCred: { id: 'mgrB@ck.com', email: 'mgrB@ck.com', uid: 'uid-b', pinSalt: mgrBSecret.salt, pinHash: mgrBSecret.hash },
+    staffDoc: { id: 'mgrB@ck.com', data: { name: 'Bob Supervisor', email: 'mgrB@ck.com', uid: 'uid-b', role: 'supervisor', branchIds: ['branch_1'], isActive: true } },
+  });
+  assert.equal(resB.valid, true);
+  assert.equal(resB.approver.name, 'Bob Supervisor');
+  assert.equal(resB.approver.uid, 'uid-b');
+
+  // Wrong branch rejected
+  const wrongBranch = evaluatePersonalManagerPinMatch({
+    pin: '2468',
+    branchId: 'branch_2',
+    matchedCred: { id: 'mgrA@ck.com', email: 'mgrA@ck.com', uid: 'uid-a', pinSalt: mgrASecret.salt, pinHash: mgrASecret.hash },
+    staffDoc: { id: 'mgrA@ck.com', data: { name: 'Alice Manager', email: 'mgrA@ck.com', uid: 'uid-a', role: 'manager', branchIds: ['branch_1'], isActive: true } },
+  });
+  assert.equal(wrongBranch.matched, true);
+  assert.equal(wrongBranch.valid, false);
+  assert.equal(wrongBranch.reason, 'wrong_branch');
+
+  // Cashier rejected
+  const cashierDenied = evaluatePersonalManagerPinMatch({
+    pin: '9876',
+    branchId: 'branch_1',
+    matchedCred: { id: 'cash@ck.com', email: 'cash@ck.com', uid: 'uid-c', pinSalt: cashierSecret.salt, pinHash: cashierSecret.hash },
+    staffDoc: { id: 'cash@ck.com', data: { name: 'Charlie Cashier', email: 'cash@ck.com', uid: 'uid-c', role: 'cashier', branchIds: ['branch_1'], isActive: true } },
+  });
+  assert.equal(cashierDenied.matched, true);
+  assert.equal(cashierDenied.valid, false);
+  assert.equal(cashierDenied.reason, 'not_branch_manager');
+});
+
+test('lookupPersonalManagerPinCandidate skips out-of-range 7-8 digit PINs cleanly', async () => {
+  const res = await lookupPersonalManagerPinCandidate({
+    db: { collection: () => { throw new Error('should not query'); } },
+    pin: '12345678',
+    branchId: 'branch_1',
+    branchData: {},
+  });
+  assert.equal(res.matched, false);
+  assert.equal(res.valid, false);
+  assert.equal(res.reason, 'pin_length_out_of_range');
 });

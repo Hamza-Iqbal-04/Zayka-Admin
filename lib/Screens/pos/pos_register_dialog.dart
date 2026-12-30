@@ -2218,7 +2218,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
       context,
       tableName: 'Close Register (MOD Sign-Off)',
       message:
-          'Enter Manager on Duty (MOD) PIN to approve closing. '
+          'Any authorized branch manager can enter their personal login PIN to approve closing. '
           'Variance: ${CurrencyFormatter.format(_variance.abs())} '
           '(${_variance.abs() <= 0.05 ? "Balanced" : (_variance < 0 ? "Short" : "Over")}).',
     );

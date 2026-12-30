@@ -33,12 +33,14 @@ class ManagerPinApproval {
   final String? uid;
   final String? name;
   final String? email;
+  final String? role;
   final int? verifiedAtMs;
 
   const ManagerPinApproval({
     this.uid,
     this.name,
     this.email,
+    this.role,
     this.verifiedAtMs,
   });
 
@@ -57,11 +59,13 @@ class ManagerPinApproval {
     final uid = data['approverUid']?.toString().trim();
     final name = data['approverName']?.toString().trim();
     final email = data['approverEmail']?.toString().trim();
+    final role = data['approverRole']?.toString().trim();
     final verifiedAt = (data['verifiedAtMs'] as num?)?.toInt();
     return ManagerPinApproval(
       uid: (uid != null && uid.isNotEmpty) ? uid : null,
       name: (name != null && name.isNotEmpty) ? name : null,
       email: (email != null && email.isNotEmpty) ? email : null,
+      role: (role != null && role.isNotEmpty) ? role : null,
       verifiedAtMs: verifiedAt,
     );
   }
@@ -4911,7 +4915,7 @@ class PosFirestoreMutationService {
     if (!RegExp(r'^\d{4,8}$').hasMatch(cleanPin)) {
       throw const PosTableActionException(
         reason: 'force_clear_pin_invalid_format',
-        message: 'Enter the 4-8 digit Force Clear PIN.',
+        message: 'Enter a valid 4-8 digit Manager PIN.',
       );
     }
     final cleanOperationId = _operationDocId(operationId);
@@ -5066,7 +5070,7 @@ class PosFirestoreMutationService {
     if (!RegExp(r'^\d{4,8}$').hasMatch(cleanPin)) {
       throw const PosTableActionException(
         reason: 'force_clear_pin_invalid_format',
-        message: 'Enter the 4-8 digit Force Clear PIN.',
+        message: 'Enter a valid 4-8 digit Manager PIN.',
       );
     }
     if (!await _hasInternet()) {
@@ -5106,7 +5110,7 @@ class PosFirestoreMutationService {
         final reason =
             data['reason']?.toString() ?? 'force_clear_pin_incorrect';
         final msg = data['message']?.toString() ??
-            'Invalid Force Clear PIN.';
+            'Invalid Manager PIN.';
         throw PosTableActionException(
           reason: reason,
           message: msg,

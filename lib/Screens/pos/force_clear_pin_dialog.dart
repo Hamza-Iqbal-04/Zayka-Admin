@@ -13,7 +13,7 @@ Future<String?> showForceClearPinDialog(
   BuildContext context, {
   required String tableName,
   String message =
-      'This will forcefully reset the table status to available and unbind any stuck orders or QR sessions.',
+      'Enter any authorized branch manager\'s login PIN to forcefully reset the table status to available and unbind any stuck orders or QR sessions.',
 }) {
   return showDialog<String>(
     context: context,
@@ -36,9 +36,9 @@ Future<String?> showSetForceClearPinDialog(
     context: context,
     barrierDismissible: false,
     builder: (_) => _ForceClearPinDialog(
-      title: 'Set Force Clear PIN',
+      title: 'Set Backup Branch PIN',
       message:
-          'Create a branch-specific manager PIN for force-clearing stuck POS tables in $branchName.',
+          'Individual manager login PINs work automatically for approvals in $branchName. This sets an optional shared backup PIN.',
       confirmLabel: 'Save PIN',
       destructive: false,
       requireConfirmationPin: true,

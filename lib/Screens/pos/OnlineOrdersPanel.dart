@@ -232,7 +232,7 @@ class OnlineOrdersBoardLogic {
   static int compareForStage(
     QueryDocumentSnapshot<Map<String, dynamic>> a,
     QueryDocumentSnapshot<Map<String, dynamic>> b, {
-    required OnlineOrderStage stage,
+    required OnlineOrderStage? stage,
   }) {
     // New/pending orders sort oldest-first so urgent expiring tickets stay on top.
     if (stage == OnlineOrderStage.pending) {
@@ -333,7 +333,7 @@ class _OnlineOrdersPanelState extends State<OnlineOrdersPanel> {
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>? _cachedOrdersStream;
 
   String? _selectedSourceKey; // null = ALL aggregators
-  OnlineOrderStage _selectedStage = OnlineOrderStage.pending;
+  OnlineOrderStage? _selectedStage; // null = All stages
   String _searchQuery = '';
   bool _isGridView = false;
   bool _isUpdating = false;
@@ -1079,16 +1079,22 @@ class _OnlineOrdersPanelState extends State<OnlineOrdersPanel> {
     required AppThemeColors colors,
     required Map<OnlineOrderStage, int> stageCounts,
   }) {
+    final totalAll = stageCounts.values.fold<int>(0, (acc, v) => acc + v);
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
         children: [
-          for (var i = 0; i < OnlineOrderStage.values.length; i++) ...[
-            if (i > 0) const SizedBox(width: 8),
+          _buildStagePill(
+            colors: colors,
+            stage: null,
+            count: totalAll,
+          ),
+          for (final stage in OnlineOrderStage.values) ...[
+            const SizedBox(width: 8),
             _buildStagePill(
               colors: colors,
-              stage: OnlineOrderStage.values[i],
-              count: stageCounts[OnlineOrderStage.values[i]] ?? 0,
+              stage: stage,
+              count: stageCounts[stage] ?? 0,
             ),
           ],
         ],
@@ -1098,17 +1104,19 @@ class _OnlineOrdersPanelState extends State<OnlineOrdersPanel> {
 
   Widget _buildStagePill({
     required AppThemeColors colors,
-    required OnlineOrderStage stage,
+    required OnlineOrderStage? stage,
     required int count,
   }) {
     final isSelected = _selectedStage == stage;
     final hasUrgentNew = stage == OnlineOrderStage.pending && count > 0;
-    final activeColor = stage.color;
+    final activeColor = stage?.color ?? colors.primary;
+    final label = stage?.label ?? 'All';
+    final icon = stage?.icon ?? Icons.all_inbox_rounded;
 
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        key: ValueKey('online-orders-stage-${stage.name}'),
+        key: ValueKey('online-orders-stage-${stage?.name ?? 'all'}'),
         onTap: () {
           setState(() {
             _selectedStage = stage;
@@ -1141,7 +1149,7 @@ class _OnlineOrdersPanelState extends State<OnlineOrdersPanel> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
-                stage.icon,
+                icon,
                 size: 14,
                 color: isSelected
                     ? activeColor
@@ -1151,7 +1159,7 @@ class _OnlineOrdersPanelState extends State<OnlineOrdersPanel> {
               ),
               const SizedBox(width: 6),
               Text(
-                stage.label,
+                label,
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: isSelected || hasUrgentNew
@@ -1303,7 +1311,7 @@ class _OnlineOrdersPanelState extends State<OnlineOrdersPanel> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              _selectedStage.icon,
+              _selectedStage?.icon ?? Icons.all_inbox_rounded,
               size: 46,
               color: colors.textMuted.withValues(alpha: 0.45),
             ),
@@ -1311,7 +1319,9 @@ class _OnlineOrdersPanelState extends State<OnlineOrdersPanel> {
             Text(
               _searchQuery.isNotEmpty
                   ? 'No online orders match "$_searchQuery"'
-                  : 'No ${_selectedStage.label.toLowerCase()} online orders',
+                  : (_selectedStage == null
+                      ? 'No online orders'
+                      : 'No ${_selectedStage!.label.toLowerCase()} online orders'),
               style: TextStyle(
                 fontSize: 15,
                 fontWeight: FontWeight.w600,

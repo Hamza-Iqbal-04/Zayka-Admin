@@ -2,6 +2,7 @@
 
 const crypto = require('crypto');
 const { isActiveStaff } = require('./posRoleAccess');
+const { lookupPersonalManagerPinCandidate } = require('./posForceClearPin');
 
 const KIOSK_PIN_REGEX = /^\d{4,6}$/;
 const MAX_FAILED_ATTEMPTS = 5;
@@ -134,6 +135,22 @@ function registerKioskManagerAuthFunctions(exportsTarget, {
     const branchCredRef = db.collection('kiosk_pin_credentials').doc(branchDocId);
     const globalCredRef = db.collection('kiosk_pin_credentials').doc('global');
 
+    // Load branch doc (best-effort) so branch name aliases work in manager checks.
+    let branchData = {};
+    if (branchId && branchId !== 'global') {
+      try {
+        const bSnap = await db.collection('Branch').doc(branchId).get();
+        if (bSnap.exists) branchData = bSnap.data() || {};
+      } catch (_) {}
+    }
+
+    const personalCheck = await lookupPersonalManagerPinCandidate({
+      db,
+      pin,
+      branchId,
+      branchData,
+    }).catch(() => ({ matched: false, valid: false, reason: 'lookup_error', approver: null }));
+
     const runVerification = async (tx) => {
       let targetRef = branchCredRef;
       let snap = await tx.get(branchCredRef);
@@ -141,11 +158,9 @@ function registerKioskManagerAuthFunctions(exportsTarget, {
         targetRef = globalCredRef;
         snap = await tx.get(globalCredRef);
       }
-      if (!snap.exists) {
-        return { valid: false, reason: 'not_configured' };
-      }
 
-      const data = snap.data() || {};
+      const hasSharedPin = Boolean(snap.exists && snap.data()?.salt && snap.data()?.hash);
+      const data = snap.exists ? snap.data() || {} : {};
       const nowMs = Date.now();
       const lockedUntilMs = Number(data.lockedUntilMs || 0);
       if (lockedUntilMs > nowMs) {
@@ -153,25 +168,58 @@ function registerKioskManagerAuthFunctions(exportsTarget, {
         return { valid: false, reason: 'locked', waitSeconds };
       }
 
-      const ok = verifySaltedPinSecret(pin, data.salt, data.hash);
-      if (ok) {
-        tx.set(targetRef, {
-          failedAttempts: 0,
-          lockedUntilMs: 0,
-          lastVerifiedAt: FieldValue.serverTimestamp(),
-        }, { merge: true });
-        return { valid: true };
+      if (personalCheck.valid) {
+        if (snap.exists) {
+          tx.set(targetRef, {
+            failedAttempts: 0,
+            lockedUntilMs: 0,
+            lastVerifiedAt: FieldValue.serverTimestamp(),
+          }, { merge: true });
+        }
+        return {
+          valid: true,
+          matchedSource: 'manager_login_pin',
+          ...(personalCheck.approver?.uid ? { approverUid: personalCheck.approver.uid } : {}),
+          ...(personalCheck.approver?.name ? { approverName: personalCheck.approver.name } : {}),
+          ...(personalCheck.approver?.email ? { approverEmail: personalCheck.approver.email } : {}),
+          ...(personalCheck.approver?.role ? { approverRole: personalCheck.approver.role } : {}),
+        };
+      }
+
+      if (hasSharedPin) {
+        const ok = verifySaltedPinSecret(pin, data.salt, data.hash);
+        if (ok) {
+          tx.set(targetRef, {
+            failedAttempts: 0,
+            lockedUntilMs: 0,
+            lastVerifiedAt: FieldValue.serverTimestamp(),
+          }, { merge: true });
+          return { valid: true, matchedSource: 'kiosk_shared_pin' };
+        }
+      }
+
+      if (!snap.exists && !personalCheck.matched) {
+        return { valid: false, reason: 'not_configured' };
       }
 
       const nextAttempts = Number(data.failedAttempts || 0) + 1;
       const lockUntil = nextAttempts >= MAX_FAILED_ATTEMPTS ? nowMs + LOCKOUT_MS : 0;
-      tx.set(targetRef, {
-        failedAttempts: nextAttempts,
-        lockedUntilMs: lockUntil,
-      }, { merge: true });
+      if (snap.exists || hasSharedPin) {
+        tx.set(targetRef, {
+          failedAttempts: nextAttempts,
+          lockedUntilMs: lockUntil,
+        }, { merge: true });
+      }
 
       if (lockUntil > 0) {
         return { valid: false, reason: 'locked', waitSeconds: Math.ceil(LOCKOUT_MS / 1000) };
+      }
+      if (personalCheck.matched) {
+        return {
+          valid: false,
+          reason: personalCheck.reason || 'not_branch_manager',
+          attemptsRemaining: Math.max(0, MAX_FAILED_ATTEMPTS - nextAttempts),
+        };
       }
       return {
         valid: false,

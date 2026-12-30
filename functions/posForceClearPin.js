@@ -3,8 +3,10 @@
 const crypto = require('crypto');
 const { FieldPath } = require('firebase-admin/firestore');
 const {
+  computePinLookup,
   createSaltedPinSecret,
   verifySaltedPinSecret,
+  findStaffDoc,
 } = require('./posPinAuth');
 
 function normalizeRoleKey(raw) {
@@ -325,6 +327,141 @@ function computeLegacyForceClearPinHash({ branchId, salt, pin }) {
   return `${primary}${secondary}`;
 }
 
+function isManagerOverrideRole(staffData, authToken) {
+  const roleKey = staffRoleKey(staffData, authToken);
+  if (isSuperAdminRole(roleKey) || authToken?.dev_admin === true) {
+    return true;
+  }
+  if (
+    roleKey === 'owner' ||
+    roleKey === 'branch_admin' ||
+    roleKey === 'branchadmin' ||
+    roleKey === 'branch_manager' ||
+    roleKey === 'branchmanager' ||
+    roleKey === 'manager' ||
+    roleKey === 'supervisor' ||
+    roleKey === 'store_supervisor' ||
+    roleKey === 'trainee_supervisor' ||
+    roleKey === 'admin'
+  ) {
+    return true;
+  }
+  const perms = staffData?.permissions;
+  return Boolean(
+    perms &&
+    typeof perms === 'object' &&
+    (perms.canApproveOverrides === true ||
+      perms.canManageStaff === true ||
+      perms.canManageSettings === true ||
+      perms.pos_settings === true ||
+      perms.all === true)
+  );
+}
+
+function buildApproverFromStaff({ staffId, staffData, matchedCred = {} }) {
+  const email = String(staffData?.email || matchedCred.email || '').trim().toLowerCase() || null;
+  const uid = String(staffData?.uid || matchedCred.uid || '').trim() || null;
+  const name = String(staffData?.name || (email ? email.split('@')[0] : '') || staffId || '').trim() || null;
+  const role = staffRoleKey(staffData, null) || null;
+  return {
+    uid,
+    staffId: staffId ? String(staffId).trim() : null,
+    name,
+    email,
+    role,
+  };
+}
+
+function evaluatePersonalManagerPinMatch({
+  pin,
+  branchId,
+  branchData = {},
+  matchedCred = null,
+  staffDoc = null,
+}) {
+  if (!matchedCred || !staffDoc) {
+    return { matched: false, valid: false, reason: 'no_personal_match', approver: null };
+  }
+  const staffData = staffDoc.data || {};
+  if (staffData.isActive === false || String(staffData.status || '').trim().toLowerCase() === 'inactive') {
+    return { matched: false, valid: false, reason: 'staff_inactive', approver: null };
+  }
+  if (!verifySaltedPinSecret(pin, matchedCred.pinSalt, matchedCred.pinHash)) {
+    return { matched: false, valid: false, reason: 'no_personal_match', approver: null };
+  }
+
+  const approver = buildApproverFromStaff({
+    staffId: staffDoc.id,
+    staffData,
+    matchedCred,
+  });
+
+  if (!isManagerOverrideRole(staffData, null)) {
+    return {
+      matched: true,
+      valid: false,
+      reason: 'not_branch_manager',
+      message: 'This PIN does not belong to an authorized manager for this branch.',
+      approver,
+    };
+  }
+  if (!canStaffAccessBranch(staffData, null, branchId, branchData)) {
+    return {
+      matched: true,
+      valid: false,
+      reason: 'wrong_branch',
+      message: 'This manager does not have access to this branch.',
+      approver,
+    };
+  }
+  return {
+    matched: true,
+    valid: true,
+    matchedSource: 'manager_login_pin',
+    approver,
+  };
+}
+
+async function lookupPersonalManagerPinCandidate({ db, pin, branchId, branchData }) {
+  const cleanPin = String(pin || '').trim();
+  if (!/^\d{4,6}$/.test(cleanPin)) {
+    return { matched: false, valid: false, reason: 'pin_length_out_of_range', approver: null };
+  }
+  const pinLookup = computePinLookup(cleanPin);
+  const snap = await db
+    .collection('pos_pin_credentials')
+    .where('pinLookup', '==', pinLookup)
+    .limit(5)
+    .get();
+
+  if (!snap || snap.empty) {
+    return { matched: false, valid: false, reason: 'no_personal_match', approver: null };
+  }
+
+  let firstDenied = null;
+  for (const doc of snap.docs) {
+    const cred = { id: doc.id, ...(doc.data() || {}) };
+    if (!verifySaltedPinSecret(cleanPin, cred.pinSalt, cred.pinHash)) {
+      continue;
+    }
+    const staffDoc = await findStaffDoc(db, cred.staffId || cred.email || cred.id);
+    const evalResult = evaluatePersonalManagerPinMatch({
+      pin: cleanPin,
+      branchId,
+      branchData,
+      matchedCred: cred,
+      staffDoc,
+    });
+    if (evalResult.valid) {
+      return evalResult;
+    }
+    if (evalResult.matched && !firstDenied) {
+      firstDenied = evalResult;
+    }
+  }
+  return firstDenied || { matched: false, valid: false, reason: 'no_personal_match', approver: null };
+}
+
 function isManagerOrAdminStaff(staffData, authToken) {
   const roleKey = staffRoleKey(staffData, authToken);
   if (isSuperAdminRole(roleKey) || authToken?.dev_admin === true) {
@@ -595,7 +732,7 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
     return { ref, snap, data: snap.data() || {}, branchId: clean };
   }
 
-  async function saveForceClearAuthorization({ operationId, branchId, tableId, request, staff }) {
+  async function saveForceClearAuthorization({ operationId, branchId, tableId, request, staff, approver = null, matchedSource = null }) {
     const authRef = db.collection('pos_force_clear_authorizations').doc(operationId);
     const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
     const actorId = staff?.id || request.auth.token?.email || request.auth.uid;
@@ -621,6 +758,12 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
         tableId,
         actorUid: request.auth.uid,
         actorId,
+        ...(approver?.uid ? { authorizedByUid: approver.uid } : {}),
+        ...(approver?.name ? { authorizedByName: approver.name } : {}),
+        ...(approver?.email ? { authorizedByEmail: approver.email } : {}),
+        ...(approver?.staffId ? { authorizedBy: approver.staffId } : {}),
+        ...(approver?.role ? { authorizedByRole: approver.role } : {}),
+        ...(matchedSource ? { matchedPinSource: matchedSource } : {}),
         verifiedAt: FieldValue.serverTimestamp(),
         expiresAt,
       });
@@ -763,7 +906,13 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
     }
 
     const privateRef = branchRef.collection('private').doc('pos_security');
-    const privateSnap = await privateRef.get();
+    const [privateSnap, personalPinCheck] = await Promise.all([
+      privateRef.get(),
+      lookupPersonalManagerPinCandidate({ db, pin, branchId, branchData }).catch((err) => {
+        logger.warn('[ForceClearPIN] Personal manager PIN lookup failed, falling back to branch PIN:', err?.message || err);
+        return { matched: false, valid: false, reason: 'lookup_error', approver: null };
+      }),
+    ]);
     const privateData = privateSnap.exists ? privateSnap.data() || {} : {};
 
     const attemptRef = db
@@ -784,13 +933,41 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
         return { status: 'locked', minutes };
       }
 
-      const check = verifyForceClearCandidate({
-        pin,
-        branchId,
-        tableId,
-        privateSecurityData: privateData,
-        branchData,
-      });
+      let check;
+      if (personalPinCheck.valid) {
+        check = {
+          valid: true,
+          hasConfiguredCustomPin: true,
+          matchedSource: personalPinCheck.matchedSource,
+          migratedFromLegacy: null,
+          approver: personalPinCheck.approver,
+        };
+      } else {
+        const sharedCheck = verifyForceClearCandidate({
+          pin,
+          branchId,
+          tableId,
+          privateSecurityData: privateData,
+          branchData,
+        });
+        // Do NOT allow an unconfigured default 1234/0000 bypass when a personal
+        // non-manager / wrong-branch PIN matched.
+        if (sharedCheck.valid && (sharedCheck.hasConfiguredCustomPin || !personalPinCheck.matched)) {
+          check = { ...sharedCheck, approver: null };
+        } else if (personalPinCheck.matched) {
+          check = {
+            valid: false,
+            hasConfiguredCustomPin: true,
+            matchedSource: personalPinCheck.reason,
+            customMessage: personalPinCheck.message,
+            customReason: personalPinCheck.reason,
+            migratedFromLegacy: null,
+            approver: null,
+          };
+        } else {
+          check = { ...sharedCheck, approver: null };
+        }
+      }
 
       if (!check.valid) {
         const prevFails = Number(attemptData.failedAttempts || 0);
@@ -816,6 +993,8 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
           status: isLocked ? 'newly_locked' : 'invalid',
           attemptsRemaining: Math.max(0, MAX_FAILED_ATTEMPTS - nextFails),
           hasConfiguredCustomPin: check.hasConfiguredCustomPin,
+          customReason: check.customReason || null,
+          customMessage: check.customMessage || null,
         };
       }
 
@@ -831,6 +1010,8 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
           lockedUntil: FieldValue.delete(),
           lastVerifiedAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
+          ...(check.approver?.uid ? { lastApproverUid: check.approver.uid } : {}),
+          ...(check.approver?.name ? { lastApproverName: check.approver.name } : {}),
         },
         { merge: true }
       );
@@ -840,6 +1021,7 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
         hasConfiguredCustomPin: check.hasConfiguredCustomPin,
         migratedFromLegacy: check.migratedFromLegacy,
         matchedSource: check.matchedSource,
+        approver: check.approver || null,
         verifiedAtMs: nowMs,
       };
     });
@@ -876,16 +1058,18 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
     }
 
     if (txResult.status === 'invalid') {
-      const msg = txResult.hasConfiguredCustomPin
-        ? `Invalid Force Clear PIN (${txResult.attemptsRemaining} attempts left).`
-        : `Invalid Manager PIN (${txResult.attemptsRemaining} attempts left).`;
+      const msg = txResult.customMessage
+        ? `${txResult.customMessage} (${txResult.attemptsRemaining} attempts left).`
+        : txResult.hasConfiguredCustomPin
+          ? `Invalid Manager PIN (${txResult.attemptsRemaining} attempts left).`
+          : `Invalid Manager PIN (${txResult.attemptsRemaining} attempts left).`;
       return {
         outcome: {
           success: false,
           locked: false,
           attemptsRemaining: txResult.attemptsRemaining,
           hasConfiguredCustomPin: txResult.hasConfiguredCustomPin,
-          reason: 'force_clear_pin_incorrect',
+          reason: txResult.customReason || 'force_clear_pin_incorrect',
           message: msg,
         },
         staff,
@@ -946,14 +1130,21 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
       }
     }
 
+    const approver = txResult.approver || null;
     return {
       outcome: {
         success: true,
         verifiedAtMs: txResult.verifiedAtMs,
         hasConfiguredCustomPin: txResult.hasConfiguredCustomPin,
         matchedSource: txResult.matchedSource,
+        ...(approver?.uid ? { approverUid: approver.uid } : {}),
+        ...(approver?.staffId ? { approverStaffId: approver.staffId } : {}),
+        ...(approver?.name ? { approverName: approver.name } : {}),
+        ...(approver?.email ? { approverEmail: approver.email } : {}),
+        ...(approver?.role ? { approverRole: approver.role } : {}),
       },
       staff,
+      approver,
       branchRef,
       branchData,
     };
@@ -989,7 +1180,7 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
         });
       }
 
-      const { outcome, staff } = await verifyPinInternal({ request, branchId, tableId, pin });
+      const { outcome, staff, approver } = await verifyPinInternal({ request, branchId, tableId, pin });
       if (outcome.success === true && operationId) {
         await saveForceClearAuthorization({
           operationId,
@@ -997,6 +1188,8 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
           tableId,
           request,
           staff,
+          approver,
+          matchedSource: outcome.matchedSource,
         });
       }
       return { ...outcome, ...(operationId ? { operationId } : {}) };
@@ -1584,8 +1777,13 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
                 qrSessionsClosed: finalResult.qrSessionsClosed,
                 serviceRequestsResolved: finalResult.serviceRequestsResolved,
                 managerPinProvided: true,
-                pinVerifiedBy: 'server_scrypt_v1',
+                pinVerifiedBy: outcome.matchedSource === 'manager_login_pin' ? 'manager_login_pin_scrypt_v1' : 'server_scrypt_v1',
                 matchedPinSource: outcome.matchedSource || 'server',
+                ...(outcome.approverUid ? { authorizedByUid: outcome.approverUid } : {}),
+                ...(outcome.approverName ? { authorizedByName: outcome.approverName } : {}),
+                ...(outcome.approverEmail ? { authorizedByEmail: outcome.approverEmail } : {}),
+                ...(outcome.approverStaffId ? { authorizedBy: outcome.approverStaffId } : {}),
+                ...(outcome.approverRole ? { authorizedByRole: outcome.approverRole } : {}),
               },
               result: finalResult,
               createdAt: FieldValue.serverTimestamp(),
@@ -1605,6 +1803,10 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
               orderIds: touchedOrderIds.slice(0, 100),
               actorId,
               actorUid,
+              authorizedBy: outcome.approverStaffId || outcome.approverEmail || actorId,
+              ...(outcome.approverUid ? { authorizedByUid: outcome.approverUid } : {}),
+              ...(outcome.approverName ? { authorizedByName: outcome.approverName } : {}),
+              ...(outcome.approverRole ? { authorizedByRole: outcome.approverRole } : {}),
               createdAt: FieldValue.serverTimestamp(),
               metadata: {
                 branchId,
@@ -1612,8 +1814,10 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
                 ...(resolvedTableName ? { tableName: resolvedTableName } : {}),
                 reason,
                 prepaidInFlightResolution,
-                pinVerifiedBy: 'server_scrypt_v1',
+                pinVerifiedBy: outcome.matchedSource === 'manager_login_pin' ? 'manager_login_pin_scrypt_v1' : 'server_scrypt_v1',
                 matchedPinSource: outcome.matchedSource || 'server',
+                ...(outcome.approverName ? { authorizedByName: outcome.approverName } : {}),
+                ...(outcome.approverRole ? { authorizedByRole: outcome.approverRole } : {}),
               },
             },
             { merge: true }
@@ -1796,6 +2000,12 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
           cancelledByUid: request.auth.uid,
           cancelledViaManagerPin: true,
           managerPinAuthorizedAtMs: outcome.verifiedAtMs,
+          managerPinMatchedSource: outcome.matchedSource || 'server',
+          ...(outcome.approverUid ? { authorizedByUid: outcome.approverUid } : {}),
+          ...(outcome.approverName ? { authorizedByName: outcome.approverName } : {}),
+          ...(outcome.approverEmail ? { authorizedByEmail: outcome.approverEmail } : {}),
+          ...(outcome.approverStaffId ? { authorizedBy: outcome.approverStaffId } : {}),
+          ...(outcome.approverRole ? { authorizedByRole: outcome.approverRole } : {}),
           cancelledSource: source,
           cancelledFromKitchen,
           kitchenDecisionStatus: 'cancelled',
@@ -1834,8 +2044,14 @@ function registerForceClearPinFunctions(exportsTarget, deps) {
           orderIds: [orderId],
           branchIds: [branchId],
           branchId,
-          authorizedBy: actorId,
-          authorizedByUid: request.auth.uid,
+          actorId,
+          actorUid: request.auth.uid,
+          authorizedBy: outcome.approverStaffId || outcome.approverEmail || actorId,
+          authorizedByUid: outcome.approverUid || request.auth.uid,
+          ...(outcome.approverName ? { authorizedByName: outcome.approverName } : {}),
+          ...(outcome.approverEmail ? { authorizedByEmail: outcome.approverEmail } : {}),
+          ...(outcome.approverRole ? { authorizedByRole: outcome.approverRole } : {}),
+          matchedPinSource: outcome.matchedSource || 'server',
           reason,
           source,
           wasPaid,
@@ -1858,6 +2074,9 @@ module.exports = {
   staffRoleKey,
   computeLegacyForceClearPinHash,
   isManagerOrAdminStaff,
+  isManagerOverrideRole,
+  evaluatePersonalManagerPinMatch,
+  lookupPersonalManagerPinCandidate,
   branchAssignments,
   branchNameAliases,
   canStaffAccessBranch,

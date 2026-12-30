@@ -325,5 +325,40 @@ void main() {
       expect(OnlineOrdersBoardLogic.formatElapsed(14), '14m');
       expect(OnlineOrdersBoardLogic.formatElapsed(75), '1h 15m');
     });
+
+    test('OnlineOrdersBoardLogic stage: null returns orders from every stage', () {
+      for (final order in [
+        talabatOrder,
+        snoonuOrder,
+        rafeeqOrder,
+        keetaOrder,
+        {'source': 'talabat', 'Order_type': 'delivery', 'status': 'cancelled', 'isAggregatorOrder': true},
+      ]) {
+        expect(
+          OnlineOrdersBoardLogic.matchesFilters(
+            order,
+            configs: configs,
+            stage: null,
+          ),
+          isTrue,
+        );
+      }
+      expect(
+        OnlineOrdersBoardLogic.matchesFilters(
+          talabatOrder,
+          configs: configs,
+          stage: OnlineOrderStage.preparing,
+        ),
+        isFalse,
+      );
+      expect(
+        OnlineOrdersBoardLogic.matchesFilters(
+          snoonuOrder,
+          configs: configs,
+          stage: OnlineOrderStage.preparing,
+        ),
+        isTrue,
+      );
+    });
   });
 }
