@@ -145,6 +145,7 @@ class PurchaseOrderEmailService {
     }
 
     final supplier = await loadSupplierForOrder(order);
+    final branchInfo = await _loadBranchInfoForOrder(order);
     final requestRef = _requests.doc();
     final attachments = <Map<String, dynamic>>[];
     final attachmentUrls = <String>[];
@@ -154,6 +155,7 @@ class PurchaseOrderEmailService {
         order: order,
         supplier: supplier,
         requestId: requestRef.id,
+        branchData: branchInfo.rawData,
       );
       attachmentUrls.add(upload.url);
       attachments.add({
@@ -163,12 +165,31 @@ class PurchaseOrderEmailService {
       });
     }
 
+    final actorName = _actorName(scope);
     final subject = _subjectFor(order);
-    final html = buildEmailHtml(order: order, supplier: supplier);
-    final text = buildEmailText(order: order, supplier: supplier);
+    final html = buildEmailHtml(
+      order: order,
+      supplier: supplier,
+      branchName: branchInfo.displayName,
+      branchAddress: branchInfo.addressLine,
+      branchPhone: branchInfo.phone,
+      branchEmail: branchInfo.email,
+      preparedByName: actorName,
+      includePdf: includePdf,
+    );
+    final text = buildEmailText(
+      order: order,
+      supplier: supplier,
+      branchName: branchInfo.displayName,
+      branchAddress: branchInfo.addressLine,
+      branchPhone: branchInfo.phone,
+      preparedByName: actorName,
+      includePdf: includePdf,
+    );
     final mailPayload = <String, dynamic>{
       'to': recipient,
       if (order.branchIds.isNotEmpty) 'branchIds': order.branchIds,
+      if (branchInfo.displayName.isNotEmpty) 'branchName': branchInfo.displayName,
       if (scope.userEmail.trim().isNotEmpty) 'replyTo': scope.userEmail.trim(),
       if (scope.userEmail.trim().isNotEmpty)
         'requestedByEmail': scope.userEmail.trim(),
@@ -266,60 +287,256 @@ class PurchaseOrderEmailService {
     return Supplier.fromMap(snap.id, snap.data() ?? const <String, dynamic>{});
   }
 
+  Future<_PoBranchInfo> _loadBranchInfoForOrder(PurchaseOrder order) async {
+    final branchId = order.branchIds
+        .map((id) => id.trim())
+        .firstWhere((id) => id.isNotEmpty, orElse: () => '');
+    if (branchId.isEmpty) return const _PoBranchInfo();
+    try {
+      final snap = await _db.collection('Branch').doc(branchId).get();
+      if (!snap.exists) return const _PoBranchInfo();
+      final data = snap.data() ?? const <String, dynamic>{};
+      final rawName = (data['name'] ?? '').toString().trim();
+      final brand = (data['brand'] ?? '').toString().trim();
+      final displayName = (brand.isNotEmpty &&
+              rawName.isNotEmpty &&
+              !rawName.toLowerCase().contains(brand.toLowerCase()))
+          ? '$brand $rawName'
+          : (rawName.isNotEmpty ? rawName : 'Chowking Restaurant');
+      final rawAddress = data['address'];
+      String addressLine = '';
+      if (rawAddress is Map) {
+        addressLine = [
+          rawAddress['street'],
+          rawAddress['area'],
+          rawAddress['city'],
+          rawAddress['country'] ?? 'Qatar',
+        ]
+            .map((p) => (p ?? '').toString().trim())
+            .where((p) => p.isNotEmpty)
+            .join(', ');
+      } else if (rawAddress is String) {
+        addressLine = rawAddress.trim();
+      }
+      return _PoBranchInfo(
+        displayName: displayName,
+        addressLine: addressLine,
+        phone: (data['phone'] ?? '').toString().trim(),
+        email: (data['email'] ?? '').toString().trim(),
+        rawData: data,
+      );
+    } catch (_) {
+      return const _PoBranchInfo();
+    }
+  }
+
   String buildEmailHtml({
     required PurchaseOrder order,
     Supplier? supplier,
+    String branchName = 'Chowking Restaurant',
+    String branchAddress = '',
+    String branchPhone = '',
+    String branchEmail = '',
+    String preparedByName = '',
+    bool includePdf = true,
+  }) =>
+      renderEmailHtml(
+        order: order,
+        supplier: supplier,
+        branchName: branchName,
+        branchAddress: branchAddress,
+        branchPhone: branchPhone,
+        branchEmail: branchEmail,
+        preparedByName: preparedByName,
+        includePdf: includePdf,
+      );
+
+  static String renderEmailHtml({
+    required PurchaseOrder order,
+    Supplier? supplier,
+    String branchName = 'Chowking Restaurant',
+    String branchAddress = '',
+    String branchPhone = '',
+    String branchEmail = '',
+    String preparedByName = '',
+    bool includePdf = true,
   }) {
     final poNumber =
-        _escape(order.poNumber.isEmpty ? 'Purchase Order' : order.poNumber);
-    final supplierName = _escape(supplier?.companyName.isNotEmpty == true
-        ? supplier!.companyName
-        : order.supplierName);
+        _escapeStatic(order.poNumber.isEmpty ? 'Purchase Order' : order.poNumber);
+    final supplierCompany = supplier?.companyName.trim().isNotEmpty == true
+        ? supplier!.companyName.trim()
+        : (order.supplierName.trim().isNotEmpty
+            ? order.supplierName.trim()
+            : 'Supplier');
+    final greetingName = supplier?.contactPerson.trim().isNotEmpty == true
+        ? supplier!.contactPerson.trim()
+        : supplierCompany;
+    final cleanBranch = branchName.trim().isEmpty
+        ? 'Chowking Restaurant'
+        : branchName.trim();
+    final orderDate = DateFormat('dd MMM yyyy').format(order.orderDate);
     final expected = order.expectedDeliveryDate == null
-        ? 'ASAP'
+        ? 'ASAP / Confirm ETA'
         : DateFormat('dd MMM yyyy').format(order.expectedDeliveryDate!);
-    final rows = order.lineItems.map((item) {
+    final paymentTerms = order.paymentTerms.trim().isNotEmpty
+        ? order.paymentTerms.trim()
+        : (supplier?.paymentTerms.trim().isNotEmpty == true
+            ? supplier!.paymentTerms.trim()
+            : 'Net 30');
+    final notesText = order.notes.trim();
+    final contactBits = <String>[
+      if (branchAddress.trim().isNotEmpty) _escapeStatic(branchAddress.trim()),
+      if (branchPhone.trim().isNotEmpty) 'Tel: ${_escapeStatic(branchPhone.trim())}',
+      if (branchEmail.trim().isNotEmpty) _escapeStatic(branchEmail.trim()),
+    ].join(' &nbsp;&bull;&nbsp; ');
+
+    final rows = List.generate(order.lineItems.length, (i) {
+      final item = order.lineItems[i];
+      final bg = i % 2 == 1 ? '#FAFAFA' : '#FFFFFF';
       return '''
-        <tr>
-          <td>${_escape(item.ingredientName)}</td>
-          <td style="text-align:right;">${_formatQty(item.orderedQty)}</td>
-          <td>${_escape(item.unit)}</td>
-          <td style="text-align:right;">${CurrencyFormatter.format(item.unitCost)}</td>
-          <td style="text-align:right;font-weight:700;">${CurrencyFormatter.format(item.lineTotal)}</td>
+        <tr style="background:$bg;">
+          <td style="padding:11px 10px;border-bottom:1px solid #E5E7EB;font-size:13px;color:#6B7280;text-align:center;vertical-align:top;">${i + 1}</td>
+          <td style="padding:11px 10px;border-bottom:1px solid #E5E7EB;font-size:13px;font-weight:600;color:#111827;vertical-align:top;">${_escapeStatic(item.ingredientName)}</td>
+          <td style="padding:11px 10px;border-bottom:1px solid #E5E7EB;font-size:13px;color:#111827;text-align:right;white-space:nowrap;vertical-align:top;">${_formatQtyStatic(item.orderedQty)}</td>
+          <td style="padding:11px 10px;border-bottom:1px solid #E5E7EB;font-size:13px;color:#4B5563;vertical-align:top;">${_escapeStatic(item.unit)}</td>
+          <td style="padding:11px 10px;border-bottom:1px solid #E5E7EB;font-size:13px;color:#374151;text-align:right;white-space:nowrap;vertical-align:top;">${CurrencyFormatter.format(item.unitCost)}</td>
+          <td style="padding:11px 10px;border-bottom:1px solid #E5E7EB;font-size:13px;font-weight:700;color:#111827;text-align:right;white-space:nowrap;vertical-align:top;">${CurrencyFormatter.format(item.lineTotal)}</td>
         </tr>
       ''';
     }).join();
 
+    final notesBlock = notesText.isEmpty
+        ? ''
+        : '''
+      <tr>
+        <td style="padding:0 28px 20px 28px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:#F9FAFB;border:1px solid #E5E7EB;border-left:3px solid #B91C1C;">
+            <tr>
+              <td style="padding:12px 14px;font-size:13px;line-height:1.5;color:#1F2937;">
+                <div style="font-size:11px;font-weight:700;letter-spacing:0.6px;text-transform:uppercase;color:#B91C1C;margin-bottom:4px;">Order Notes</div>
+                ${_escapeStatic(notesText).replaceAll('\n', '<br>')}
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    ''';
+
+    final pdfHint = includePdf
+        ? 'The official signed Purchase Order PDF is attached to this email for your records.'
+        : 'Please review the item details below.';
+
+    final preparedLine = preparedByName.trim().isEmpty
+        ? _escapeStatic(cleanBranch)
+        : 'Prepared by ${_escapeStatic(preparedByName.trim())} &nbsp;&bull;&nbsp; ${_escapeStatic(cleanBranch)}';
+
     return '''
 <!doctype html>
-<html>
-  <body style="margin:0;background:#F5F3FF;font-family:Arial,Helvetica,sans-serif;color:#1F2937;">
-    <div style="max-width:760px;margin:0 auto;padding:28px 16px;">
-      <div style="background:#4527A0;color:#fff;border-radius:18px 18px 0 0;padding:28px;">
-        <div style="font-size:13px;letter-spacing:1.4px;text-transform:uppercase;color:#D1C4E9;">Qore Suite Procurement</div>
-        <h1 style="margin:8px 0 0;font-size:28px;line-height:1.2;">Purchase Order $poNumber</h1>
-      </div>
-      <div style="background:#fff;border:1px solid #E5E7EB;border-top:0;border-radius:0 0 18px 18px;padding:28px;">
-        <p style="font-size:16px;margin:0 0 18px;">Dear $supplierName,</p>
-        <p style="font-size:15px;line-height:1.55;margin:0 0 24px;">Please arrange supply for the purchase order below. The official PDF is attached when included by our procurement team.</p>
-        <div style="display:inline-block;background:#EDE7F6;color:#4527A0;border-radius:999px;padding:8px 14px;font-weight:700;margin-bottom:20px;">Expected delivery: ${_escape(expected)}</div>
-        <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border:1px solid #E5E7EB;border-radius:12px;overflow:hidden;">
-          <thead>
-            <tr style="background:#7E57C2;color:#fff;">
-              <th align="left" style="padding:12px;">Item</th>
-              <th align="right" style="padding:12px;">Qty</th>
-              <th align="left" style="padding:12px;">Unit</th>
-              <th align="right" style="padding:12px;">Unit Price</th>
-              <th align="right" style="padding:12px;">Line Total</th>
+<html lang="en">
+  <body style="margin:0;padding:0;background:#F3F4F6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;color:#111827;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F3F4F6;padding:28px 12px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;background:#FFFFFF;border:1px solid #E5E7EB;border-radius:8px;border-collapse:separate;overflow:hidden;">
+            <!-- Crimson top accent bar -->
+            <tr>
+              <td style="height:4px;background:#B91C1C;font-size:0;line-height:0;">&nbsp;</td>
             </tr>
-          </thead>
-          <tbody>$rows</tbody>
-        </table>
-        <div style="text-align:right;margin-top:22px;font-size:20px;font-weight:800;color:#4527A0;">Total: ${CurrencyFormatter.format(order.totalAmount)}</div>
-        ${order.notes.trim().isEmpty ? '' : '<div style="margin-top:20px;background:#F9FAFB;border:1px solid #E5E7EB;border-radius:12px;padding:14px;"><strong>Notes:</strong><br>${_escape(order.notes)}</div>'}
-        <p style="font-size:13px;color:#6B7280;margin-top:28px;">Generated by Qore Admin. Please reply to confirm receipt and delivery schedule.</p>
-      </div>
-    </div>
+            <!-- Header -->
+            <tr>
+              <td style="padding:24px 28px 18px 28px;border-bottom:1px solid #E5E7EB;">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
+                  <tr>
+                    <td style="vertical-align:top;">
+                      <div style="font-size:11px;font-weight:700;letter-spacing:1.1px;text-transform:uppercase;color:#B91C1C;">Purchase Order</div>
+                      <h1 style="margin:4px 0 0 0;font-size:21px;line-height:1.25;color:#111827;">${_escapeStatic(cleanBranch)}</h1>
+                      ${contactBits.isEmpty ? '' : '<div style="margin-top:6px;font-size:12px;color:#6B7280;line-height:1.45;">$contactBits</div>'}
+                    </td>
+                    <td align="right" style="vertical-align:top;padding-left:16px;white-space:nowrap;">
+                      <div style="display:inline-block;background:#FEF2F2;border:1px solid #FECACA;color:#991B1B;font-size:13px;font-weight:700;padding:6px 12px;border-radius:5px;">$poNumber</div>
+                      <div style="margin-top:6px;font-size:12px;color:#6B7280;">Date: ${_escapeStatic(orderDate)}</div>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+            <!-- Greeting -->
+            <tr>
+              <td style="padding:22px 28px 14px 28px;">
+                <p style="margin:0 0 10px 0;font-size:15px;color:#111827;">Dear <strong>${_escapeStatic(greetingName)}</strong>,</p>
+                <p style="margin:0;font-size:14px;line-height:1.6;color:#374151;">Please arrange supply for the purchase order below. $pdfHint</p>
+              </td>
+            </tr>
+            <!-- Summary metadata strip -->
+            <tr>
+              <td style="padding:4px 28px 20px 28px;">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:#F9FAFB;border:1px solid #E5E7EB;border-radius:6px;">
+                  <tr>
+                    <td width="34%" style="padding:12px 14px;border-right:1px solid #E5E7EB;vertical-align:top;">
+                      <div style="font-size:10px;font-weight:700;letter-spacing:0.7px;text-transform:uppercase;color:#6B7280;">Supplier</div>
+                      <div style="margin-top:4px;font-size:13px;font-weight:700;color:#111827;">${_escapeStatic(supplierCompany)}</div>
+                    </td>
+                    <td width="33%" style="padding:12px 14px;border-right:1px solid #E5E7EB;vertical-align:top;">
+                      <div style="font-size:10px;font-weight:700;letter-spacing:0.7px;text-transform:uppercase;color:#6B7280;">Expected Delivery</div>
+                      <div style="margin-top:4px;font-size:13px;font-weight:700;color:#111827;">${_escapeStatic(expected)}</div>
+                    </td>
+                    <td width="33%" style="padding:12px 14px;vertical-align:top;">
+                      <div style="font-size:10px;font-weight:700;letter-spacing:0.7px;text-transform:uppercase;color:#6B7280;">Payment Terms</div>
+                      <div style="margin-top:4px;font-size:13px;font-weight:700;color:#111827;">${_escapeStatic(paymentTerms)}</div>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+            <!-- Line items table -->
+            <tr>
+              <td style="padding:0 28px 20px 28px;">
+                <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border:1px solid #E5E7EB;">
+                  <thead>
+                    <tr style="background:#111827;color:#FFFFFF;">
+                      <th align="center" style="padding:10px;font-size:11px;font-weight:700;letter-spacing:0.5px;text-transform:uppercase;width:34px;">#</th>
+                      <th align="left" style="padding:10px;font-size:11px;font-weight:700;letter-spacing:0.5px;text-transform:uppercase;">Item</th>
+                      <th align="right" style="padding:10px;font-size:11px;font-weight:700;letter-spacing:0.5px;text-transform:uppercase;">Qty</th>
+                      <th align="left" style="padding:10px;font-size:11px;font-weight:700;letter-spacing:0.5px;text-transform:uppercase;">Unit</th>
+                      <th align="right" style="padding:10px;font-size:11px;font-weight:700;letter-spacing:0.5px;text-transform:uppercase;white-space:nowrap;">Unit Price</th>
+                      <th align="right" style="padding:10px;font-size:11px;font-weight:700;letter-spacing:0.5px;text-transform:uppercase;">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    $rows
+                  </tbody>
+                  <tfoot>
+                    <tr style="background:#F9FAFB;">
+                      <td colspan="4" style="padding:12px 10px;font-size:12px;color:#6B7280;border-top:2px solid #111827;">${order.lineItems.length} item(s)</td>
+                      <td align="right" style="padding:12px 10px;font-size:13px;font-weight:700;color:#111827;border-top:2px solid #111827;white-space:nowrap;">TOTAL</td>
+                      <td align="right" style="padding:12px 10px;font-size:15px;font-weight:800;color:#B91C1C;border-top:2px solid #111827;white-space:nowrap;">${CurrencyFormatter.format(order.totalAmount)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </td>
+            </tr>
+            $notesBlock
+            <!-- Action note -->
+            <tr>
+              <td style="padding:0 28px 24px 28px;">
+                <p style="margin:0;font-size:13px;line-height:1.55;color:#4B5563;">Please reply directly to this email to confirm receipt and your expected delivery schedule. Quote <strong>$poNumber</strong> on all delivery notes and invoices.</p>
+              </td>
+            </tr>
+            <!-- Footer -->
+            <tr>
+              <td style="padding:14px 28px;background:#F9FAFB;border-top:1px solid #E5E7EB;font-size:12px;color:#6B7280;">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
+                  <tr>
+                    <td>$preparedLine</td>
+                    <td align="right" style="white-space:nowrap;">Powered by Qore ERP</td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
   </body>
 </html>
 ''';
@@ -328,21 +545,77 @@ class PurchaseOrderEmailService {
   String buildEmailText({
     required PurchaseOrder order,
     Supplier? supplier,
+    String branchName = 'Chowking Restaurant',
+    String branchAddress = '',
+    String branchPhone = '',
+    String preparedByName = '',
+    bool includePdf = true,
+  }) =>
+      renderEmailText(
+        order: order,
+        supplier: supplier,
+        branchName: branchName,
+        branchAddress: branchAddress,
+        branchPhone: branchPhone,
+        preparedByName: preparedByName,
+        includePdf: includePdf,
+      );
+
+  static String renderEmailText({
+    required PurchaseOrder order,
+    Supplier? supplier,
+    String branchName = 'Chowking Restaurant',
+    String branchAddress = '',
+    String branchPhone = '',
+    String preparedByName = '',
+    bool includePdf = true,
   }) {
-    final supplierName = supplier?.companyName.isNotEmpty == true
-        ? supplier!.companyName
+    final supplierCompany = supplier?.companyName.trim().isNotEmpty == true
+        ? supplier!.companyName.trim()
         : order.supplierName;
-    final lines = order.lineItems
-        .map((item) =>
-            '- ${item.ingredientName}: ${_formatQty(item.orderedQty)} ${item.unit} x ${CurrencyFormatter.format(item.unitCost)} = ${CurrencyFormatter.format(item.lineTotal)}')
-        .join('\n');
-    return 'Dear $supplierName,\n\n'
-        'Please arrange supply for Purchase Order ${order.poNumber}.\n\n'
+    final greetingName = supplier?.contactPerson.trim().isNotEmpty == true
+        ? supplier!.contactPerson.trim()
+        : supplierCompany;
+    final orderDate = DateFormat('dd MMM yyyy').format(order.orderDate);
+    final expected = order.expectedDeliveryDate == null
+        ? 'ASAP / Confirm ETA'
+        : DateFormat('dd MMM yyyy').format(order.expectedDeliveryDate!);
+    final paymentTerms = order.paymentTerms.trim().isNotEmpty
+        ? order.paymentTerms.trim()
+        : (supplier?.paymentTerms.trim().isNotEmpty == true
+            ? supplier!.paymentTerms.trim()
+            : 'Net 30');
+    final lines = order.lineItems.asMap().entries.map((entry) {
+      final i = entry.key + 1;
+      final item = entry.value;
+      return '$i. ${item.ingredientName} - ${_formatQtyStatic(item.orderedQty)} ${item.unit} x ${CurrencyFormatter.format(item.unitCost)} = ${CurrencyFormatter.format(item.lineTotal)}';
+    }).join('\n');
+
+    final contactLine = [
+      if (branchAddress.trim().isNotEmpty) branchAddress.trim(),
+      if (branchPhone.trim().isNotEmpty) 'Tel: ${branchPhone.trim()}',
+    ].join(' | ');
+
+    return '$branchName\n'
+        'PURCHASE ORDER: ${order.poNumber}\n'
+        'Date: $orderDate | Expected Delivery: $expected | Terms: $paymentTerms\n'
+        '${contactLine.isNotEmpty ? '$contactLine\n' : ''}\n'
+        'Dear $greetingName,\n\n'
+        'Please arrange supply for the purchase order below.'
+        '${includePdf ? ' The official PDF is attached.' : ''}\n\n'
         '$lines\n\n'
-        'Total: ${CurrencyFormatter.format(order.totalAmount)}\n'
+        'Total (${order.lineItems.length} item(s)): ${CurrencyFormatter.format(order.totalAmount)}\n'
         '${order.notes.trim().isEmpty ? '' : '\nNotes: ${order.notes.trim()}\n'}\n'
-        'Generated by Chowking Admin.\n'
-        'Powered by QORE ERP';
+        'Please reply directly to confirm receipt and delivery schedule. Quote ${order.poNumber} on delivery notes and invoices.\n\n'
+        '${preparedByName.trim().isNotEmpty ? 'Prepared by ${preparedByName.trim()} - ' : ''}$branchName\n'
+        'Powered by Qore ERP';
+  }
+
+  static String _escapeStatic(String value) => const HtmlEscape().convert(value);
+
+  static String _formatQtyStatic(double value) {
+    if (value == value.truncateToDouble()) return value.toStringAsFixed(0);
+    return value.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '');
   }
 
   bool canSendDirectly(UserScopeService scope) {
@@ -411,10 +684,12 @@ class PurchaseOrderEmailService {
     required PurchaseOrder order,
     required Supplier? supplier,
     required String requestId,
+    Map<String, dynamic>? branchData,
   }) async {
     final pdfBytes = await SinglePurchaseOrderPdfService.generatePoPdfBytes(
       order.toMap(),
       supplier?.toMap(),
+      branchData,
     );
     final safePoNumber =
         _safeSegment(order.poNumber.isEmpty ? 'PO' : order.poNumber);
@@ -484,13 +759,6 @@ class PurchaseOrderEmailService {
         DateTime.fromMillisecondsSinceEpoch(0);
   }
 
-  String _escape(String value) => const HtmlEscape().convert(value);
-
-  String _formatQty(double value) {
-    if (value == value.truncateToDouble()) return value.toStringAsFixed(0);
-    return value.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '');
-  }
-
   String _safeSegment(String value) {
     final cleaned = value.trim().replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_');
     return cleaned.isEmpty ? 'po' : cleaned;
@@ -504,5 +772,21 @@ class _UploadedPoPdf {
   const _UploadedPoPdf({
     required this.fileName,
     required this.url,
+  });
+}
+
+class _PoBranchInfo {
+  final String displayName;
+  final String addressLine;
+  final String phone;
+  final String email;
+  final Map<String, dynamic>? rawData;
+
+  const _PoBranchInfo({
+    this.displayName = 'Chowking Restaurant',
+    this.addressLine = '',
+    this.phone = '',
+    this.email = '',
+    this.rawData,
   });
 }

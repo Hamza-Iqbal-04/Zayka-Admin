@@ -1652,10 +1652,16 @@ function emailRegexValid(value) {
 
 function buildSupplierMail(supplier, subject, body, senderName) {
     const supplierName = cleanString(supplier.companyName || supplier.name || "Supplier", 180);
-    const escapedBody = cleanString(body, 6000).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>");
+    const contactName = cleanString(supplier.contactPerson || supplierName, 180);
+    const escapeHtml = (v) => String(v || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const escapedBody = escapeHtml(cleanString(body, 6000)).replace(/\n/g, "<br>");
+    const safeSubject = escapeHtml(cleanString(subject, 180));
+    const safeSender = escapeHtml(cleanString(senderName, 160));
+    const safeSupplier = escapeHtml(supplierName);
+    const safeContact = escapeHtml(contactName);
     return {
-        html: `<!doctype html><html><body style="margin:0;background:#F5F3FF;font-family:Arial,Helvetica,sans-serif;color:#1F2937;"><div style="max-width:720px;margin:0 auto;padding:28px 16px;"><div style="background:#4527A0;color:white;border-radius:18px 18px 0 0;padding:28px;"><div style="font-size:13px;letter-spacing:1.4px;text-transform:uppercase;color:#D1C4E9;">Qore Suite Procurement</div><h1 style="margin:8px 0 0;font-size:26px;">${cleanString(subject, 180)}</h1></div><div style="background:white;border:1px solid #E5E7EB;border-top:0;border-radius:0 0 18px 18px;padding:28px;"><p>Dear ${supplierName},</p><div style="font-size:15px;line-height:1.62;">${escapedBody}</div><p style="font-size:13px;color:#6B7280;margin-top:28px;">Sent by ${cleanString(senderName, 160)} through Qore Admin.</p></div></div></body></html>`,
-        text: `Dear ${supplierName},\n\n${cleanString(body, 6000)}\n\nSent by ${cleanString(senderName, 160)} through Qore Admin.`,
+        html: `<!doctype html><html lang="en"><body style="margin:0;padding:0;background:#F3F4F6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;color:#111827;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F3F4F6;padding:28px 12px;"><tr><td align="center"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:640px;background:#FFFFFF;border:1px solid #E5E7EB;border-radius:8px;border-collapse:separate;overflow:hidden;"><tr><td style="height:4px;background:#B91C1C;font-size:0;line-height:0;">&nbsp;</td></tr><tr><td style="padding:22px 26px 16px 26px;border-bottom:1px solid #E5E7EB;"><div style="font-size:11px;font-weight:700;letter-spacing:1.1px;text-transform:uppercase;color:#B91C1C;">Procurement</div><h1 style="margin:4px 0 0 0;font-size:20px;line-height:1.3;color:#111827;">${safeSubject}</h1></td></tr><tr><td style="padding:22px 26px;"><p style="margin:0 0 14px 0;font-size:15px;color:#111827;">Dear <strong>${safeContact}</strong>,</p><div style="font-size:14px;line-height:1.65;color:#374151;margin:0 0 20px 0;">${escapedBody}</div><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F9FAFB;border:1px solid #E5E7EB;border-radius:6px;border-collapse:collapse;"><tr><td style="padding:10px 14px;font-size:12px;color:#6B7280;">Supplier: <strong style="color:#111827;">${safeSupplier}</strong></td></tr></table></td></tr><tr><td style="padding:13px 26px;background:#F9FAFB;border-top:1px solid #E5E7EB;font-size:12px;color:#6B7280;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;"><tr><td>Sent by ${safeSender}</td><td align="right" style="white-space:nowrap;">Powered by Qore ERP</td></tr></table></td></tr></table></td></tr></table></body></html>`,
+        text: `Dear ${contactName},\n\n${cleanString(body, 6000)}\n\nSupplier: ${supplierName}\nSent by ${cleanString(senderName, 160)}\nPowered by Qore ERP`,
     };
 }
 
