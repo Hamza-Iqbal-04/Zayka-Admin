@@ -71,7 +71,7 @@ test("cancelOrder coerces numeric string orderId to integer", async () => {
     await client.cancelOrder("abc-99", "");
     assert.deepEqual(JSON.parse(calls[1].options.body), {
         order_id: "abc-99",
-        comment: "Cancelled from Zayka",
+        comment: "Cancelled from Qore OS",
     });
 });
 

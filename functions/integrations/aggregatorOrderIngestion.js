@@ -26,6 +26,11 @@ const keetaClient = require("./keetaClient");
 const {
     circuitBreakerAllows,
     AggregatorApiError,
+    resolveAggregatorBaseUrl,
+    resolveStoreIdForBranch,
+    sanitizeFirestoreId,
+    inferTalabatAuthMode,
+    inferKeetaApiProfile,
 } = require("./baseAggregatorClient");
 
 const db = admin.firestore();
@@ -86,7 +91,7 @@ async function loadAggregatorConfigs() {
         const data = doc.data();
         if (data.orderApiConfig?.enabled !== true) return;
 
-        const sourceKey = (data.sourceKey || "").toLowerCase().trim();
+        const sourceKey = (data.sourceKey || doc.id || "").toLowerCase().trim();
         if (!CLIENT_REGISTRY[sourceKey]) {
             logger.warn(`[Ingestion] Unknown aggregator sourceKey "${sourceKey}" — skipping`);
             return;
@@ -181,6 +186,17 @@ function _validateConfig(config) {
     }
     if (_collectStoreIds(orderApi).length === 0) {
         return { valid: false, reason: "store_id_not_set" };
+    }
+    if (orderApi.baseUrl && String(orderApi.baseUrl).trim() !== "") {
+        const cleanUrl = String(orderApi.baseUrl).trim();
+        try {
+            const parsed = new URL(cleanUrl);
+            if (parsed.protocol !== "https:") {
+                return { valid: false, reason: "base_url_must_be_https" };
+            }
+        } catch (_) {
+            return { valid: false, reason: "invalid_base_url" };
+        }
     }
     return { valid: true };
 }
@@ -284,28 +300,130 @@ async function _checkForDuplicates(sourceKey, externalIds) {
  * @param {Array<{mapped: object}>} newOrders
  * @returns {Promise<Array<{ref: FirebaseFirestore.DocumentReference, order: object}>>}
  */
-async function _writeBatch(newOrders) {
+function _applyBranchFallback(mapped, orderApi = {}) {
+    if (Array.isArray(mapped.branchIds) && mapped.branchIds.length > 0) {
+        return mapped;
+    }
+    const defaultBranchId = orderApi.defaultBranchId ? String(orderApi.defaultBranchId).trim() : "";
+    if (defaultBranchId) {
+        return {
+            ...mapped,
+            branchIds: [defaultBranchId],
+            branchMappingFallback: true,
+        };
+    }
+    return {
+        ...mapped,
+        needsBranchMapping: true,
+    };
+}
+
+function _buildPolledOrderDoc(mapped, label, sourceKey) {
+    const orderType = mapped.Order_type || mapped.orderType || "delivery";
+    return {
+        ...mapped,
+        source: sourceKey,
+        aggregatorSource: sourceKey,
+        aggregatorName: mapped.aggregatorName || label,
+        orderType,
+        Order_type: orderType,
+        status: mapped.status || "pending",
+        orderStatus: mapped.orderStatus || "pending",
+        isAggregatorOrder: true,
+        timestamp: admin.firestore.FieldValue.serverTimestamp(),
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        createdAtMs: Date.now(),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    };
+}
+
+async function _writeSyncLogSafe(aggregatorId, action, branchId, results, initiatedBy = "ingestion_worker") {
+    if (!aggregatorId) return;
+    try {
+        await db.collection("aggregators").doc(aggregatorId).collection("syncLogs").add({
+            action,
+            branchId: branchId || "all",
+            results,
+            initiatedBy,
+            timestamp: admin.firestore.FieldValue.serverTimestamp(),
+        });
+    } catch (_) {
+        // Best-effort
+    }
+}
+
+async function _writeBatch(newOrders, label = "Aggregator", sourceKey = "") {
     const writtenRefs = [];
 
     for (let i = 0; i < newOrders.length; i += FIRESTORE_BATCH_SIZE) {
         const chunk = newOrders.slice(i, i + FIRESTORE_BATCH_SIZE);
         const batch = db.batch();
+        const chunkEntries = [];
 
         for (const { mapped } of chunk) {
-            const docId = `${mapped.source}_${mapped.externalOrderId}`;
+            const effectiveSource = sourceKey || mapped.source;
+            const docId = sanitizeFirestoreId(`${effectiveSource}_${mapped.externalOrderId}`);
             const docRef = db.collection("Orders").doc(docId);
-            const orderDoc = {
-                ...mapped,
-                createdAt: admin.firestore.FieldValue.serverTimestamp(),
-                createdAtMs: Date.now(),
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            };
-            batch.set(docRef, orderDoc);
-            writtenRefs.push({ ref: docRef, mapped });
+            const orderDoc = _buildPolledOrderDoc(mapped, label, effectiveSource);
+            batch.create(docRef, orderDoc);
+            const aggBranchIds = Array.isArray(mapped.branchIds)
+                ? [...new Set(mapped.branchIds.map((b) => String(b || "").trim()).filter(Boolean))]
+                : [];
+            if (aggBranchIds.length > 0) {
+                batch.set(db.collection("pos_inventory_outbox").doc(docId), {
+                    orderId: docId,
+                    action: "deduct",
+                    status: "pending",
+                    branchIds: aggBranchIds,
+                    recordedBy: `${effectiveSource}_polling`,
+                    source: effectiveSource,
+                    attempts: 0,
+                    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+                    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                }, { merge: true });
+            }
+            chunkEntries.push({ ref: docRef, mapped: orderDoc });
         }
 
-        await batch.commit();
-        logger.info(`[Ingestion] Batch write committed: ${chunk.length} orders`);
+        try {
+            await batch.commit();
+            writtenRefs.push(...chunkEntries);
+            logger.info(`[Ingestion] Batch write committed: ${chunkEntries.length} orders`);
+        } catch (batchErr) {
+            const isAlreadyExists = batchErr?.code === 6 || String(batchErr?.message || "").includes("ALREADY_EXISTS");
+            if (!isAlreadyExists) throw batchErr;
+
+            // Race with webhook: fall back to per-order create so existing live orders are never overwritten
+            for (const entry of chunkEntries) {
+                try {
+                    const effectiveSource = sourceKey || entry.mapped.source;
+                    const singleBatch = db.batch();
+                    singleBatch.create(entry.ref, entry.mapped);
+                    const aggBranchIds = Array.isArray(entry.mapped.branchIds)
+                        ? [...new Set(entry.mapped.branchIds.map((b) => String(b || "").trim()).filter(Boolean))]
+                        : [];
+                    if (aggBranchIds.length > 0) {
+                        singleBatch.set(db.collection("pos_inventory_outbox").doc(entry.ref.id), {
+                            orderId: entry.ref.id,
+                            action: "deduct",
+                            status: "pending",
+                            branchIds: aggBranchIds,
+                            recordedBy: `${effectiveSource}_polling`,
+                            source: effectiveSource,
+                            attempts: 0,
+                            createdAt: admin.firestore.FieldValue.serverTimestamp(),
+                            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                        }, { merge: true });
+                    }
+                    await singleBatch.commit();
+                    writtenRefs.push(entry);
+                } catch (singleErr) {
+                    const dup = singleErr?.code === 6 || String(singleErr?.message || "").includes("ALREADY_EXISTS");
+                    if (!dup) throw singleErr;
+                    logger.info(`[Ingestion] Skipping concurrent duplicate order ${entry.ref.id}`);
+                }
+            }
+        }
     }
 
     return writtenRefs;
@@ -324,7 +442,7 @@ async function _writeBatch(newOrders) {
 async function pollAggregatorOrders(config, options = {}) {
     config = await resolveCredentials(config);
 
-    const sourceKey = (config.sourceKey || "").toLowerCase().trim();
+    const sourceKey = (config.sourceKey || config.id || "").toLowerCase().trim();
     const registry = CLIENT_REGISTRY[sourceKey];
 
     if (!registry) {
@@ -360,14 +478,19 @@ async function pollAggregatorOrders(config, options = {}) {
     const clientOpts = {
         authMode: orderApi.authMode || "",
         apiProfile: orderApi.apiProfile || "",
+        authHeaderMode: orderApi.authHeaderMode || "",
         chainId: orderApi.chainId || "",
         authPath: orderApi.authPath || "",
         ordersPath: orderApi.ordersPath || "",
+        statusPath: orderApi.statusPath || "",
+        acceptMethod: orderApi.acceptMethod || "",
+        circuitKey: config.id,
     };
 
     let rawOrders = [];
-    try {
-        for (const sId of storeIds) {
+    const branchPollErrors = [];
+    for (const sId of storeIds) {
+        try {
             const batch = await client.fetchNewOrders(
                 orderApi.apiKey,
                 orderApi.apiSecret,
@@ -377,11 +500,21 @@ async function pollAggregatorOrders(config, options = {}) {
                 clientOpts
             );
             rawOrders.push(...batch);
+        } catch (branchErr) {
+            logger.error(`[Ingestion][${label}] fetchNewOrders failed for store ${sId}:`, branchErr.message || branchErr);
+            branchPollErrors.push({ storeId: sId, error: branchErr });
+            await _writeSyncLogSafe(config.id, "poll_orders", sId, {
+                success: false,
+                storeId: sId,
+                error: branchErr.message || String(branchErr),
+            });
         }
-    } catch (error) {
-        logger.error(`[Ingestion][${label}] fetchNewOrders failed:`, error.message || error);
-        await _updateHealthMetricsOnError(config.id, error);
-        throw error;
+    }
+
+    if (branchPollErrors.length > 0 && branchPollErrors.length === storeIds.length) {
+        const lastError = branchPollErrors[branchPollErrors.length - 1].error;
+        await _updateHealthMetricsOnError(config.id, lastError);
+        throw lastError;
     }
 
     if (rawOrders.length > MAX_ORDERS_PER_POLL) {
@@ -395,11 +528,14 @@ async function pollAggregatorOrders(config, options = {}) {
     let skippedCount = 0;
     for (const rawOrder of rawOrders) {
         try {
-            const mapped = mapper(rawOrder, orderApi.branchStoreIds || {});
+            const mapped = _applyBranchFallback(mapper(rawOrder, orderApi.branchStoreIds || {}), orderApi);
             if (!mapped.externalOrderId) {
                 logger.error(`[Ingestion][${label}] Mapper produced no externalOrderId`, rawOrder);
                 skippedCount++;
                 continue;
+            }
+            if (mapped.needsBranchMapping) {
+                logger.warn(`[Ingestion][${label}] Order ${mapped.externalOrderId} has no mapped branchId — flagged needsBranchMapping`);
             }
             mappedOrders.push({ raw: rawOrder, mapped });
         } catch (err) {
@@ -428,7 +564,7 @@ async function pollAggregatorOrders(config, options = {}) {
 
     if (newOrders.length > 0) {
         try {
-            writtenRefs = await _writeBatch(newOrders);
+            writtenRefs = await _writeBatch(newOrders, label, sourceKey);
             ingestedCount = writtenRefs.length;
         } catch (err) {
             logger.error(`[Ingestion][${label}] Batch write failed:`, err.message);
@@ -443,11 +579,12 @@ async function pollAggregatorOrders(config, options = {}) {
                     const statusTarget = sourceKey === "talabat"
                         ? (mapped.externalOrderToken || extId)
                         : extId;
+                    const resolvedStoreId = resolveStoreIdForBranch(orderApi, mapped.branchIds, storeIds);
                     try {
                         await client.acceptOrder(
                             orderApi.apiKey,
                             orderApi.apiSecret,
-                            orderApi.storeId || storeIds[0],
+                            resolvedStoreId,
                             statusTarget,
                             orderApi.environment || "sandbox",
                             orderApi.baseUrl || "",
@@ -455,12 +592,22 @@ async function pollAggregatorOrders(config, options = {}) {
                         );
                         await ref.update({
                             status: "preparing",
+                            orderStatus: "preparing",
+                            "externalStatusSync.lastSyncedStatus": "preparing",
+                            "externalStatusSync.lastSyncedAt": admin.firestore.FieldValue.serverTimestamp(),
                             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
                         });
                         acceptedCount++;
-                        logger.info(`[Ingestion][${label}] Auto-accepted order ${extId}`);
+                        logger.info(`[Ingestion][${label}] Auto-accepted order ${extId} (store ${resolvedStoreId})`);
                     } catch (acceptErr) {
                         logger.error(`[Ingestion][${label}] Auto-accept failed for ${extId}:`, acceptErr.message);
+                        await _writeSyncLogSafe(config.id, "auto_accept_order", mapped.branchIds?.[0] || "all", {
+                            success: false,
+                            orderId: ref.id,
+                            externalOrderId: extId,
+                            storeId: resolvedStoreId,
+                            error: acceptErr.message || String(acceptErr),
+                        });
                     }
                 })
             );
@@ -494,7 +641,7 @@ async function pollAggregatorOrders(config, options = {}) {
 async function testCredentials(config) {
     config = await resolveCredentials(config);
 
-    const sourceKey = (config.sourceKey || "").toLowerCase().trim();
+    const sourceKey = (config.sourceKey || config.id || "").toLowerCase().trim();
     const registry = CLIENT_REGISTRY[sourceKey];
 
     if (!registry) {
@@ -512,18 +659,31 @@ async function testCredentials(config) {
             "api_key_not_set_or_still_masked": "API key is empty or still masked. Please enter a valid API key.",
             "api_secret_not_set_or_still_masked": "API secret is required for OAuth authentication. Please enter a valid API secret.",
             "store_id_not_set": "Store / Merchant ID cannot be empty (set Default Store ID or at least one Branch Store ID).",
+            "base_url_must_be_https": "Base URL override must start with https://",
+            "invalid_base_url": "Base URL override is not a valid URL.",
             "integration_disabled": "Integration is disabled.",
         };
         return { success: false, message: msgs[validation.reason] || `Validation failed: ${validation.reason}` };
     }
 
     const storeIds = _collectStoreIds(orderApi);
+    const environment = orderApi.environment || "sandbox";
+    const resolvedBaseUrl = resolveAggregatorBaseUrl(sourceKey, environment, orderApi.baseUrl || "");
+    const authProfile = sourceKey === "talabat"
+        ? inferTalabatAuthMode(resolvedBaseUrl, orderApi.authMode || "")
+        : sourceKey === "keeta"
+            ? inferKeetaApiProfile(resolvedBaseUrl, orderApi.apiProfile || "")
+            : "api_key_bearer";
     const clientOpts = {
         authMode: orderApi.authMode || "",
         apiProfile: orderApi.apiProfile || "",
+        authHeaderMode: orderApi.authHeaderMode || "",
         chainId: orderApi.chainId || "",
         authPath: orderApi.authPath || "",
         ordersPath: orderApi.ordersPath || "",
+        statusPath: orderApi.statusPath || "",
+        acceptMethod: orderApi.acceptMethod || "",
+        circuitKey: config.id,
     };
 
     try {
@@ -531,19 +691,29 @@ async function testCredentials(config) {
             orderApi.apiKey,
             orderApi.apiSecret,
             storeIds[0],
-            orderApi.environment || "sandbox",
+            environment,
             orderApi.baseUrl || "",
             clientOpts
         );
         return {
             success: true,
-            message: `Successfully connected to ${config.name || registry.label} (${orderApi.environment}) API. ${orders.length} pending order(s) available.`,
+            message: `Successfully connected to ${config.name || registry.label} (${environment}) API. ${orders.length} pending order(s) available.`,
             ordersAvailable: orders.length,
+            resolvedBaseUrl,
+            authProfile,
+            storeIdTested: storeIds[0],
+            webhookConfigured: Boolean(orderApi.webhookSecret && !String(orderApi.webhookSecret).includes("•")),
         };
     } catch (error) {
         logger.error(`[TestCredentials] Failed for ${config.name || config.id}:`, error.message);
         const friendlyMsg = _friendlyAuthError(error, config.name || registry.label);
-        return { success: false, message: friendlyMsg };
+        return {
+            success: false,
+            message: friendlyMsg,
+            resolvedBaseUrl,
+            authProfile,
+            storeIdTested: storeIds[0],
+        };
     }
 }
 
@@ -581,9 +751,13 @@ module.exports = {
     pollAggregatorOrders,
     testCredentials,
     resolveCredentials,
+    applyBranchFallback: _applyBranchFallback,
+    buildPolledOrderDoc: _buildPolledOrderDoc,
     CLIENT_REGISTRY,
     __private: {
         _collectStoreIds,
         _validateConfig,
+        _applyBranchFallback,
+        _buildPolledOrderDoc,
     },
 };

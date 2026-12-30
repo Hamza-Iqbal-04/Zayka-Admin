@@ -27,6 +27,8 @@ const {
     AggregatorApiError,
     validateOrderFields,
     resolveAggregatorBaseUrl,
+    unwrapAggregatorPayload,
+    safeCoord,
     toPositiveNumber,
     toStr,
 } = require("./baseAggregatorClient");
@@ -56,13 +58,92 @@ const REQUIRED_ORDER_FIELDS = ["id", "merchant_id", "billing.grand_total"];
 // Resolve base URL
 // ─────────────────────────────────────────────────────────────────────────────
 
-function _resolveBaseUrl(environment, baseUrlOverride) {
-    return resolveAggregatorBaseUrl(AGGREGATOR_ID, environment, baseUrlOverride);
+function normalizeSnoonuOrderPayload(rawOrder) {
+    const src = unwrapAggregatorPayload(rawOrder);
+    const rawItems = Array.isArray(src.cart?.items)
+        ? src.cart.items
+        : Array.isArray(src.items)
+            ? src.items
+            : [];
+    const rawPaymentMethod = toStr(
+        src.payment_method ||
+        src.billing?.payment_method ||
+        src.payment?.method ||
+        ""
+    ).toLowerCase();
+    return {
+        ...src,
+        id: toStr(src.id || src.order_id || src.orderId || src.code),
+        merchant_id: toStr(
+            src.merchant_id ||
+            src.merchantId ||
+            src.store_id ||
+            src.storeId ||
+            src.vendor_id ||
+            src.vendorId ||
+            src.branch_id ||
+            src.branchId ||
+            src.restaurant_id ||
+            src.remote_id ||
+            src.remoteId
+        ),
+        order_status: toStr(src.order_status || src.status || "new"),
+        payment_method: rawPaymentMethod,
+        customer_info: src.customer_info && typeof src.customer_info === "object"
+            ? src.customer_info
+            : (src.customer && typeof src.customer === "object" ? src.customer : {}),
+        delivery_location: src.delivery_location && typeof src.delivery_location === "object"
+            ? src.delivery_location
+            : (src.delivery && typeof src.delivery === "object"
+                ? {
+                    address_text: typeof src.delivery.address === "string" ? src.delivery.address : "",
+                    lat: src.delivery.lat ?? src.delivery.latitude ?? null,
+                    lng: src.delivery.lng ?? src.delivery.longitude ?? null,
+                    area: src.delivery.area || "",
+                    city: src.delivery.city || "",
+                }
+                : {}),
+        billing: {
+            ...(src.billing && typeof src.billing === "object" ? src.billing : {}),
+            grand_total: src.billing?.grand_total ?? src.total ?? src.totalAmount ?? src.grand_total ?? 0,
+            delivery_fee: src.billing?.delivery_fee ?? src.delivery_fee ?? src.deliveryFee ?? 0,
+            discount: src.billing?.discount ?? src.discount ?? src.discountAmount ?? 0,
+            discount_funded_by: src.billing?.discount_funded_by || src.discount_funded_by || "aggregator",
+        },
+        cart: {
+            ...(src.cart && typeof src.cart === "object" ? src.cart : {}),
+            items: rawItems.map((item) => ({
+                ...item,
+                item_name: item.item_name || item.name || item.title,
+                item_id: item.item_id || item.sku || item.id,
+                quantity: item.quantity ?? item.qty ?? 1,
+                unit_price: item.unit_price ?? item.price ?? 0,
+                options: Array.isArray(item.options)
+                    ? item.options
+                    : Array.isArray(item.modifiers)
+                        ? item.modifiers
+                        : [],
+            })),
+        },
+    };
+}
+
+function _resolveStatusCall(defaultPath, orderId, opts = {}) {
+    const template = toStr(opts.statusPath);
+    const path = template
+        ? template.replace("{orderId}", encodeURIComponent(orderId))
+        : defaultPath;
+    const method = toStr(opts.acceptMethod, "put").toLowerCase() === "post" ? "post" : "put";
+    return { path, method };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Build auth headers
 // ─────────────────────────────────────────────────────────────────────────────
+
+function _resolveBaseUrl(environment, baseUrlOverride) {
+    return resolveAggregatorBaseUrl(AGGREGATOR_ID, environment, baseUrlOverride);
+}
 
 /**
  * Snoonu uses a static API key (no OAuth exchange).
@@ -72,12 +153,18 @@ function _resolveBaseUrl(environment, baseUrlOverride) {
  * @param {string} apiKey
  * @returns {object} headers object
  */
-function _buildAuthHeaders(apiKey) {
-    return {
-        "Authorization": `Bearer ${apiKey}`,
-        "X-Api-Key": apiKey,
-        "X-Partner-Type": "pos",
-    };
+function _buildAuthHeaders(apiKey, opts = {}) {
+    const mode = toStr(opts.authHeaderMode, "both").toLowerCase();
+    const headers = { "X-Partner-Type": "pos" };
+    if (mode === "bearer") {
+        headers["Authorization"] = `Bearer ${apiKey}`;
+    } else if (mode === "x_api_key") {
+        headers["X-Api-Key"] = apiKey;
+    } else {
+        headers["Authorization"] = `Bearer ${apiKey}`;
+        headers["X-Api-Key"] = apiKey;
+    }
+    return headers;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -117,30 +204,34 @@ async function fetchNewOrders(apiKey, _apiSecret, storeId, environment = "sandbo
             AGGREGATOR_ID,
             "fetchNewOrders",
             () => axiosInstance.get(ordersPath, {
-                headers: _buildAuthHeaders(apiKey),
+                headers: _buildAuthHeaders(apiKey, opts),
                 params: {
                     merchant_id: storeId,
                     status: "new",
                     limit,
                     offset,
                 },
-            })
+            }),
+            { circuitKey: opts.circuitKey }
         );
 
         const raw = response.data;
         const batch = Array.isArray(raw?.data?.orders)
             ? raw.data.orders
-            : Array.isArray(raw?.orders)
-                ? raw.orders
-                : Array.isArray(raw)
-                    ? raw
-                    : [];
+            : Array.isArray(raw?.data)
+                ? raw.data
+                : Array.isArray(raw?.orders)
+                    ? raw.orders
+                    : Array.isArray(raw)
+                        ? raw
+                        : [];
         allOrders.push(...batch);
         if (batch.length < limit) break;
     }
 
     const validOrders = [];
-    for (const order of allOrders) {
+    for (const raw of allOrders) {
+        const order = normalizeSnoonuOrderPayload(raw);
         const missing = validateOrderFields(order, REQUIRED_ORDER_FIELDS);
         if (missing.length > 0) {
             logger.warn(`[SnoonuClient] Dropping order missing fields: ${missing.join(", ")}`, { orderId: order?.id });
@@ -170,23 +261,25 @@ async function fetchNewOrders(apiKey, _apiSecret, storeId, environment = "sandbo
  * @param {string} baseUrlOverride
  * @returns {Promise<{success: boolean, message: string}>}
  */
-async function acceptOrder(apiKey, _apiSecret, storeId, orderId, environment = "sandbox", baseUrlOverride = "") {
+async function acceptOrder(apiKey, _apiSecret, storeId, orderId, environment = "sandbox", baseUrlOverride = "", opts = {}) {
     const baseUrl = _resolveBaseUrl(environment, baseUrlOverride);
     const axiosInstance = createAxiosInstance(baseUrl);
+    const { path, method } = _resolveStatusCall(`/partner/v1/orders/${encodeURIComponent(orderId)}/confirm`, orderId, opts);
 
     try {
         await executeRequest(
             AGGREGATOR_ID,
             "acceptOrder",
-            () => axiosInstance.put(
-                `/partner/v1/orders/${encodeURIComponent(orderId)}/confirm`,
+            () => axiosInstance[method](
+                path,
                 {
                     merchant_id: storeId,
+                    status: "accepted",
                     estimated_preparation_time: 15, // minutes
                 },
-                { headers: _buildAuthHeaders(apiKey) }
+                { headers: _buildAuthHeaders(apiKey, opts) }
             ),
-            { maxRetries: 2 }
+            { maxRetries: 2, circuitKey: opts.circuitKey }
         );
         logger.info(`[SnoonuClient] Order ${orderId} accepted`);
         return { success: true, message: "Order accepted in Snoonu" };
@@ -214,23 +307,25 @@ async function acceptOrder(apiKey, _apiSecret, storeId, orderId, environment = "
  * @param {string} baseUrlOverride
  * @returns {Promise<{success: boolean, message: string}>}
  */
-async function rejectOrder(apiKey, _apiSecret, storeId, orderId, reason, environment = "sandbox", baseUrlOverride = "") {
+async function rejectOrder(apiKey, _apiSecret, storeId, orderId, reason, environment = "sandbox", baseUrlOverride = "", opts = {}) {
     const baseUrl = _resolveBaseUrl(environment, baseUrlOverride);
     const axiosInstance = createAxiosInstance(baseUrl);
+    const { path, method } = _resolveStatusCall(`/partner/v1/orders/${encodeURIComponent(orderId)}/cancel`, orderId, opts);
 
     try {
         await executeRequest(
             AGGREGATOR_ID,
             "rejectOrder",
-            () => axiosInstance.put(
-                `/partner/v1/orders/${encodeURIComponent(orderId)}/cancel`,
+            () => axiosInstance[method](
+                path,
                 {
                     merchant_id: storeId,
+                    status: "cancelled",
                     cancellation_reason: toStr(reason, "Cancelled by merchant").slice(0, 200),
                 },
-                { headers: _buildAuthHeaders(apiKey) }
+                { headers: _buildAuthHeaders(apiKey, opts) }
             ),
-            { maxRetries: 2 }
+            { maxRetries: 2, circuitKey: opts.circuitKey }
         );
         logger.info(`[SnoonuClient] Order ${orderId} rejected. Reason: ${reason}`);
         return { success: true, message: "Order rejected in Snoonu" };
@@ -257,20 +352,21 @@ async function rejectOrder(apiKey, _apiSecret, storeId, orderId, reason, environ
  * @param {string} baseUrlOverride
  * @returns {Promise<{success: boolean, message: string}>}
  */
-async function markReady(apiKey, _apiSecret, storeId, orderId, environment = "sandbox", baseUrlOverride = "") {
+async function markReady(apiKey, _apiSecret, storeId, orderId, environment = "sandbox", baseUrlOverride = "", opts = {}) {
     const baseUrl = _resolveBaseUrl(environment, baseUrlOverride);
     const axiosInstance = createAxiosInstance(baseUrl);
+    const { path, method } = _resolveStatusCall(`/partner/v1/orders/${encodeURIComponent(orderId)}/ready`, orderId, opts);
 
     try {
         await executeRequest(
             AGGREGATOR_ID,
             "markReady",
-            () => axiosInstance.put(
-                `/partner/v1/orders/${encodeURIComponent(orderId)}/ready`,
-                { merchant_id: storeId },
-                { headers: _buildAuthHeaders(apiKey) }
+            () => axiosInstance[method](
+                path,
+                { merchant_id: storeId, status: "ready" },
+                { headers: _buildAuthHeaders(apiKey, opts) }
             ),
-            { maxRetries: 2 }
+            { maxRetries: 2, circuitKey: opts.circuitKey }
         );
         logger.info(`[SnoonuClient] Order ${orderId} marked ready`);
         return { success: true, message: "Order marked ready in Snoonu" };
@@ -299,7 +395,8 @@ async function markReady(apiKey, _apiSecret, storeId, orderId, environment = "sa
  * @param {object} branchStoreIds
  * @returns {object}
  */
-function mapSnoonuOrder(rawOrder, branchStoreIds = {}) {
+function mapSnoonuOrder(rawInput, branchStoreIds = {}) {
+    const rawOrder = normalizeSnoonuOrderPayload(rawInput);
     const totalAmount = toPositiveNumber(rawOrder.billing?.grand_total);
     const deliveryFee = toPositiveNumber(rawOrder.billing?.delivery_fee);
     const discount = toPositiveNumber(rawOrder.billing?.discount);
@@ -334,6 +431,11 @@ function mapSnoonuOrder(rawOrder, branchStoreIds = {}) {
     ].filter(Boolean);
     const deliveryAddress = addrParts.join(", ") || "Snoonu Delivery Address";
 
+    const rawPayMethod = toStr(rawOrder.payment_method).toLowerCase();
+    const paymentMethod = ["cash", "cod", "cash_on_delivery"].includes(rawPayMethod)
+        ? "cod"
+        : (rawPayMethod || "aggregator_collected");
+
     return {
         externalOrderId: toStr(rawOrder.id),
         source: "snoonu",
@@ -343,13 +445,13 @@ function mapSnoonuOrder(rawOrder, branchStoreIds = {}) {
         customerPhone: toStr(rawOrder.customer_info?.phone),
         customerEmail: toStr(rawOrder.customer_info?.email),
         deliveryAddress: deliveryAddress.slice(0, 500),
-        deliveryLatitude: rawOrder.delivery_location?.lat ? Number(rawOrder.delivery_location.lat) : null,
-        deliveryLongitude: rawOrder.delivery_location?.lng ? Number(rawOrder.delivery_location.lng) : null,
+        deliveryLatitude: safeCoord(rawOrder.delivery_location?.lat, -90, 90),
+        deliveryLongitude: safeCoord(rawOrder.delivery_location?.lng, -180, 180),
         totalAmount,
         deliveryFee,
         discountAmount: discount,
         discountFundedBy: toStr(rawOrder.billing?.discount_funded_by || "aggregator"),
-        paymentMethod: "aggregator_collected",
+        paymentMethod,
         orderType: "delivery",
         status: "pending",
         internalStatus: SNOONU_STATUS_MAP[toStr(rawOrder.order_status).toLowerCase()] || "pending",
@@ -372,7 +474,13 @@ function _resolveBranchIds(storeId, branchStoreIds) {
     for (const [branchId, bStoreId] of Object.entries(branchStoreIds)) {
         if (toStr(bStoreId) === storeId) {
             resolvedBranchIds.push(branchId);
-            break;
+            return resolvedBranchIds;
+        }
+    }
+    for (const branchId of Object.keys(branchStoreIds)) {
+        if (toStr(branchId) === storeId) {
+            resolvedBranchIds.push(branchId);
+            return resolvedBranchIds;
         }
     }
     return resolvedBranchIds;
@@ -388,4 +496,5 @@ module.exports = {
     rejectOrder,
     markReady,
     mapSnoonuOrder,
+    normalizeSnoonuOrderPayload,
 };

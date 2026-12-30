@@ -228,15 +228,16 @@ async function executeRequest(aggregatorId, label, requestFn, opts = {}) {
     const baseDelay = opts.baseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
     const maxDelay = opts.maxDelayMs ?? DEFAULT_RETRY_MAX_DELAY_MS;
     const tokenCacheKey = opts.tokenCacheKey || aggregatorId;
+    const circuitKey = toStr(opts.circuitKey) || aggregatorId;
 
-    if (!circuitBreakerAllows(aggregatorId)) {
+    if (!circuitBreakerAllows(circuitKey)) {
         throw new AggregatorApiError(
-            `Circuit breaker is OPEN for ${aggregatorId} — skipping request to protect system`,
+            `Circuit breaker is OPEN for ${circuitKey} — skipping request to protect system`,
             "server_error", null, false
         );
     }
 
-    const rl = rateLimitCheck(aggregatorId);
+    const rl = rateLimitCheck(circuitKey);
     if (!rl.allowed) {
         logger.warn(`[${aggregatorId}][${label}] Rate limit reached. Retry after ${rl.retryAfterMs}ms`);
         await _sleep(rl.retryAfterMs);
@@ -247,7 +248,7 @@ async function executeRequest(aggregatorId, label, requestFn, opts = {}) {
     while (true) {
         try {
             const response = await requestFn();
-            circuitBreakerSuccess(aggregatorId);
+            circuitBreakerSuccess(circuitKey);
             return response;
         } catch (rawError) {
             const error = rawError instanceof AggregatorApiError
@@ -267,7 +268,7 @@ async function executeRequest(aggregatorId, label, requestFn, opts = {}) {
             }
 
             if (!error.retryable || attempt > maxRetries) {
-                circuitBreakerFailure(aggregatorId);
+                circuitBreakerFailure(circuitKey);
                 logger.error(
                     `[${aggregatorId}][${label}] Non-retryable error or max retries exceeded after ${attempt} attempt(s):`,
                     { type: error.type, status: error.statusCode, message: error.message }
@@ -296,8 +297,29 @@ async function executeRequest(aggregatorId, label, requestFn, opts = {}) {
 /** @type {Map<string, import('axios').AxiosInstance>} */
 const _axiosInstanceCache = new Map();
 
+function _redactSensitiveJson(raw) {
+    try {
+        return JSON.stringify(raw || {})
+            .replace(/("(?:access_?token|refresh_?token|token|password|api_?secret|client_?secret|app_?secret|secret)"\s*:\s*")([^"]*)(")/gi, "$1[REDACTED]$3")
+            .slice(0, 300);
+    } catch (_) {
+        return "[unserializable]";
+    }
+}
+
 function createAxiosInstance(baseURL, timeoutMs = DEFAULT_TIMEOUT_MS) {
     const cleanUrl = normalizeBaseUrl(baseURL);
+    if (!cleanUrl) {
+        throw new AggregatorApiError("Aggregator API base URL is empty or not configured", "config", null, false);
+    }
+    try {
+        const parsed = new URL(cleanUrl);
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+            throw new Error("invalid protocol");
+        }
+    } catch (_) {
+        throw new AggregatorApiError(`Invalid aggregator API base URL: ${cleanUrl}`, "config", null, false);
+    }
     const cacheKey = `${cleanUrl}::${timeoutMs}`;
     if (_axiosInstanceCache.has(cacheKey)) {
         return _axiosInstanceCache.get(cacheKey);
@@ -309,7 +331,7 @@ function createAxiosInstance(baseURL, timeoutMs = DEFAULT_TIMEOUT_MS) {
         headers: {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "Zayka-POS/2.0 (aggregator-integration)",
+            "User-Agent": "Qore-POS/2.0 (aggregator-integration)",
         },
     });
 
@@ -319,7 +341,7 @@ function createAxiosInstance(baseURL, timeoutMs = DEFAULT_TIMEOUT_MS) {
             const status = error.response?.status;
             const url = error.config?.url;
             if (status && status < 500) {
-                logger.warn(`[axios] ${status} on ${url}: ${JSON.stringify(error.response?.data || {}).slice(0, 300)}`);
+                logger.warn(`[axios] ${status} on ${url}: ${_redactSensitiveJson(error.response?.data)}`);
             }
             return Promise.reject(error);
         }
@@ -381,7 +403,9 @@ async function getTalabatAccessToken({
         { maxRetries: 2, tokenCacheKey: cacheKey }
     );
 
-    const { access_token, expires_in } = response.data || {};
+    const tokenData = response.data?.data || response.data || {};
+    const access_token = tokenData.access_token || tokenData.token;
+    const expires_in = tokenData.expires_in;
     if (!access_token) {
         throw new AggregatorApiError("Talabat OAuth token response missing access_token", "auth", null, false);
     }
@@ -394,7 +418,12 @@ async function getTalabatAccessToken({
 function inferKeetaApiProfile(baseUrl, explicitProfile = "") {
     const norm = toStr(explicitProfile).toLowerCase();
     if (norm === "open_platform" || norm === "middleware_proxy") return norm;
-    if (normalizeBaseUrl(baseUrl).includes("open.mykeeta.com") || normalizeBaseUrl(baseUrl).includes("sandbox-open.keeta.com")) {
+    const host = normalizeBaseUrl(baseUrl).toLowerCase();
+    if (
+        host.includes("open.mykeeta.com") ||
+        host.includes("sandbox-open.mykeeta.com") ||
+        host.includes("sandbox-open.keeta.com")
+    ) {
         return "open_platform";
     }
     return "middleware_proxy";
@@ -437,9 +466,11 @@ async function getKeetaAccessToken({
     const endpoint = toStr(authPath) || (profile === "open_platform" ? "/api/open/base/oauth/token" : "/open/api/v1/oauth/token");
     const axiosInstance = createAxiosInstance(baseUrl);
 
+    const cleanAppId = toStr(apiKey);
+    const appIdVal = toMaybeInt(cleanAppId);
     const body = profile === "open_platform"
-        ? { grant_type: "client_credentials", appId: toStr(apiKey), appSecret: toStr(apiSecret) }
-        : { grant_type: "client_credentials", app_id: toStr(apiKey), app_secret: toStr(apiSecret) };
+        ? { grantType: "client_credentials", appId: appIdVal, appSecret: toStr(apiSecret) }
+        : { grant_type: "client_credentials", app_id: cleanAppId, app_secret: toStr(apiSecret) };
 
     const response = await executeRequest(
         "keeta",
@@ -481,8 +512,37 @@ function _sleep(ms) {
 }
 
 function toPositiveNumber(value) {
-    const n = Number(value);
+    if (value === null || value === undefined || value === "") return 0;
+    if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : 0;
+    const cleaned = String(value).replace(/,/g, "").replace(/[^0-9.-]/g, "");
+    if (!cleaned) return 0;
+    const n = Number(cleaned);
     return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+function safeCoord(value, min = -90, max = 90) {
+    if (value === null || value === undefined || value === "") return null;
+    const n = Number(value);
+    if (!Number.isFinite(n) || n === 0 || n < min || n > max) return null;
+    return n;
+}
+
+function sanitizeFirestoreId(value, fallback = "unknown") {
+    const cleaned = toStr(value)
+        .replace(/[/\\#\s]+/g, "_")
+        .replace(/[^A-Za-z0-9_.-]/g, "_")
+        .replace(/_+/g, "_")
+        .replace(/^_+|_+$/g, "");
+    return (cleaned || fallback).slice(0, 140);
+}
+
+function toMaybeInt(value) {
+    const clean = toStr(value);
+    if (/^\d+$/.test(clean)) {
+        const n = Number(clean);
+        if (Number.isSafeInteger(n)) return n;
+    }
+    return clean;
 }
 
 function toStr(value, fallback = "") {
@@ -494,9 +554,92 @@ function normalizeBaseUrl(url) {
     return toStr(url).replace(/\/+$/, "");
 }
 
+function resolveStoreIdForBranch(orderApi = {}, branchIds = [], fallbackStoreIds = []) {
+    const branchMap = orderApi?.branchStoreIds && typeof orderApi.branchStoreIds === "object"
+        ? orderApi.branchStoreIds
+        : {};
+    const list = Array.isArray(branchIds) ? branchIds : (branchIds ? [branchIds] : []);
+    for (const rawBranchId of list) {
+        const bId = toStr(rawBranchId);
+        if (!bId) continue;
+        const mappedStoreId = toStr(branchMap[bId]);
+        if (mappedStoreId) return mappedStoreId;
+    }
+    const defaultStoreId = toStr(orderApi?.storeId);
+    if (defaultStoreId) return defaultStoreId;
+    for (const fallback of (Array.isArray(fallbackStoreIds) ? fallbackStoreIds : [])) {
+        const clean = toStr(fallback);
+        if (clean) return clean;
+    }
+    for (const mapped of Object.values(branchMap)) {
+        const clean = toStr(mapped);
+        if (clean) return clean;
+    }
+    return "";
+}
+
+function normalizeWebhookSignature(rawSignature) {
+    const cleaned = toStr(rawSignature);
+    if (!cleaned) return "";
+    return cleaned.replace(/^sha256=/i, "").trim();
+}
+
+function safeTimingEqual(a, b) {
+    const strA = toStr(a);
+    const strB = toStr(b);
+    if (!strA || !strB) return false;
+    const bufA = Buffer.from(strA, "utf8");
+    const bufB = Buffer.from(strB, "utf8");
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function unwrapAggregatorPayload(payload) {
+    if (!payload || typeof payload !== "object") return {};
+    let outer = payload;
+    let current = payload;
+    for (let depth = 0; depth < 2; depth++) {
+        if (current.data && typeof current.data === "object" && !Array.isArray(current.data)) {
+            outer = { ...current, ...outer };
+            current = current.data;
+            continue;
+        }
+        if (current.order && typeof current.order === "object" && !Array.isArray(current.order)) {
+            outer = { ...current, ...outer };
+            current = current.order;
+            continue;
+        }
+        break;
+    }
+    if (current === payload) return payload;
+    const merged = { ...current };
+    // Preserve outer event envelope metadata if nested object doesn't carry a more specific value
+    for (const key of ["event", "eventType", "type", "source"]) {
+        if (outer[key] !== undefined && outer[key] !== null && outer[key] !== "") {
+            merged[key] = outer[key];
+        }
+    }
+    // Preserve outer cancellation status if outer envelope explicitly declares cancellation
+    const outerStatus = toStr(outer.status || outer.orderStatus).toLowerCase();
+    if (["cancelled", "canceled", "rejected"].includes(outerStatus)) {
+        merged.status = outer.status || outer.orderStatus;
+    }
+    if (outer.reason && !merged.reason) merged.reason = outer.reason;
+    if (outer.cancellationReason && !merged.cancellationReason) merged.cancellationReason = outer.cancellationReason;
+    if (outer.timestamp && !merged.timestamp) merged.timestamp = outer.timestamp;
+    return merged;
+}
+
 module.exports = {
     AGGREGATOR_DEFAULTS,
     resolveAggregatorBaseUrl,
+    resolveStoreIdForBranch,
+    normalizeWebhookSignature,
+    safeTimingEqual,
+    unwrapAggregatorPayload,
+    safeCoord,
+    sanitizeFirestoreId,
+    toMaybeInt,
     buildTokenCacheKey,
     getCachedToken,
     setCachedToken,

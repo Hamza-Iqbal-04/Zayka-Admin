@@ -29,6 +29,8 @@ const {
     validateOrderFields,
     resolveAggregatorBaseUrl,
     getTalabatAccessToken,
+    unwrapAggregatorPayload,
+    safeCoord,
     toPositiveNumber,
     toStr,
 } = require("./baseAggregatorClient");
@@ -41,15 +43,24 @@ const AGGREGATOR_ID = "talabat";
 
 /** Delivery Hero order statuses mapped to our internal schema */
 const DH_STATUS_MAP = {
-    // DH → Zayka
+    // DH → Qore
     "NEW": "pending",
     "ACCEPTED": "preparing",
     "PREPARED": "prepared",
     "PICKED_UP": "out_for_delivery",
     "DELIVERED": "delivered",
     "CANCELLED": "cancelled",
+    "CANCELED": "cancelled",
     "REJECTED": "cancelled",
 };
+
+function _firstNumeric(...candidates) {
+    for (const c of candidates) {
+        if (c === undefined || c === null || c === "") continue;
+        return c;
+    }
+    return 0;
+}
 
 /** Order action types for the status update endpoint */
 const ORDER_ACTION = {
@@ -127,23 +138,30 @@ async function fetchNewOrders(apiKey, apiSecret, storeId, environment = "sandbox
             }),
             {
                 tokenCacheKey: auth.cacheKey,
+                circuitKey: opts.circuitKey,
                 onAuthRefresh: async () => {
                     auth = await _getAccessToken(apiKey, apiSecret, baseUrl, { ...opts, forceRefresh: true });
                 },
             }
         );
 
-        const batch = Array.isArray(response.data?.orders)
-            ? response.data.orders
-            : Array.isArray(response.data)
-                ? response.data
-                : [];
+        const raw = response.data;
+        const batch = Array.isArray(raw?.data?.orders)
+            ? raw.data.orders
+            : Array.isArray(raw?.data)
+                ? raw.data
+                : Array.isArray(raw?.orders)
+                    ? raw.orders
+                    : Array.isArray(raw)
+                        ? raw
+                        : [];
         allOrders.push(...batch);
         if (batch.length < pageSize) break;
     }
 
     const validOrders = [];
-    for (const order of allOrders) {
+    for (const raw of allOrders) {
+        const order = normalizeTalabatOrderPayload(raw);
         const missing = validateOrderFields(order, REQUIRED_ORDER_FIELDS);
         if (missing.length > 0) {
             logger.warn(`[TalabatClient] Dropping order missing fields: ${missing.join(", ")}`, { orderId: order?.orderId });
@@ -186,6 +204,75 @@ async function markReady(apiKey, apiSecret, storeId, orderTokenOrId, environment
     return _updateOrderStatus(apiKey, apiSecret, storeId, orderTokenOrId, ORDER_ACTION.READY, null, environment, baseUrlOverride, opts);
 }
 
+function normalizeTalabatOrderPayload(rawOrder) {
+    const src = unwrapAggregatorPayload(rawOrder);
+    const addrObj = src.delivery?.address && typeof src.delivery.address === "object"
+        ? src.delivery.address
+        : null;
+    const rawItems = Array.isArray(src.items)
+        ? src.items
+        : Array.isArray(src.products)
+            ? src.products
+            : [];
+    const normalizedItems = rawItems.map((item) => ({
+        ...item,
+        itemId: item.itemId || item.sku || item.remoteCode || item.id,
+        title: item.title || item.name,
+        quantity: _firstNumeric(item.quantity, item.qty, 1),
+        price: _firstNumeric(item.price, item.unitPrice, item.paidPrice, 0),
+        modifiers: Array.isArray(item.modifiers)
+            ? item.modifiers
+            : Array.isArray(item.selectedToppings)
+                ? item.selectedToppings
+                : Array.isArray(item.options)
+                    ? item.options
+                    : [],
+    }));
+
+    return {
+        ...src,
+        orderId: toStr(src.orderId || src.code || src.remoteOrderId || src.id),
+        orderToken: toStr(src.orderToken || src.token),
+        restaurantId: toStr(
+            src.restaurantId ||
+            src.vendorId ||
+            src.platformRestaurantId ||
+            src.vendor?.remoteId ||
+            src.vendor?.id ||
+            src.remoteVendorId ||
+            src.remoteId
+        ),
+        status: toStr(src.status || src.orderStatus || "NEW").toUpperCase(),
+        payment: {
+            ...(src.payment && typeof src.payment === "object" ? src.payment : {}),
+            totalAmount: _firstNumeric(src.payment?.totalAmount, src.price?.grandTotal, src.totalAmount, src.grandTotal, 0),
+            method: src.payment?.method || src.payment?.type || "unknown",
+            discountAmount: _firstNumeric(src.payment?.discountAmount, src.price?.discountAmountTotal, src.voucher?.amount, 0),
+            discountFundedBy: src.payment?.discountFundedBy || src.voucher?.fundedBy || "",
+        },
+        customer: {
+            ...(src.customer && typeof src.customer === "object" ? src.customer : {}),
+            firstName: src.customer?.firstName || src.customer?.name || "",
+            lastName: src.customer?.lastName || "",
+            mobileNumber: src.customer?.mobileNumber || src.customer?.mobilePhone || src.customer?.phone || "",
+            email: src.customer?.email || "",
+        },
+        delivery: {
+            ...(src.delivery && typeof src.delivery === "object" ? src.delivery : {}),
+            address: addrObj
+                ? [addrObj.street, addrObj.building, addrObj.number, addrObj.flatNumber].filter(Boolean).join(", ")
+                : toStr(src.delivery?.address),
+            city: addrObj?.city || src.delivery?.city || "",
+            latitude: addrObj?.latitude ?? src.delivery?.latitude ?? null,
+            longitude: addrObj?.longitude ?? src.delivery?.longitude ?? null,
+        },
+        items: normalizedItems,
+        specialInstructions: src.specialInstructions || src.comments?.customerComment || src.note || "",
+        createdAt: src.createdAt || src.created_at || null,
+        estimatedDeliveryTime: src.estimatedDeliveryTime || src.delivery?.expectedDeliveryTime || null,
+    };
+}
+
 async function _updateOrderStatus(apiKey, apiSecret, storeId, orderTokenOrId, action, reason, environment, baseUrlOverride, opts = {}) {
     const baseUrl = _resolveBaseUrl(environment, baseUrlOverride);
     let auth = await _getAccessToken(apiKey, apiSecret, baseUrl, opts);
@@ -197,15 +284,22 @@ async function _updateOrderStatus(apiKey, apiSecret, storeId, orderTokenOrId, ac
         body.estimatedPickupTime = new Date(Date.now() + 15 * 60 * 1000).toISOString();
     }
 
+    const statusPathTemplate = toStr(opts.statusPath);
+    const resolvedPath = statusPathTemplate
+        ? statusPathTemplate.replace("{orderId}", encodeURIComponent(orderTokenOrId)).replace("{orderToken}", encodeURIComponent(orderTokenOrId))
+        : `/v2/order/status/${encodeURIComponent(orderTokenOrId)}`;
+    const method = toStr(opts.acceptMethod, "post").toLowerCase() === "put" ? "put" : "post";
+
     await executeRequest(
         AGGREGATOR_ID,
         `updateOrderStatus(${action})`,
-        () => axiosInstance.post(`/v2/order/status/${encodeURIComponent(orderTokenOrId)}`, body, {
+        () => axiosInstance[method](resolvedPath, body, {
             headers: { Authorization: `Bearer ${auth.token}` },
         }),
         {
             maxRetries: 2,
             tokenCacheKey: auth.cacheKey,
+            circuitKey: opts.circuitKey,
             onAuthRefresh: async () => {
                 auth = await _getAccessToken(apiKey, apiSecret, baseUrl, { ...opts, forceRefresh: true });
             },
@@ -232,7 +326,8 @@ async function _updateOrderStatus(apiKey, apiSecret, storeId, orderTokenOrId, ac
  * @param {object} branchStoreIds   - Map of { [branchId]: storeId } for branch resolution
  * @returns {object} Zayka-format order document
  */
-function mapTalabatOrder(rawOrder, branchStoreIds = {}) {
+function mapTalabatOrder(rawInput, branchStoreIds = {}) {
+    const rawOrder = normalizeTalabatOrderPayload(rawInput);
     const totalAmount = toPositiveNumber(rawOrder.payment?.totalAmount);
     const paymentMethod = toStr(rawOrder.payment?.method, "unknown").toLowerCase();
 
@@ -278,8 +373,8 @@ function mapTalabatOrder(rawOrder, branchStoreIds = {}) {
         customerPhone: toStr(rawOrder.customer?.mobileNumber || rawOrder.customer?.phone),
         customerEmail: toStr(rawOrder.customer?.email),
         deliveryAddress: toStr(deliveryAddr).slice(0, 500),
-        deliveryLatitude: rawOrder.delivery?.latitude ? Number(rawOrder.delivery.latitude) : null,
-        deliveryLongitude: rawOrder.delivery?.longitude ? Number(rawOrder.delivery.longitude) : null,
+        deliveryLatitude: safeCoord(rawOrder.delivery?.latitude, -90, 90),
+        deliveryLongitude: safeCoord(rawOrder.delivery?.longitude, -180, 180),
         totalAmount,
         discountAmount: toPositiveNumber(rawOrder.payment?.discountAmount || rawOrder.voucher?.amount),
         discountFundedBy: toStr(rawOrder.voucher?.fundedBy || rawOrder.payment?.discountFundedBy || "unknown"),
@@ -306,7 +401,13 @@ function _resolveBranchIds(storeId, branchStoreIds) {
     for (const [branchId, bStoreId] of Object.entries(branchStoreIds)) {
         if (toStr(bStoreId) === storeId) {
             resolvedBranchIds.push(branchId);
-            break; // One branch per store ID
+            return resolvedBranchIds; // Exact Vendor/Store ID match first
+        }
+    }
+    for (const branchId of Object.keys(branchStoreIds)) {
+        if (toStr(branchId) === storeId) {
+            resolvedBranchIds.push(branchId);
+            return resolvedBranchIds; // Fallback: Remote ID matches Firebase Branch id directly
         }
     }
     return resolvedBranchIds;
@@ -322,4 +423,5 @@ module.exports = {
     rejectOrder,
     markReady,
     mapTalabatOrder,
+    normalizeTalabatOrderPayload,
 };

@@ -171,7 +171,7 @@ function buildTalabatCatalogPayload(menuItems = [], categories = [], branchId = 
  * @returns {object} Keeta Merchant Catalog payload
  */
 function buildKeetaCatalogPayload(menuItems = [], categories = [], branchId = "", options = {}) {
-    const excludeUnavailable = options.excludeUnavailable === true;
+    const excludeUnavailable = options.includeDisabledForSync === true ? false : options.excludeUnavailable === true;
     const items = [];
 
     menuItems.forEach((item) => {
@@ -220,7 +220,7 @@ function buildKeetaCatalogPayload(menuItems = [], categories = [], branchId = ""
  * @returns {object} Snoonu Catalog payload
  */
 function buildSnoonuCatalogPayload(menuItems = [], categories = [], branchId = "", options = {}) {
-    const excludeUnavailable = options.excludeUnavailable === true;
+    const excludeUnavailable = options.includeDisabledForSync === true ? false : options.excludeUnavailable === true;
     const items = [];
 
     menuItems.forEach((item) => {
@@ -346,6 +346,7 @@ async function pushKeetaCatalog({
     environment = "sandbox",
     baseUrlOverride = "",
     apiProfile = "",
+    includeDisabledForSync = false,
 }) {
     const baseUrl = resolveAggregatorBaseUrl("keeta", environment, baseUrlOverride);
     let auth = await getKeetaAccessToken({ apiKey, apiSecret, baseUrl, apiProfile });
@@ -356,7 +357,7 @@ async function pushKeetaCatalog({
         throw new AggregatorApiError("Keeta shopId is required", "validation", 400, false);
     }
 
-    const { items, totalItems } = buildKeetaCatalogPayload(menuItems, categories, branchId);
+    const { items, totalItems } = buildKeetaCatalogPayload(menuItems, categories, branchId, { includeDisabledForSync });
     const payload = { shopId, items };
 
     await executeRequest(
@@ -410,6 +411,7 @@ async function pushSnoonuCatalog({
     branchId = "",
     environment = "sandbox",
     baseUrlOverride = "",
+    includeDisabledForSync = false,
 }) {
     const baseUrl = resolveAggregatorBaseUrl("snoonu", environment, baseUrlOverride);
     const axiosInstance = createAxiosInstance(baseUrl);
@@ -419,7 +421,7 @@ async function pushSnoonuCatalog({
         throw new AggregatorApiError("Snoonu merchantId/storeId is required", "validation", 400, false);
     }
 
-    const { items, totalItems } = buildSnoonuCatalogPayload(menuItems, categories, branchId);
+    const { items, totalItems } = buildSnoonuCatalogPayload(menuItems, categories, branchId, { includeDisabledForSync });
 
     const payload = {
         merchant_id: merchantId,

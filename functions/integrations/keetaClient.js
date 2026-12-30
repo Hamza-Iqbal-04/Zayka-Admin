@@ -28,6 +28,9 @@ const {
     resolveAggregatorBaseUrl,
     getKeetaAccessToken,
     buildKeetaSignature,
+    unwrapAggregatorPayload,
+    safeCoord,
+    toMaybeInt,
     toPositiveNumber,
     toStr,
 } = require("./baseAggregatorClient");
@@ -40,14 +43,57 @@ const AGGREGATOR_ID = "keeta";
 
 /** Keeta order statuses → Zayka statuses */
 const KEETA_STATUS_MAP = {
+    "created": "pending",
+    "new": "pending",
     "pending": "pending",
     "confirmed": "preparing",
+    "accepted": "preparing",
     "preparing": "preparing",
     "ready_for_pickup": "prepared",
+    "ready": "prepared",
     "picked_up": "out_for_delivery",
     "completed": "delivered",
+    "delivered": "delivered",
     "cancelled": "cancelled",
+    "canceled": "cancelled",
+    "rejected": "cancelled",
 };
+
+function normalizeKeetaOrderPayload(rawOrder) {
+    const src = unwrapAggregatorPayload(rawOrder);
+    const orderViewIdRaw = src.orderViewId ?? src.order_view_id;
+    const keetaOrderId = toStr(orderViewIdRaw || src.keetaOrderId || src.orderId || src.id);
+    return {
+        ...src,
+        orderViewId: orderViewIdRaw !== undefined && orderViewIdRaw !== null && orderViewIdRaw !== ""
+            ? toMaybeInt(orderViewIdRaw)
+            : (keetaOrderId ? toMaybeInt(keetaOrderId) : ""),
+        keetaOrderId,
+        shopId: toStr(src.shopId || src.merchantId || src.storeId),
+        orderStatus: toStr(src.orderStatus || src.status || "pending"),
+        paymentDetails: {
+            ...(src.paymentDetails && typeof src.paymentDetails === "object" ? src.paymentDetails : {}),
+            payAmount: src.paymentDetails?.payAmount ?? src.totalAmount ?? src.payAmount ?? src.payment?.totalAmount ?? 0,
+            currency: src.paymentDetails?.currency || src.currency || "QAR",
+            paymentMethod: src.paymentDetails?.paymentMethod || src.paymentMethod || "aggregator_collected",
+            discountAmount: src.paymentDetails?.discountAmount ?? src.paymentDetails?.couponAmount ?? src.discountAmount ?? 0,
+            discountFundedBy: src.paymentDetails?.discountFundedBy || src.discountFundedBy || "aggregator",
+        },
+        dishList: Array.isArray(src.dishList)
+            ? src.dishList
+            : Array.isArray(src.items)
+                ? src.items.map((item) => ({
+                    dishId: item.dishId || item.skuId || item.id,
+                    dishName: item.dishName || item.name || item.title,
+                    quantity: item.quantity ?? item.qty ?? 1,
+                    unitPrice: item.unitPrice ?? item.price ?? 0,
+                    totalPrice: item.totalPrice ?? item.total ?? 0,
+                    skuName: item.skuName || "",
+                    remarkList: item.remarkList || item.modifiers || [],
+                }))
+                : [],
+    };
+}
 
 /** Required fields for validation */
 const REQUIRED_ORDER_FIELDS = ["keetaOrderId", "shopId", "paymentDetails.payAmount"];
@@ -77,11 +123,17 @@ async function _getAccessToken(appId, appSecret, baseUrl, opts = {}) {
 
 function _buildKeetaOpenRequest(baseUrl, path, apiKey, apiSecret, token, body) {
     const signedBody = {
-        appId: toStr(apiKey),
+        appId: toMaybeInt(apiKey),
         accessToken: token,
         timestamp: Math.floor(Date.now() / 1000),
         ...body,
     };
+    if (signedBody.shopId !== undefined && signedBody.shopId !== "") {
+        signedBody.shopId = toMaybeInt(signedBody.shopId);
+    }
+    if (signedBody.orderViewId !== undefined && signedBody.orderViewId !== "") {
+        signedBody.orderViewId = toMaybeInt(signedBody.orderViewId);
+    }
     signedBody.sig = buildKeetaSignature(`${baseUrl}${path}`, signedBody, apiSecret);
     return signedBody;
 }
@@ -130,6 +182,7 @@ async function fetchNewOrders(apiKey, apiSecret, storeId, environment = "sandbox
             },
             {
                 tokenCacheKey: auth.cacheKey,
+                circuitKey: opts.circuitKey,
                 onAuthRefresh: async () => {
                     auth = await _getAccessToken(apiKey, apiSecret, baseUrl, { ...opts, forceRefresh: true });
                 },
@@ -139,17 +192,22 @@ async function fetchNewOrders(apiKey, apiSecret, storeId, environment = "sandbox
         const data = response.data?.data || response.data;
         const batch = Array.isArray(data?.list)
             ? data.list
-            : Array.isArray(data?.orders)
-                ? data.orders
-                : Array.isArray(data)
-                    ? data
-                    : [];
+            : Array.isArray(data?.records)
+                ? data.records
+                : Array.isArray(data?.items)
+                    ? data.items
+                    : Array.isArray(data?.orders)
+                        ? data.orders
+                        : Array.isArray(data)
+                            ? data
+                            : [];
         allOrders.push(...batch);
         if (batch.length < pageSize) break;
     }
 
     const validOrders = [];
-    for (const order of allOrders) {
+    for (const raw of allOrders) {
+        const order = normalizeKeetaOrderPayload(raw);
         const missing = validateOrderFields(order, REQUIRED_ORDER_FIELDS);
         if (missing.length > 0) {
             logger.warn(`[KeetaClient] Dropping order missing fields: ${missing.join(", ")}`, { orderId: order?.keetaOrderId });
@@ -167,19 +225,33 @@ async function _postKeetaOrderAction({ apiKey, apiSecret, storeId, environment, 
     let auth = await _getAccessToken(apiKey, apiSecret, baseUrl, opts);
     const axiosInstance = createAxiosInstance(baseUrl);
 
+    const targetOrderId = payload.orderViewId ?? payload.orderId ?? "";
+    const statusPathTemplate = toStr(opts.statusPath);
+    const resolvedOpenPath = statusPathTemplate
+        ? statusPathTemplate.replace("{orderId}", encodeURIComponent(targetOrderId)).replace("{orderViewId}", encodeURIComponent(targetOrderId))
+        : openPath;
+    const resolvedLegacyPath = statusPathTemplate
+        ? statusPathTemplate.replace("{orderId}", encodeURIComponent(targetOrderId)).replace("{orderViewId}", encodeURIComponent(targetOrderId))
+        : legacyPath;
+
     await executeRequest(
         AGGREGATOR_ID,
         label,
         () => {
             if (auth.profile === "open_platform") {
-                const body = _buildKeetaOpenRequest(baseUrl, openPath, apiKey, apiSecret, auth.token, payload);
-                return axiosInstance.post(openPath, body, { headers: { Authorization: `Bearer ${auth.token}` } });
+                const { orderId: _legacyOrderId, ...openRest } = payload;
+                const body = _buildKeetaOpenRequest(baseUrl, resolvedOpenPath, apiKey, apiSecret, auth.token, {
+                    ...openRest,
+                    orderViewId: toMaybeInt(targetOrderId),
+                });
+                return axiosInstance.post(resolvedOpenPath, body, { headers: { Authorization: `Bearer ${auth.token}` } });
             }
-            return axiosInstance.post(legacyPath, payload, { headers: { Authorization: `Bearer ${auth.token}` } });
+            return axiosInstance.post(resolvedLegacyPath, payload, { headers: { Authorization: `Bearer ${auth.token}` } });
         },
         {
             maxRetries: 2,
             tokenCacheKey: auth.cacheKey,
+            circuitKey: opts.circuitKey,
             onAuthRefresh: async () => {
                 auth = await _getAccessToken(apiKey, apiSecret, baseUrl, { ...opts, forceRefresh: true });
             },
@@ -270,7 +342,8 @@ async function markReady(apiKey, apiSecret, storeId, orderId, environment = "san
  * @param {object} branchStoreIds
  * @returns {object}
  */
-function mapKeetaOrder(rawOrder, branchStoreIds = {}) {
+function mapKeetaOrder(rawInput, branchStoreIds = {}) {
+    const rawOrder = normalizeKeetaOrderPayload(rawInput);
     const totalAmount = toPositiveNumber(rawOrder.paymentDetails?.payAmount);
     const currency = toStr(rawOrder.paymentDetails?.currency, "QAR");
     const paymentMethod = toStr(rawOrder.paymentDetails?.paymentMethod, "aggregator_collected").toLowerCase();
@@ -303,12 +376,13 @@ function mapKeetaOrder(rawOrder, branchStoreIds = {}) {
     // Customer info — Keeta may redact real name for privacy
     const customerName =
         toStr(rawOrder.buyerInfo?.realName) ||
+        toStr(rawOrder.buyerInfo?.name) ||
         toStr(rawOrder.buyerInfo?.nickname) ||
         "Keeta Customer";
 
     // Delivery address
     const addrParts = [
-        rawOrder.deliveryInfo?.shippingAddress,
+        rawOrder.deliveryInfo?.shippingAddress || rawOrder.deliveryInfo?.address,
         rawOrder.deliveryInfo?.district,
         rawOrder.deliveryInfo?.city,
     ].filter(Boolean);
@@ -320,10 +394,10 @@ function mapKeetaOrder(rawOrder, branchStoreIds = {}) {
         aggregatorSource: "keeta",
         isAggregatorOrder: true,
         customerName,
-        customerPhone: toStr(rawOrder.buyerInfo?.phoneNumber),
+        customerPhone: toStr(rawOrder.buyerInfo?.phoneNumber || rawOrder.buyerInfo?.phone),
         deliveryAddress: deliveryAddress.slice(0, 500),
-        deliveryLatitude: rawOrder.deliveryInfo?.latitude ? Number(rawOrder.deliveryInfo.latitude) : null,
-        deliveryLongitude: rawOrder.deliveryInfo?.longitude ? Number(rawOrder.deliveryInfo.longitude) : null,
+        deliveryLatitude: safeCoord(rawOrder.deliveryInfo?.latitude, -90, 90),
+        deliveryLongitude: safeCoord(rawOrder.deliveryInfo?.longitude, -180, 180),
         totalAmount,
         discountAmount: toPositiveNumber(rawOrder.paymentDetails?.discountAmount || rawOrder.paymentDetails?.couponAmount),
         discountFundedBy: toStr(rawOrder.paymentDetails?.discountFundedBy || "aggregator"),
@@ -351,7 +425,13 @@ function _resolveBranchIds(storeId, branchStoreIds) {
     for (const [branchId, bStoreId] of Object.entries(branchStoreIds)) {
         if (toStr(bStoreId) === storeId) {
             resolvedBranchIds.push(branchId);
-            break;
+            return resolvedBranchIds;
+        }
+    }
+    for (const branchId of Object.keys(branchStoreIds)) {
+        if (toStr(branchId) === storeId) {
+            resolvedBranchIds.push(branchId);
+            return resolvedBranchIds;
         }
     }
     return resolvedBranchIds;
@@ -367,4 +447,5 @@ module.exports = {
     rejectOrder,
     markReady,
     mapKeetaOrder,
+    normalizeKeetaOrderPayload,
 };

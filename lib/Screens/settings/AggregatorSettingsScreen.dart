@@ -13,6 +13,7 @@ import '../../Widgets/AccessDeniedWidget.dart';
 import '../../Widgets/Permissions.dart';
 import '../../main.dart';
 import '../../services/aggregators/aggregator_service.dart';
+import '../../services/aggregators/aggregator_controls_service.dart';
 import '../../services/integrations/rafeeq_delivery_service.dart';
 import '../../services/integrations/aggregator_order_integration_service.dart';
 import '../../services/wallet/company_wallet_service.dart';
@@ -614,7 +615,8 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
                   Switch(
                     value: isPlatformActive,
                     onChanged: (val) => _togglePlatformActive(val),
-                    activeColor: Colors.green.shade700,
+                    activeThumbColor: Colors.white,
+                    activeTrackColor: Colors.green.shade700,
                   ),
                 ],
               ),
@@ -1085,7 +1087,6 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
                         title: const Text('Enable Qore API'),
                         subtitle: const Text('Allow system to automatically or manually create deliveries.'),
                         onChanged: (val) => setState(() => _apiEnabled = val),
-                        activeColor: primary,
                       ),
                       const SizedBox(height: 12),
                       SwitchListTile(
@@ -1094,7 +1095,6 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
                         title: const Text('Enable Last Mile Overflow'),
                         subtitle: const Text('Automatically dispatch orders to Rafeeq Last Mile when own fleet riders are unavailable.'),
                         onChanged: (val) => setState(() => _fallbackEnabled = val),
-                        activeColor: primary,
                       ),
                       const SizedBox(height: 16),
                       DropdownButtonFormField<String>(
@@ -1117,7 +1117,6 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
                         title: const Text('Wallet Billing'),
                         subtitle: const Text('Deduct delivery fees automatically from company wallet per order.'),
                         onChanged: (val) => setState(() => _walletBillingEnabled = val),
-                        activeColor: primary,
                       ),
                       const SizedBox(height: 16),
                       TextFormField(
@@ -1265,7 +1264,6 @@ class _BranchConfigCard extends StatelessWidget {
                   title: const Text('Last Mile Overflow for this branch'),
                   subtitle: const Text('Use Rafeeq as overflow when own fleet is exhausted'),
                   onChanged: onFallbackChanged,
-                  activeColor: primary,
                 ),
                 const SizedBox(height: 4),
                 // Wallet billing toggle
@@ -1276,7 +1274,6 @@ class _BranchConfigCard extends StatelessWidget {
                   title: const Text('Wallet Billing for this branch'),
                   subtitle: const Text('Deduct delivery fees from wallet per order'),
                   onChanged: onWalletBillingChanged,
-                  activeColor: primary,
                 ),
               ],
             ),
@@ -1363,10 +1360,34 @@ class _OrderAggregatorsTabState extends State<_OrderAggregatorsTab> {
   Future<void> _forceSync(BuildContext context, AggregatorConfig config) async {
     try {
       final integration = AggregatorOrderIntegrationService();
-      await integration.forceSync(config.id);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Sync requested for ${config.name}'), backgroundColor: Colors.green.shade700));
+      final res = await integration.forceSync(config.id);
+      if (!context.mounted) return;
+      final success = res['success'] == true;
+      if (success) {
+        final fetched = res['fetched'] ?? 0;
+        final ingested = res['ingested'] ?? 0;
+        final accepted = res['accepted'] ?? 0;
+        final skipped = res['skipped'] ?? 0;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '${config.name} sync done: $fetched fetched, $ingested new, $accepted auto-accepted, $skipped skipped',
+            ),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+      } else {
+        final reason = (res['reason'] ?? res['message'] ?? res['error'] ?? 'Unknown error').toString();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('${config.name} sync skipped: $reason'),
+            backgroundColor: Colors.orange.shade800,
+          ),
+        );
+      }
     } catch (e) {
-      showAppErrorDialog(context, Exception('Force sync failed. Please try again.'));
+      if (!context.mounted) return;
+      showAppErrorDialog(context, Exception('Force sync failed for ${config.name}: $e'));
     }
   }
 
@@ -1938,10 +1959,16 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
   late TextEditingController _chainIdCtrl;
   late TextEditingController _webhookSecretCtrl;
   late TextEditingController _orderBaseUrlCtrl;
+  late TextEditingController _authPathCtrl;
+  late TextEditingController _ordersPathCtrl;
+  late TextEditingController _statusPathCtrl;
   late double _pollingInterval;
   late String _orderEnv;
   late String _authMode;
   late String _apiProfile;
+  late String _authHeaderMode;
+  late String _acceptMethod;
+  late String _defaultBranchId;
   late bool _autoAccept;
   bool _apiKeyCleared = false;
   bool _apiSecretCleared = false;
@@ -1981,10 +2008,26 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
     _chainIdCtrl = TextEditingController(text: api.chainId);
     _webhookSecretCtrl = TextEditingController(text: (api.webhookSecret == '••••••••') ? '' : api.webhookSecret);
     _orderBaseUrlCtrl = TextEditingController(text: api.baseUrl);
+    _authPathCtrl = TextEditingController(text: api.authPath);
+    _ordersPathCtrl = TextEditingController(text: api.ordersPath);
+    _statusPathCtrl = TextEditingController(text: api.statusPath);
     _pollingInterval = api.pollingIntervalMinutes.toDouble();
     _orderEnv = api.environment;
-    _authMode = api.authMode;
-    _apiProfile = api.apiProfile;
+    const validAuthModes = {'', 'dh_v2_login', 'oauth_token'};
+    const validApiProfiles = {'', 'open_platform', 'middleware_proxy'};
+    const validAuthHeaderModes = {'', 'both', 'bearer', 'x_api_key'};
+    const validAcceptMethods = {'', 'put', 'post'};
+    _authMode = validAuthModes.contains(api.authMode) ? api.authMode : '';
+    _apiProfile = validApiProfiles.contains(api.apiProfile) ? api.apiProfile : '';
+    _authHeaderMode = validAuthHeaderModes.contains(api.authHeaderMode.toLowerCase())
+        ? api.authHeaderMode.toLowerCase()
+        : '';
+    _acceptMethod = validAcceptMethods.contains(api.acceptMethod.toLowerCase())
+        ? api.acceptMethod.toLowerCase()
+        : '';
+    _defaultBranchId = widget.branchOptions.any((b) => b.id == api.defaultBranchId)
+        ? api.defaultBranchId
+        : '';
     _autoAccept = api.autoAcceptOrders;
     _connectionTested = api.connectionStatus == AggregatorApiConfig.statusConnected;
 
@@ -2000,6 +2043,9 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
     _storeIdCtrl.addListener(_onCredentialsChanged);
     _chainIdCtrl.addListener(_onCredentialsChanged);
     _orderBaseUrlCtrl.addListener(_onCredentialsChanged);
+    _authPathCtrl.addListener(_onCredentialsChanged);
+    _ordersPathCtrl.addListener(_onCredentialsChanged);
+    _statusPathCtrl.addListener(_onCredentialsChanged);
     for (final ctrl in _branchStoreIdCtrls.values) {
       ctrl.addListener(_onCredentialsChanged);
     }
@@ -2012,6 +2058,9 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
     _storeIdCtrl.removeListener(_onCredentialsChanged);
     _chainIdCtrl.removeListener(_onCredentialsChanged);
     _orderBaseUrlCtrl.removeListener(_onCredentialsChanged);
+    _authPathCtrl.removeListener(_onCredentialsChanged);
+    _ordersPathCtrl.removeListener(_onCredentialsChanged);
+    _statusPathCtrl.removeListener(_onCredentialsChanged);
     for (final ctrl in _branchStoreIdCtrls.values) {
       ctrl.removeListener(_onCredentialsChanged);
       ctrl.dispose();
@@ -2033,6 +2082,9 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
     _chainIdCtrl.dispose();
     _webhookSecretCtrl.dispose();
     _orderBaseUrlCtrl.dispose();
+    _authPathCtrl.dispose();
+    _ordersPathCtrl.dispose();
+    _statusPathCtrl.dispose();
     super.dispose();
   }
 
@@ -2064,6 +2116,27 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
     });
   }
 
+  String _defaultBaseUrlFor(String source, String env) {
+    final s = source.toLowerCase();
+    final isProd = env == AggregatorApiConfig.envProduction;
+    if (s.contains('talabat')) {
+      return isProd
+          ? 'https://integration-middleware.restaurant-partners.com'
+          : 'https://integration-middleware.stg.restaurant-partners.com';
+    }
+    if (s.contains('keeta')) {
+      return isProd
+          ? 'https://open.mykeeta.com'
+          : 'https://sandbox-open.mykeeta.com';
+    }
+    if (s.contains('snoonu')) {
+      return isProd
+          ? 'https://api.snoonu.com'
+          : 'https://sandbox-api.snoonu.com';
+    }
+    return '';
+  }
+
   String _getApiGuides(String source) {
     final s = source.toLowerCase();
     if (s.contains('snoonu')) {
@@ -2087,16 +2160,27 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
       
       for (final entry in _branchStoreIdCtrls.entries) {
         final val = entry.value.text.trim();
+        final existingRate = _branchRates[entry.key];
         if (val.isNotEmpty) {
           branchStoreIds[entry.key] = val;
-          final existingRate = _branchRates[entry.key] ?? AggregatorBranchRate(
-            branchId: entry.key, 
-            isEnabled: true, 
-            commissionPercent: 0, 
-            commissionPerOrder: 0, 
-            riderRatePerDelivery: 0, 
+          final baseRate = existingRate ?? AggregatorBranchRate(
+            branchId: entry.key,
+            isEnabled: true,
+            commissionPercent: 0,
+            commissionPerOrder: 0,
+            riderRatePerDelivery: 0,
             riderMode: AggregatorService.riderModeOwn,
           );
+          _branchRates[entry.key] = AggregatorBranchRate(
+            branchId: entry.key,
+            isEnabled: baseRate.isEnabled,
+            commissionPercent: baseRate.commissionPercent,
+            commissionPerOrder: baseRate.commissionPerOrder,
+            riderRatePerDelivery: baseRate.riderRatePerDelivery,
+            riderMode: baseRate.riderMode,
+            storeId: val,
+          );
+        } else if (existingRate != null && existingRate.storeId.isNotEmpty) {
           _branchRates[entry.key] = AggregatorBranchRate(
             branchId: entry.key,
             isEnabled: existingRate.isEnabled,
@@ -2104,7 +2188,7 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
             commissionPerOrder: existingRate.commissionPerOrder,
             riderRatePerDelivery: existingRate.riderRatePerDelivery,
             riderMode: existingRate.riderMode,
-            storeId: val,
+            storeId: '',
           );
         }
       }
@@ -2117,6 +2201,12 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
         }
         return false;
       }
+
+      final preservedStatus = _connectionTested
+          ? AggregatorApiConfig.statusConnected
+          : (_credentialsChangedSinceTest
+              ? AggregatorApiConfig.statusNotConfigured
+              : (widget.config.orderApiConfig?.connectionStatus ?? AggregatorApiConfig.statusNotConfigured));
 
       final orderApi = AggregatorApiConfig(
         enabled: _apiEnabled,
@@ -2133,13 +2223,19 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
         environment: _orderEnv,
         pollingIntervalMinutes: _pollingInterval.round(),
         autoAcceptOrders: _autoAccept,
-        connectionStatus: _connectionTested ? AggregatorApiConfig.statusConnected : AggregatorApiConfig.statusNotConfigured,
+        connectionStatus: preservedStatus,
         webhookSecret: _webhookSecretCleared
             ? ''
             : (_webhookSecretCtrl.text.trim().isEmpty && widget.config.orderApiConfig?.webhookSecret == '••••••••' ? '••••••••' : _webhookSecretCtrl.text.trim()),
         webhookUrl: _resolvedWebhookUrl(),
         authMode: _authMode,
         apiProfile: _apiProfile,
+        authHeaderMode: _authHeaderMode,
+        defaultBranchId: _defaultBranchId,
+        authPath: _authPathCtrl.text.trim(),
+        ordersPath: _ordersPathCtrl.text.trim(),
+        statusPath: _statusPathCtrl.text.trim(),
+        acceptMethod: _acceptMethod,
       );
 
       final nextConfig = AggregatorConfig(
@@ -2183,7 +2279,7 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
         'id': widget.config.id,
         'sourceKey': widget.config.sourceKey,
         'orderApiConfig': {
-          'enabled': _apiEnabled,
+          'enabled': true,
           'apiKey': _apiKeyCleared
               ? ''
               : (_apiKeyCtrl.text.trim().isEmpty && widget.config.orderApiConfig?.apiKey == '••••••••' ? '••••••••' : _apiKeyCtrl.text.trim()),
@@ -2195,8 +2291,14 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
           'branchStoreIds': branchStoreIds,
           'baseUrl': _orderBaseUrlCtrl.text.trim(),
           'environment': _orderEnv,
-          if (_authMode.isNotEmpty) 'authMode': _authMode,
-          if (_apiProfile.isNotEmpty) 'apiProfile': _apiProfile,
+          'authMode': _authMode,
+          'apiProfile': _apiProfile,
+          'authHeaderMode': _authHeaderMode,
+          'authPath': _authPathCtrl.text.trim(),
+          'ordersPath': _ordersPathCtrl.text.trim(),
+          'statusPath': _statusPathCtrl.text.trim(),
+          'acceptMethod': _acceptMethod,
+          'defaultBranchId': _defaultBranchId,
           'pollingIntervalMinutes': _pollingInterval.round(),
           'autoAcceptOrders': _autoAccept,
           'connectionStatus': AggregatorApiConfig.statusNotConfigured,
@@ -2279,23 +2381,13 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
                 physics: const ClampingScrollPhysics(),
                 currentStep: _activeStep,
                 onStepTapped: (step) {
-                  if (step == 2 && _apiEnabled && isApiConfigured && !_connectionTested) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Please run connection test first.'))
-                    );
-                    return;
-                  }
                   setState(() => _activeStep = step);
                 },
                 onStepContinue: () {
                   if (_activeStep == 0) {
                     setState(() => _activeStep = 1);
                   } else if (_activeStep == 1) {
-                    if (_apiEnabled && isApiConfigured && !_connectionTested) {
-                      _testOrderConnection();
-                    } else {
-                      setState(() => _activeStep = 2);
-                    }
+                    setState(() => _activeStep = 2);
                   } else {
                     _saveChangesOnly();
                   }
@@ -2310,14 +2402,22 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
                 controlsBuilder: (context, details) {
                   return Padding(
                     padding: const EdgeInsets.only(top: 16),
-                    child: Row(
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         ElevatedButton(
-                          onPressed: (_activeStep == 2 && _credentialsChangedSinceTest) ? null : details.onStepContinue,
+                          onPressed: _isSaving ? null : details.onStepContinue,
                           style: ElevatedButton.styleFrom(backgroundColor: primary, foregroundColor: Colors.white),
-                          child: Text(_activeStep == 2 ? 'Save & Activate' : 'Next'),
+                          child: Text(_activeStep == 2 ? (_isSaving ? 'Saving...' : 'Save & Activate') : 'Next'),
                         ),
-                        const SizedBox(width: 12),
+                        if (_activeStep == 1)
+                          OutlinedButton.icon(
+                            onPressed: _isSaving ? null : _saveChangesOnly,
+                            icon: const Icon(Icons.save_outlined, size: 18),
+                            label: Text(_isSaving ? 'Saving...' : 'Save Draft'),
+                          ),
                         TextButton(
                           onPressed: details.onStepCancel,
                           child: const Text('Back'),
@@ -2583,8 +2683,41 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
                           const SizedBox(height: 16),
                           TextFormField(
                             controller: _orderBaseUrlCtrl,
-                            decoration: const InputDecoration(labelText: 'API Base URL override (Optional)'),
+                            decoration: InputDecoration(
+                              labelText: 'API Base URL override (Optional)',
+                              hintText: _defaultBaseUrlFor(widget.config.sourceKey, _orderEnv).isNotEmpty
+                                  ? 'Default: ${_defaultBaseUrlFor(widget.config.sourceKey, _orderEnv)}'
+                                  : 'Leave blank to use default',
+                              helperText: _defaultBaseUrlFor(widget.config.sourceKey, _orderEnv).isNotEmpty
+                                  ? 'Using ${_orderEnv.toUpperCase()} default: ${_defaultBaseUrlFor(widget.config.sourceKey, _orderEnv)}'
+                                  : null,
+                            ),
                           ),
+                          const SizedBox(height: 12),
+                          if (_orderEnv == AggregatorApiConfig.envProduction &&
+                              !hasWebhookSecret &&
+                              _webhookSecretCtrl.text.trim().isEmpty)
+                            Container(
+                              margin: const EdgeInsets.only(bottom: 12),
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: Colors.amber.shade50,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: Colors.amber.shade400),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.warning_amber_rounded, color: Colors.amber.shade900, size: 18),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Production webhooks require a Webhook Secret for HMAC-SHA256 verification. Generate or paste one below before going live.',
+                                      style: TextStyle(color: Colors.amber.shade900, fontSize: 12, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           const SizedBox(height: 16),
                           TextFormField(
                             controller: _webhookSecretCtrl,
@@ -2709,7 +2842,96 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
                                   ),
                                 ),
                               ),
-                          ]
+                          ],
+                          const SizedBox(height: 16),
+                          ExpansionTile(
+                            tilePadding: EdgeInsets.zero,
+                            title: const Text('Advanced Endpoint Overrides & Fallback', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                            subtitle: const Text('Leave blank unless the provider specifies custom API paths.', style: TextStyle(fontSize: 12)),
+                            children: [
+                              const SizedBox(height: 8),
+                              if (widget.branchOptions.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: DropdownButtonFormField<String>(
+                                    value: _defaultBranchId,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Fallback Branch for Unmapped Store IDs',
+                                      helperText: 'Prevents orders from being hidden if a portal sends an unmapped ID',
+                                    ),
+                                    items: [
+                                      const DropdownMenuItem(value: '', child: Text('None (Flag as needsBranchMapping)')),
+                                      ...widget.branchOptions.map((b) => DropdownMenuItem(value: b.id, child: Text(b.name))),
+                                    ],
+                                    onChanged: (v) => setState(() => _defaultBranchId = v ?? ''),
+                                  ),
+                                ),
+                              if (sourceLower == 'snoonu')
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: DropdownButtonFormField<String>(
+                                    value: _authHeaderMode,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Snoonu Auth Header Mode',
+                                      helperText: 'Switch only if Snoonu rejects dual Authorization + X-Api-Key headers',
+                                    ),
+                                    items: const [
+                                      DropdownMenuItem(value: '', child: Text('Default (Send Bearer + X-Api-Key)')),
+                                      DropdownMenuItem(value: 'bearer', child: Text('Authorization: Bearer only')),
+                                      DropdownMenuItem(value: 'x_api_key', child: Text('X-Api-Key only')),
+                                    ],
+                                    onChanged: (v) => setState(() {
+                                      _authHeaderMode = v ?? '';
+                                      _onCredentialsChanged();
+                                    }),
+                                  ),
+                                ),
+                              TextFormField(
+                                controller: _authPathCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Auth Token Path Override (Optional)',
+                                  hintText: 'e.g. /v2/login or /api/open/base/oauth/token',
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              TextFormField(
+                                controller: _ordersPathCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Orders Poll Path Override (Optional)',
+                                  hintText: 'e.g. /v2/orders or /partner/v1/orders',
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    flex: 2,
+                                    child: TextFormField(
+                                      controller: _statusPathCtrl,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Status Update Path Override (Optional)',
+                                        hintText: 'Supports {orderId} / {orderToken}',
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: DropdownButtonFormField<String>(
+                                      value: _acceptMethod,
+                                      decoration: const InputDecoration(labelText: 'HTTP Method'),
+                                      items: const [
+                                        DropdownMenuItem(value: '', child: Text('Default')),
+                                        DropdownMenuItem(value: 'put', child: Text('PUT')),
+                                        DropdownMenuItem(value: 'post', child: Text('POST')),
+                                      ],
+                                      onChanged: (v) => setState(() => _acceptMethod = v ?? ''),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                            ],
+                          ),
                         ]
                       ],
                     ),
@@ -2747,14 +2969,31 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
                                   Icon(_connectionTested ? Icons.check_circle : Icons.error, color: _connectionTested ? Colors.green : Colors.red),
                                   const SizedBox(width: 12),
                                   Expanded(
-                                    child: Text(
-                                      _connectionTested
-                                          ? ((_lastTestResult!['message'] ?? 'Connected successfully.').toString())
-                                          : 'Failed: ${_lastTestResult!['message'] ?? _lastTestResult!['error'] ?? 'Unknown error'}',
-                                      style: TextStyle(
-                                        color: _connectionTested ? Colors.green.shade700 : Colors.red.shade700, 
-                                        fontWeight: FontWeight.bold
-                                      ),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          _connectionTested
+                                              ? ((_lastTestResult!['message'] ?? 'Connected successfully.').toString())
+                                              : 'Failed: ${_lastTestResult!['message'] ?? _lastTestResult!['error'] ?? 'Unknown error'}',
+                                          style: TextStyle(
+                                            color: _connectionTested ? Colors.green.shade700 : Colors.red.shade700,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                        if ((_lastTestResult!['resolvedBaseUrl'] ?? '').toString().isNotEmpty)
+                                          Padding(
+                                            padding: const EdgeInsets.only(top: 4),
+                                            child: Text(
+                                              'Endpoint: ${_lastTestResult!['resolvedBaseUrl']}  •  Auth: ${_lastTestResult!['authProfile'] ?? 'default'}  •  Store: ${_lastTestResult!['storeIdTested'] ?? ''}',
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                color: theme.textTheme.bodySmall?.color,
+                                                fontFamily: 'monospace',
+                                              ),
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                   ),
                                 ],
@@ -2764,10 +3003,63 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
                           if (_credentialsChangedSinceTest) ...[
                             const SizedBox(height: 12),
                             Text(
-                              '⚠️ Credentials modified since last test. Please re-run connection test.',
+                              '⚠️ Credentials modified since last test. Re-run Test Connection to verify live connectivity (you can still click Save & Activate to save your draft credentials first).',
                               style: TextStyle(color: Colors.orange.shade700, fontWeight: FontWeight.bold, fontSize: 13),
                             ),
-                          ]
+                          ],
+                          const SizedBox(height: 20),
+                          const Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text('Recent Sync Logs', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                          ),
+                          const SizedBox(height: 8),
+                          StreamBuilder<List<SyncLogEntry>>(
+                            stream: AggregatorControlsService().watchSyncLogs(widget.config.id, limit: 10),
+                            builder: (context, logSnap) {
+                              final logs = logSnap.data ?? const <SyncLogEntry>[];
+                              if (logs.isEmpty) {
+                                return Text(
+                                  'No sync activity recorded yet.',
+                                  style: TextStyle(fontSize: 12, color: theme.textTheme.bodySmall?.color),
+                                );
+                              }
+                              return Container(
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: theme.dividerColor),
+                                ),
+                                child: Column(
+                                  children: logs.take(8).map((entry) {
+                                    final ok = entry.isSuccess;
+                                    final detail = entry.results is Map
+                                        ? ((entry.results as Map)['message'] ?? (entry.results as Map)['error'] ?? '').toString()
+                                        : '';
+                                    return ListTile(
+                                      dense: true,
+                                      leading: Icon(
+                                        ok ? Icons.check_circle_outline : Icons.error_outline,
+                                        size: 18,
+                                        color: ok ? Colors.green.shade700 : Colors.red.shade700,
+                                      ),
+                                      title: Text(
+                                        '${entry.action} (${entry.branchId})',
+                                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                      ),
+                                      subtitle: detail.isNotEmpty
+                                          ? Text(detail, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11))
+                                          : null,
+                                      trailing: entry.timestamp != null
+                                          ? Text(
+                                              _AggregatorCard._formatTimeAgo(entry.timestamp),
+                                              style: const TextStyle(fontSize: 10),
+                                            )
+                                          : null,
+                                    );
+                                  }).toList(),
+                                ),
+                              );
+                            },
+                          ),
                         ] else ...[
                           const Text('Manual configuration. API sync disabled. Click Save & Activate to apply changes.')
                         ]
@@ -2988,7 +3280,7 @@ class _NewAggregatorDialogState extends State<_NewAggregatorDialog> {
                 commissionPercent: 0,
                 commissionPerOrder: 0,
                 riderRatePerDelivery: 0,
-                riderMode: AggregatorService.riderModeOwn,
+                riderMode: AggregatorService.riderModeAggregator,
                 createdAt: now,
                 updatedAt: now,
                 orderApiConfig: AggregatorApiConfig.disabled(),
@@ -3350,7 +3642,8 @@ class _RafeeqDiagnosticsTabState extends State<_RafeeqDiagnosticsTab> {
                 Switch(
                   value: _confirmProductionTest,
                   onChanged: (val) => setState(() => _confirmProductionTest = val),
-                  activeColor: Colors.orange,
+                  activeThumbColor: Colors.white,
+                  activeTrackColor: Colors.orange,
                 ),
               ],
             ),

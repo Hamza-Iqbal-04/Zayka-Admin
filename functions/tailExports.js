@@ -373,8 +373,15 @@ const {
     loadAggregatorConfigs,
     pollAggregatorOrders,
     testCredentials,
-    resolveCredentials
+    resolveCredentials,
+    applyBranchFallback,
 } = require("./integrations/aggregatorOrderIngestion");
+const {
+    resolveStoreIdForBranch,
+    normalizeWebhookSignature,
+    safeTimingEqual,
+    sanitizeFirestoreId,
+} = require("./integrations/baseAggregatorClient");
 const talabatClient = require("./integrations/talabatClient");
 const snoonuClient = require("./integrations/snoonuClient");
 const keetaClient = require("./integrations/keetaClient");
@@ -532,14 +539,40 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
     }
 
     try {
-        const payload = req.body || {};
-        if (typeof payload !== "object" || payload === null) {
+        const rawBody = req.body;
+        if (
+            rawBody === undefined ||
+            rawBody === null ||
+            (typeof rawBody === "string" && rawBody.trim() === "") ||
+            (Buffer.isBuffer(rawBody) && rawBody.toString("utf8").trim() === "")
+        ) {
+            res.status(200).json({
+                ok: true,
+                code: 0,
+                message: "Success",
+                heartbeat: true,
+            });
+            return;
+        }
+        const payload = rawBody;
+        if (typeof payload !== "object" || Array.isArray(payload)) {
             res.status(400).json({ ok: false, error: "invalid_payload_format" });
             return;
         }
 
+        // Keeta Open Platform sends empty POST {} heartbeats to verify webhook availability
+        if (Object.keys(payload).length === 0) {
+            res.status(200).json({
+                ok: true,
+                code: 0,
+                message: "Success",
+                heartbeat: true,
+            });
+            return;
+        }
+
         const payloadStr = JSON.stringify(payload);
-        if (payloadStr.length > 50000) {
+        if (payloadStr.length > 262144) {
             res.status(400).json({ ok: false, error: "payload_too_large" });
             return;
         }
@@ -569,19 +602,25 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
 
         // 2. Strict HMAC SHA256 Signature Verification (dedicated webhookSecret only)
         const webhookSecret = orderApi.webhookSecret ? String(orderApi.webhookSecret).trim() : "";
-        const isProduction = process.env.NODE_ENV === "production" || orderApi.environment === "production";
+        const isAggregatorProd = String(orderApi.environment || "sandbox").toLowerCase() === "production";
 
-        if (!webhookSecret && isProduction) {
+        if (!webhookSecret && isAggregatorProd) {
             logger.error(`[WebhookSecurity] Missing webhookSecret in production for ${sourceKey}. Rejecting request.`);
             res.status(401).json({ ok: false, error: "webhook_security_unconfigured" });
             return;
         }
+        if (!webhookSecret && !isAggregatorProd) {
+            logger.warn(`[WebhookSecurity] Accepting unsigned sandbox webhook for ${sourceKey} (configure webhookSecret before switching to production).`);
+        }
 
-        const signature = req.headers["x-signature"] ||
+        const rawSignature = req.headers["x-app-signature"] ||
+            req.headers["x-deliveryhero-signature"] ||
+            req.headers["x-signature"] ||
             req.headers["x-webhook-signature"] ||
             req.headers["x-talabat-signature"] ||
             req.headers["x-snoonu-signature"] ||
             req.headers["x-keeta-signature"];
+        const signature = normalizeWebhookSignature(rawSignature);
 
         if (webhookSecret) {
             if (!signature) {
@@ -600,14 +639,14 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
                 const reqTime = Number.isFinite(numericTs) && numericTs > 0
                     ? (numericTs < 1e12 ? numericTs * 1000 : numericTs)
                     : Date.parse(String(rawTimestamp));
-                if (Number.isFinite(reqTime) && Math.abs(Date.now() - reqTime) > 300000) {
+                // 30-minute tolerance avoids dropping legitimate aggregator retries after transient outages
+                if (Number.isFinite(reqTime) && Math.abs(Date.now() - reqTime) > 1800000) {
                     logger.warn(`[WebhookSecurity] Replay attack detected from ${sourceKey}. Clock skew: ${Date.now() - reqTime}ms`);
                     res.status(403).json({ ok: false, error: "timestamp_out_of_bounds" });
                     return;
                 }
             }
 
-            const crypto = require("crypto");
             const rawBodyBuffer = Buffer.isBuffer(req.rawBody)
                 ? req.rawBody
                 : Buffer.from(typeof req.body === "string" ? req.body : JSON.stringify(req.body), "utf8");
@@ -615,15 +654,9 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
             const expectedSigHex = crypto.createHmac("sha256", webhookSecret).update(rawBodyBuffer).digest("hex");
             const expectedSigB64 = crypto.createHmac("sha256", webhookSecret).update(rawBodyBuffer).digest("base64");
 
-            let signatureMatch = false;
-            const sigBuf = Buffer.from(signature, "utf8");
-            const hexBuf = Buffer.from(expectedSigHex, "utf8");
-            const b64Buf = Buffer.from(expectedSigB64, "utf8");
-            if (sigBuf.length === hexBuf.length) {
-                signatureMatch = crypto.timingSafeEqual(sigBuf, hexBuf);
-            } else if (sigBuf.length === b64Buf.length) {
-                signatureMatch = crypto.timingSafeEqual(sigBuf, b64Buf);
-            }
+            const signatureMatch =
+                safeTimingEqual(signature, expectedSigHex) ||
+                safeTimingEqual(signature, expectedSigB64);
 
             if (!signatureMatch) {
                 logger.warn(`[WebhookSecurity] Cryptographic HMAC mismatch for ${sourceKey}`);
@@ -632,42 +665,82 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
             }
         }
 
-        // 4. Schema validation
+        // 4. Normalize wrapped payloads & validate required fields
+        let normalizedPayload = payload;
+        let mapper;
+        let label = sourceKey.charAt(0).toUpperCase() + sourceKey.slice(1);
         if (sourceKey === "talabat") {
-            if (!payload.orderId || !payload.restaurantId) {
+            normalizedPayload = talabatClient.normalizeTalabatOrderPayload(payload);
+            mapper = talabatClient.mapTalabatOrder;
+            label = "Talabat";
+            if (!normalizedPayload.orderId || !normalizedPayload.restaurantId) {
                 res.status(400).json({ ok: false, error: "bad_request_missing_required_fields" });
                 return;
             }
         } else if (sourceKey === "snoonu") {
-            if (!payload.id || !payload.merchant_id) {
+            normalizedPayload = snoonuClient.normalizeSnoonuOrderPayload(payload);
+            mapper = snoonuClient.mapSnoonuOrder;
+            label = "Snoonu";
+            if (!normalizedPayload.id || !normalizedPayload.merchant_id) {
                 res.status(400).json({ ok: false, error: "bad_request_missing_required_fields" });
                 return;
             }
         } else if (sourceKey === "keeta") {
-            if (!payload.keetaOrderId || !payload.shopId) {
+            normalizedPayload = keetaClient.normalizeKeetaOrderPayload(payload);
+            mapper = keetaClient.mapKeetaOrder;
+            label = "Keeta";
+            if (!normalizedPayload.keetaOrderId || !normalizedPayload.shopId) {
                 res.status(400).json({ ok: false, error: "bad_request_missing_required_fields" });
                 return;
             }
         }
 
-        let mapper;
-        if (sourceKey === "talabat") mapper = talabatClient.mapTalabatOrder;
-        else if (sourceKey === "snoonu") mapper = snoonuClient.mapSnoonuOrder;
-        else if (sourceKey === "keeta") mapper = keetaClient.mapKeetaOrder;
-
-        const mapped = mapper(payload, orderApi.branchStoreIds || {});
+        const mapped = applyBranchFallback(mapper(normalizedPayload, orderApi.branchStoreIds || {}), orderApi);
         const extId = mapped.externalOrderId;
-        const eventType = payload.eventType || payload.type ||
-            (payload.status === "cancelled" || payload.orderStatus === "cancelled" ? "ORDER_CANCELLED" : "ORDER_CREATED");
+        const eventType = String(
+            payload.eventType || payload.event || payload.type ||
+            (mapped.internalStatus === "cancelled" ? "ORDER_CANCELLED" : "ORDER_CREATED")
+        ).trim();
 
         if (!extId) {
             res.status(400).json({ ok: false, error: "missing_external_order_id" });
             return;
         }
+        if (mapped.needsBranchMapping) {
+            logger.warn(`[WebhookIngestion][${label}] Order ${extId} has unmapped store ID — flagged needsBranchMapping`);
+            db.collection("aggregators").doc(config.id).collection("syncLogs").add({
+                action: "webhook_unmapped_store",
+                branchId: "unmapped",
+                results: {
+                    success: false,
+                    externalOrderId: extId,
+                    message: "Store ID in webhook did not match any branchStoreIds mapping",
+                },
+                initiatedBy: `${sourceKey}_webhook`,
+                timestamp: admin.firestore.FieldValue.serverTimestamp(),
+            }).catch(() => {});
+        }
 
-        const docId = `${sourceKey}_${extId}`;
+        const docId = sanitizeFirestoreId(`${sourceKey}_${extId}`);
+        const eventId = sanitizeFirestoreId(`${sourceKey}_${extId}_${eventType}`);
         const orderRef = db.collection("Orders").doc(docId);
-        const eventRef = db.collection("webhook_events").doc(`${sourceKey}_${extId}_${eventType}`);
+        const eventRef = db.collection("webhook_events").doc(eventId);
+
+        const normEventType = eventType.toLowerCase();
+        const rawNormStatus = String(normalizedPayload.status || normalizedPayload.orderStatus || "").toLowerCase().trim();
+        const isCancelEvent =
+            normEventType.includes("cancel") ||
+            normEventType.includes("reject") ||
+            ["cancelled", "canceled", "rejected"].includes(rawNormStatus);
+        const STATUS_RANK = {
+            pending: 0,
+            preparing: 1,
+            prepared: 2,
+            out_for_delivery: 3,
+            delivered: 4,
+            completed: 4,
+            cancelled: 5,
+        };
 
         // 5. Strict Atomic Idempotency via Firestore Transaction
         const transactionResult = await db.runTransaction(async (t) => {
@@ -680,11 +753,16 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
 
             if (!existingOrder.exists) {
                 // New Order Ingestion
+                const orderType = mapped.Order_type || mapped.orderType || "delivery";
                 const orderDoc = {
                     ...mapped,
+                    orderType,
+                    Order_type: orderType,
+                    aggregatorName: mapped.aggregatorName || label,
                     orderStatus: mapped.orderStatus || "pending",
                     status: mapped.status || "pending",
                     source: sourceKey,
+                    aggregatorSource: sourceKey,
                     isAggregatorOrder: true,
                     timestamp: admin.firestore.FieldValue.serverTimestamp(),
                     createdAt: admin.firestore.FieldValue.serverTimestamp(),
@@ -707,16 +785,22 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
                     }, { merge: true });
                 }
             } else {
-                // Lifecycle Event (Cancellation / Status Update using mapped.internalStatus)
+                // Lifecycle Event (Forward-only status updates; never reopen terminal/advanced orders)
                 const incomingStatus = mapped.internalStatus || "";
                 const existingData = existingOrder.data() || {};
-                if (eventType === "ORDER_CANCELLED" || incomingStatus === "cancelled" || payload.status === "cancelled") {
-                    t.update(orderRef, {
-                        status: "cancelled",
-                        orderStatus: "cancelled",
-                        cancellationReason: payload.reason || payload.cancellationReason || "Cancelled by Aggregator",
-                        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-                    });
+                const currentStatus = String(existingData.status || existingData.orderStatus || "pending").toLowerCase().trim();
+                const currentRank = STATUS_RANK[currentStatus] ?? 0;
+                const incomingRank = STATUS_RANK[incomingStatus] ?? -1;
+
+                if (isCancelEvent || incomingStatus === "cancelled") {
+                    if (currentStatus !== "cancelled") {
+                        t.update(orderRef, {
+                            status: "cancelled",
+                            orderStatus: "cancelled",
+                            cancellationReason: normalizedPayload.reason || normalizedPayload.cancellationReason || "Cancelled by Aggregator",
+                            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                        });
+                    }
                     if (existingData.inventoryDeducted === true && existingData.inventoryRestored !== true) {
                         const aggBranchIds = normalizeIdList(existingData.branchIds || (existingData.branchId ? [existingData.branchId] : []));
                         if (aggBranchIds.length > 0) {
@@ -732,9 +816,10 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
                             }, { merge: true });
                         }
                     }
-                } else if (incomingStatus && incomingStatus !== existingData.status) {
+                } else if (incomingStatus && incomingRank > currentRank) {
                     t.update(orderRef, {
                         status: incomingStatus,
+                        orderStatus: incomingStatus,
                         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
                     });
                 }
@@ -752,12 +837,14 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
         });
 
         if (transactionResult.isDuplicate) {
-            res.status(200).json({ ok: true, message: "duplicate_event_ignored" });
+            res.status(200).json({ ok: true, code: 0, message: "duplicate_event_ignored" });
             return;
         }
 
         res.status(200).json({
             ok: true,
+            code: 0,
+            message: "Success",
             orderId: orderRef.id,
             action: transactionResult.isNew ? "order_created" : "order_updated",
         });
@@ -924,12 +1011,13 @@ exports.aggregatorSyncOrderStatus = onDocumentUpdated(
         }
 
         const beforeData = event.data?.before?.data() || {};
-        const beforeStatus = beforeData.status || "";
-        const afterStatus = afterData.status || "";
+        const beforeStatus = String(beforeData.status || beforeData.orderStatus || "").toLowerCase().trim();
+        const afterStatus = String(afterData.status || afterData.orderStatus || "").toLowerCase().trim();
 
-        if (beforeStatus === afterStatus) return null;
+        if (!afterStatus || beforeStatus === afterStatus) return null;
+        if (afterData.externalStatusSync?.lastSyncedStatus === afterStatus) return null;
 
-        const source = (afterData.source || "").toLowerCase().trim();
+        const source = String(afterData.source || afterData.aggregatorSource || "").toLowerCase().trim();
         const extId = afterData.externalOrderId;
         if (!extId || !["talabat", "snoonu", "keeta"].includes(source)) {
             return null;
@@ -937,6 +1025,8 @@ exports.aggregatorSyncOrderStatus = onDocumentUpdated(
 
         logger.info(`[SyncOrderStatus] Order ${event.params.orderId} status changed from ${beforeStatus} to ${afterStatus}`);
 
+        let configId = source;
+        let resolvedBranchId = "all";
         try {
             let configDoc = await db.collection("aggregators").doc(source).get();
             if (!configDoc.exists) {
@@ -944,6 +1034,7 @@ exports.aggregatorSyncOrderStatus = onDocumentUpdated(
                 if (!bySource.empty) configDoc = bySource.docs[0];
             }
             if (!configDoc.exists) return null;
+            configId = configDoc.id;
             let config = { id: configDoc.id, ...configDoc.data() };
             config = await resolveCredentials(config);
             const orderApi = config.orderApiConfig;
@@ -960,50 +1051,108 @@ exports.aggregatorSyncOrderStatus = onDocumentUpdated(
 
             if (!client) return null;
 
+            const orderBranchIds = normalizeIdList(afterData.branchIds || (afterData.branchId ? [afterData.branchId] : []));
+            resolvedBranchId = orderBranchIds[0] || "all";
+            const resolvedStoreId = resolveStoreIdForBranch(orderApi, orderBranchIds, [orderApi.storeId]);
             const statusTarget = source === "talabat"
                 ? (afterData.externalOrderToken || extId)
                 : extId;
             const clientOpts = {
                 authMode: orderApi.authMode || "",
                 apiProfile: orderApi.apiProfile || "",
+                authHeaderMode: orderApi.authHeaderMode || "",
                 chainId: orderApi.chainId || "",
+                authPath: orderApi.authPath || "",
+                ordersPath: orderApi.ordersPath || "",
+                statusPath: orderApi.statusPath || "",
+                acceptMethod: orderApi.acceptMethod || "",
+                circuitKey: configId,
             };
 
-            if (afterStatus === "preparing" && beforeStatus === "pending") {
+            let actionName = "";
+            if (afterStatus === "preparing" && (beforeStatus === "pending" || beforeStatus === "new" || !beforeStatus)) {
+                actionName = "accept_order";
                 await client.acceptOrder(
                     orderApi.apiKey,
                     orderApi.apiSecret,
-                    orderApi.storeId,
+                    resolvedStoreId,
                     statusTarget,
                     orderApi.environment,
                     orderApi.baseUrl,
                     clientOpts
                 );
             } else if (afterStatus === "prepared" && beforeStatus !== "prepared") {
+                actionName = "mark_ready";
                 await client.markReady(
                     orderApi.apiKey,
                     orderApi.apiSecret,
-                    orderApi.storeId,
+                    resolvedStoreId,
                     statusTarget,
                     orderApi.environment,
                     orderApi.baseUrl,
                     clientOpts
                 );
             } else if (afterStatus === "cancelled" && beforeStatus !== "cancelled") {
+                actionName = "reject_order";
                 const reason = afterData.cancellationReason || "Cancelled by store";
                 await client.rejectOrder(
                     orderApi.apiKey,
                     orderApi.apiSecret,
-                    orderApi.storeId,
+                    resolvedStoreId,
                     statusTarget,
                     reason,
                     orderApi.environment,
                     orderApi.baseUrl,
                     clientOpts
                 );
+            } else {
+                return null;
             }
+
+            await event.data.after.ref.update({
+                externalStatusSync: {
+                    lastSyncedStatus: afterStatus,
+                    lastSyncedAt: admin.firestore.FieldValue.serverTimestamp(),
+                    lastSyncError: null,
+                    storeId: resolvedStoreId,
+                },
+            }).catch(() => {});
+
+            await db.collection("aggregators").doc(configId).collection("syncLogs").add({
+                action: actionName,
+                branchId: resolvedBranchId,
+                results: {
+                    success: true,
+                    orderId: event.params.orderId,
+                    externalOrderId: extId,
+                    storeId: resolvedStoreId,
+                    status: afterStatus,
+                },
+                initiatedBy: "order_status_trigger",
+                timestamp: admin.firestore.FieldValue.serverTimestamp(),
+            }).catch(() => {});
         } catch (err) {
             logger.error(`[SyncOrderStatus] Failed to sync status for order ${extId}:`, err);
+            await event.data.after.ref.update({
+                externalStatusSync: {
+                    lastAttemptedStatus: afterStatus,
+                    lastSyncError: err.message || String(err),
+                    lastFailedAt: admin.firestore.FieldValue.serverTimestamp(),
+                },
+            }).catch(() => {});
+            await db.collection("aggregators").doc(configId).collection("syncLogs").add({
+                action: "order_status_sync_error",
+                branchId: resolvedBranchId,
+                results: {
+                    success: false,
+                    orderId: event.params.orderId,
+                    externalOrderId: extId,
+                    status: afterStatus,
+                    error: err.message || String(err),
+                },
+                initiatedBy: "order_status_trigger",
+                timestamp: admin.firestore.FieldValue.serverTimestamp(),
+            }).catch(() => {});
         }
         return null;
     }
@@ -1015,65 +1164,62 @@ exports.aggregatorMaskCredentials = onDocumentWritten(
         region: FIRESTORE_TRIGGER_REGION,
     },
     async (event) => {
+        const beforeData = event.data?.before?.data() || null;
         const afterData = event.data?.after?.data() || null;
         if (!afterData || !afterData.orderApiConfig) return null;
 
+        const beforeApi = beforeData?.orderApiConfig || {};
         const orderApi = afterData.orderApiConfig;
-        let needsUpdate = false;
+        let needsCredUpdate = false;
 
-        const currentApiKey = orderApi.apiKey || "";
-        const currentApiSecret = orderApi.apiSecret || "";
-        const currentWebhookSecret = orderApi.webhookSecret || "";
+        const prevApiKey = String(beforeApi.apiKey || "");
+        const prevApiSecret = String(beforeApi.apiSecret || "");
+        const prevWebhookSecret = String(beforeApi.webhookSecret || "");
+
+        const currentApiKey = String(orderApi.apiKey || "");
+        const currentApiSecret = String(orderApi.apiSecret || "");
+        const currentWebhookSecret = String(orderApi.webhookSecret || "");
 
         const isApiKeyMasked = currentApiKey.includes("•");
         const isApiSecretMasked = currentApiSecret.includes("•");
         const isWebhookSecretMasked = currentWebhookSecret.includes("•");
 
-        let newApiKeyToWrite = null;
-        let newApiSecretToWrite = null;
-        let newWebhookSecretToWrite = null;
+        const clearedApiKey = Boolean(prevApiKey) && currentApiKey === "";
+        const clearedApiSecret = Boolean(prevApiSecret) && currentApiSecret === "";
+        const clearedWebhookSecret = Boolean(prevWebhookSecret) && currentWebhookSecret === "";
 
-        if (currentApiKey && !isApiKeyMasked) {
-            newApiKeyToWrite = currentApiKey;
-            needsUpdate = true;
-        }
-        if (currentApiSecret && !isApiSecretMasked) {
-            newApiSecretToWrite = currentApiSecret;
-            needsUpdate = true;
-        }
-        if (currentWebhookSecret && !isWebhookSecretMasked) {
-            newWebhookSecretToWrite = currentWebhookSecret;
-            needsUpdate = true;
-        }
+        const setPlainKey = Boolean(currentApiKey && !isApiKeyMasked);
+        const setPlainSecret = Boolean(currentApiSecret && !isApiSecretMasked);
+        const setPlainWebhook = Boolean(currentWebhookSecret && !isWebhookSecretMasked);
 
-        if (needsUpdate) {
+        needsCredUpdate = setPlainKey || setPlainSecret || setPlainWebhook || clearedApiKey || clearedApiSecret || clearedWebhookSecret;
+
+        if (needsCredUpdate) {
             const credRef = db.collection("aggregators").doc(event.params.aggregatorId).collection("private").doc("credentials");
             const credSnap = await credRef.get();
             const existingCreds = credSnap.exists ? credSnap.data() : {};
 
             const writeCreds = {
-                apiKey: newApiKeyToWrite !== null ? newApiKeyToWrite : (existingCreds.apiKey || ""),
-                apiSecret: newApiSecretToWrite !== null ? newApiSecretToWrite : (existingCreds.apiSecret || ""),
-                webhookSecret: newWebhookSecretToWrite !== null ? newWebhookSecretToWrite : (existingCreds.webhookSecret || ""),
+                apiKey: clearedApiKey ? "" : (setPlainKey ? currentApiKey : (existingCreds.apiKey || "")),
+                apiSecret: clearedApiSecret ? "" : (setPlainSecret ? currentApiSecret : (existingCreds.apiSecret || "")),
+                webhookSecret: clearedWebhookSecret ? "" : (setPlainWebhook ? currentWebhookSecret : (existingCreds.webhookSecret || "")),
                 updatedAt: admin.firestore.FieldValue.serverTimestamp(),
             };
 
             await credRef.set(writeCreds);
 
-            const maskedOrderApi = { ...orderApi };
-            if (currentApiKey && !isApiKeyMasked) {
-                maskedOrderApi.apiKey = "••••••••";
-            }
-            if (currentApiSecret && !isApiSecretMasked) {
-                maskedOrderApi.apiSecret = "••••••••";
-            }
-            if (currentWebhookSecret && !isWebhookSecretMasked) {
-                maskedOrderApi.webhookSecret = "••••••••";
-            }
+            // Use dotted field updates so concurrent health/circuit-breaker fields are never clobbered
+            const docUpdates = {
+                "orderApiConfig.hasApiKey": Boolean(writeCreds.apiKey),
+                "orderApiConfig.hasApiSecret": Boolean(writeCreds.apiSecret),
+                "orderApiConfig.hasWebhookSecret": Boolean(writeCreds.webhookSecret),
+                "orderApiConfig.credentialsSecuredAt": admin.firestore.FieldValue.serverTimestamp(),
+            };
+            if (setPlainKey) docUpdates["orderApiConfig.apiKey"] = "••••••••";
+            if (setPlainSecret) docUpdates["orderApiConfig.apiSecret"] = "••••••••";
+            if (setPlainWebhook) docUpdates["orderApiConfig.webhookSecret"] = "••••••••";
 
-            await db.collection("aggregators").doc(event.params.aggregatorId).update({
-                orderApiConfig: maskedOrderApi,
-            });
+            await db.collection("aggregators").doc(event.params.aggregatorId).update(docUpdates);
             logger.info(`[MaskCredentials] Secured and masked credentials for aggregator ${event.params.aggregatorId}`);
         }
         return null;

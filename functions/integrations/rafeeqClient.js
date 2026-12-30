@@ -362,7 +362,7 @@ function createRafeeqClient(options = {}) {
                 : orderId;
             return request("POST", "/api/v1/orders/lms/cancel", {
                 order_id: numericOrderId,
-                comment: cleanString(comment) || "Cancelled from Zayka",
+                comment: cleanString(comment) || "Cancelled from Qore OS",
             });
         },
     };

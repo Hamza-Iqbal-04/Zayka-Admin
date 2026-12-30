@@ -3865,7 +3865,7 @@ service cloud.firestore {
       allow update: if isSuperAdmin() ||
         (canManageSettings() &&
           !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-            'credentials', 'apiKey', 'secret', 'webhookSecret'
+            'credentials', 'apiKey', 'secret', 'webhookSecret', 'orderApiConfig'
           ]));
 
       match /private/credentials {

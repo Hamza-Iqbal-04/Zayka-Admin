@@ -112,13 +112,15 @@ assert(keetaRice && keetaRice.price === 10.0, "Keeta falls back to base price wh
 
 // Test Snoonu Catalog
 const snoonuCatalog = buildSnoonuCatalogPayload(testMenuItems, testCategories, "branch_doha_1");
-assert(snoonuCatalog.totalItems === 2, "Snoonu catalog excludes item_excluded_from_snoonu (2 items remaining)");
+assert(snoonuCatalog.totalItems === 3, "Snoonu catalog keeps disabled item marked unavailable by default (3 items total)");
 const snoonuBiryani = snoonuCatalog.items.find(i => i.id === "SKU-BIRYANI");
 assert(snoonuBiryani && snoonuBiryani.price === 32.0, "Snoonu applies channelPrices.snoonu (32.0 QAR)");
 const snoonuRice = snoonuCatalog.items.find(i => i.id === "SKU-FALLBACK");
 assert(snoonuRice && snoonuRice.price === 10.0, "Snoonu falls back to base price when channel price is absent (10.0 QAR)");
-const snoonuExcluded = snoonuCatalog.items.find(i => i.id === "SKU-NO-SNOONU");
-assert(!snoonuExcluded, "Snoonu catalog successfully filtered out disabled item");
+const snoonuDisabled = snoonuCatalog.items.find(i => i.id === "SKU-NO-SNOONU");
+assert(snoonuDisabled && snoonuDisabled.is_available === false, "Snoonu catalog marks disabled item is_available=false instead of dropping it");
+const snoonuExcludedOpt = buildSnoonuCatalogPayload(testMenuItems, testCategories, "branch_doha_1", { excludeUnavailable: true });
+assert(snoonuExcludedOpt.totalItems === 2 && !snoonuExcludedOpt.items.find(i => i.id === "SKU-NO-SNOONU"), "Snoonu catalog excludes disabled item when excludeUnavailable=true");
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 2. Order Mappers & Financial Settlement

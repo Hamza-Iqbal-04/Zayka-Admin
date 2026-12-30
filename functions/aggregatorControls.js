@@ -36,6 +36,7 @@ const {
 } = require("./integrations/aggregatorCatalogClient");
 
 const { resolveCredentials } = require("./integrations/aggregatorOrderIngestion");
+const { resolveStoreIdForBranch } = require("./integrations/baseAggregatorClient");
 const { lookupCallableStaffData } = require("./staffLookup");
 const { isActiveStaff, hasAssignedBranchAccess } = require("./posRoleAccess");
 const {
@@ -223,11 +224,11 @@ async function handleUpdateAggregatorStoreStatus(request) {
 
     for (const config of targetAggregators) {
         const orderApi = config.orderApiConfig || {};
-        if (!orderApi.enabled && !config.isActive) {
+        if (orderApi.enabled !== true) {
             continue;
         }
 
-        const vendorId = orderApi.branchStoreIds?.[branchId] || orderApi.storeId;
+        const vendorId = resolveStoreIdForBranch(orderApi, [branchId]);
         const apiKey = orderApi.apiKey;
         const apiSecret = orderApi.apiSecret;
         const chainId = orderApi.chainId;
@@ -459,7 +460,7 @@ async function handleSyncItemAvailability(request) {
                             baseUrlOverride: orderApi.baseUrl || "",
                             authMode: orderApi.authMode || "",
                         });
-                        await _writeSyncLog("talabat", "sync_item_86", branchId || "all", res, initiatedBy);
+                        await _writeSyncLog(config.id || "talabat", "sync_item_86", branchId || "all", res, initiatedBy);
                         return { ...res, aggregator: "talabat", branchId: branchKey || "all" };
                     }
                 }
@@ -482,7 +483,7 @@ async function handleSyncItemAvailability(request) {
                             baseUrlOverride: orderApi.baseUrl || "",
                             apiProfile: orderApi.apiProfile || "",
                         });
-                        await _writeSyncLog("keeta", "sync_item_86", branchId || "all", res, initiatedBy);
+                        await _writeSyncLog(config.id || "keeta", "sync_item_86", branchId || "all", res, initiatedBy);
                         return { ...res, aggregator: "keeta", branchId: branchKey || "all" };
                     }
                 }
@@ -573,19 +574,24 @@ async function handlePushMenuCatalogToAggregators(request) {
         db.collection("menu_categories").get(),
     ]);
 
-    const menuItems = itemsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    const categories = categoriesSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const menuItems = itemsSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((item) => item.isActive !== false && item.isDeleted !== true);
+    const categories = categoriesSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((cat) => cat.isActive !== false && cat.isDeleted !== true);
 
     const targetAggregators = aggregatorId ? [aggregatorId] : ["talabat", "keeta", "snoonu"];
     const results = [];
 
     for (const aggId of targetAggregators) {
+        let config = null;
         try {
-            const config = await _loadAggregatorBySource(aggId);
+            config = await _loadAggregatorBySource(aggId);
             if (!config) continue;
 
             const orderApi = config.orderApiConfig || {};
-            const storeId = orderApi.branchStoreIds?.[branchId] || orderApi.storeId;
+            const storeId = resolveStoreIdForBranch(orderApi, [branchId]);
 
             const needsSecret = aggId !== "snoonu";
             if (!orderApi.apiKey || (needsSecret && !orderApi.apiSecret) || !storeId) {
@@ -637,12 +643,12 @@ async function handlePushMenuCatalogToAggregators(request) {
 
             if (res) {
                 results.push(res);
-                await _writeSyncLog(aggId, "push_catalog", branchId, res, initiatedBy);
+                await _writeSyncLog(config.id || aggId, "push_catalog", branchId, res, initiatedBy);
             }
         } catch (err) {
             const errRes = { success: false, aggregator: aggId, error: err.message || String(err) };
             results.push(errRes);
-            await _writeSyncLog(aggId, "push_catalog", branchId, errRes, initiatedBy);
+            await _writeSyncLog(config?.id || aggId, "push_catalog", branchId, errRes, initiatedBy);
         }
     }
 
@@ -744,11 +750,11 @@ async function handlePushCouponToAggregator(request) {
             throw new HttpsError("unimplemented", `Promotion push is not supported for ${aggregatorId}`);
         }
 
-        await _writeSyncLog(aggregatorId, "push_promotion", branchId, res, initiatedBy);
+        await _writeSyncLog(config.id || aggregatorId, "push_promotion", branchId, res, initiatedBy);
         return res;
     } catch (err) {
         const errRes = { success: false, aggregator: aggregatorId, error: err.message || String(err) };
-        await _writeSyncLog(aggregatorId, "push_promotion", branchId, errRes, initiatedBy);
+        await _writeSyncLog(config?.id || aggregatorId, "push_promotion", branchId, errRes, initiatedBy);
         if (err instanceof HttpsError) throw err;
         if (err?.code === "validation") {
             throw new HttpsError("invalid-argument", err.message || String(err));
@@ -878,6 +884,7 @@ async function handleSyncMenuItemToAggregators(request) {
                                 environment: orderApi.environment || "sandbox",
                                 baseUrlOverride: orderApi.baseUrl || "",
                                 apiProfile: orderApi.apiProfile || "",
+                                includeDisabledForSync: true,
                             })
                             : await syncKeetaItemAvailability({
                                 apiKey: orderApi.apiKey,
@@ -889,7 +896,7 @@ async function handleSyncMenuItemToAggregators(request) {
                                 baseUrlOverride: orderApi.baseUrl || "",
                                 apiProfile: orderApi.apiProfile || "",
                             });
-                        await _writeSyncLog("keeta", isPricePush ? "sync_menu_item" : "sync_item_86", branchKey || "all", res, initiatedBy);
+                        await _writeSyncLog(config.id || "keeta", isPricePush ? "sync_menu_item" : "sync_item_86", branchKey || "all", res, initiatedBy);
                         return { ...res, aggregator: "keeta", branchId: branchKey || "all" };
                     }
                     return {
@@ -929,8 +936,12 @@ async function handleSyncMenuItemToAggregators(request) {
                                 db.collection("menu_items").get(),
                                 db.collection("menu_categories").get(),
                             ]);
-                            const allItems = allItemsSnap.docs.map((d) => (d.id === itemId ? targetItem : { id: d.id, ...d.data() }));
-                            const categories = catsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+                            const allItems = allItemsSnap.docs
+                                .map((d) => (d.id === itemId ? targetItem : { id: d.id, ...d.data() }))
+                                .filter((item) => item.id === itemId || (item.isActive !== false && item.isDeleted !== true));
+                            const categories = catsSnap.docs
+                                .map((d) => ({ id: d.id, ...d.data() }))
+                                .filter((cat) => cat.isActive !== false && cat.isDeleted !== true);
                             res = await pushTalabatCatalog({
                                 apiKey: orderApi.apiKey,
                                 apiSecret: orderApi.apiSecret,
@@ -944,7 +955,7 @@ async function handleSyncMenuItemToAggregators(request) {
                                 authMode: orderApi.authMode || "",
                             });
                         }
-                        await _writeSyncLog("talabat", isPricePush ? "sync_menu_item" : "sync_item_86", branchKey || "all", res, initiatedBy);
+                        await _writeSyncLog(config.id || "talabat", isPricePush ? "sync_menu_item" : "sync_item_86", branchKey || "all", res, initiatedBy);
                         return { ...res, aggregator: "talabat", branchId: branchKey || "all" };
                     }
                     return {
@@ -972,8 +983,9 @@ async function handleSyncMenuItemToAggregators(request) {
                             branchId: branchKey,
                             environment: orderApi.environment || "sandbox",
                             baseUrlOverride: orderApi.baseUrl || "",
+                            includeDisabledForSync: true,
                         });
-                        await _writeSyncLog("snoonu", "sync_menu_item", branchKey || "all", res, initiatedBy);
+                        await _writeSyncLog(config.id || "snoonu", "sync_menu_item", branchKey || "all", res, initiatedBy);
                         return { ...res, aggregator: "snoonu", branchId: branchKey || "all" };
                     }
                     const stubRes = await syncSnoonuItemAvailability({
@@ -1182,8 +1194,8 @@ async function handleEvaluateKitchenThrottling(request) {
 
     const syncTasks = allConfigs.map(async (config) => {
         const orderApi = config.orderApiConfig || {};
-        if (!orderApi.enabled && !config.isActive) return null;
-        const vendorId = orderApi.branchStoreIds?.[branchId] || orderApi.storeId;
+        if (orderApi.enabled !== true) return null;
+        const vendorId = resolveStoreIdForBranch(orderApi, [branchId]);
         if (!vendorId) return null;
         const aggSource = (config.sourceKey || config.id || "").toLowerCase().trim();
 

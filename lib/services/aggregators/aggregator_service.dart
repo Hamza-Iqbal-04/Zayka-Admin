@@ -304,6 +304,18 @@ class AggregatorApiConfig {
   final String webhookUrl;
   final String authMode;
   final String apiProfile;
+  final String authHeaderMode;
+  final String defaultBranchId;
+  final String authPath;
+  final String ordersPath;
+  final String statusPath;
+  final String acceptMethod;
+  final bool? hasApiKey;
+  final bool? hasApiSecret;
+  final bool? hasWebhookSecret;
+  final int? lastIngestedCount;
+  final int? consecutiveErrors;
+  final DateTime? lastSuccessAt;
 
   const AggregatorApiConfig({
     required this.enabled,
@@ -323,6 +335,18 @@ class AggregatorApiConfig {
     this.webhookUrl = '',
     this.authMode = '',
     this.apiProfile = '',
+    this.authHeaderMode = '',
+    this.defaultBranchId = '',
+    this.authPath = '',
+    this.ordersPath = '',
+    this.statusPath = '',
+    this.acceptMethod = '',
+    this.hasApiKey,
+    this.hasApiSecret,
+    this.hasWebhookSecret,
+    this.lastIngestedCount,
+    this.consecutiveErrors,
+    this.lastSuccessAt,
   });
 
   factory AggregatorApiConfig.disabled() {
@@ -365,11 +389,27 @@ class AggregatorApiConfig {
       webhookUrl: _string(data['webhookUrl']),
       authMode: _string(data['authMode']),
       apiProfile: _string(data['apiProfile']),
+      authHeaderMode: _string(data['authHeaderMode']),
+      defaultBranchId: _string(data['defaultBranchId']),
+      authPath: _string(data['authPath']),
+      ordersPath: _string(data['ordersPath']),
+      statusPath: _string(data['statusPath']),
+      acceptMethod: _string(data['acceptMethod']),
+      hasApiKey: data['hasApiKey'] is bool ? data['hasApiKey'] as bool : null,
+      hasApiSecret: data['hasApiSecret'] is bool ? data['hasApiSecret'] as bool : null,
+      hasWebhookSecret: data['hasWebhookSecret'] is bool ? data['hasWebhookSecret'] as bool : null,
+      lastIngestedCount: data['lastIngestedCount'] is num ? (data['lastIngestedCount'] as num).toInt() : null,
+      consecutiveErrors: data['consecutiveErrors'] is num ? (data['consecutiveErrors'] as num).toInt() : null,
+      lastSuccessAt: _date(data['lastSuccessAt']),
     );
   }
 
+  bool get hasAnyStoreId =>
+      storeId.trim().isNotEmpty ||
+      branchStoreIds.values.any((v) => v.trim().isNotEmpty);
+
   bool get isConfigured =>
-      apiKey.isNotEmpty && storeId.isNotEmpty;
+      (apiKey.isNotEmpty || hasApiKey == true) && hasAnyStoreId;
 
   bool get hasError => connectionStatus == statusError;
 
@@ -392,9 +432,15 @@ class AggregatorApiConfig {
       )..removeWhere((_, storeId) => storeId.isEmpty),
       'webhookSecret': webhookSecret.trim(),
       'webhookUrl': webhookUrl.trim(),
-      if (authMode.trim().isNotEmpty) 'authMode': authMode.trim(),
-      if (apiProfile.trim().isNotEmpty) 'apiProfile': apiProfile.trim(),
-      // lastPolledAt and lastError are written by Cloud Functions, not the client
+      'authMode': authMode.trim(),
+      'apiProfile': apiProfile.trim(),
+      'authHeaderMode': authHeaderMode.trim(),
+      'defaultBranchId': defaultBranchId.trim(),
+      'authPath': authPath.trim(),
+      'ordersPath': ordersPath.trim(),
+      'statusPath': statusPath.trim(),
+      'acceptMethod': acceptMethod.trim(),
+      // Health fields (lastPolledAt, lastError, lastSuccessAt, etc.) are written by Cloud Functions
     };
   }
 
@@ -416,6 +462,18 @@ class AggregatorApiConfig {
     String? webhookUrl,
     String? authMode,
     String? apiProfile,
+    String? authHeaderMode,
+    String? defaultBranchId,
+    String? authPath,
+    String? ordersPath,
+    String? statusPath,
+    String? acceptMethod,
+    bool? hasApiKey,
+    bool? hasApiSecret,
+    bool? hasWebhookSecret,
+    int? lastIngestedCount,
+    int? consecutiveErrors,
+    DateTime? lastSuccessAt,
   }) {
     return AggregatorApiConfig(
       enabled: enabled ?? this.enabled,
@@ -436,6 +494,18 @@ class AggregatorApiConfig {
       webhookUrl: webhookUrl ?? this.webhookUrl,
       authMode: authMode ?? this.authMode,
       apiProfile: apiProfile ?? this.apiProfile,
+      authHeaderMode: authHeaderMode ?? this.authHeaderMode,
+      defaultBranchId: defaultBranchId ?? this.defaultBranchId,
+      authPath: authPath ?? this.authPath,
+      ordersPath: ordersPath ?? this.ordersPath,
+      statusPath: statusPath ?? this.statusPath,
+      acceptMethod: acceptMethod ?? this.acceptMethod,
+      hasApiKey: hasApiKey ?? this.hasApiKey,
+      hasApiSecret: hasApiSecret ?? this.hasApiSecret,
+      hasWebhookSecret: hasWebhookSecret ?? this.hasWebhookSecret,
+      lastIngestedCount: lastIngestedCount ?? this.lastIngestedCount,
+      consecutiveErrors: consecutiveErrors ?? this.consecutiveErrors,
+      lastSuccessAt: lastSuccessAt ?? this.lastSuccessAt,
     );
   }
 }

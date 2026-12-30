@@ -79,14 +79,6 @@ function extractCustomer(orderData) {
     };
 }
 
-function parseValidCoord(val) {
-    if (val === undefined || val === null || val === "") return "";
-    const n = typeof val === "number" ? val : parseFloat(cleanString(val));
-    if (!Number.isFinite(n) || n === 0) return "";
-    if (n < -90 || n > 90) return "";
-    return String(n);
-}
-
 function extractCoordinates(address, orderData) {
     const location = orderData?.location && typeof orderData.location === "object"
         ? orderData.location

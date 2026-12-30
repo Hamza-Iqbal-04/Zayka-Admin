@@ -114,6 +114,26 @@ test("buildKeetaCatalogPayload formats SPU/SKU items with keeta channel price ov
     assert.equal(result.items[0].skuId, "item_mojito");
     assert.equal(result.items[0].price, 14.0);
     assert.equal(result.items[0].status, "available");
+
+    const soldOutSync = buildKeetaCatalogPayload(
+        [{ id: "item_off", name: "Sold Out Tea", price: 10.0, isAvailable: true, channelAvailability: { keeta: false } }],
+        categories,
+        "branch_1",
+        { includeDisabledForSync: true }
+    );
+    assert.equal(soldOutSync.totalItems, 1);
+    assert.equal(soldOutSync.items[0].status, "sold_out");
+});
+
+test("buildSnoonuCatalogPayload supports includeDisabledForSync to mark items unavailable", () => {
+    const syncRes = buildSnoonuCatalogPayload(
+        [{ id: "item_sn_off", name: "Off Dish", price: 18, isAvailable: true, channelAvailability: { snoonu: false } }],
+        [],
+        "branch_1",
+        { includeDisabledForSync: true }
+    );
+    assert.equal(syncRes.totalItems, 1);
+    assert.equal(syncRes.items[0].is_available, false);
 });
 
 test("mapTalabatOrder extracts discountAmount and discountFundedBy", () => {
