@@ -3272,10 +3272,6 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                           SwitchListTile(
                               title: Text('Active'),
                               value: _isActive,
-                              thumbColor: WidgetStateProperty.resolveWith((s) =>
-                                  s.contains(WidgetState.selected)
-                                      ? Theme.of(context).colorScheme.primary
-                                      : null),
                               contentPadding: EdgeInsets.zero,
                               onChanged: (v) => setState(() => _isActive = v)),
                         ],
@@ -3851,10 +3847,6 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                         scale: 0.8,
                         child: Switch(
                           value: !isOff,
-                          thumbColor: WidgetStateProperty.resolveWith((s) =>
-                              s.contains(WidgetState.selected)
-                                  ? Theme.of(context).colorScheme.primary
-                                  : null),
                           onChanged: (v) => setState(() {
                             _daySchedule[dow]!['isOff'] = !v;
                           }),
@@ -4252,10 +4244,6 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
                     SwitchListTile(
                         title: Text('Day Off'),
                         value: _isOff,
-                        thumbColor: WidgetStateProperty.resolveWith((s) =>
-                            s.contains(WidgetState.selected)
-                                ? Theme.of(context).colorScheme.primary
-                                : null),
                         contentPadding: EdgeInsets.zero,
                         onChanged: (v) => setState(() => _isOff = v)),
                     if (!_isOff) ...[

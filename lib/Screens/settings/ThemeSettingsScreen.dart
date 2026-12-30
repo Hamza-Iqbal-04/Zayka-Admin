@@ -491,7 +491,6 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
               contentPadding: EdgeInsets.zero,
               value: isAuto,
               onChanged: themeService.setAutoDisplayScale,
-              activeColor: primaryColor,
               title: Text(
                 'Auto display size',
                 style: TextStyle(

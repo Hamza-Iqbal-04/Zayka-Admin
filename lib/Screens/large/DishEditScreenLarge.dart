@@ -3790,7 +3790,6 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
         title: Text(title, style: const TextStyle(fontWeight: FontWeight.w500)),
         value: value,
         onChanged: onChanged,
-        activeColor: _primary,
       ),
     );
   }
@@ -4187,7 +4186,6 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                 const SizedBox(width: 6),
                 Switch.adaptive(
                   value: isEnabled,
-                  activeColor: _primary,
                   onChanged: (val) {
                     setState(() {
                       _channelAvailability[channelKey] = val;

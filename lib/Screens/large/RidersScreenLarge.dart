@@ -3425,10 +3425,6 @@ class _DriverDialogState extends State<_DriverDialog> {
                                   style: TextStyle(
                                       color: theme.textTheme.bodyLarge?.color)),
                               value: _isActive,
-                              thumbColor: WidgetStateProperty.resolveWith((s) =>
-                                  s.contains(WidgetState.selected)
-                                      ? Theme.of(context).colorScheme.primary
-                                      : null),
                               onChanged: (v) => setState(() => _isActive = v),
                             ),
                             const Divider(height: 1),
@@ -3456,10 +3452,6 @@ class _DriverDialogState extends State<_DriverDialog> {
                                             ?.withOpacity(0.5),
                                         fontSize: 12)),
                                 value: lockedByOrder ? false : _isAvailable,
-                                thumbColor: WidgetStateProperty.resolveWith(
-                                    (s) => s.contains(WidgetState.selected)
-                                        ? Theme.of(context).colorScheme.primary
-                                        : null),
                                 onChanged: lockedByOrder
                                     ? null
                                     : (v) => setState(() => _isAvailable = v),
