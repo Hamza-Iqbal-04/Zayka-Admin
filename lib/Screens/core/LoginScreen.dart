@@ -643,16 +643,69 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         ),
         const SizedBox(height: 12),
-        PosTouchNumpad(
-          controller: _pinController,
-          allowDecimal: false,
-          maxLength: 6,
-          replaceDefaultZero: false,
-          hideDotInIntMode: true,
-          compact: compactHeight,
-          onChanged: (_) => setState(() => _errorMessage = null),
-          onSubmit: _isLoading ? null : _loginWithPin,
-          submitLabel: _isLoading ? 'Signing In...' : 'Sign In',
+        IgnorePointer(
+          ignoring: _isLoading,
+          child: Opacity(
+            opacity: _isLoading ? 0.55 : 1.0,
+            child: PosTouchNumpad(
+              controller: _pinController,
+              allowDecimal: false,
+              maxLength: 6,
+              replaceDefaultZero: false,
+              hideDotInIntMode: true,
+              compact: compactHeight,
+              onChanged: (_) => setState(() => _errorMessage = null),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: compactHeight ? 46 : 52,
+          child: ElevatedButton(
+            key: const ValueKey('pin-login-submit-btn'),
+            onPressed: _isLoading ? null : _loginWithPin,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: colors.primary,
+              foregroundColor: colors.onPrimary,
+              disabledBackgroundColor: colors.primary.withValues(alpha: 0.72),
+              disabledForegroundColor: colors.onPrimary,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              elevation: _isLoading ? 0 : 2,
+            ),
+            child: _isLoading
+                ? Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          color: colors.onPrimary,
+                          strokeWidth: 2.2,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        'Signing in...',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: colors.onPrimary,
+                        ),
+                      ),
+                    ],
+                  )
+                : Text(
+                    'Sign In',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: colors.onPrimary,
+                    ),
+                  ),
+          ),
         ),
       ],
     );
