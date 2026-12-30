@@ -16,6 +16,7 @@ import '../../Models/inventory/supplier.dart';
 import '../../Models/inventory/supplier_item_price.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/currency_formatter.dart';
+import '../../utils/display_name_formatter.dart';
 import '../../utils/unit_utils.dart';
 
 class CreatePurchaseOrderScreen extends StatefulWidget {
@@ -2535,7 +2536,10 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
             'notes': _notesCtrl.text.trim(),
           },
           userId: userScope.userIdentifier,
-          userName: userScope.userEmail,
+          userName: DisplayNameFormatter.preferName(
+            displayName: userScope.displayName,
+            email: userScope.userEmail,
+          ),
         );
         if (mounted) {
           Navigator.pop(context);
@@ -2698,7 +2702,10 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
             'notes': _notesCtrl.text.trim(),
           },
           userId: userScope.userIdentifier,
-          userName: userScope.userEmail,
+          userName: DisplayNameFormatter.preferName(
+            displayName: userScope.displayName,
+            email: userScope.userEmail,
+          ),
         );
       } else {
         final isRequest = status.startsWith('request_');
@@ -2716,7 +2723,12 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
             'isPurchaseRequest': isRequest,
             if (isRequest) 'requestStatus': 'pending',
             if (isRequest) 'requestedById': userScope.userIdentifier,
-            if (isRequest) 'requestedBy': userScope.userEmail,
+            if (isRequest)
+              'requestedBy': DisplayNameFormatter.preferName(
+                displayName: userScope.displayName,
+                email: userScope.userEmail,
+              ),
+            if (isRequest) 'requestedByEmail': userScope.userEmail,
             if (isRequest) 'requestedAt': Timestamp.fromDate(DateTime.now()),
             'orderDate': Timestamp.fromDate(_orderDate),
             'expectedDeliveryDate': _expectedDate != null
@@ -2726,7 +2738,10 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
             'notes': _notesCtrl.text.trim(),
           },
           userId: userScope.userIdentifier,
-          userName: userScope.userEmail,
+          userName: DisplayNameFormatter.preferName(
+            displayName: userScope.displayName,
+            email: userScope.userEmail,
+          ),
         );
       }
       if (mounted) {

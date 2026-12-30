@@ -7,6 +7,7 @@ import 'package:pdf/widgets.dart' as pw;
 import '../../constants.dart';
 import '../../Models/pos/cash_denomination_breakdown.dart';
 import '../../utils/currency_formatter.dart';
+import '../../utils/display_name_formatter.dart';
 import '../../Widgets/PrintingService.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../services/print/printer_config_service.dart';
@@ -444,8 +445,19 @@ class ZReportService {
         paidIns > 0.009 ? paidIns : (m.totalPaidIns > 0 ? m.totalPaidIns : session.totalPaidIns);
     final effectiveCashRefunds = m.effectiveCashRefunds;
     final effectiveNonCashRefunds = m.totalNonCashRefunds;
-    final effectiveMod =
+    final rawMod =
         managerPinApprovedBy ?? session.modApprovedBy ?? session.overriddenBy;
+    final effectiveMod = (rawMod != null && rawMod.trim().isNotEmpty)
+        ? DisplayNameFormatter.fromEmailOrName(rawMod)
+        : null;
+    final openedByDisplay = DisplayNameFormatter.fromEmailOrName(
+      session.openedBy,
+      fallback: 'Staff',
+    );
+    final closedByDisplay = DisplayNameFormatter.fromEmailOrName(
+      closedBy,
+      fallback: 'Staff',
+    );
     final effectiveMovements = cashMovements ?? m.cashMovements;
     final effectiveCompany = (companyName?.trim().isNotEmpty == true)
         ? companyName!.trim()
@@ -523,7 +535,7 @@ class ZReportService {
             ),
           ),
           divider(),
-          row('Opened By:', session.openedBy),
+          row('Opened By:', openedByDisplay),
           row('Opened At:', DateFormat('dd/MM/yyyy HH:mm').format(openedAt)),
           if (effectiveOpenPack.isNotEmpty)
             row('Pack No:', effectiveOpenPack, bold: true),
@@ -566,7 +578,7 @@ class ZReportService {
                         pw.SizedBox(height: 2),
                         pw.Text('Cashier Signature', style: fontSmallBold),
                         pw.Text(
-                          session.openedBy,
+                          openedByDisplay,
                           style: fontSmall,
                           textAlign: pw.TextAlign.center,
                         ),
@@ -694,12 +706,12 @@ class ZReportService {
           ),
         ),
       divider(),
-      row('Opened By:', session.openedBy),
+      row('Opened By:', openedByDisplay),
       row('Opened At:', DateFormat('dd/MM/yyyy HH:mm').format(openedAt)),
       if (effectiveOpenPack.isNotEmpty)
         row('Open Pack No:', effectiveOpenPack),
       if (!isXReport) ...[
-        row('Closed By:', closedBy),
+        row('Closed By:', closedByDisplay),
         row('Closed At:', DateFormat('dd/MM/yyyy HH:mm').format(reportTime)),
         if (effectiveClosePack.isNotEmpty)
           row('Close Pack No:', effectiveClosePack),
@@ -946,7 +958,7 @@ class ZReportService {
                     pw.SizedBox(height: 2),
                     pw.Text('Cashier Signature', style: fontSmallBold),
                     pw.Text(
-                      isXReport ? session.openedBy : closedBy,
+                      isXReport ? openedByDisplay : closedByDisplay,
                       style: fontSmall,
                       textAlign: pw.TextAlign.center,
                     ),

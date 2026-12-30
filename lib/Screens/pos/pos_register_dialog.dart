@@ -24,6 +24,7 @@ import '../../services/pos/z_report_service.dart';
 import '../../services/print/printer_config_service.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/currency_formatter.dart';
+import '../../utils/display_name_formatter.dart';
 import 'components/cash_denomination_counter.dart';
 import 'force_clear_pin_dialog.dart';
 
@@ -452,7 +453,10 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                           flex: 5,
                           child: AppFormReadonlyTile(
                             label: 'Cashier',
-                            value: widget.userEmail,
+                            value: DisplayNameFormatter.fromEmailOrName(
+            widget.userEmail,
+            fallback: 'Staff',
+          ),
                             icon: Icons.person_outline,
                           ),
                         ),
@@ -1577,7 +1581,10 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
               Expanded(
                 child: AppFormReadonlyTile(
                   label: 'Cashier',
-                  value: widget.userEmail,
+                  value: DisplayNameFormatter.fromEmailOrName(
+            widget.userEmail,
+            fallback: 'Staff',
+          ),
                   icon: Icons.person_outline,
                 ),
               ),

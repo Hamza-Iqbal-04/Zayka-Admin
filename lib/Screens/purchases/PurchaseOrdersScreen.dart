@@ -7,6 +7,7 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/Permissions.dart';
 import '../../Widgets/qore_shimmer.dart';
 import '../../utils/currency_formatter.dart';
+import '../../utils/display_name_formatter.dart';
 import '../../main.dart';
 import '../../services/inventory/purchase_order_service.dart';
 import '../../services/inventory/purchase_order_email_service.dart';
@@ -476,7 +477,10 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
       final newId = await _service.duplicateAsDraft(
         po.id,
         userId: userScope.userIdentifier,
-        userName: userScope.userEmail,
+        userName: DisplayNameFormatter.preferName(
+          displayName: userScope.displayName,
+          email: userScope.userEmail,
+        ),
       );
       _showSnackBar('Purchase Order duplicated as draft', backgroundColor: Colors.green);
       final duplicatedPo = await _service.getPurchaseOrder(newId);
@@ -735,9 +739,12 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
         return Column(
           children: requests.map((request) {
             final summary = _requestVendorSummary(request);
-            final requestedBy = request.createdBy.isEmpty
-                ? request.requestedBy
-                : request.createdBy;
+            final requestedBy = DisplayNameFormatter.fromEmailOrName(
+              request.createdBy.isEmpty
+                  ? request.requestedBy
+                  : request.createdBy,
+              fallback: 'Staff',
+            );
             final vendorLabel = summary.vendorCount > 1
                 ? '${summary.vendorCount} vendors'
                 : request.supplierName;
@@ -893,9 +900,12 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
       builder: (dialogContext) {
         final colors = dialogContext.appColors;
         final summary = _requestVendorSummary(request);
-        final requestedBy = request.requestedBy.isNotEmpty
-            ? request.requestedBy
-            : (request.createdBy.isEmpty ? 'Staff' : request.createdBy);
+        final requestedBy = DisplayNameFormatter.fromEmailOrName(
+          request.requestedBy.isNotEmpty
+              ? request.requestedBy
+              : request.createdBy,
+          fallback: 'Staff',
+        );
         return Dialog(
           insetPadding:
               const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
@@ -995,7 +1005,13 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                         title: 'Request Details',
                         rows: [
                           ['Requested By', requestedBy],
-                          ['Created By', request.createdBy],
+                          [
+                            'Created By',
+                            DisplayNameFormatter.fromEmailOrName(
+                              request.createdBy,
+                              fallback: '-',
+                            )
+                          ],
                           ['Created At', _formatDateTime(request.createdAt)],
                           [
                             'Expected Date',
@@ -1464,7 +1480,10 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
       final generatedPurchaseOrderIds = await _service.approvePurchaseRequest(
         id: request.id,
         userId: userScope.userIdentifier,
-        userName: userScope.userEmail,
+        userName: DisplayNameFormatter.preferName(
+          displayName: userScope.displayName,
+          email: userScope.userEmail,
+        ),
       );
       final createdCount = generatedPurchaseOrderIds.isEmpty
           ? 'queued'
@@ -1518,7 +1537,10 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
       await _service.rejectPurchaseRequest(
         id: request.id,
         userId: userScope.userIdentifier,
-        userName: userScope.userEmail,
+        userName: DisplayNameFormatter.preferName(
+          displayName: userScope.displayName,
+          email: userScope.userEmail,
+        ),
         reason: reason,
       );
       _showSnackBar('Purchase request rejected', backgroundColor: Colors.orange);
@@ -1553,7 +1575,10 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
       await _service.deletePurchaseOrder(
           id: po.id,
           userId: userScope.userIdentifier,
-          userName: userScope.userEmail);
+          userName: DisplayNameFormatter.preferName(
+            displayName: userScope.displayName,
+            email: userScope.userEmail,
+          ));
       _showSnackBar('Order deleted', backgroundColor: Colors.green);
     } catch (e) {
       _showSnackBar(_friendlyError(e, 'Could not delete purchase order.'));

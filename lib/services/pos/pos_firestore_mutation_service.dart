@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../utils/app_logger.dart';
+import '../../utils/display_name_formatter.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../constants.dart';
 import 'pos_direct_write_guard.dart';
@@ -47,11 +48,8 @@ class ManagerPinApproval {
   String get displayLabel {
     final cleanName = (name ?? '').trim();
     final cleanEmail = (email ?? '').trim();
-    if (cleanName.isNotEmpty && cleanEmail.isNotEmpty) {
-      return '$cleanName ($cleanEmail)';
-    }
-    if (cleanName.isNotEmpty) return cleanName;
-    if (cleanEmail.isNotEmpty) return cleanEmail;
+    if (cleanName.isNotEmpty) return DisplayNameFormatter.fromEmailOrName(cleanName);
+    if (cleanEmail.isNotEmpty) return DisplayNameFormatter.fromEmailOrName(cleanEmail);
     return 'Verified MOD (PIN)';
   }
 

@@ -14,6 +14,7 @@ import '../../services/inventory/purchase_order_service.dart';
 import '../../services/ingredients/ingredient_service.dart';
 import '../../Widgets/BarcodeScannerListener.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../utils/display_name_formatter.dart';
 
 class ReceivePurchaseOrderScreen extends StatefulWidget {
   final Map<String, dynamic> purchaseOrder;
@@ -1692,7 +1693,10 @@ class _ReceivePurchaseOrderScreenState
     }
     final user = context.read<UserScopeService>();
     final userId = user.userIdentifier;
-    final userName = user.userEmail;
+    final userName = DisplayNameFormatter.preferName(
+      displayName: user.displayName,
+      email: user.userEmail,
+    );
     setState(() => _isSaving = true);
     try {
       final now = DateTime.now();
