@@ -1025,7 +1025,7 @@ class CustomerKioskService {
       await _db.doc(path).set({
         ...settings.toMap(),
         'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      }, SetOptions(merge: true)).timeout(const Duration(seconds: 15));
     } catch (e) {
       debugPrint('⚠️ CustomerKioskService.saveSettings error: $e');
       rethrow;

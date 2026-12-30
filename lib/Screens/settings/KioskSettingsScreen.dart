@@ -23,6 +23,7 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
   String _selectedBranchId = ''; // empty string = Global default
   bool _isLoading = true;
   bool _isSaving = false;
+  String? _loadError;
 
   // Form Controllers
   final TextEditingController _welcomeTitleCtrl = TextEditingController();
@@ -57,7 +58,7 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
     super.initState();
     try {
       final scope = context.read<UserScopeService>();
-      _isSuperAdminScope = scope.isSuperAdmin;
+      _isSuperAdminScope = scope.isSuperAdmin || scope.isDevAdmin;
       _assignedBranchIds = scope.branchIds;
       if (!_isSuperAdminScope && _assignedBranchIds.isNotEmpty) {
         _selectedBranchId = _assignedBranchIds.first;
@@ -84,35 +85,48 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
 
   void _loadSettingsForBranch(String branchId) {
     _settingsSub?.cancel();
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
 
     _settingsSub = CustomerKioskService.instance
         .watchSettings(branchId: branchId.isEmpty ? null : branchId)
-        .listen((s) {
-      if (!mounted) return;
-      setState(() {
-        _loadedSettings = s;
-        _kioskEnabled = s.kioskEnabled;
-        _isOutOfService = s.isOutOfService;
-        _welcomeTitleCtrl.text = s.welcomeTitle;
-        _welcomeTitleArCtrl.text = s.welcomeTitleAr;
-        _welcomeSubtitleCtrl.text = s.welcomeSubtitle;
-        _welcomeSubtitleArCtrl.text = s.welcomeSubtitleAr;
-        _outOfServiceMsgCtrl.text = s.outOfServiceMessage;
-        _outOfServiceMsgArCtrl.text = s.outOfServiceMessageAr;
-        _timeoutCtrl.text = s.inactivityTimeoutSeconds.toString();
-        _warningCtrl.text = s.inactivityWarningSeconds.toString();
-        _taxPercentCtrl.text = s.taxPercent.toString();
-        _managerPinCtrl.text = '';
-        _enablePayHere = s.enablePayHere;
-        _enablePayAtCounter = s.enablePayAtCounter;
-        _requireTableNumber = s.requireTableNumberForDineIn;
-        _allowAccessibility = s.allowAccessibilityMode;
-        _allowTakeaway = s.supportsTakeaway;
-        _allowDineIn = s.supportsDineIn;
-        _isLoading = false;
-      });
-    });
+        .listen(
+      (s) {
+        if (!mounted) return;
+        setState(() {
+          _loadedSettings = s;
+          _kioskEnabled = s.kioskEnabled;
+          _isOutOfService = s.isOutOfService;
+          _welcomeTitleCtrl.text = s.welcomeTitle;
+          _welcomeTitleArCtrl.text = s.welcomeTitleAr;
+          _welcomeSubtitleCtrl.text = s.welcomeSubtitle;
+          _welcomeSubtitleArCtrl.text = s.welcomeSubtitleAr;
+          _outOfServiceMsgCtrl.text = s.outOfServiceMessage;
+          _outOfServiceMsgArCtrl.text = s.outOfServiceMessageAr;
+          _timeoutCtrl.text = s.inactivityTimeoutSeconds.toString();
+          _warningCtrl.text = s.inactivityWarningSeconds.toString();
+          _taxPercentCtrl.text = s.taxPercent.toString();
+          _managerPinCtrl.text = '';
+          _enablePayHere = s.enablePayHere;
+          _enablePayAtCounter = s.enablePayAtCounter;
+          _requireTableNumber = s.requireTableNumberForDineIn;
+          _allowAccessibility = s.allowAccessibilityMode;
+          _allowTakeaway = s.supportsTakeaway;
+          _allowDineIn = s.supportsDineIn;
+          _loadError = null;
+          _isLoading = false;
+        });
+      },
+      onError: (Object error) {
+        if (!mounted) return;
+        setState(() {
+          _loadError = error.toString();
+          _isLoading = false;
+        });
+      },
+    );
   }
 
   Future<void> _save() async {
@@ -184,7 +198,7 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: const Text('Could not save settings. Please try again.'),
+          content: Text('Could not save kiosk settings: $e'),
           backgroundColor: const Color(0xFFDC2626),
         ),
       );
@@ -202,7 +216,32 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
       backgroundColor: Colors.transparent,
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : SingleChildScrollView(
+          : _loadError != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.cloud_off_rounded,
+                            size: 40, color: Color(0xFFDC2626)),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Could not load kiosk settings from Firebase:\n$_loadError',
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 12),
+                        ElevatedButton.icon(
+                          onPressed: () =>
+                              _loadSettingsForBranch(_selectedBranchId),
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                          label: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : SingleChildScrollView(
               padding: const EdgeInsets.all(24),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -465,7 +504,8 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
           title: const Text('Kiosk Enabled', style: TextStyle(fontWeight: FontWeight.w700)),
           subtitle: const Text('Master switch for the customer self-service kiosk system'),
           value: _kioskEnabled,
-          activeColor: const Color(0xFFFFBC0D),
+          activeThumbColor: Colors.white,
+          activeTrackColor: const Color(0xFFFFBC0D),
           onChanged: (val) => setState(() => _kioskEnabled = val),
         ),
         const Divider(height: 1),
@@ -474,7 +514,8 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
               style: TextStyle(fontWeight: FontWeight.w700, color: Color(0xFFDC2626))),
           subtitle: const Text('Displays out-of-service screen and blocks customer orders'),
           value: _isOutOfService,
-          activeColor: const Color(0xFFDC2626),
+          activeThumbColor: Colors.white,
+          activeTrackColor: const Color(0xFFDC2626),
           onChanged: (val) => setState(() => _isOutOfService = val),
         ),
         const SizedBox(height: 14),
@@ -541,7 +582,8 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
             'Automatically optional for branches set to Food Court / Counter or Hybrid in POS Order Settings.',
           ),
           value: _requireTableNumber,
-          activeColor: const Color(0xFFFFBC0D),
+          activeThumbColor: Colors.white,
+          activeTrackColor: const Color(0xFFFFBC0D),
           onChanged: (val) => setState(() => _requireTableNumber = val),
         ),
         SwitchListTile(
@@ -549,7 +591,8 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
               style: TextStyle(fontWeight: FontWeight.w700)),
           subtitle: const Text('Shows wheelchair reach button to lower on-screen buttons'),
           value: _allowAccessibility,
-          activeColor: const Color(0xFFFFBC0D),
+          activeThumbColor: Colors.white,
+          activeTrackColor: const Color(0xFFFFBC0D),
           onChanged: (val) => setState(() => _allowAccessibility = val),
         ),
         const Divider(height: 1),
@@ -559,7 +602,8 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
           subtitle: const Text(
               'Requires a connected EFTPOS terminal. Leave off to use the Pay at Cashier flow.'),
           value: _enablePayHere,
-          activeColor: const Color(0xFFFFBC0D),
+          activeThumbColor: Colors.white,
+          activeTrackColor: const Color(0xFFFFBC0D),
           onChanged: (val) => setState(() => _enablePayHere = val),
         ),
         SwitchListTile(
@@ -568,7 +612,8 @@ class _KioskSettingsScreenState extends State<KioskSettingsScreen> {
           subtitle: const Text(
               'Order is saved as pending; customer pays at cashier, gets receipt, and order moves to preparing.'),
           value: _enablePayAtCounter,
-          activeColor: const Color(0xFFFFBC0D),
+          activeThumbColor: Colors.white,
+          activeTrackColor: const Color(0xFFFFBC0D),
           onChanged: (val) => setState(() => _enablePayAtCounter = val),
         ),
         const SizedBox(height: 12),

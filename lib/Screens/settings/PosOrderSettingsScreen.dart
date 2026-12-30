@@ -4,12 +4,14 @@
 // - Dine-In service mode (table_service | counter_service | hybrid)
 // - Optional Buzzer / Table-Tent # field for counter-service dine-in
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../constants.dart';
 import '../../main.dart';
 import '../../services/pos/pos_order_settings_service.dart';
 import '../../theme/app_theme_tokens.dart';
@@ -41,31 +43,47 @@ class _PosOrderSettingsScreenState extends State<PosOrderSettingsScreen> {
       PosAutoAcceptConfig.defaultShowPagerFieldInCounterMode;
   bool _dirty = false;
   bool _isSaving = false;
+  bool _isRefreshing = false;
   String? _statusMessage;
   bool _isSuperAdmin = false;
   List<String> _assignedBranchIds = const [];
+  bool _didInitScope = false;
 
   @override
   void initState() {
     super.initState();
-    try {
-      final scope = context.read<UserScopeService>();
-      _isSuperAdmin = scope.isSuperAdmin || scope.isDevAdmin;
-      _assignedBranchIds = scope.branchIds
-          .map((e) => e.trim())
-          .where((e) => e.isNotEmpty)
-          .toList(growable: false);
-      if (!_isSuperAdmin && _assignedBranchIds.isNotEmpty) {
-        _selectedBranchId = _assignedBranchIds.first;
-      }
-      if (_assignedBranchIds.isNotEmpty) {
-        context.read<BranchFilterService>().loadBranchNames(_assignedBranchIds);
-      }
-    } catch (_) {}
-
     _service.addListener(_onServiceUpdated);
     _syncFormFromService(force: true);
     _service.ensureLoaded();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    try {
+      final scope = context.read<UserScopeService>();
+      final nextIsSuper = scope.isSuperAdmin || scope.isDevAdmin;
+      final nextAssigned = scope.branchIds
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList(growable: false);
+      final changed = nextIsSuper != _isSuperAdmin ||
+          nextAssigned.join('|') != _assignedBranchIds.join('|');
+      _isSuperAdmin = nextIsSuper;
+      _assignedBranchIds = nextAssigned;
+      if (!_didInitScope || changed) {
+        _didInitScope = true;
+        if (!_isSuperAdmin &&
+            _selectedBranchId.isEmpty &&
+            _assignedBranchIds.isNotEmpty) {
+          _selectedBranchId = _assignedBranchIds.first;
+          _syncFormFromService(force: true);
+        }
+        if (_assignedBranchIds.isNotEmpty) {
+          context.read<BranchFilterService>().loadBranchNames(_assignedBranchIds);
+        }
+      }
+    } catch (_) {}
   }
 
   @override
@@ -122,6 +140,101 @@ class _PosOrderSettingsScreenState extends State<PosOrderSettingsScreen> {
     return parsed;
   }
 
+  String _resolveActor() {
+    final scope = context.read<UserScopeService>();
+    return scope.userEmail.isNotEmpty
+        ? scope.userEmail
+        : (scope.userIdentifier.isNotEmpty ? scope.userIdentifier : 'admin');
+  }
+
+  Future<void> _refreshFromServer() async {
+    if (_isRefreshing) return;
+    setState(() => _isRefreshing = true);
+    try {
+      await _service.refreshFromServer();
+      if (!mounted) return;
+      _syncFormFromService(force: true);
+      setState(() {
+        _statusMessage = 'Synced latest settings from Firebase.';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      showAppErrorDialog(context, e, title: 'Sync Failed');
+    } finally {
+      if (mounted) setState(() => _isRefreshing = false);
+    }
+  }
+
+  Future<void> _applyGlobalToAllBranches() async {
+    int effectiveSeconds = _autoAcceptSeconds;
+    if (_autoAcceptEnabled) {
+      final custom = _validatedCustomSeconds();
+      if (custom == null) {
+        showAppErrorDialog(
+          context,
+          Exception(
+            'Enter a valid auto-accept delay between '
+            '${PosAutoAcceptConfig.minSeconds} and '
+            '${PosAutoAcceptConfig.maxSeconds} seconds.',
+          ),
+          title: 'Invalid Delay',
+        );
+        return;
+      }
+      effectiveSeconds = custom;
+    }
+
+    final overrides = _service.overriddenBranchIds;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Apply to All Branches?'),
+        content: Text(
+          overrides.isEmpty
+              ? 'Save these settings as the Global Default for every branch?'
+              : 'This will save these settings as Global Default and clear custom overrides on ${overrides.length} branch(es) (${overrides.join(', ')}) so every branch uses them immediately.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Apply to All'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _isSaving = true;
+      _statusMessage = null;
+    });
+    try {
+      await _service.saveGlobalAndApplyToAllBranches(
+        autoAcceptEnabled: _autoAcceptEnabled,
+        autoAcceptSeconds: effectiveSeconds,
+        dineInServiceMode: _dineInServiceMode,
+        showPagerFieldInCounterMode: _showPagerFieldInCounterMode,
+        updatedBy: _resolveActor(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _autoAcceptSeconds = effectiveSeconds;
+        _customSecondsCtrl.text = effectiveSeconds.toString();
+        _dirty = false;
+        _statusMessage = 'Saved to Firebase and applied to ALL branches.';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      showAppErrorDialog(context, e, title: 'Save Failed');
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
   Future<void> _save() async {
     int effectiveSeconds = _autoAcceptSeconds;
     if (_autoAcceptEnabled) {
@@ -146,17 +259,13 @@ class _PosOrderSettingsScreenState extends State<PosOrderSettingsScreen> {
       _statusMessage = null;
     });
     try {
-      final scope = context.read<UserScopeService>();
-      final actor = scope.userEmail.isNotEmpty
-          ? scope.userEmail
-          : (scope.userIdentifier.isNotEmpty ? scope.userIdentifier : 'admin');
       await _service.saveConfig(
         branchId: _selectedBranchId.isEmpty ? null : _selectedBranchId,
         autoAcceptEnabled: _autoAcceptEnabled,
         autoAcceptSeconds: effectiveSeconds,
         dineInServiceMode: _dineInServiceMode,
         showPagerFieldInCounterMode: _showPagerFieldInCounterMode,
-        updatedBy: actor,
+        updatedBy: _resolveActor(),
       );
       if (!mounted) return;
       setState(() {
@@ -164,8 +273,8 @@ class _PosOrderSettingsScreenState extends State<PosOrderSettingsScreen> {
         _customSecondsCtrl.text = effectiveSeconds.toString();
         _dirty = false;
         _statusMessage = _selectedBranchId.isEmpty
-            ? 'Global POS order setting saved.'
-            : 'Branch override saved.';
+            ? 'Global POS order setting saved to Firebase.'
+            : 'Branch override saved to Firebase.';
       });
     } catch (e) {
       if (!mounted) return;
@@ -222,8 +331,27 @@ class _PosOrderSettingsScreenState extends State<PosOrderSettingsScreen> {
     final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
     final branchFilter = context.watch<BranchFilterService>();
+    // Reactively stay in sync with UserScopeService branch updates
+    try {
+      final scope = context.watch<UserScopeService>();
+      final nextSuper = scope.isSuperAdmin || scope.isDevAdmin;
+      final nextAssigned = scope.branchIds
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList(growable: false);
+      _isSuperAdmin = nextSuper;
+      _assignedBranchIds = nextAssigned;
+      if (!_isSuperAdmin &&
+          _selectedBranchId.isEmpty &&
+          _assignedBranchIds.isNotEmpty) {
+        _selectedBranchId = _assignedBranchIds.first;
+      }
+    } catch (_) {}
     final hasOverride = _selectedBranchId.isNotEmpty &&
         _service.hasBranchOverride(_selectedBranchId);
+    final overriddenBranches = _service.overriddenBranchIds;
+    final syncError = _service.lastSyncError;
+    final isSynced = _service.isSynced;
 
     final body = SingleChildScrollView(
       padding: const EdgeInsets.all(24),
@@ -255,6 +383,63 @@ class _PosOrderSettingsScreenState extends State<PosOrderSettingsScreen> {
                           color: colors.textPrimary,
                         ),
                       ),
+                      const SizedBox(width: 10),
+                      InkWell(
+                        onTap: _isRefreshing ? null : _refreshFromServer,
+                        borderRadius: BorderRadius.circular(20),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: (syncError != null
+                                    ? const Color(0xFFEF4444)
+                                    : (isSynced
+                                        ? const Color(0xFF10B981)
+                                        : const Color(0xFFF59E0B)))
+                                .withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                syncError != null
+                                    ? Icons.cloud_off_rounded
+                                    : (isSynced
+                                        ? Icons.cloud_done_rounded
+                                        : Icons.sync_rounded),
+                                size: 13,
+                                color: syncError != null
+                                    ? const Color(0xFFDC2626)
+                                    : (isSynced
+                                        ? const Color(0xFF059669)
+                                        : const Color(0xFFD97706)),
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                _isRefreshing
+                                    ? 'Syncing...'
+                                    : (syncError != null
+                                        ? 'Sync error (tap to retry)'
+                                        : (isSynced
+                                            ? 'Synced with Firebase'
+                                            : 'Connecting...')),
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: syncError != null
+                                      ? const Color(0xFFDC2626)
+                                      : (isSynced
+                                          ? const Color(0xFF059669)
+                                          : const Color(0xFFD97706)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                       const Spacer(),
                       if (_selectedBranchId.isNotEmpty)
                         Container(
@@ -281,43 +466,135 @@ class _PosOrderSettingsScreenState extends State<PosOrderSettingsScreen> {
                     ],
                   ),
                   const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    value: (_selectedBranchId.isEmpty && _isSuperAdmin) ||
-                            _assignedBranchIds.contains(_selectedBranchId)
-                        ? _selectedBranchId
-                        : (_isSuperAdmin
-                            ? ''
-                            : (_assignedBranchIds.isNotEmpty
-                                ? _assignedBranchIds.first
-                                : '')),
-                    decoration: InputDecoration(
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
+                  if (_isSuperAdmin)
+                    StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                      stream: FirebaseFirestore.instance
+                          .collection(AppConstants.collectionBranch)
+                          .snapshots(),
+                      builder: (context, snap) {
+                        final branchMap = <String, String>{
+                          for (final id in _assignedBranchIds)
+                            id: branchFilter.getBranchName(id),
+                        };
+                        for (final doc in snap.data?.docs ?? const []) {
+                          final data = doc.data();
+                          final name = data['name']?.toString().trim();
+                          branchMap[doc.id] =
+                              (name != null && name.isNotEmpty) ? name : doc.id;
+                        }
+                        final sortedIds = branchMap.keys.toList()..sort();
+                        final validSelected = (_selectedBranchId.isEmpty ||
+                                sortedIds.contains(_selectedBranchId))
+                            ? _selectedBranchId
+                            : '';
+                        return DropdownButtonFormField<String>(
+                          value: validSelected,
+                          decoration: InputDecoration(
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
+                            ),
+                          ),
+                          items: [
+                            const DropdownMenuItem<String>(
+                              value: '',
+                              child: Text('Global Default (All Branches)'),
+                            ),
+                            ...sortedIds.map(
+                              (id) => DropdownMenuItem<String>(
+                                value: id,
+                                child: Text(
+                                  overriddenBranches.contains(id)
+                                      ? '${branchMap[id]} (Override)'
+                                      : branchMap[id]!,
+                                ),
+                              ),
+                            ),
+                          ],
+                          onChanged: (value) {
+                            if (value == null || value == _selectedBranchId) {
+                              return;
+                            }
+                            _selectedBranchId = value;
+                            _syncFormFromService(force: true);
+                          },
+                        );
+                      },
+                    )
+                  else
+                    DropdownButtonFormField<String>(
+                      value: _assignedBranchIds.contains(_selectedBranchId)
+                          ? _selectedBranchId
+                          : (_assignedBranchIds.isNotEmpty
+                              ? _assignedBranchIds.first
+                              : null),
+                      decoration: InputDecoration(
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
                       ),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
+                      items: _assignedBranchIds
+                          .map(
+                            (id) => DropdownMenuItem<String>(
+                              value: id,
+                              child: Text(branchFilter.getBranchName(id)),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (value) {
+                        if (value == null || value == _selectedBranchId) return;
+                        _selectedBranchId = value;
+                        _syncFormFromService(force: true);
+                      },
+                    ),
+                  if (_selectedBranchId.isEmpty &&
+                      _isSuperAdmin &&
+                      overriddenBranches.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF59E0B).withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color:
+                              const Color(0xFFF59E0B).withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.warning_amber_rounded,
+                            size: 18,
+                            color: Color(0xFFD97706),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '${overriddenBranches.length} branch(es) have custom overrides (${overriddenBranches.map(branchFilter.getBranchName).join(', ')}) and will ignore Global edits unless cleared.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.textPrimary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          TextButton(
+                            onPressed:
+                                _isSaving ? null : _applyGlobalToAllBranches,
+                            child: const Text('Apply to All'),
+                          ),
+                        ],
                       ),
                     ),
-                    items: [
-                      if (_isSuperAdmin)
-                        const DropdownMenuItem<String>(
-                          value: '',
-                          child: Text('Global Default (All Branches)'),
-                        ),
-                      ..._assignedBranchIds.map(
-                        (id) => DropdownMenuItem<String>(
-                          value: id,
-                          child: Text(branchFilter.getBranchName(id)),
-                        ),
-                      ),
-                    ],
-                    onChanged: (value) {
-                      if (value == null || value == _selectedBranchId) return;
-                      _selectedBranchId = value;
-                      _syncFormFromService(force: true);
-                    },
-                  ),
+                  ],
                   if (hasOverride) ...[
                     const SizedBox(height: 8),
                     Align(
@@ -390,7 +667,6 @@ class _PosOrderSettingsScreenState extends State<PosOrderSettingsScreen> {
                       const SizedBox(width: 8),
                       Switch(
                         value: _autoAcceptEnabled,
-                        activeColor: primary,
                         onChanged: (val) {
                           setState(() {
                             _autoAcceptEnabled = val;
@@ -874,7 +1150,6 @@ class _PosOrderSettingsScreenState extends State<PosOrderSettingsScreen> {
                           ),
                           Switch(
                             value: _showPagerFieldInCounterMode,
-                            activeColor: primary,
                             onChanged: (val) {
                               setState(() {
                                 _showPagerFieldInCounterMode = val;

@@ -1,8 +1,8 @@
 {
-  "buildId": "20261226195120",
+  "buildId": "20261229163907",
   "version": "1.2.1+1",
-  "publishedAt": "2026-12-26T19:51:20.500Z",
-  "minSupportedBuildId": "20261226195120",
+  "publishedAt": "2026-12-29T16:39:07.737Z",
+  "minSupportedBuildId": "20261229163907",
   "updateMode": "defer_until_safe_checkpoint",
-  "message": "Update Admin favicon/PWA icons to Chowking logo"
+  "message": "Fix branch-wide settings persistence (POS order, dine-in, printer workflows, kiosk)"
 }

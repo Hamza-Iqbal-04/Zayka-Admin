@@ -4,6 +4,7 @@ import 'package:mdd/services/pos/pos_direct_write_guard.dart';
 import 'package:mdd/services/pos/pos_firestore_mutation_service.dart';
 import 'package:mdd/services/pos/pos_order_lifecycle.dart';
 import 'package:mdd/services/pos/pos_order_settings_service.dart';
+import 'package:mdd/services/print/printer_config_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -102,6 +103,82 @@ void main() {
       expect(
         service.resolveForBranch('AutoAccept_Only_Branch').autoAcceptEnabled,
         isFalse,
+      );
+      expect(
+        service.overriddenBranchIds,
+        ['Abu_Sidra_Mall', 'AutoAccept_Only_Branch', 'Cafe_Branch'],
+      );
+    });
+
+    test('resetForLogout clears overrides, sync status, and watching flag', () {
+      final service = PosOrderSettingsService.instance;
+      service.applyConfigForTest({
+        'posAutoAcceptEnabled': false,
+        'posAutoAcceptSeconds': 90,
+        'dineInServiceMode': 'counter_service',
+        'branchOverrides': {
+          'Abu_Sidra_Mall': {
+            'posAutoAcceptSeconds': 45,
+          },
+        },
+      });
+      expect(service.overriddenBranchIds, ['Abu_Sidra_Mall']);
+
+      service.resetForLogout();
+
+      expect(service.overriddenBranchIds, isEmpty);
+      expect(service.isWatching, isFalse);
+      expect(service.isSynced, isFalse);
+      expect(service.lastSyncError, isNull);
+      expect(
+        service.resolveForBranch('Abu_Sidra_Mall').autoAcceptSeconds,
+        PosAutoAcceptConfig.defaultSeconds,
+      );
+      expect(
+        service.resolveDineInServiceMode('Abu_Sidra_Mall'),
+        DineInServiceMode.tableService,
+      );
+    });
+
+    test('PrinterConfigService workflow branch binding and logout reset work safely', () {
+      final printer = PrinterConfigService.instance;
+      printer.bindWorkflowBranch('Abu_Sidra_Mall');
+      expect(printer.workflowBranchId, 'Abu_Sidra_Mall');
+      printer.resetWorkflowSyncForLogout();
+      expect(printer.workflowBranchId, isNull);
+      expect(printer.isWorkflowSynced, isFalse);
+      expect(printer.workflowLastSyncError, isNull);
+    });
+
+    test('partial override keeps fallback inheritance cleanly', () {
+      final service = PosOrderSettingsService.instance;
+      service.applyConfigForTest({
+        'posAutoAcceptEnabled': true,
+        'posAutoAcceptSeconds': 60,
+        'dineInServiceMode': 'hybrid',
+        'branchOverrides': {
+          'Al_Khor': {
+            'posAutoAcceptSeconds': 15,
+          },
+        },
+      });
+      expect(service.resolveForBranch('Al_Khor').autoAcceptSeconds, 15);
+      expect(service.resolveDineInServiceMode('Al_Khor'), DineInServiceMode.hybrid);
+
+      service.applyConfigForTest({
+        'posAutoAcceptEnabled': true,
+        'posAutoAcceptSeconds': 60,
+        'dineInServiceMode': 'counter_service',
+        'branchOverrides': {
+          'Al_Khor': {
+            'posAutoAcceptSeconds': 15,
+          },
+        },
+      });
+      expect(service.resolveForBranch('Al_Khor').autoAcceptSeconds, 15);
+      expect(
+        service.resolveDineInServiceMode('Al_Khor'),
+        DineInServiceMode.counterService,
       );
     });
   });

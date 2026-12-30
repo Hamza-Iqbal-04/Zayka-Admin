@@ -215,6 +215,7 @@ class _PosScreenState extends State<PosScreen> {
     ).allowsOperational(featureService);
     final globalBranchId = _resolveActiveBranchId(userScope, branchFilter);
     final isSingleBranch = globalBranchId != null;
+    PrinterConfigService.instance.bindWorkflowBranch(globalBranchId);
 
     // S1 FIX: Safely synchronize _viewMode when feature flags or branch dine-in mode change
     final showDelivery = _isPosSubFeatureEnabled('delivery_orders');

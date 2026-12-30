@@ -216,7 +216,9 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     if ((isAdmin || userScope.role == 'branch_admin') && allowed('tables')) {
       sections.add('tables');
     }
-    if (isAdmin || userScope.role == 'branch_admin') {
+    if (isAdmin ||
+        userScope.role.toLowerCase().contains('branch') ||
+        userScope.role.toLowerCase() == 'manager') {
       sections.add('pos_order_settings');
     }
     if (isAdmin) {

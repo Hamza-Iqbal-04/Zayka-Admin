@@ -9,6 +9,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -267,16 +268,30 @@ class PosOrderSettingsService extends ChangeNotifier {
   static const String settingsCollection = 'settings';
   static const String posConfigDocId = 'pos_config';
   static const String _cacheKey = 'pos_auto_accept_config_v1';
+  static const Duration _writeTimeout = Duration(seconds: 15);
+  static const Duration _retryDelay = Duration(seconds: 5);
 
   PosAutoAcceptConfig _globalConfig = PosAutoAcceptConfig.defaults;
   Map<String, PosAutoAcceptConfig> _branchOverrides = const {};
+  Map<String, Map<String, dynamic>> _rawBranchOverrides = const {};
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _sub;
+  StreamSubscription<User?>? _authSub;
+  Timer? _retryTimer;
   bool _cacheLoaded = false;
   bool _watching = false;
+  bool _authBound = false;
+  DateTime? _lastSyncedAt;
+  String? _lastSyncError;
 
   PosAutoAcceptConfig get globalConfig => _globalConfig;
   Map<String, PosAutoAcceptConfig> get branchOverrides =>
       Map.unmodifiable(_branchOverrides);
+  List<String> get overriddenBranchIds =>
+      _branchOverrides.keys.toList(growable: false)..sort();
+  DateTime? get lastSyncedAt => _lastSyncedAt;
+  String? get lastSyncError => _lastSyncError;
+  bool get isWatching => _watching;
+  bool get isSynced => _lastSyncedAt != null && _lastSyncError == null;
 
   /// Returns true if [branchId] has its own explicit override stored.
   bool hasBranchOverride(String? branchId) {
@@ -325,24 +340,109 @@ class PosOrderSettingsService extends ChangeNotifier {
 
   @visibleForTesting
   void resetForTest() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _sub?.cancel();
+    _sub = null;
+    _watching = false;
     _globalConfig = PosAutoAcceptConfig.defaults;
     _branchOverrides = const {};
+    _rawBranchOverrides = const {};
+    _lastSyncedAt = null;
+    _lastSyncError = null;
     notifyListeners();
   }
 
-  /// Loads offline cache (once) and starts a live Firestore listener.
-  /// Safe to call repeatedly and safe in headless tests where Firebase isn't initialized.
+  /// Stops active Firestore listeners and clears in-memory state on sign-out.
+  /// Keeps the auth listener attached so signing back in resumes live sync.
+  void resetForLogout() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _sub?.cancel();
+    _sub = null;
+    _watching = false;
+    _globalConfig = PosAutoAcceptConfig.defaults;
+    _branchOverrides = const {};
+    _rawBranchOverrides = const {};
+    _lastSyncedAt = null;
+    _lastSyncError = null;
+    notifyListeners();
+  }
+
+  /// Loads offline cache (once), binds auth state changes, and starts a live
+  /// Firestore listener once a user is authenticated. Safe to call repeatedly
+  /// and safe in headless tests where Firebase isn't initialized.
   Future<void> ensureLoaded() async {
     if (!_cacheLoaded) {
       _cacheLoaded = true;
       await _loadFromCache();
     }
-    if (_watching) return;
     if (Firebase.apps.isEmpty) return;
+    _bindAuthListener();
+    final hasUser = _hasAuthenticatedUser();
+    if (!hasUser) {
+      return;
+    }
+    if (_watching && _sub != null) return;
     _startWatching();
   }
 
+  bool _hasAuthenticatedUser() {
+    try {
+      return FirebaseAuth.instance.currentUser != null;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _bindAuthListener() {
+    if (_authBound) return;
+    _authBound = true;
+    try {
+      _authSub = FirebaseAuth.instance.authStateChanges().listen((user) {
+        if (user == null) {
+          resetForLogout();
+        } else {
+          if (!_watching || _sub == null) {
+            _startWatching();
+          }
+        }
+      });
+    } catch (e) {
+      _authBound = false;
+      debugPrint('PosOrderSettingsService auth listener skipped: $e');
+    }
+  }
+
+  /// Forces an immediate server fetch and ensures the live listener is active.
+  Future<void> refreshFromServer() async {
+    if (Firebase.apps.isEmpty) return;
+    if (!_hasAuthenticatedUser()) return;
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection(settingsCollection)
+          .doc(posConfigDocId)
+          .get(const GetOptions(source: Source.server))
+          .timeout(_writeTimeout);
+      _lastSyncedAt = DateTime.now();
+      _lastSyncError = null;
+      _applyDocData(snap.data());
+      unawaited(_saveToCache());
+      if (!_watching || _sub == null) {
+        _startWatching();
+      }
+    } catch (e) {
+      _lastSyncError = e.toString();
+      notifyListeners();
+      rethrow;
+    }
+  }
+
   void _startWatching() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _sub?.cancel();
+    _sub = null;
     _watching = true;
     try {
       _sub = FirebaseFirestore.instance
@@ -351,15 +451,33 @@ class PosOrderSettingsService extends ChangeNotifier {
           .snapshots()
           .listen(
         (snap) {
+          _lastSyncedAt = DateTime.now();
+          _lastSyncError = null;
           _applyDocData(snap.data());
           unawaited(_saveToCache());
         },
         onError: (Object error) {
           debugPrint('PosOrderSettingsService snapshot error: $error');
+          _sub?.cancel();
+          _sub = null;
+          _watching = false;
+          _lastSyncError = error.toString();
+          notifyListeners();
+          if (_hasAuthenticatedUser()) {
+            _retryTimer?.cancel();
+            _retryTimer = Timer(_retryDelay, () {
+              if (_hasAuthenticatedUser() && !_watching) {
+                _startWatching();
+              }
+            });
+          }
         },
       );
     } catch (e) {
+      _sub = null;
       _watching = false;
+      _lastSyncError = e.toString();
+      notifyListeners();
       debugPrint('PosOrderSettingsService failed to start watch: $e');
     }
   }
@@ -367,19 +485,23 @@ class PosOrderSettingsService extends ChangeNotifier {
   void _applyDocData(Map<String, dynamic>? data) {
     final nextGlobal = PosAutoAcceptConfig.fromMap(data);
     final nextOverrides = <String, PosAutoAcceptConfig>{};
+    final nextRawOverrides = <String, Map<String, dynamic>>{};
     final rawOverrides = data?['branchOverrides'];
     if (rawOverrides is Map) {
       rawOverrides.forEach((key, value) {
         final branchId = key?.toString().trim() ?? '';
         if (branchId.isEmpty || value is! Map) return;
+        final mapped = Map<String, dynamic>.from(value);
+        nextRawOverrides[branchId] = mapped;
         nextOverrides[branchId] = PosAutoAcceptConfig.fromMap(
-          Map<String, dynamic>.from(value),
+          mapped,
           isBranchOverride: true,
           fallback: nextGlobal,
         );
       });
     }
     _globalConfig = nextGlobal;
+    _rawBranchOverrides = nextRawOverrides;
     _branchOverrides = nextOverrides;
     notifyListeners();
   }
@@ -458,8 +580,8 @@ class PosOrderSettingsService extends ChangeNotifier {
         'showPagerFieldInCounterMode': effectiveShowPager,
         'updatedAt': FieldValue.serverTimestamp(),
         'updatedBy': updatedBy.trim(),
-      }, SetOptions(merge: true));
-      _globalConfig = PosAutoAcceptConfig(
+      }, SetOptions(merge: true)).timeout(_writeTimeout);
+      final nextGlobal = PosAutoAcceptConfig(
         autoAcceptEnabled: autoAcceptEnabled,
         autoAcceptSeconds: clampedSeconds,
         dineInServiceMode: effectiveMode,
@@ -467,8 +589,21 @@ class PosOrderSettingsService extends ChangeNotifier {
         updatedAt: DateTime.now(),
         updatedBy: updatedBy.trim(),
       );
+      _globalConfig = nextGlobal;
       // Re-apply fallback inheritance for partial branch overrides in memory.
-      // (Firestore listener will also refresh shortly.)
+      if (_rawBranchOverrides.isNotEmpty) {
+        final recomputed = <String, PosAutoAcceptConfig>{};
+        _rawBranchOverrides.forEach((id, rawMap) {
+          recomputed[id] = PosAutoAcceptConfig.fromMap(
+            rawMap,
+            isBranchOverride: true,
+            fallback: nextGlobal,
+          );
+        });
+        _branchOverrides = recomputed;
+      }
+      _lastSyncedAt = DateTime.now();
+      _lastSyncError = null;
     } else {
       final overrideMap = <String, dynamic>{
         'posAutoAcceptEnabled': autoAcceptEnabled,
@@ -484,7 +619,11 @@ class PosOrderSettingsService extends ChangeNotifier {
         },
         'updatedAt': FieldValue.serverTimestamp(),
         'updatedBy': updatedBy.trim(),
-      }, SetOptions(merge: true));
+      }, SetOptions(merge: true)).timeout(_writeTimeout);
+      _rawBranchOverrides = {
+        ..._rawBranchOverrides,
+        cleanBranchId: overrideMap,
+      };
       _branchOverrides = {
         ..._branchOverrides,
         cleanBranchId: PosAutoAcceptConfig(
@@ -497,8 +636,49 @@ class PosOrderSettingsService extends ChangeNotifier {
           updatedBy: updatedBy.trim(),
         ),
       };
+      _lastSyncedAt = DateTime.now();
+      _lastSyncError = null;
     }
 
+    await _saveToCache();
+    notifyListeners();
+  }
+
+  /// Saves Global Default AND clears all per-branch overrides so every branch
+  /// immediately uses these exact settings.
+  Future<void> saveGlobalAndApplyToAllBranches({
+    required bool autoAcceptEnabled,
+    required int autoAcceptSeconds,
+    required DineInServiceMode dineInServiceMode,
+    required bool showPagerFieldInCounterMode,
+    required String updatedBy,
+  }) async {
+    final clampedSeconds = PosAutoAcceptConfig.clampSeconds(autoAcceptSeconds);
+    final docRef = FirebaseFirestore.instance
+        .collection(settingsCollection)
+        .doc(posConfigDocId);
+    await docRef.set({
+      'posAutoAcceptEnabled': autoAcceptEnabled,
+      'posAutoAcceptSeconds': clampedSeconds,
+      'dineInServiceMode': dineInServiceMode.wireValue,
+      'showPagerFieldInCounterMode': showPagerFieldInCounterMode,
+      'branchOverrides': FieldValue.delete(),
+      'updatedAt': FieldValue.serverTimestamp(),
+      'updatedBy': updatedBy.trim(),
+    }, SetOptions(merge: true)).timeout(_writeTimeout);
+
+    _globalConfig = PosAutoAcceptConfig(
+      autoAcceptEnabled: autoAcceptEnabled,
+      autoAcceptSeconds: clampedSeconds,
+      dineInServiceMode: dineInServiceMode,
+      showPagerFieldInCounterMode: showPagerFieldInCounterMode,
+      updatedAt: DateTime.now(),
+      updatedBy: updatedBy.trim(),
+    );
+    _rawBranchOverrides = const {};
+    _branchOverrides = const {};
+    _lastSyncedAt = DateTime.now();
+    _lastSyncError = null;
     await _saveToCache();
     notifyListeners();
   }
@@ -519,18 +699,26 @@ class PosOrderSettingsService extends ChangeNotifier {
       },
       'updatedAt': FieldValue.serverTimestamp(),
       'updatedBy': updatedBy.trim(),
-    }, SetOptions(merge: true));
+    }, SetOptions(merge: true)).timeout(_writeTimeout);
     final next = Map<String, PosAutoAcceptConfig>.from(_branchOverrides);
     next.remove(cleanBranchId);
+    final nextRaw = Map<String, Map<String, dynamic>>.from(_rawBranchOverrides);
+    nextRaw.remove(cleanBranchId);
     _branchOverrides = next;
+    _rawBranchOverrides = nextRaw;
+    _lastSyncedAt = DateTime.now();
+    _lastSyncError = null;
     await _saveToCache();
     notifyListeners();
   }
 
   @override
   void dispose() {
+    _retryTimer?.cancel();
     _sub?.cancel();
+    _authSub?.cancel();
     _watching = false;
+    _authBound = false;
     super.dispose();
   }
 }

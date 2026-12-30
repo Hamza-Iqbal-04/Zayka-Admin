@@ -20,7 +20,9 @@ import 'notification.dart';
 import '../services/core/critical_modal_service.dart';
 import '../services/core/session_expiry_service.dart';
 import '../services/inventory/ck_alert_service.dart';
+import '../services/pos/pos_order_settings_service.dart';
 import '../services/pos/pos_service.dart';
+import '../services/print/printer_config_service.dart';
 
 // Auth Service
 class AuthService {
@@ -563,6 +565,18 @@ class AuthService {
     }
 
     try {
+      PosOrderSettingsService.instance.resetForLogout();
+    } catch (e) {
+      debugPrint('⚠️ Logout cleanup skipped POS order settings: $e');
+    }
+
+    try {
+      PrinterConfigService.instance.resetWorkflowSyncForLogout();
+    } catch (e) {
+      debugPrint('⚠️ Logout cleanup skipped printer workflow sync: $e');
+    }
+
+    try {
       context.read<BranchFilterService>().reset();
     } catch (e) {
       debugPrint('⚠️ Logout cleanup skipped branch filter: $e');
@@ -884,6 +898,8 @@ class _AuthWrapperState extends State<AuthWrapper> with WidgetsBindingObserver {
               context.read<CKAlertService>().stopListening();
               context.read<BranchFilterService>().reset();
               context.read<PosService>().reset();
+              PosOrderSettingsService.instance.resetForLogout();
+              PrinterConfigService.instance.resetWorkflowSyncForLogout();
             });
           }
           return _faded(
