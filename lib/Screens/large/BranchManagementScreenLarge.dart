@@ -789,7 +789,8 @@ class _BranchManagementScreenLargeState
                 onChanged: _statusUpdatingBranchIds.contains(doc.id)
                     ? null
                     : (val) => _toggleBranchStatus(doc.id, val),
-                activeColor: Colors.green,
+                activeThumbColor: Colors.white,
+                activeTrackColor: Colors.green,
                 inactiveThumbColor: Colors.red,
               ),
             ),
@@ -1059,7 +1060,8 @@ class _BranchManagementScreenLargeState
                   onChanged: _statusUpdatingBranchIds.contains(doc.id)
                     ? null
                     : (val) => _toggleBranchStatus(doc.id, val),
-                  activeColor: Colors.green,
+                  activeThumbColor: Colors.white,
+                  activeTrackColor: Colors.green,
                   inactiveThumbColor: Colors.red,
                 ),
               ],

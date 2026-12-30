@@ -2559,7 +2559,6 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
               subtitle: const Text('Provision delivery rider management and Sendit integration for this client.'),
               value: _enableRiders,
               onChanged: (val) => _updateState(() => _enableRiders = val),
-              activeColor: colors.primary,
             ),
           ),
         const SizedBox(height: 16),

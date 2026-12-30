@@ -816,7 +816,6 @@ class _CreateBackupDialogState extends State<_CreateBackupDialog> {
               Switch(
                 value: _useEncryption,
                 onChanged: (v) => setState(() => _useEncryption = v),
-                activeColor: colors.primary,
               ),
             ],
           ),

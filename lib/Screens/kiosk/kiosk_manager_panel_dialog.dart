@@ -452,7 +452,8 @@ class _KioskManagerPanelDialogState extends State<KioskManagerPanelDialog> {
                     ),
                     Switch(
                       value: !kiosk.isOutOfService,
-                      activeColor: const Color(0xFF16A34A),
+                      activeThumbColor: Colors.white,
+                      activeTrackColor: const Color(0xFF16A34A),
                       onChanged: (val) async {
                         final outOfService = !val;
                         final sm = ScaffoldMessenger.of(context);

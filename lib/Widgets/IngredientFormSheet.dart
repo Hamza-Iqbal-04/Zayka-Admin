@@ -879,7 +879,6 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                             fontWeight: FontWeight.w600,
                             color: context.appColors.textPrimary)),
                     value: _isActive,
-                    activeColor: Theme.of(context).colorScheme.primary,
                     onChanged: (v) => setState(() => _isActive = v),
                   ),
 
@@ -944,7 +943,6 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                               : Colors.grey.shade600),
                     ),
                     value: _isGlobal,
-                    activeColor: Theme.of(context).colorScheme.primary,
                     onChanged: (v) => setState(() => _isGlobal = v),
                   ),
                 ),
@@ -1289,7 +1287,6 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                   subtitle: Text('Requires expiration tracking (FIFO)',
                       style: TextStyle(color: context.appColors.textSecondary)),
                   value: _isPerishable,
-                  activeColor: Theme.of(context).colorScheme.primary,
                   onChanged: (v) {
                     setState(() {
                       _isPerishable = v;

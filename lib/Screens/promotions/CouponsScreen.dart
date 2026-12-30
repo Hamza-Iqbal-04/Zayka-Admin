@@ -1430,7 +1430,6 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
             ),
             value: _isActive,
             onChanged: (v) => setState(() => _isActive = v),
-            activeColor: colorScheme.primary,
           ),
         ),
         const SizedBox(height: 24),

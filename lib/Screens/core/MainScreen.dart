@@ -5861,7 +5861,8 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
                               value: isOpen,
                               onChanged: (val) =>
                                   _toggleBranch(branch['id'], val),
-                              activeColor: Colors.green,
+                              activeThumbColor: Colors.white,
+                              activeTrackColor: Colors.green,
                               inactiveThumbColor: Colors.red,
                             ),
                     ),

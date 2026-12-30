@@ -512,7 +512,6 @@ class _RiderAssignmentSettingsScreenState
               'When enabled, delivery orders automatically initiate nearby rider searching upon reaching the trigger stage.',
               style: TextStyle(color: colors.textMuted, fontSize: 13),
             ),
-            activeColor: colors.primary,
             contentPadding:
                 const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
           ),
@@ -581,7 +580,6 @@ class _RiderAssignmentSettingsScreenState
               'If auto-assignment exhausts max rider attempts or fails to find a rider, mark order status as "Needs Rider Assignment" for manual dispatch.',
               style: TextStyle(color: colors.textMuted, fontSize: 13),
             ),
-            activeColor: colors.primary,
             contentPadding:
                 const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
           ),
@@ -869,7 +867,6 @@ class _RiderAssignmentSettingsScreenState
               'Prioritize external 3PL rider dispatch API over in-house rider pool for delivery orders.',
               style: TextStyle(color: colors.textMuted, fontSize: 13),
             ),
-            activeColor: colors.primary,
             contentPadding:
                 const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
           ),

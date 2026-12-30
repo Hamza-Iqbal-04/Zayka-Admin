@@ -879,7 +879,6 @@ class _SubmitLeaveFormState extends State<SubmitLeaveForm> {
                           onChanged: _leaveType == LeaveType.unpaid
                               ? null
                               : (v) => setState(() => _isPaid = v),
-                          activeColor: primary,
                         ),
                       ],
                     ),

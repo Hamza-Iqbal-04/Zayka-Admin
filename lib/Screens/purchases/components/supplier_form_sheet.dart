@@ -332,7 +332,6 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
                   ),
                   value: _isActive,
                   onChanged: (val) => setState(() => _isActive = val),
-                  activeColor: colors.primary,
                 ),
                 const SizedBox(height: 32),
                 SizedBox(

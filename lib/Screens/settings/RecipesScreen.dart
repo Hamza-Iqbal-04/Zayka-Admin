@@ -2696,7 +2696,6 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
                   style: TextStyle(fontSize: 11.5, color: colors.textMuted),
                 ),
                 value: _isGlobal,
-                activeColor: colors.primary,
                 onChanged: (v) => setState(() => _isGlobal = v),
               ),
               if (widget.existing != null) ...[
@@ -2716,7 +2715,6 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
                     style: TextStyle(fontSize: 11.5, color: colors.textMuted),
                   ),
                   value: _isActive,
-                  activeColor: colors.primary,
                   onChanged: (v) => setState(() => _isActive = v),
                 ),
               ],

@@ -1593,7 +1593,8 @@ class _ToggleRow extends StatelessWidget {
         final switchControl = Switch(
           value: value,
           onChanged: onChanged,
-          activeColor: color,
+          activeThumbColor: Colors.white,
+          activeTrackColor: color,
         );
 
         if (compact) {

@@ -415,7 +415,6 @@ class _ConfigTabState extends State<ConfigTab>
                   Switch(
                     value: _allowUnscheduled,
                     onChanged: (v) => setState(() => _allowUnscheduled = v),
-                    activeColor: primaryColor,
                   ),
                 ],
               ),

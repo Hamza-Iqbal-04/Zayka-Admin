@@ -1530,7 +1530,6 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                     title: const Text('Active Account'),
                     subtitle: const Text('Allow this user to sign in'),
                     value: _isActive,
-                    activeColor: Theme.of(context).colorScheme.primary,
                     contentPadding: EdgeInsets.zero,
                     onChanged: (val) => setState(() => _isActive = val),
                   ),

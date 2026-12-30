@@ -725,7 +725,8 @@ class _BulkUploadStudioDialogState extends State<_BulkUploadStudioDialog> {
                   Switch(
                     value: _overwriteExisting,
                     onChanged: (val) => setState(() => _overwriteExisting = val),
-                    activeColor: Colors.indigo,
+                    activeThumbColor: Colors.white,
+                    activeTrackColor: Colors.indigo,
                   ),
                 ],
               ),

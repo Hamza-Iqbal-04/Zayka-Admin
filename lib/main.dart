@@ -781,6 +781,26 @@ class MyApp extends StatelessWidget {
             textButtonTheme: TextButtonThemeData(
               style: TextButton.styleFrom(foregroundColor: primary),
             ),
+            switchTheme: SwitchThemeData(
+              thumbColor: WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.selected)) {
+                  return lightColors.onPrimary;
+                }
+                return lightColors.textMuted;
+              }),
+              trackColor: WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.selected)) {
+                  return primary;
+                }
+                return lightColors.surfaceSubtle;
+              }),
+              trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.selected)) {
+                  return primary;
+                }
+                return lightColors.border;
+              }),
+            ),
             inputDecorationTheme: InputDecorationTheme(
               filled: true,
               fillColor: lightColors.surface,

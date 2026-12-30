@@ -1460,7 +1460,6 @@ class _StocktakeScreenState extends State<StocktakeScreen>
           Switch(
             value: _blindCountMode,
             onChanged: (v) => setState(() => _blindCountMode = v),
-            activeColor: Theme.of(context).colorScheme.primary,
             materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
         ],

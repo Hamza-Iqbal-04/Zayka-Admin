@@ -1060,7 +1060,8 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                   children: [
                     Switch(
                       value: isAgent || isSilent,
-                      activeColor: accentColor,
+                      activeThumbColor: Colors.white,
+                      activeTrackColor: accentColor,
                       onChanged: isAgent
                           ? null
                           : (configuredUrl == null
@@ -1326,7 +1327,6 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.separateDrinksKot,
-            activeThumbColor: colors.primary,
             title: Text(
               'Separate Drinks / Beverages KOT',
               style: TextStyle(
@@ -1358,7 +1358,6 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.separateDessertsKot,
-            activeThumbColor: colors.primary,
             title: Text(
               'Separate Desserts KOT',
               style: TextStyle(
@@ -1392,7 +1391,6 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               value: printerService.combineDrinksAndDessertsKot,
-              activeThumbColor: colors.primary,
               title: Text(
                 'Combine Drinks & Desserts on one KOT',
                 style: TextStyle(
@@ -1570,7 +1568,6 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.autoPrintKotOnPosSubmit,
-            activeColor: colors.primary,
             title: Text(
               'Auto-print KOT on POS Submit (Optional)',
               style: TextStyle(
@@ -1593,7 +1590,6 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.alsoPrintKotAtPos,
-            activeColor: colors.primary,
             title: Text(
               'Also print KOT at POS',
               style: TextStyle(
@@ -1615,7 +1611,6 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.autoPrintKotOnAccept,
-            activeColor: colors.primary,
             title: Text(
               'Auto-print KOT on Online Order Accept',
               style: TextStyle(
@@ -1637,7 +1632,6 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.autoPrintReceiptOnPayment,
-            activeColor: colors.primary,
             title: Text(
               'Auto-print Receipt on POS Payment',
               style: TextStyle(
@@ -1659,7 +1653,6 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.autoPrintReceiptOnAccept,
-            activeColor: colors.primary,
             title: Text(
               'Auto-print Customer Receipt on Order Accept',
               style: TextStyle(
@@ -1846,7 +1839,6 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.autoKickDrawerOnPayment,
-            activeColor: colors.primary,
             title: Text(
               'Auto-open drawer on Cash Payment',
               style: TextStyle(
@@ -1869,7 +1861,6 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.autoKickDrawerOnRegister,
-            activeColor: colors.primary,
             title: Text(
               'Auto-open drawer on Register Open & Close',
               style: TextStyle(
@@ -1934,7 +1925,6 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.requireDrawerCloseBeforePayment,
-            activeColor: colors.primary,
             title: Text(
               'Require drawer closed before next payment',
               style: TextStyle(
@@ -2045,7 +2035,6 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               value: printerService.drawerSensorInvertPolarity,
-              activeColor: colors.primary,
               title: Text(
                 'Invert drawer sensor polarity',
                 style: TextStyle(
@@ -2252,7 +2241,6 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.vfdEnabled,
-            activeColor: colors.primary,
             title: Text(
               'Enable 2-Line VFD Customer Display',
               style: TextStyle(

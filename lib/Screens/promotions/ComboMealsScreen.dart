@@ -1903,7 +1903,6 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
                 size: 20,
               ),
             ),
-            activeColor: colorScheme.primary,
           ),
         ),
         const SizedBox(height: 20),
@@ -2186,7 +2185,6 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
                   ),
                 ),
                 value: _isLimitedTime,
-                activeColor: colorScheme.primary,
                 onChanged: (v) => setState(() => _isLimitedTime = v),
               ),
               if (_isLimitedTime)

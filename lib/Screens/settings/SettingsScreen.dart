@@ -1140,7 +1140,6 @@ class _NotificationSettingItem extends StatelessWidget {
       trailing: Switch(
         value: value,
         onChanged: onChanged,
-        activeColor: Theme.of(context).colorScheme.primary,
       ),
     );
   }
@@ -1538,7 +1537,8 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
                     : Switch(
                         value: _isOpen,
                         onChanged: _toggleStatus,
-                        activeColor: Colors.green,
+                        activeThumbColor: Colors.white,
+                        activeTrackColor: Colors.green,
                         inactiveThumbColor: Colors.red,
                       ),
               ],
