@@ -1,9 +1,13 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../constants.dart';
 import '../../services/print/printer_config_service.dart';
+import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/PrintingService.dart';
+import '../../main.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/responsive_helper.dart';
 import '../pos/components/cash_drawer_close_guard.dart';
@@ -30,11 +34,15 @@ class PrinterSettingsDialog extends StatefulWidget {
 class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
   bool _testingReceipt = false;
   bool _testingKitchen = false;
+  bool _testingDrinks = false;
+  bool _testingDesserts = false;
   bool _testingCashDrawer = false;
   bool _checkingDrawerStatus = false;
   CashDrawerStatusResult? _lastDrawerStatusResult;
   bool _testingVfd = false;
   bool _checkingAgent = false;
+  List<({String id, String name})> _menuCategories = const [];
+  bool _loadingCategories = false;
   late final TextEditingController _vfdWelcome1Controller;
   late final TextEditingController _vfdWelcome2Controller;
   late final TextEditingController _drawerHostController;
@@ -54,7 +62,44 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
       svc.refreshPrinters();
       svc.checkAgentHealth();
       svc.refreshSerialPorts();
+      try {
+        final filter = context.read<BranchFilterService>();
+        final scope = context.read<UserScopeService>();
+        final branchId = filter.effectiveSelectedBranchId(scope.branchIds);
+        svc.bindWorkflowBranch(branchId);
+      } catch (_) {
+        svc.ensureWorkflowSynced();
+      }
+      _loadMenuCategories();
     });
+  }
+
+  Future<void> _loadMenuCategories() async {
+    if (_loadingCategories) return;
+    setState(() => _loadingCategories = true);
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionMenuCategories)
+          .get()
+          .timeout(const Duration(seconds: 4));
+      final parsed = <({String id, String name})>[];
+      for (final doc in snap.docs) {
+        final name = (doc.data()['name'] ?? doc.data()['title'] ?? '')
+            .toString()
+            .trim();
+        if (name.isNotEmpty) {
+          parsed.add((id: doc.id, name: name));
+        }
+      }
+      parsed.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      if (mounted) {
+        setState(() => _menuCategories = parsed);
+      }
+    } catch (_) {
+      // Optional UI enhancement — auto-matching still works offline.
+    } finally {
+      if (mounted) setState(() => _loadingCategories = false);
+    }
   }
 
   @override
@@ -154,6 +199,72 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                         }
                       },
                     ),
+
+                    const SizedBox(height: 16),
+
+                    // KOT Station Splitting (Drinks / Beverages & Desserts)
+                    _buildKotStationSplittingSection(
+                        context, colors, printerService),
+
+                    if (printerService.separateDrinksKot) ...[
+                      const SizedBox(height: 16),
+                      _buildSlotSection(
+                        context: context,
+                        colors: colors,
+                        printerService: printerService,
+                        slot: PrinterSlot.drinks,
+                        title: 'Drinks / Beverages Printer',
+                        subtitle:
+                            'Separate ticket for drinks & beverages (or use Kitchen printer)',
+                        icon: Icons.local_bar_rounded,
+                        accentColor: const Color(0xFF0EA5E9),
+                        noneLabel: 'Same as Kitchen Printer (KOT)',
+                        isTesting: _testingDrinks,
+                        onTestPrint: () async {
+                          setState(() => _testingDrinks = true);
+                          try {
+                            await PrintingService.testPrint(
+                              context,
+                              PrinterSlot.drinks,
+                            );
+                          } finally {
+                            if (mounted) {
+                              setState(() => _testingDrinks = false);
+                            }
+                          }
+                        },
+                      ),
+                    ],
+
+                    if (printerService.separateDessertsKot) ...[
+                      const SizedBox(height: 16),
+                      _buildSlotSection(
+                        context: context,
+                        colors: colors,
+                        printerService: printerService,
+                        slot: PrinterSlot.desserts,
+                        title: 'Desserts Printer',
+                        subtitle:
+                            'Separate ticket for desserts (or use Kitchen printer)',
+                        icon: Icons.icecream_rounded,
+                        accentColor: const Color(0xFFEC4899),
+                        noneLabel: 'Same as Kitchen Printer (KOT)',
+                        isTesting: _testingDesserts,
+                        onTestPrint: () async {
+                          setState(() => _testingDesserts = true);
+                          try {
+                            await PrintingService.testPrint(
+                              context,
+                              PrinterSlot.desserts,
+                            );
+                          } finally {
+                            if (mounted) {
+                              setState(() => _testingDesserts = false);
+                            }
+                          }
+                        },
+                      ),
+                    ],
 
                     const SizedBox(height: 20),
 
@@ -578,6 +689,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
     required Color accentColor,
     required bool isTesting,
     required VoidCallback onTestPrint,
+    String? noneLabel,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final isAgent = printerService.isAgentConnected;
@@ -731,7 +843,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                             DropdownMenuItem<String?>(
                               value: null,
                               child: Text(
-                                'None (Browser Default)',
+                                noneLabel ?? 'None (Browser Default)',
                                 style: TextStyle(
                                     fontSize: 13,
                                     color: colors.textSecondary),
@@ -849,7 +961,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                             DropdownMenuItem<String?>(
                               value: null,
                               child: Text(
-                                'None (System Print Dialog Default)',
+                                noneLabel ?? 'None (System Print Dialog Default)',
                                 style: TextStyle(
                                     fontSize: 13,
                                     color: colors.textSecondary),
@@ -1144,6 +1256,183 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
     );
   }
 
+  Widget _buildKotStationSplittingSection(
+    BuildContext context,
+    AppThemeColors colors,
+    PrinterConfigService printerService,
+  ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      decoration: BoxDecoration(
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.03)
+            : Colors.black.withValues(alpha: 0.02),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.06),
+        ),
+      ),
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0EA5E9).withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  Icons.call_split_rounded,
+                  color: Color(0xFF0EA5E9),
+                  size: 18,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'KOT Station Splitting',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      'Print Drinks/Beverages and Desserts on separate KOT tickets with full table & customer details',
+                      style:
+                          TextStyle(fontSize: 12, color: colors.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: printerService.separateDrinksKot,
+            activeThumbColor: colors.primary,
+            title: Text(
+              'Separate Drinks / Beverages KOT',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: colors.textPrimary,
+              ),
+            ),
+            subtitle: Text(
+              'OFF by default. When ON, drinks print as a separate ticket after food (to the Drinks printer or Kitchen printer).',
+              style: TextStyle(fontSize: 11, color: colors.textSecondary),
+            ),
+            onChanged: (val) => printerService.setSeparateDrinksKot(val),
+          ),
+          if (printerService.separateDrinksKot &&
+              _menuCategories.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            _buildCategoryOverrideChips(
+              colors: colors,
+              label:
+                  'Drinks categories (optional — leave empty to auto-match):',
+              selectedIds: printerService.drinksCategoryIds,
+              otherStationIds: printerService.dessertsCategoryIds,
+              accentColor: const Color(0xFF0EA5E9),
+              onChanged: (ids) => printerService.setDrinksCategoryIds(ids),
+            ),
+          ],
+          const Divider(height: 16),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: printerService.separateDessertsKot,
+            activeThumbColor: colors.primary,
+            title: Text(
+              'Separate Desserts KOT',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: colors.textPrimary,
+              ),
+            ),
+            subtitle: Text(
+              'OFF by default. When ON, desserts print as a separate ticket after food (to the Desserts printer or Kitchen printer).',
+              style: TextStyle(fontSize: 11, color: colors.textSecondary),
+            ),
+            onChanged: (val) => printerService.setSeparateDessertsKot(val),
+          ),
+          if (printerService.separateDessertsKot &&
+              _menuCategories.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            _buildCategoryOverrideChips(
+              colors: colors,
+              label:
+                  'Desserts categories (optional — leave empty to auto-match):',
+              selectedIds: printerService.dessertsCategoryIds,
+              otherStationIds: printerService.drinksCategoryIds,
+              accentColor: const Color(0xFFEC4899),
+              onChanged: (ids) => printerService.setDessertsCategoryIds(ids),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCategoryOverrideChips({
+    required AppThemeColors colors,
+    required String label,
+    required List<String> selectedIds,
+    required List<String> otherStationIds,
+    required Color accentColor,
+    required ValueChanged<List<String>> onChanged,
+  }) {
+    final selectedSet = selectedIds.toSet();
+    final otherSet = otherStationIds.toSet();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            color: colors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final cat in _menuCategories)
+              if (!otherSet.contains(cat.id))
+                FilterChip(
+                  label: Text(cat.name, style: const TextStyle(fontSize: 11.5)),
+                  selected: selectedSet.contains(cat.id),
+                  selectedColor: accentColor.withValues(alpha: 0.18),
+                  checkmarkColor: accentColor,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (isSelected) {
+                    final next = List<String>.from(selectedIds);
+                    if (isSelected) {
+                      if (!next.contains(cat.id)) next.add(cat.id);
+                    } else {
+                      next.remove(cat.id);
+                    }
+                    onChanged(next);
+                  },
+                ),
+          ],
+        ),
+      ],
+    );
+  }
+
   Widget _buildWorkflowSettings(
     BuildContext context,
     AppThemeColors colors,
@@ -1186,8 +1475,57 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                       ),
                     ),
                     Text(
-                      'Control when tickets and receipts print automatically',
+                      'Control when tickets and receipts print automatically (synced per branch in Firebase)',
                       style: TextStyle(fontSize: 12, color: colors.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: (printerService.workflowLastSyncError != null
+                          ? const Color(0xFFEF4444)
+                          : (printerService.isWorkflowSynced
+                              ? const Color(0xFF10B981)
+                              : const Color(0xFFF59E0B)))
+                      .withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      printerService.workflowLastSyncError != null
+                          ? Icons.cloud_off_rounded
+                          : (printerService.isWorkflowSynced
+                              ? Icons.cloud_done_rounded
+                              : Icons.sync_rounded),
+                      size: 12,
+                      color: printerService.workflowLastSyncError != null
+                          ? const Color(0xFFDC2626)
+                          : (printerService.isWorkflowSynced
+                              ? const Color(0xFF059669)
+                              : const Color(0xFFD97706)),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      printerService.workflowLastSyncError != null
+                          ? 'Sync error'
+                          : (printerService.isWorkflowSynced
+                              ? (printerService.workflowBranchId != null
+                                  ? 'Branch synced'
+                                  : 'Global synced')
+                              : 'Local only'),
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: printerService.workflowLastSyncError != null
+                            ? const Color(0xFFDC2626)
+                            : (printerService.isWorkflowSynced
+                                ? const Color(0xFF059669)
+                                : const Color(0xFFD97706)),
+                      ),
                     ),
                   ],
                 ),

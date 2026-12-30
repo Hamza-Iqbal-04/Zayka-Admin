@@ -329,6 +329,10 @@ class PosCartItem {
         'isTaxInclusive': isTaxInclusive,
       },
       if (imageUrl != null) 'imageUrl': imageUrl,
+      if (categoryId != null && categoryId!.trim().isNotEmpty)
+        'categoryId': categoryId!.trim(),
+      if (categoryName != null && categoryName!.trim().isNotEmpty)
+        'categoryName': categoryName!.trim(),
       if (dishCost != null) 'dishCost': dishCost,
       if (addons.isNotEmpty) 'addons': addons.map((a) => a.toMap()).toList(),
       if (isAddOn) 'isAddOn': true,

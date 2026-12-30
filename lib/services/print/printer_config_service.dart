@@ -1,14 +1,20 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:pdf/pdf.dart';
 import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'kot_station_router.dart';
 
 enum PrinterSlot {
   receipt,
   kitchen,
+  drinks,
+  desserts,
 }
 
 enum ThermalPaperSize {
@@ -96,9 +102,23 @@ class PrinterConfigService extends ChangeNotifier {
   static const String _keyReceiptUrl = 'printer_config_receipt_url';
   static const String _keyKitchenName = 'printer_config_kitchen_name';
   static const String _keyKitchenUrl = 'printer_config_kitchen_url';
+  static const String _keyDrinksName = 'printer_config_drinks_name';
+  static const String _keyDrinksUrl = 'printer_config_drinks_url';
+  static const String _keyDessertsName = 'printer_config_desserts_name';
+  static const String _keyDessertsUrl = 'printer_config_desserts_url';
   static const String _keyPaperSize = 'printer_config_paper_size';
   static const String _keySilentReceipt = 'printer_config_silent_receipt';
   static const String _keySilentKitchen = 'printer_config_silent_kitchen';
+  static const String _keySilentDrinks = 'printer_config_silent_drinks';
+  static const String _keySilentDesserts = 'printer_config_silent_desserts';
+  static const String _keySeparateDrinksKot =
+      'printer_config_separate_drinks_kot';
+  static const String _keySeparateDessertsKot =
+      'printer_config_separate_desserts_kot';
+  static const String _keyDrinksCategoryIds =
+      'printer_config_drinks_category_ids';
+  static const String _keyDessertsCategoryIds =
+      'printer_config_desserts_category_ids';
   static const String _keyAutoKotAccept = 'printer_config_auto_kot_accept';
   static const String _keyAutoKotPos = 'printer_config_auto_kot_pos';
   static const String _keyAlsoPrintKotAtPos =
@@ -127,18 +147,42 @@ class PrinterConfigService extends ChangeNotifier {
   static const String _keyVfdProtocol = 'printer_config_vfd_protocol';
   static const String _keyVfdWelcome1 = 'printer_config_vfd_welcome_1';
   static const String _keyVfdWelcome2 = 'printer_config_vfd_welcome_2';
+  static const String workflowSettingsCollection = 'settings';
+  static const String workflowConfigDocId = 'printer_workflow_config';
+  static const Duration _workflowWriteTimeout = Duration(seconds: 15);
+  static const Duration _workflowRetryDelay = Duration(seconds: 5);
 
   SharedPreferences? _prefs;
   bool _isLoaded = false;
   Future<void>? _initFuture;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _workflowSub;
+  StreamSubscription<User?>? _workflowAuthSub;
+  Timer? _workflowRetryTimer;
+  bool _workflowWatching = false;
+  bool _workflowAuthBound = false;
+  String? _workflowBranchId;
+  Map<String, dynamic> _workflowGlobalMap = const {};
+  Map<String, Map<String, dynamic>> _workflowBranchOverrides = const {};
+  DateTime? _workflowLastSyncedAt;
+  String? _workflowLastSyncError;
 
   String? _receiptPrinterName;
   String? _receiptPrinterUrl;
   String? _kitchenPrinterName;
   String? _kitchenPrinterUrl;
+  String? _drinksPrinterName;
+  String? _drinksPrinterUrl;
+  String? _dessertsPrinterName;
+  String? _dessertsPrinterUrl;
   ThermalPaperSize _paperSize = ThermalPaperSize.roll80;
   bool _silentPrintReceipt = false;
   bool _silentPrintKitchen = false;
+  bool _silentPrintDrinks = false;
+  bool _silentPrintDesserts = false;
+  bool _separateDrinksKot = false;
+  bool _separateDessertsKot = false;
+  List<String> _drinksCategoryIds = [];
+  List<String> _dessertsCategoryIds = [];
   bool _autoPrintKotOnAccept = true;
   bool _autoPrintKotOnPosSubmit = false;
   bool _alsoPrintKotAtPos = false;
@@ -202,9 +246,20 @@ class PrinterConfigService extends ChangeNotifier {
   String? get receiptPrinterUrl => _receiptPrinterUrl;
   String? get kitchenPrinterName => _kitchenPrinterName;
   String? get kitchenPrinterUrl => _kitchenPrinterUrl;
+  String? get drinksPrinterName => _drinksPrinterName;
+  String? get drinksPrinterUrl => _drinksPrinterUrl;
+  String? get dessertsPrinterName => _dessertsPrinterName;
+  String? get dessertsPrinterUrl => _dessertsPrinterUrl;
   ThermalPaperSize get paperSize => _paperSize;
   bool get silentPrintReceipt => _silentPrintReceipt;
   bool get silentPrintKitchen => _silentPrintKitchen;
+  bool get silentPrintDrinks => _silentPrintDrinks;
+  bool get silentPrintDesserts => _silentPrintDesserts;
+  bool get separateDrinksKot => _separateDrinksKot;
+  bool get separateDessertsKot => _separateDessertsKot;
+  List<String> get drinksCategoryIds => List.unmodifiable(_drinksCategoryIds);
+  List<String> get dessertsCategoryIds =>
+      List.unmodifiable(_dessertsCategoryIds);
   bool get autoPrintKotOnAccept => _autoPrintKotOnAccept;
   bool get autoPrintKotOnPosSubmit => _autoPrintKotOnPosSubmit;
   bool get alsoPrintKotAtPos => _alsoPrintKotAtPos;
@@ -226,6 +281,11 @@ class PrinterConfigService extends ChangeNotifier {
   String get vfdProtocol => _vfdProtocol;
   String get vfdWelcomeLine1 => _vfdWelcomeLine1;
   String get vfdWelcomeLine2 => _vfdWelcomeLine2;
+  String? get workflowBranchId => _workflowBranchId;
+  DateTime? get workflowLastSyncedAt => _workflowLastSyncedAt;
+  String? get workflowLastSyncError => _workflowLastSyncError;
+  bool get isWorkflowSynced =>
+      _workflowLastSyncedAt != null && _workflowLastSyncError == null;
   List<SerialPortInfo> get serialPorts => List.unmodifiable(_serialPorts);
   bool get isLoadingSerialPorts => _isLoadingSerialPorts;
 
@@ -265,6 +325,16 @@ class PrinterConfigService extends ChangeNotifier {
                 _kitchenPrinterName!.trim().isNotEmpty) ||
             (_kitchenPrinterUrl != null &&
                 _kitchenPrinterUrl!.trim().isNotEmpty);
+      case PrinterSlot.drinks:
+        return (_drinksPrinterName != null &&
+                _drinksPrinterName!.trim().isNotEmpty) ||
+            (_drinksPrinterUrl != null &&
+                _drinksPrinterUrl!.trim().isNotEmpty);
+      case PrinterSlot.desserts:
+        return (_dessertsPrinterName != null &&
+                _dessertsPrinterName!.trim().isNotEmpty) ||
+            (_dessertsPrinterUrl != null &&
+                _dessertsPrinterUrl!.trim().isNotEmpty);
     }
   }
 
@@ -276,6 +346,16 @@ class PrinterConfigService extends ChangeNotifier {
         return (_kitchenPrinterName != null &&
                 _kitchenPrinterName!.trim().isNotEmpty)
             ? _kitchenPrinterName
+            : null;
+      case PrinterSlot.drinks:
+        return (_drinksPrinterName != null &&
+                _drinksPrinterName!.trim().isNotEmpty)
+            ? _drinksPrinterName
+            : null;
+      case PrinterSlot.desserts:
+        return (_dessertsPrinterName != null &&
+                _dessertsPrinterName!.trim().isNotEmpty)
+            ? _dessertsPrinterName
             : null;
     }
   }
@@ -289,6 +369,16 @@ class PrinterConfigService extends ChangeNotifier {
                 _kitchenPrinterUrl!.trim().isNotEmpty)
             ? _kitchenPrinterUrl
             : null;
+      case PrinterSlot.drinks:
+        return (_drinksPrinterUrl != null &&
+                _drinksPrinterUrl!.trim().isNotEmpty)
+            ? _drinksPrinterUrl
+            : null;
+      case PrinterSlot.desserts:
+        return (_dessertsPrinterUrl != null &&
+                _dessertsPrinterUrl!.trim().isNotEmpty)
+            ? _dessertsPrinterUrl
+            : null;
     }
   }
 
@@ -298,6 +388,14 @@ class PrinterConfigService extends ChangeNotifier {
         return _silentPrintReceipt;
       case PrinterSlot.kitchen:
         return _silentPrintKitchen;
+      case PrinterSlot.drinks:
+        return isConfigured(PrinterSlot.drinks)
+            ? _silentPrintDrinks
+            : _silentPrintKitchen;
+      case PrinterSlot.desserts:
+        return isConfigured(PrinterSlot.desserts)
+            ? _silentPrintDesserts
+            : _silentPrintKitchen;
     }
   }
 
@@ -329,6 +427,33 @@ class PrinterConfigService extends ChangeNotifier {
     return slots;
   }
 
+  /// Resolves target printer slot(s) for a specific KOT station:
+  /// - `kitchen`: Kitchen printer (+ optional POS copy if `alsoPrintKotAtPos`)
+  /// - `drinks` / `desserts`: Dedicated printer if assigned; otherwise falls
+  ///   back cleanly to `kitchen` (+ optional POS copy if `alsoPrintKotAtPos`).
+  List<PrinterSlot> resolveKotTargetSlotsForStation(KotStation station) {
+    if (station == KotStation.kitchen) {
+      return resolveKotTargetSlots();
+    }
+    final dedicatedSlot =
+        station == KotStation.drinks ? PrinterSlot.drinks : PrinterSlot.desserts;
+    final slots = <PrinterSlot>[];
+    if (isConfigured(dedicatedSlot)) {
+      slots.add(dedicatedSlot);
+    } else if (isConfigured(PrinterSlot.kitchen)) {
+      slots.add(PrinterSlot.kitchen);
+    }
+    if (_alsoPrintKotAtPos && isConfigured(PrinterSlot.receipt)) {
+      final alreadyTargetsReceipt = slots.any(
+        (s) => isSamePhysicalPrinter(s, PrinterSlot.receipt),
+      );
+      if (!alreadyTargetsReceipt) {
+        slots.add(PrinterSlot.receipt);
+      }
+    }
+    return slots;
+  }
+
   Future<void> initialize() {
     if (_isLoaded) return Future<void>.value();
     final existing = _initFuture;
@@ -347,6 +472,10 @@ class PrinterConfigService extends ChangeNotifier {
       _receiptPrinterUrl = _prefs?.getString(_keyReceiptUrl);
       _kitchenPrinterName = _prefs?.getString(_keyKitchenName);
       _kitchenPrinterUrl = _prefs?.getString(_keyKitchenUrl);
+      _drinksPrinterName = _prefs?.getString(_keyDrinksName);
+      _drinksPrinterUrl = _prefs?.getString(_keyDrinksUrl);
+      _dessertsPrinterName = _prefs?.getString(_keyDessertsName);
+      _dessertsPrinterUrl = _prefs?.getString(_keyDessertsUrl);
 
       final savedPaper = _prefs?.getString(_keyPaperSize);
       if (savedPaper == 'roll58' || savedPaper == '58mm') {
@@ -357,6 +486,14 @@ class PrinterConfigService extends ChangeNotifier {
 
       _silentPrintReceipt = _prefs?.getBool(_keySilentReceipt) ?? false;
       _silentPrintKitchen = _prefs?.getBool(_keySilentKitchen) ?? false;
+      _silentPrintDrinks = _prefs?.getBool(_keySilentDrinks) ?? false;
+      _silentPrintDesserts = _prefs?.getBool(_keySilentDesserts) ?? false;
+      _separateDrinksKot = _prefs?.getBool(_keySeparateDrinksKot) ?? false;
+      _separateDessertsKot = _prefs?.getBool(_keySeparateDessertsKot) ?? false;
+      _drinksCategoryIds =
+          List<String>.from(_prefs?.getStringList(_keyDrinksCategoryIds) ?? const []);
+      _dessertsCategoryIds =
+          List<String>.from(_prefs?.getStringList(_keyDessertsCategoryIds) ?? const []);
       _autoPrintKotOnAccept = _prefs?.getBool(_keyAutoKotAccept) ?? true;
       _autoPrintKotOnPosSubmit = _prefs?.getBool(_keyAutoKotPos) ?? false;
       _alsoPrintKotAtPos = _prefs?.getBool(_keyAlsoPrintKotAtPos) ?? false;
@@ -397,6 +534,7 @@ class PrinterConfigService extends ChangeNotifier {
 
       _isLoaded = true;
       notifyListeners();
+      unawaited(ensureWorkflowSynced());
       unawaited(checkAgentHealth().then((connected) {
         if (_disposed) return;
         if (connected) {
@@ -465,7 +603,282 @@ class PrinterConfigService extends ChangeNotifier {
     _agentHealthTimer?.cancel();
     _vfdDebounceTimer?.cancel();
     _vfdWelcomeResetTimer?.cancel();
+    _workflowRetryTimer?.cancel();
+    _workflowSub?.cancel();
+    _workflowAuthSub?.cancel();
+    _workflowWatching = false;
+    _workflowAuthBound = false;
     super.dispose();
+  }
+
+  // ── Branch-Wide Firestore Sync for Workflow Toggles ──────────────────────
+  // Hardware settings (printer names, URLs, COM ports, VFD) stay device-local.
+  // Operational toggles sync across the branch via `settings/printer_workflow_config`.
+
+  Map<String, dynamic> _currentWorkflowMap() => <String, dynamic>{
+        'autoPrintKotOnAccept': _autoPrintKotOnAccept,
+        'autoPrintKotOnPosSubmit': _autoPrintKotOnPosSubmit,
+        'alsoPrintKotAtPos': _alsoPrintKotAtPos,
+        'autoPrintReceiptOnPayment': _autoPrintReceiptOnPayment,
+        'autoPrintReceiptOnAccept': _autoPrintReceiptOnAccept,
+        'autoKickDrawerOnPayment': _autoKickDrawerOnPayment,
+        'autoKickDrawerOnRegister': _autoKickDrawerOnRegister,
+        'requireDrawerCloseBeforePayment': _requireDrawerCloseBeforePayment,
+        'separateDrinksKot': _separateDrinksKot,
+        'separateDessertsKot': _separateDessertsKot,
+        'drinksCategoryIds': _drinksCategoryIds,
+        'dessertsCategoryIds': _dessertsCategoryIds,
+      };
+
+  bool _hasAuthUser() {
+    try {
+      return FirebaseAuth.instance.currentUser != null;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Binds which branch's workflow toggles should apply on this terminal.
+  /// Pass null or empty string to use Global Default.
+  void bindWorkflowBranch(String? branchId) {
+    final clean = (branchId ?? '').trim();
+    final next = clean.isEmpty ? null : clean;
+    if (next == _workflowBranchId) {
+      unawaited(ensureWorkflowSynced());
+      return;
+    }
+    _workflowBranchId = next;
+    _applyEffectiveWorkflowFromMaps();
+    unawaited(ensureWorkflowSynced());
+  }
+
+  /// Clears active Firestore workflow listener on sign-out without losing
+  /// device-local printer hardware settings.
+  void resetWorkflowSyncForLogout() {
+    _workflowRetryTimer?.cancel();
+    _workflowRetryTimer = null;
+    _workflowSub?.cancel();
+    _workflowSub = null;
+    _workflowWatching = false;
+    _workflowBranchId = null;
+    _workflowGlobalMap = const {};
+    _workflowBranchOverrides = const {};
+    _workflowLastSyncedAt = null;
+    _workflowLastSyncError = null;
+    notifyListeners();
+  }
+
+  Future<void> ensureWorkflowSynced() async {
+    if (Firebase.apps.isEmpty) return;
+    _bindWorkflowAuthListener();
+    if (!_hasAuthUser()) return;
+    if (_workflowWatching && _workflowSub != null) return;
+    _startWorkflowWatching();
+  }
+
+  void _bindWorkflowAuthListener() {
+    if (_workflowAuthBound) return;
+    _workflowAuthBound = true;
+    try {
+      _workflowAuthSub = FirebaseAuth.instance.authStateChanges().listen((user) {
+        if (user == null) {
+          resetWorkflowSyncForLogout();
+        } else if (!_workflowWatching || _workflowSub == null) {
+          _startWorkflowWatching();
+        }
+      });
+    } catch (e) {
+      _workflowAuthBound = false;
+      debugPrint('⚠️ [PrinterConfigService] Auth listener skipped: $e');
+    }
+  }
+
+  void _startWorkflowWatching() {
+    _workflowRetryTimer?.cancel();
+    _workflowRetryTimer = null;
+    _workflowSub?.cancel();
+    _workflowSub = null;
+    _workflowWatching = true;
+    try {
+      _workflowSub = FirebaseFirestore.instance
+          .collection(workflowSettingsCollection)
+          .doc(workflowConfigDocId)
+          .snapshots()
+          .listen(
+        (snap) {
+          _workflowLastSyncedAt = DateTime.now();
+          _workflowLastSyncError = null;
+          _ingestWorkflowDoc(snap.data());
+        },
+        onError: (Object error) {
+          debugPrint('⚠️ [PrinterConfigService] Workflow snapshot error: $error');
+          _workflowSub?.cancel();
+          _workflowSub = null;
+          _workflowWatching = false;
+          _workflowLastSyncError = error.toString();
+          notifyListeners();
+          if (_hasAuthUser() && !_disposed) {
+            _workflowRetryTimer?.cancel();
+            _workflowRetryTimer = Timer(_workflowRetryDelay, () {
+              if (!_disposed && _hasAuthUser() && !_workflowWatching) {
+                _startWorkflowWatching();
+              }
+            });
+          }
+        },
+      );
+    } catch (e) {
+      _workflowSub = null;
+      _workflowWatching = false;
+      _workflowLastSyncError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  void _ingestWorkflowDoc(Map<String, dynamic>? data) {
+    final nextGlobal = data == null ? <String, dynamic>{} : Map<String, dynamic>.from(data);
+    nextGlobal.remove('branchOverrides');
+    final nextOverrides = <String, Map<String, dynamic>>{};
+    final rawOverrides = data?['branchOverrides'];
+    if (rawOverrides is Map) {
+      rawOverrides.forEach((key, value) {
+        final id = key?.toString().trim() ?? '';
+        if (id.isNotEmpty && value is Map) {
+          nextOverrides[id] = Map<String, dynamic>.from(value);
+        }
+      });
+    }
+    _workflowGlobalMap = nextGlobal;
+    _workflowBranchOverrides = nextOverrides;
+    _applyEffectiveWorkflowFromMaps();
+  }
+
+  void _applyEffectiveWorkflowFromMaps() {
+    final effective = <String, dynamic>{
+      ..._workflowGlobalMap,
+      if (_workflowBranchId != null &&
+          _workflowBranchOverrides.containsKey(_workflowBranchId))
+        ..._workflowBranchOverrides[_workflowBranchId]!,
+    };
+    if (effective.isEmpty) {
+      notifyListeners();
+      return;
+    }
+
+    bool changed = false;
+    bool? readBool(String key) {
+      final raw = effective[key];
+      if (raw is bool) return raw;
+      return null;
+    }
+
+    void syncField(String key, bool current, void Function(bool) assign, String prefKey) {
+      final remote = readBool(key);
+      if (remote != null && remote != current) {
+        assign(remote);
+        unawaited(_prefs?.setBool(prefKey, remote));
+        changed = true;
+      }
+    }
+
+    syncField('autoPrintKotOnAccept', _autoPrintKotOnAccept,
+        (v) => _autoPrintKotOnAccept = v, _keyAutoKotAccept);
+    syncField('autoPrintKotOnPosSubmit', _autoPrintKotOnPosSubmit,
+        (v) => _autoPrintKotOnPosSubmit = v, _keyAutoKotPos);
+    syncField('alsoPrintKotAtPos', _alsoPrintKotAtPos,
+        (v) => _alsoPrintKotAtPos = v, _keyAlsoPrintKotAtPos);
+    syncField('autoPrintReceiptOnPayment', _autoPrintReceiptOnPayment,
+        (v) => _autoPrintReceiptOnPayment = v, _keyAutoReceiptPayment);
+    syncField('autoPrintReceiptOnAccept', _autoPrintReceiptOnAccept,
+        (v) => _autoPrintReceiptOnAccept = v, _keyAutoReceiptAccept);
+    syncField('autoKickDrawerOnPayment', _autoKickDrawerOnPayment,
+        (v) => _autoKickDrawerOnPayment = v, _keyAutoKickDrawerPayment);
+    syncField('autoKickDrawerOnRegister', _autoKickDrawerOnRegister,
+        (v) => _autoKickDrawerOnRegister = v, _keyAutoKickDrawerRegister);
+    syncField('requireDrawerCloseBeforePayment', _requireDrawerCloseBeforePayment,
+        (v) {
+      _requireDrawerCloseBeforePayment = v;
+      if (!v) {
+        _drawerNeedsClose = false;
+        _lastDrawerOpenedAt = null;
+        _lastDrawerOpenReason = null;
+      }
+    }, _keyRequireDrawerClose);
+    syncField('separateDrinksKot', _separateDrinksKot,
+        (v) => _separateDrinksKot = v, _keySeparateDrinksKot);
+    syncField('separateDessertsKot', _separateDessertsKot,
+        (v) => _separateDessertsKot = v, _keySeparateDessertsKot);
+
+    void syncStringList(
+      String key,
+      List<String> current,
+      void Function(List<String>) assign,
+      String prefKey,
+    ) {
+      final raw = effective[key];
+      if (raw is! List) return;
+      final next = raw
+          .map((e) => e?.toString().trim() ?? '')
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (!listEquals(next, current)) {
+        assign(next);
+        unawaited(_prefs?.setStringList(prefKey, next));
+        changed = true;
+      }
+    }
+
+    syncStringList('drinksCategoryIds', _drinksCategoryIds,
+        (v) => _drinksCategoryIds = v, _keyDrinksCategoryIds);
+    syncStringList('dessertsCategoryIds', _dessertsCategoryIds,
+        (v) => _dessertsCategoryIds = v, _keyDessertsCategoryIds);
+
+    if (changed || _workflowLastSyncedAt != null) {
+      notifyListeners();
+    }
+  }
+
+  Future<void> _pushWorkflowToFirestore() async {
+    if (Firebase.apps.isEmpty || !_hasAuthUser()) return;
+    final payload = _currentWorkflowMap();
+    final updatedBy =
+        (FirebaseAuth.instance.currentUser?.email ?? 'staff').trim();
+    final docRef = FirebaseFirestore.instance
+        .collection(workflowSettingsCollection)
+        .doc(workflowConfigDocId);
+    try {
+      if (_workflowBranchId != null && _workflowBranchId!.isNotEmpty) {
+        await docRef.set({
+          'branchOverrides': {
+            _workflowBranchId!: {
+              ...payload,
+              'updatedAt': Timestamp.now(),
+              'updatedBy': updatedBy,
+            },
+          },
+          'updatedAt': FieldValue.serverTimestamp(),
+          'updatedBy': updatedBy,
+        }, SetOptions(merge: true)).timeout(_workflowWriteTimeout);
+        _workflowBranchOverrides = {
+          ..._workflowBranchOverrides,
+          _workflowBranchId!: payload,
+        };
+      } else {
+        await docRef.set({
+          ...payload,
+          'updatedAt': FieldValue.serverTimestamp(),
+          'updatedBy': updatedBy,
+        }, SetOptions(merge: true)).timeout(_workflowWriteTimeout);
+        _workflowGlobalMap = payload;
+      }
+      _workflowLastSyncedAt = DateTime.now();
+      _workflowLastSyncError = null;
+      notifyListeners();
+    } catch (e) {
+      _workflowLastSyncError = e.toString();
+      debugPrint('⚠️ [PrinterConfigService] Workflow Firestore save failed: $e');
+      notifyListeners();
+    }
   }
 
   /// Checks if QorePrint local agent is active on 127.0.0.1:18888.
@@ -960,6 +1373,36 @@ class PrinterConfigService extends ChangeNotifier {
           await _prefs?.remove(_keyKitchenUrl);
         }
         break;
+      case PrinterSlot.drinks:
+        _drinksPrinterName = cleanName;
+        _drinksPrinterUrl = null;
+        if (cleanName != null) {
+          await _prefs?.setString(_keyDrinksName, cleanName);
+          await _prefs?.remove(_keyDrinksUrl);
+          if (_isAgentConnected && !(_prefs?.containsKey(_keySilentDrinks) ?? false)) {
+            _silentPrintDrinks = true;
+            await _prefs?.setBool(_keySilentDrinks, true);
+          }
+        } else {
+          await _prefs?.remove(_keyDrinksName);
+          await _prefs?.remove(_keyDrinksUrl);
+        }
+        break;
+      case PrinterSlot.desserts:
+        _dessertsPrinterName = cleanName;
+        _dessertsPrinterUrl = null;
+        if (cleanName != null) {
+          await _prefs?.setString(_keyDessertsName, cleanName);
+          await _prefs?.remove(_keyDessertsUrl);
+          if (_isAgentConnected && !(_prefs?.containsKey(_keySilentDesserts) ?? false)) {
+            _silentPrintDesserts = true;
+            await _prefs?.setBool(_keySilentDesserts, true);
+          }
+        } else {
+          await _prefs?.remove(_keyDessertsName);
+          await _prefs?.remove(_keyDessertsUrl);
+        }
+        break;
     }
     notifyListeners();
   }
@@ -999,9 +1442,7 @@ class PrinterConfigService extends ChangeNotifier {
     }
 
     final targetName = getPrinterName(slot);
-    final targetUrl = slot == PrinterSlot.receipt
-        ? _receiptPrinterUrl
-        : _kitchenPrinterUrl;
+    final targetUrl = getPrinterUrl(slot);
 
     if ((targetName == null || targetName.trim().isEmpty) &&
         (targetUrl == null || targetUrl.trim().isEmpty)) {
@@ -1071,6 +1512,28 @@ class PrinterConfigService extends ChangeNotifier {
           await _prefs?.remove(_keyKitchenUrl);
         }
         break;
+      case PrinterSlot.drinks:
+        _drinksPrinterName = printer?.name;
+        _drinksPrinterUrl = printer?.url;
+        if (printer != null) {
+          await _prefs?.setString(_keyDrinksName, printer.name);
+          await _prefs?.setString(_keyDrinksUrl, printer.url);
+        } else {
+          await _prefs?.remove(_keyDrinksName);
+          await _prefs?.remove(_keyDrinksUrl);
+        }
+        break;
+      case PrinterSlot.desserts:
+        _dessertsPrinterName = printer?.name;
+        _dessertsPrinterUrl = printer?.url;
+        if (printer != null) {
+          await _prefs?.setString(_keyDessertsName, printer.name);
+          await _prefs?.setString(_keyDessertsUrl, printer.url);
+        } else {
+          await _prefs?.remove(_keyDessertsName);
+          await _prefs?.remove(_keyDessertsUrl);
+        }
+        break;
     }
     notifyListeners();
   }
@@ -1086,8 +1549,56 @@ class PrinterConfigService extends ChangeNotifier {
         _silentPrintKitchen = enabled;
         await _prefs?.setBool(_keySilentKitchen, enabled);
         break;
+      case PrinterSlot.drinks:
+        _silentPrintDrinks = enabled;
+        await _prefs?.setBool(_keySilentDrinks, enabled);
+        break;
+      case PrinterSlot.desserts:
+        _silentPrintDesserts = enabled;
+        await _prefs?.setBool(_keySilentDesserts, enabled);
+        break;
     }
     notifyListeners();
+  }
+
+  Future<void> setSeparateDrinksKot(bool value) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _separateDrinksKot = value;
+    await _prefs?.setBool(_keySeparateDrinksKot, value);
+    notifyListeners();
+    await _pushWorkflowToFirestore();
+  }
+
+  Future<void> setSeparateDessertsKot(bool value) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _separateDessertsKot = value;
+    await _prefs?.setBool(_keySeparateDessertsKot, value);
+    notifyListeners();
+    await _pushWorkflowToFirestore();
+  }
+
+  Future<void> setDrinksCategoryIds(List<String> ids) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _drinksCategoryIds = ids
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList();
+    await _prefs?.setStringList(_keyDrinksCategoryIds, _drinksCategoryIds);
+    notifyListeners();
+    await _pushWorkflowToFirestore();
+  }
+
+  Future<void> setDessertsCategoryIds(List<String> ids) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _dessertsCategoryIds = ids
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList();
+    await _prefs?.setStringList(_keyDessertsCategoryIds, _dessertsCategoryIds);
+    notifyListeners();
+    await _pushWorkflowToFirestore();
   }
 
   Future<void> setPaperSize(ThermalPaperSize size) async {
@@ -1103,6 +1614,7 @@ class PrinterConfigService extends ChangeNotifier {
     _autoPrintKotOnAccept = value;
     await _prefs?.setBool(_keyAutoKotAccept, value);
     notifyListeners();
+    await _pushWorkflowToFirestore();
   }
 
   Future<void> setAutoPrintKotOnPosSubmit(bool value) async {
@@ -1110,6 +1622,7 @@ class PrinterConfigService extends ChangeNotifier {
     _autoPrintKotOnPosSubmit = value;
     await _prefs?.setBool(_keyAutoKotPos, value);
     notifyListeners();
+    await _pushWorkflowToFirestore();
   }
 
   Future<void> setAlsoPrintKotAtPos(bool value) async {
@@ -1117,6 +1630,7 @@ class PrinterConfigService extends ChangeNotifier {
     _alsoPrintKotAtPos = value;
     await _prefs?.setBool(_keyAlsoPrintKotAtPos, value);
     notifyListeners();
+    await _pushWorkflowToFirestore();
   }
 
   Future<void> setAutoPrintReceiptOnPayment(bool value) async {
@@ -1124,6 +1638,7 @@ class PrinterConfigService extends ChangeNotifier {
     _autoPrintReceiptOnPayment = value;
     await _prefs?.setBool(_keyAutoReceiptPayment, value);
     notifyListeners();
+    await _pushWorkflowToFirestore();
   }
 
   Future<void> setAutoPrintReceiptOnAccept(bool value) async {
@@ -1131,6 +1646,7 @@ class PrinterConfigService extends ChangeNotifier {
     _autoPrintReceiptOnAccept = value;
     await _prefs?.setBool(_keyAutoReceiptAccept, value);
     notifyListeners();
+    await _pushWorkflowToFirestore();
   }
 
   Future<void> setAutoKickDrawerOnPayment(bool value) async {
@@ -1138,6 +1654,7 @@ class PrinterConfigService extends ChangeNotifier {
     _autoKickDrawerOnPayment = value;
     await _prefs?.setBool(_keyAutoKickDrawerPayment, value);
     notifyListeners();
+    await _pushWorkflowToFirestore();
   }
 
   Future<void> setAutoKickDrawerOnRegister(bool value) async {
@@ -1145,6 +1662,7 @@ class PrinterConfigService extends ChangeNotifier {
     _autoKickDrawerOnRegister = value;
     await _prefs?.setBool(_keyAutoKickDrawerRegister, value);
     notifyListeners();
+    await _pushWorkflowToFirestore();
   }
 
   Future<void> setDrawerPin(int pin) async {
@@ -1164,6 +1682,7 @@ class PrinterConfigService extends ChangeNotifier {
       _lastDrawerOpenReason = null;
     }
     notifyListeners();
+    await _pushWorkflowToFirestore();
   }
 
   Future<void> setDrawerCloseCheckMode(CashDrawerCloseCheckMode mode) async {

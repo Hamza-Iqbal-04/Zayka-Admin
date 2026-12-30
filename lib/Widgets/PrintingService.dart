@@ -14,6 +14,7 @@ import '../constants.dart';
 import '../services/aggregators/aggregator_service.dart';
 import '../services/pos/bulk_order_model.dart';
 import '../services/pos/pos_order_lifecycle.dart';
+import '../services/print/kot_station_router.dart';
 import '../services/print/printer_config_service.dart';
 import '../services/promotions/discount_engine.dart';
 import '../utils/order_address_formatter.dart';
@@ -370,8 +371,7 @@ class PrintingService {
         // Configured printer is missing / offline - DO NOT fall back to printers.first
         final configuredName =
             config.getPrinterName(job.slot) ?? 'Configured Printer';
-        final slotLabel =
-            job.slot == PrinterSlot.receipt ? 'Receipt' : 'Kitchen';
+        final slotLabel = _slotLabel(job.slot);
         debugPrint(
             '⚠️ [PrintingService] $slotLabel Printer "$configuredName" is offline or not found.');
         _notifyPrinterOffline(
@@ -387,6 +387,73 @@ class PrintingService {
       onLayout: job.onLayout,
       format: config.pdfPageFormat,
     );
+  }
+
+  static String _slotLabel(PrinterSlot slot) {
+    switch (slot) {
+      case PrinterSlot.receipt:
+        return 'Receipt';
+      case PrinterSlot.kitchen:
+        return 'Kitchen';
+      case PrinterSlot.drinks:
+        return 'Drinks / Beverages';
+      case PrinterSlot.desserts:
+        return 'Desserts';
+    }
+  }
+
+  static KotMenuCategoryLookup _cachedKotCategoryLookup =
+      KotMenuCategoryLookup.empty;
+  static DateTime? _cachedKotCategoryLookupAt;
+
+  static Future<KotMenuCategoryLookup> _getKotCategoryLookup(
+    List<Map<String, dynamic>> items,
+  ) async {
+    final needsLookup = items.any((item) {
+      final hasCatName = (item['categoryName'] ?? item['category'] ?? '')
+          .toString()
+          .trim()
+          .isNotEmpty;
+      final hasCatId = (item['categoryId'] ?? '').toString().trim().isNotEmpty;
+      return !hasCatName || !hasCatId;
+    });
+    if (!needsLookup) return KotMenuCategoryLookup.empty;
+
+    final now = DateTime.now();
+    if (_cachedKotCategoryLookupAt != null &&
+        now.difference(_cachedKotCategoryLookupAt!) <
+            const Duration(minutes: 5)) {
+      return _cachedKotCategoryLookup;
+    }
+
+    try {
+      final db = FirebaseFirestore.instance;
+      final results = await Future.wait([
+        db.collection(AppConstants.collectionMenuCategories).get(),
+        db.collection(AppConstants.collectionMenuItems).get(),
+      ]).timeout(const Duration(seconds: 3));
+      final catIdToName = <String, String>{};
+      for (final doc in results[0].docs) {
+        final name = (doc.data()['name'] ?? doc.data()['title'] ?? '')
+            .toString()
+            .trim();
+        if (name.isNotEmpty) catIdToName[doc.id] = name;
+      }
+      final itemIdToCatId = <String, String>{};
+      for (final doc in results[1].docs) {
+        final catId = (doc.data()['categoryId'] ?? '').toString().trim();
+        if (catId.isNotEmpty) itemIdToCatId[doc.id] = catId;
+      }
+      _cachedKotCategoryLookup = KotMenuCategoryLookup(
+        itemIdToCategoryId: itemIdToCatId,
+        categoryIdToName: catIdToName,
+      );
+      _cachedKotCategoryLookupAt = now;
+    } catch (e) {
+      debugPrint(
+          '⚠️ [PrintingService] KOT category lookup skipped (using item fields): $e');
+    }
+    return _cachedKotCategoryLookup;
   }
 
   static void _notifyPrinterOffline(
@@ -436,7 +503,7 @@ class PrintingService {
 
   /// Test print for a given printer slot
   static Future<void> testPrint(BuildContext context, PrinterSlot slot) async {
-    final slotLabel = slot == PrinterSlot.receipt ? 'Receipt' : 'Kitchen';
+    final slotLabel = _slotLabel(slot);
     await _dispatchPrintJob(
       context: context,
       jobName: 'Test_Print_$slotLabel.pdf',
@@ -3129,13 +3196,29 @@ class PrintingService {
         recordKotPrinted(orderDoc.id, round: effectiveRound);
       }
 
+      final bool anySplitEnabled =
+          config.separateDrinksKot || config.separateDessertsKot;
+      final KotMenuCategoryLookup categoryLookup = anySplitEnabled
+          ? await _getKotCategoryLookup(kotSelection.items)
+          : KotMenuCategoryLookup.empty;
+      final List<KotStationBatch> stationBatches = KotStationRouter.partitionItems(
+        items: kotSelection.items,
+        separateDrinks: config.separateDrinksKot,
+        separateDesserts: config.separateDessertsKot,
+        lookup: categoryLookup,
+        drinksCategoryIds: config.drinksCategoryIds.toSet(),
+        dessertsCategoryIds: config.dessertsCategoryIds.toSet(),
+      );
+
       final roundSuffix = isAddOnOrder ? '_R$effectiveRound' : '';
       final timestampSuffix = '_${DateTime.now().millisecondsSinceEpoch}';
 
-      Future<Uint8List> buildKotPdf(PdfPageFormat format) async {
-        final List<Map<String, dynamic>> selectedRawItems = kotSelection.items;
-
-        final items = selectedRawItems.map((m) {
+      Future<Uint8List> buildKotPdf(
+        PdfPageFormat format, {
+        required KotStation station,
+        required List<Map<String, dynamic>> batchRawItems,
+      }) async {
+        final items = batchRawItems.map((m) {
           final bool isCancelled =
               effectiveType == KotTicketType.cancel || PosOrderLifecycle.isItemCancelled(m);
           final String stamp = (m['_changeStamp'] ?? '').toString().trim();
@@ -3189,6 +3272,20 @@ class PrintingService {
             : (order['tableName'] ?? order['tableNumber'] ?? '').toString();
         final String previousTableName =
             (order['previousTableName'] ?? '').toString();
+        final String customerName = _firstNonEmpty([
+          order['customerName'],
+          order['userName'],
+          order['guestName'],
+        ], fallback: '');
+        final String customerPhone = _firstNonEmpty([
+          order['customerPhone'],
+          order['phone'],
+          order['mobile'],
+        ], fallback: '');
+        final String customerLine = customerName.isNotEmpty &&
+                customerPhone.isNotEmpty
+            ? '$customerName ($customerPhone)'
+            : (customerName.isNotEmpty ? customerName : customerPhone);
         final String specialInstructions = _firstNonEmpty([
           changeReason,
           order['specialInstructions'],
@@ -3297,10 +3394,10 @@ class PrintingService {
                     pw.Center(
                         child: pw.Text(
                             isRecall
-                                ? 'KITCHEN ORDER TICKET (RECALL / REMAKE)'
+                                ? '${station.ticketTitle} (RECALL / REMAKE)'
                                 : effectiveType == KotTicketType.addOn
-                                    ? 'KITCHEN ORDER TICKET (ADD-ON #$effectiveRound)'
-                                    : 'KITCHEN ORDER TICKET',
+                                    ? '${station.ticketTitle} (ADD-ON #$effectiveRound)'
+                                    : station.ticketTitle,
                             style: fontLarge.copyWith(
                                 fontSize: 12,
                                 fontWeight: pw.FontWeight.bold))),
@@ -3338,6 +3435,9 @@ class PrintingService {
                     else if (pagerNumber.isNotEmpty)
                       pw.Text('PAGER: $pagerNumber',
                           style: fontMedBold.copyWith(fontSize: 11)),
+                    if (customerLine.isNotEmpty)
+                      pw.Text('Customer: $customerLine',
+                          style: fontMedBold.copyWith(fontSize: 10.5)),
                     pw.SizedBox(height: 6),
                     pw.Divider(thickness: 1),
                     pw.SizedBox(height: 6),
@@ -3574,17 +3674,30 @@ class PrintingService {
       }
 
       bool anyPrinted = false;
-      for (final slot in resolvedSlots) {
+      for (final batch in stationBatches) {
         if (!context.mounted) break;
-        final slotTag = slot == PrinterSlot.receipt ? '_POSCOPY' : '';
-        final ok = await _dispatchPrintJob(
-          context: context,
-          jobName:
-              'Order_${_safeFilePart(dailyOrderNumber)}_KOT$roundSuffix$slotTag$timestampSuffix.pdf',
-          slot: slot,
-          onLayout: buildKotPdf,
-        );
-        if (ok) anyPrinted = true;
+        final batchSlots =
+            config.resolveKotTargetSlotsForStation(batch.station);
+        if (batchSlots.isEmpty) {
+          batchSlots.addAll(resolvedSlots);
+        }
+        final stationTag = batch.station.jobSuffix;
+        for (final slot in batchSlots) {
+          if (!context.mounted) break;
+          final slotTag = slot == PrinterSlot.receipt ? '_POSCOPY' : '';
+          final ok = await _dispatchPrintJob(
+            context: context,
+            jobName:
+                'Order_${_safeFilePart(dailyOrderNumber)}_KOT$stationTag$roundSuffix$slotTag$timestampSuffix.pdf',
+            slot: slot,
+            onLayout: (PdfPageFormat fmt) => buildKotPdf(
+              fmt,
+              station: batch.station,
+              batchRawItems: batch.items,
+            ),
+          );
+          if (ok) anyPrinted = true;
+        }
       }
 
       if (!anyPrinted && !hasChangeOverride) {
