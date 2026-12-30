@@ -9,6 +9,7 @@ import '../../Models/IngredientModel.dart';
 import '../../Models/RecipeModel.dart';
 import '../../Models/inventory/supplier.dart';
 import '../../Screens/core/ConnectionUtils.dart';
+import '../../Widgets/Permissions.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../constants.dart';
 import '../ingredients/recipe_service.dart';
@@ -19,6 +20,112 @@ import 'package:archive/archive.dart';
 import 'bulk_import_image_uploader.dart';
 import 'bulk_import_models.dart';
 import '../../utils/excel_sanitizer.dart';
+
+/// Normalizes spreadsheet role labels and generates the exact default
+/// permission presets used by Staff Management so bulk-imported staff work
+/// immediately without manual permission setup.
+class StaffImportPermissions {
+  const StaffImportPermissions._();
+
+  static const List<String> allPermissionKeys = [
+    Permissions.canViewDashboard,
+    Permissions.canManagePOS,
+    Permissions.canViewKitchenDisplay,
+    Permissions.canManageOrders,
+    Permissions.canManageRiders,
+    Permissions.canManageManualAssignment,
+    Permissions.canManageInventory,
+    Permissions.canManageIngredients,
+    Permissions.canManagePurchases,
+    Permissions.canMakePurchaseOrder,
+    Permissions.canManageWaste,
+    Permissions.canManageExpenses,
+    Permissions.canManageWallet,
+    Permissions.canManageStaff,
+    Permissions.canManageAttendance,
+    Permissions.canManagePayroll,
+    Permissions.canManageSettings,
+    Permissions.canManageCoupons,
+    Permissions.canManagePromotions,
+    Permissions.canManageCustomerOutreach,
+    Permissions.canManageCentralKitchen,
+    Permissions.canManageAnalytics,
+  ];
+
+  static String normalizeRole(String rawRole) {
+    var role = rawRole
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[\s\-/]+'), '_');
+    if (role.isEmpty) return 'staff';
+    if (role == 'superadmin') return 'super_admin';
+    if (role == 'branchadmin' || role == 'branch_manager') {
+      return 'branch_admin';
+    }
+    if (role == 'store_manager') return 'manager';
+    if (role == 'store_supervisor' || role == 'trainee_supervisor') {
+      return 'supervisor';
+    }
+    if (role == 'teamleader') return 'team_leader';
+    if (role == 'pos_user' ||
+        role == 'pos_operator' ||
+        role == 'pos_cashier' ||
+        role == 'waiter_cashier') {
+      return 'cashier';
+    }
+    if (role == 'kitchenhelper') return 'kitchen_helper';
+    if (role == 'kitchen' ||
+        role == 'kitchen_staff' ||
+        role == 'kitchenstaff') {
+      return 'chef';
+    }
+    return role;
+  }
+
+  static Map<String, bool> defaultPermissionsForRole(String rawRole) {
+    final role = normalizeRole(rawRole);
+    final perms = <String, bool>{
+      for (final key in allPermissionKeys) key: false,
+    };
+    if (role == 'super_admin') {
+      for (final key in allPermissionKeys) {
+        perms[key] = true;
+      }
+    } else if (role == 'branch_admin') {
+      for (final key in allPermissionKeys) {
+        perms[key] = key != Permissions.canManageSettings &&
+            key != Permissions.canManagePayroll;
+      }
+    } else if (role == 'manager') {
+      perms[Permissions.canViewDashboard] = true;
+      perms[Permissions.canManagePOS] = true;
+      perms[Permissions.canViewKitchenDisplay] = true;
+      perms[Permissions.canManageOrders] = true;
+      perms[Permissions.canManageInventory] = true;
+      perms[Permissions.canManagePurchases] = true;
+      perms[Permissions.canManageRiders] = true;
+      perms[Permissions.canManageAttendance] = true;
+    } else if (role == 'supervisor' || role == 'team_leader') {
+      perms[Permissions.canViewDashboard] = true;
+      perms[Permissions.canManagePOS] = true;
+      perms[Permissions.canViewKitchenDisplay] = true;
+      perms[Permissions.canManageOrders] = true;
+      perms[Permissions.canManageAttendance] = true;
+    } else if (role == 'cashier') {
+      perms[Permissions.canManagePOS] = true;
+    } else if (role == 'chef' ||
+        role == 'cook' ||
+        role == 'kitchen_helper') {
+      perms[Permissions.canViewKitchenDisplay] = true;
+    }
+    return perms;
+  }
+
+  static bool hasAnyGrantedPermission(dynamic rawPermissions) {
+    if (rawPermissions is! Map) return false;
+    return rawPermissions.values.any((v) => v == true);
+  }
+}
 
 class _IngredientImportDraft {
   final String name;
@@ -1369,7 +1476,8 @@ class BulkImportService {
       }
 
       final phone = _readOptionalString(row, headers, ['phone']) ?? '';
-      final role = _readOptionalString(row, headers, ['role']) ?? 'staff';
+      final rawRole = _readOptionalString(row, headers, ['role']) ?? 'staff';
+      final role = StaffImportPermissions.normalizeRole(rawRole);
       final salary = _readOptionalNonNegativeNumber(row, headers, ['salary', 'base_salary'], rowNum, 'salary', issues);
       final qid = _readOptionalString(row, headers, ['qid']);
       final passportNumber = _readOptionalString(row, headers, ['passport', 'passport_number']);
@@ -1963,7 +2071,10 @@ class BulkImportService {
         final finalImageUrl = uploadedUrl ?? draft.imageUrl;
 
         final existing = staffLookup.find(draft.email);
-        final staffType = draft.role.toLowerCase() == 'driver' ? 'driver' : 'staff';
+        final normalizedRole = StaffImportPermissions.normalizeRole(draft.role);
+        final staffType = normalizedRole == 'driver' ? 'driver' : 'staff';
+        final defaultPermissions =
+            StaffImportPermissions.defaultPermissionsForRole(normalizedRole);
         
         // Use existing document ID if found, otherwise fallback to sanitized email
         final staffId = existing != null && existing['id'] != null
@@ -1978,12 +2089,19 @@ class BulkImportService {
           }
           final previousSalary = safeDouble(existing['salary']) ?? 0.0;
           final newSalary = draft.salary ?? previousSalary;
+          final existingPerms = existing['permissions'];
+          final shouldSeedPerms =
+              !StaffImportPermissions.hasAnyGrantedPermission(existingPerms) &&
+                  StaffImportPermissions.hasAnyGrantedPermission(
+                      defaultPermissions);
           
           final updateData = {
             'name': draft.name,
             if (draft.nameAr != null && draft.nameAr!.isNotEmpty) 'name_ar': draft.nameAr,
             'phone': draft.phone.isNotEmpty ? draft.phone : existing['phone'],
-            'role': draft.role,
+            'role': normalizedRole,
+            'roleNormalized': normalizedRole,
+            if (shouldSeedPerms) 'permissions': defaultPermissions,
             if (draft.salary != null) 'salary': draft.salary,
             if (draft.qid != null) 'qid': draft.qid,
             if (draft.passportNumber != null) 'passportNumber': draft.passportNumber,
@@ -2024,14 +2142,15 @@ class BulkImportService {
             'name_ar': draft.nameAr ?? '',
             'email': draft.email,
             'phone': draft.phone,
-            'role': draft.role,
+            'role': normalizedRole,
+            'roleNormalized': normalizedRole,
             'qid': draft.qid ?? '',
             'passportNumber': draft.passportNumber ?? '',
             if (draft.salary != null) 'salary': salary,
             'roleFields': {},
             'isActive': draft.isActive ?? true,
             'branchIds': branchIds,
-            'permissions': {},
+            'permissions': defaultPermissions,
             'createdAt': FieldValue.serverTimestamp(),
             'joiningDate': draft.joiningDate ?? FieldValue.serverTimestamp(),
             'createdBy': 'bulk_import_service',
