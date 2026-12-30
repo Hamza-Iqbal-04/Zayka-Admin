@@ -225,6 +225,67 @@ class PurchaseOrderService {
     return numbers.first;
   }
 
+  /// Extracts the highest numeric sequence matching [prefix] from order docs.
+  /// Pure helper so PR/PO sequence allocation is unit-testable and works even
+  /// without a composite index.
+  static int maxSequenceNumberFromDocs({
+    required Iterable<Map<String, dynamic>> docs,
+    required String numberField,
+    required String prefix,
+  }) {
+    int maxN = 0;
+    for (final data in docs) {
+      final numStr = (data[numberField] ??
+              (numberField == 'requestNumber' ? data['poNumber'] : '') ??
+              '')
+          .toString()
+          .trim();
+      if (numStr.startsWith(prefix)) {
+        final n = int.tryParse(numStr.substring(prefix.length)) ?? 0;
+        if (n > maxN) maxN = n;
+      }
+    }
+    return maxN;
+  }
+
+  Future<int> _scanMaxDocumentNumber({
+    required String numberField,
+    required String prefix,
+    required List<String> normalizedBranchIds,
+  }) async {
+    // 1. Try indexed range query first (fast when composite index is built).
+    try {
+      final existing = await InventoryBranchQueryHelper.getBranchDocs(
+        baseQuery: _poCol
+            .where(numberField, isGreaterThanOrEqualTo: prefix)
+            .where(numberField, isLessThan: '$prefix\uf8ff'),
+        branchIds: normalizedBranchIds,
+        isSuperAdmin: normalizedBranchIds.isEmpty,
+      ).timeout(const Duration(seconds: 8));
+      return maxSequenceNumberFromDocs(
+        docs: existing.map((d) => d.data()),
+        numberField: numberField,
+        prefix: prefix,
+      );
+    } catch (e) {
+      debugPrint(
+          '⚠️ Indexed sequence scan skipped for $prefix (falling back to single-field branch scan): $e');
+    }
+
+    // 2. Fallback using only the single-field `branchIds` index (always exists!).
+    final fallbackQuery = normalizedBranchIds.isEmpty
+        ? _poCol.limit(200)
+        : _poCol
+            .where('branchIds', arrayContains: normalizedBranchIds.first)
+            .limit(200);
+    final snap = await fallbackQuery.get().timeout(const Duration(seconds: 8));
+    return maxSequenceNumberFromDocs(
+      docs: snap.docs.map((d) => d.data()),
+      numberField: numberField,
+      prefix: prefix,
+    );
+  }
+
   Future<List<String>> _allocateDocumentNumbers({
     required String counterKey,
     required String numberField,
@@ -239,27 +300,15 @@ class PurchaseOrderService {
       final counterRef =
           _db.collection('Counters').doc('${counterKey}_${yyyyMm}_$primaryBranch');
       try {
-        final preSnap = await counterRef.get();
+        final preSnap =
+            await counterRef.get().timeout(const Duration(seconds: 8));
         int seedMax = 0;
         if (!preSnap.exists) {
-          final existing = await InventoryBranchQueryHelper.getBranchDocs(
-            baseQuery: _poCol
-                .where(numberField, isGreaterThanOrEqualTo: prefix)
-                .where(numberField, isLessThan: '$prefix\uf8ff'),
-            branchIds: normalizedBranchIds,
+          seedMax = await _scanMaxDocumentNumber(
+            numberField: numberField,
+            prefix: prefix,
+            normalizedBranchIds: normalizedBranchIds,
           );
-          for (final d in existing) {
-            final numStr = (d.data()[numberField] ??
-                    (numberField == 'requestNumber'
-                        ? d.data()['poNumber']
-                        : '') ??
-                    '')
-                .toString();
-            if (numStr.startsWith(prefix)) {
-              final n = int.tryParse(numStr.substring(prefix.length)) ?? 0;
-              if (n > seedMax) seedMax = n;
-            }
-          }
         }
         final startAfter = await _db.runTransaction<int>((tx) async {
           final snap = await tx.get(counterRef);
@@ -279,7 +328,7 @@ class PurchaseOrderService {
             SetOptions(merge: true),
           );
           return base;
-        });
+        }).timeout(const Duration(seconds: 10));
         return List.generate(
           count,
           (index) =>
@@ -291,24 +340,11 @@ class PurchaseOrderService {
       }
     }
 
-    final latestDocs = await InventoryBranchQueryHelper.getBranchDocs(
-      baseQuery: _poCol
-          .where(numberField, isGreaterThanOrEqualTo: prefix)
-          .where(numberField, isLessThan: '$prefix\uf8ff'),
-      branchIds: normalizedBranchIds,
-      isSuperAdmin: normalizedBranchIds.isEmpty,
+    final maxN = await _scanMaxDocumentNumber(
+      numberField: numberField,
+      prefix: prefix,
+      normalizedBranchIds: normalizedBranchIds,
     );
-    int maxN = 0;
-    for (final d in latestDocs) {
-      final numStr = (d.data()[numberField] ??
-              (numberField == 'requestNumber' ? d.data()['poNumber'] : '') ??
-              '')
-          .toString();
-      if (numStr.startsWith(prefix)) {
-        final n = int.tryParse(numStr.substring(prefix.length)) ?? 0;
-        if (n > maxN) maxN = n;
-      }
-    }
     return List.generate(
       count,
       (index) => '$prefix${(maxN + index + 1).toString().padLeft(3, '0')}',

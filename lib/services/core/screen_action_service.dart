@@ -29,6 +29,8 @@ class ScreenChromeTab {
 
 class ScreenActionService extends ChangeNotifier {
   ScreenAction? _pendingAction;
+  String? _pendingSupplierSearchQuery;
+  String? _pendingSupplierExpandedId;
   String? _chromeOwner;
   List<ScreenChromeTab> _inventoryTabs = const [];
   String? _selectedInventoryTabKey;
@@ -48,6 +50,29 @@ class ScreenActionService extends ChangeNotifier {
   void clearAction() {
     _pendingAction = null;
     notifyListeners();
+  }
+
+  void setPendingSupplierFocus({
+    String searchQuery = '',
+    String? expandedSupplierId,
+  }) {
+    _pendingSupplierSearchQuery = searchQuery.trim();
+    _pendingSupplierExpandedId = expandedSupplierId;
+    notifyListeners();
+  }
+
+  ({String searchQuery, String? expandedSupplierId})?
+      consumePendingSupplierFocus() {
+    final hasQuery = (_pendingSupplierSearchQuery ?? '').isNotEmpty;
+    final hasExpanded = (_pendingSupplierExpandedId ?? '').isNotEmpty;
+    if (!hasQuery && !hasExpanded) return null;
+    final result = (
+      searchQuery: _pendingSupplierSearchQuery ?? '',
+      expandedSupplierId: _pendingSupplierExpandedId,
+    );
+    _pendingSupplierSearchQuery = null;
+    _pendingSupplierExpandedId = null;
+    return result;
   }
 
   void setInventoryTabs({

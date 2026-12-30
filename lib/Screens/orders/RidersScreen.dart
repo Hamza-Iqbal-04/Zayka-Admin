@@ -1508,6 +1508,11 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
   }
 
   void _viewOrder(String orderId) {
+    final nav = AppTabNavigationScope.maybeRead(context);
+    if (nav != null) {
+      nav(AppTab.orders);
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => OrdersScreen(),
@@ -3076,13 +3081,17 @@ class _DriverDetailsBottomSheetState extends State<_DriverDetailsBottomSheet> {
 
   // Action methods
   void _viewOrder(BuildContext context, String orderId) {
-    Navigator.of(context)
-      ..pop()
-      ..push(
-        MaterialPageRoute(
-          builder: (_) => OrdersScreen(),
-        ),
-      );
+    final nav = AppTabNavigationScope.maybeRead(context);
+    Navigator.of(context).pop();
+    if (nav != null) {
+      nav(AppTab.orders);
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => OrdersScreen(),
+      ),
+    );
   }
 
   void _viewOrderHistory(BuildContext context) {

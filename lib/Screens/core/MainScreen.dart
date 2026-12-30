@@ -657,7 +657,10 @@ class _HomeScreenState extends State<HomeScreen> {
         _featureAllowsTab(AppTab.orders) || _featureAllowsTab(AppTab.pos);
     final canShowManualAssignment = _featureAllowsTab(AppTab.manualAssignment);
 
-    Widget wrapped = child;
+    Widget wrapped = AppTabNavigationScope(
+      navigateToTab: _navigateToTab,
+      child: child,
+    );
     if (canShowManualAssignment) {
       wrapped = ManualAssignmentReminderListener(
         onOpenAssignment: _openManualAssignmentOrder,

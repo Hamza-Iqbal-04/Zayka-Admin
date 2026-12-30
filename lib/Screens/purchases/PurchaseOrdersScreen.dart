@@ -360,10 +360,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
               children: [
                 _buildSectionHeader('Active ${context.watch<IndustryContextService>().strings.supplier}s',
                     trail: _ViewAllButton(onTap: () {
-                  Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                          builder: (_) => const SuppliersScreen()));
+                  _openSuppliersTab();
                 })),
                 const SizedBox(height: 16),
                 _buildSuppliersGrid(branchIds, currentSearchQuery),
@@ -381,6 +378,35 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  void _openSuppliersTab({
+    String initialSearchQuery = '',
+    String? initialExpandedSupplierId,
+  }) {
+    final nav = AppTabNavigationScope.maybeRead(context);
+    if (nav != null) {
+      final cleanQuery = initialSearchQuery.trim();
+      if (cleanQuery.isNotEmpty ||
+          (initialExpandedSupplierId != null &&
+              initialExpandedSupplierId.isNotEmpty)) {
+        context.read<ScreenActionService>().setPendingSupplierFocus(
+              searchQuery: cleanQuery,
+              expandedSupplierId: initialExpandedSupplierId,
+            );
+      }
+      nav(AppTab.suppliers);
+      return;
+    }
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SuppliersScreen(
+          initialSearchQuery: initialSearchQuery,
+          initialExpandedSupplierId: initialExpandedSupplierId,
+        ),
       ),
     );
   }
@@ -643,18 +669,12 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
           suppliers: suppliers,
           createLabel: _canCreatePurchaseOrder ? 'Order' : 'Request',
           onCreatePO: (s) => _openPurchaseDrawer(supplier: s),
-          onViewSupplier: (s) => Navigator.push(
-              context,
-              MaterialPageRoute(
-                  builder: (_) =>
-                      SuppliersScreen(initialSearchQuery: s.companyName))),
-          onPriceList: (s) => Navigator.push(
-              context,
-              MaterialPageRoute(
-                  builder: (_) => SuppliersScreen(
-                        initialSearchQuery: s.companyName,
-                        initialExpandedSupplierId: s.id,
-                      ))),
+          onViewSupplier: (s) =>
+              _openSuppliersTab(initialSearchQuery: s.companyName),
+          onPriceList: (s) => _openSuppliersTab(
+            initialSearchQuery: s.companyName,
+            initialExpandedSupplierId: s.id,
+          ),
           onCall: (s) => _launchSupplierCall(s.phone),
           onEmail: _openSupplierEmailDialog,
         );

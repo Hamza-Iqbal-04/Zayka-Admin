@@ -76,3 +76,32 @@ typedef AppTabNavigator = void Function(
   AppTab tab, {
   bool rememberDashboardReturn,
 });
+
+/// Exposes [MainScreen]'s tab switcher to any nested screen or dialog so
+/// cross-page links switch tabs inside the shell instead of pushing full-screen
+/// tab widgets without a back button.
+class AppTabNavigationScope extends InheritedWidget {
+  final AppTabNavigator navigateToTab;
+
+  const AppTabNavigationScope({
+    super.key,
+    required this.navigateToTab,
+    required super.child,
+  });
+
+  static AppTabNavigator? of(BuildContext context) {
+    return context
+        .dependOnInheritedWidgetOfExactType<AppTabNavigationScope>()
+        ?.navigateToTab;
+  }
+
+  /// Non-subscribing lookup safe inside `onTap` / `onPressed` callbacks.
+  static AppTabNavigator? maybeRead(BuildContext context) {
+    final el = context
+        .getElementForInheritedWidgetOfExactType<AppTabNavigationScope>();
+    return (el?.widget as AppTabNavigationScope?)?.navigateToTab;
+  }
+
+  @override
+  bool updateShouldNotify(covariant AppTabNavigationScope oldWidget) => false;
+}

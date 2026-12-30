@@ -325,6 +325,26 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
       });
     }
 
+    final pendingFocus = actionService.consumePendingSupplierFocus();
+    if (pendingFocus != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (pendingFocus.searchQuery.isNotEmpty) {
+          _hasUpdatedGlobalSearch = true;
+          context
+              .read<GlobalSearchService>()
+              .updateQuery(pendingFocus.searchQuery.toLowerCase());
+        }
+        if (pendingFocus.expandedSupplierId != null &&
+            pendingFocus.expandedSupplierId!.isNotEmpty) {
+          setState(() {
+            _expandedSupplierId = pendingFocus.expandedSupplierId;
+          });
+        }
+      });
+    }
+
+    final canPopStandalone = Navigator.canPop(context);
     final ingredientScopeKey = _branchScopeKey(branchIds);
     if (_ingredientScopeKey != ingredientScopeKey) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -334,7 +354,8 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
 
 
     return Scaffold(
-      backgroundColor: Colors.transparent,
+      backgroundColor:
+          canPopStandalone ? context.appColors.surface : Colors.transparent,
       body: Column(
         children: [
           Expanded(
@@ -491,13 +512,28 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   Widget _buildFilterRow(ThemeData theme) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final title = Text(
-          '${context.watch<IndustryContextService>().strings.supplier} Directory',
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-            color: context.appColors.textPrimary,
-          ),
+        final canPopStandalone = Navigator.canPop(context);
+        final title = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (canPopStandalone) ...[
+              IconButton(
+                tooltip: 'Back',
+                icon: Icon(Icons.arrow_back_rounded,
+                    color: context.appColors.textPrimary),
+                onPressed: () => Navigator.of(context).maybePop(),
+              ),
+              const SizedBox(width: 4),
+            ],
+            Text(
+              '${context.watch<IndustryContextService>().strings.supplier} Directory',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: context.appColors.textPrimary,
+              ),
+            ),
+          ],
         );
         final controls = Wrap(
           spacing: 10,

@@ -75,6 +75,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
   DateTime? _expectedDate;
   bool _isSaving = false;
   bool _isGeneratingPoNumber = false;
+  String? _poNumberError;
   String? _selectedBranchIdForPo;
   Stream<List<SupplierItemPrice>>? _supplierPriceStream;
   String _supplierPriceStreamKey = '';
@@ -285,23 +286,34 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     super.dispose();
   }
 
-  Future<void> _preparePoNumber() async {
+  Future<void> _preparePoNumber({bool isRetry = false}) async {
     if (_isGeneratingPoNumber || !mounted) return;
     final userScope = context.read<UserScopeService>();
     final branchFilter = context.read<BranchFilterService>();
     final branchIds = _effectiveBranchIds(userScope, branchFilter);
     if (branchIds.isEmpty) return;
 
+    if (isRetry || _poNumberError != null) {
+      setState(() => _poNumberError = null);
+    }
     _isGeneratingPoNumber = true;
     try {
       final po = _isRequestMode
           ? await _service.generateRequestNumber(branchIds)
           : await _service.generatePoNumber(branchIds);
       if (mounted) {
-        setState(() => _poNumber = po);
+        setState(() {
+          _poNumber = po;
+          _poNumberError = null;
+        });
       }
     } catch (e) {
       debugPrint('Failed to generate PO/PR number: $e');
+      if (mounted) {
+        setState(() {
+          _poNumberError = 'Could not generate number. Tap Retry.';
+        });
+      }
     } finally {
       _isGeneratingPoNumber = false;
     }
@@ -334,8 +346,12 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     final bodyBackground =
         widget.isDrawer ? colors.surfaceSubtle : theme.scaffoldBackgroundColor;
 
-    // ✅ RE-TRIGGER GENERATION IF IT FAILED DURING DIDCHANGEDEPENDENCIES
-    if (_poNumber.isEmpty && branchIds.isNotEmpty && !_isGeneratingPoNumber) {
+    // Only auto-trigger generation once per branch when there is no error yet
+    // (breaks the old infinite retry loop if Firestore fails).
+    if (_poNumber.isEmpty &&
+        branchIds.isNotEmpty &&
+        !_isGeneratingPoNumber &&
+        _poNumberError == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _preparePoNumber();
       });
@@ -535,11 +551,40 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                       color:
                                           theme.primaryColor.withOpacity(0.2)),
                                 ),
-                                child: _kv(
-                                  _numberLabel,
-                                  _poNumber.isNotEmpty
-                                      ? _poNumber
-                                      : 'Generating...',
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: _kv(
+                                        _numberLabel,
+                                        _poNumber.isNotEmpty &&
+                                                _poNumber != 'Generating...'
+                                            ? _poNumber
+                                            : branchIds.isEmpty
+                                                ? 'Select a branch first'
+                                                : (_poNumberError != null
+                                                    ? 'Generation failed'
+                                                    : 'Generating...'),
+                                      ),
+                                    ),
+                                    if (_poNumberError != null &&
+                                        branchIds.isNotEmpty)
+                                      TextButton.icon(
+                                        onPressed: () =>
+                                            _preparePoNumber(isRetry: true),
+                                        icon: const Icon(Icons.refresh_rounded,
+                                            size: 16),
+                                        label: const Text('Retry'),
+                                      )
+                                    else if ((_poNumber.isEmpty ||
+                                            _poNumber == 'Generating...') &&
+                                        branchIds.isNotEmpty)
+                                      const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                            strokeWidth: 2),
+                                      ),
+                                  ],
                                 ),
                               ),
                               const SizedBox(height: 16),
@@ -596,7 +641,8 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                           if (val != null) {
                                             setState(() {
                                               _selectedBranchIdForPo = val;
-                                              _poNumber = 'Generating...';
+                                              _poNumber = '';
+                                              _poNumberError = null;
                                             });
                                             _preparePoNumber();
                                           }
@@ -617,7 +663,8 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                         onChanged: widget.isReadOnly ? null : (selected) {
                                           setState(() {
                                             _selectedBranchIdForPo = selected.id;
-                                            _poNumber = 'Generating...';
+                                            _poNumber = '';
+                                            _poNumberError = null;
                                           });
                                           _preparePoNumber();
                                         },

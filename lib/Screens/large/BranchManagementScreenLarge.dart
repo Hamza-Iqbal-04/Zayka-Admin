@@ -11,6 +11,7 @@ import '../../services/branch/branch_metrics_service.dart';
 import '../../main.dart'; // UserScopeService
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/Permissions.dart';
 import '../../Widgets/RestaurantStatusService.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../Widgets/large_kpi_card.dart';
@@ -1803,6 +1804,12 @@ class _BranchManagementScreenLargeState
     final branchFilter =
         Provider.of<BranchFilterService>(context, listen: false);
     branchFilter.selectBranch(branchId);
+
+    final nav = AppTabNavigationScope.maybeRead(context);
+    if (nav != null) {
+      nav(AppTab.analytics);
+      return;
+    }
 
     if (ResponsiveHelper.isLargeWorkspace(context)) {
       Navigator.push(

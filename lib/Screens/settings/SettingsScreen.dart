@@ -247,14 +247,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         title: 'Promotions & Deals',
                         subtitle: 'Coupons, Combos & Sales',
                         iconColor: Colors.pink,
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (context) =>
-                                ResponsiveHelper.isLargeWorkspace(context)
-                                    ? const PromotionsScreenLarge()
-                                    : const MobilePromotionsHubScreen(),
-                          ),
-                        ),
+                        onTap: () {
+                          final nav = AppTabNavigationScope.maybeRead(context);
+                          if (nav != null) {
+                            nav(AppTab.promotions);
+                            return;
+                          }
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (context) =>
+                                  ResponsiveHelper.isLargeWorkspace(context)
+                                      ? const PromotionsScreenLarge()
+                                      : const MobilePromotionsHubScreen(),
+                            ),
+                          );
+                        },
                       ),
                     // Branch Settings - Super Admin only
                     if (isAdmin && settingEnabled('branch_management'))
