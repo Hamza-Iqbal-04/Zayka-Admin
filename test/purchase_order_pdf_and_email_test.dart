@@ -173,10 +173,10 @@ void main() {
     expect(html, contains('PO-202612-001'));
     expect(html, contains('Net 15'));
     expect(html, contains('Dear <strong>Hamza Iqbal</strong>'));
-    expect(html, contains('padding:11px 10px;border-bottom:1px solid #E5E7EB;'));
+    expect(html, contains('Please find attached Purchase Order'));
+    expect(html, isNot(contains('Hand Sanitizer'))); // no duplicate table when PDF is attached
     expect(html, isNot(contains('#4527A0')));
     expect(html, isNot(contains('Qore Suite Procurement')));
-    expect(html, contains('PDF is attached'));
 
     final htmlNoPdf = PurchaseOrderEmailService.renderEmailHtml(
       order: order,
@@ -184,17 +184,31 @@ void main() {
       branchName: 'Chowking Dar Al Salam Mall',
       includePdf: false,
     );
-    expect(htmlNoPdf, isNot(contains('PDF is attached')));
+    expect(htmlNoPdf, isNot(contains('Please find attached')));
+    expect(htmlNoPdf, contains('Hand Sanitizer'));
+    expect(htmlNoPdf, contains('padding:11px 10px;border-bottom:1px solid #E5E7EB;'));
 
-    final text = PurchaseOrderEmailService.renderEmailText(
+    final textWithPdf = PurchaseOrderEmailService.renderEmailText(
       order: order,
       supplier: supplier,
       branchName: 'Chowking Dar Al Salam Mall',
       preparedByName: 'John Mathew',
       includePdf: true,
     );
-    expect(text, contains('PURCHASE ORDER: PO-202612-001'));
-    expect(text, contains('Terms: Net 15'));
-    expect(text, contains('Prepared by John Mathew - Chowking Dar Al Salam Mall'));
+    expect(textWithPdf, contains('Please find attached Purchase Order PO-202612-001'));
+    expect(textWithPdf, contains('Payment Terms: Net 15'));
+    expect(textWithPdf, isNot(contains('Hand Sanitizer')));
+
+    final textNoPdf = PurchaseOrderEmailService.renderEmailText(
+      order: order,
+      supplier: supplier,
+      branchName: 'Chowking Dar Al Salam Mall',
+      preparedByName: 'John Mathew',
+      includePdf: false,
+    );
+    expect(textNoPdf, contains('PURCHASE ORDER: PO-202612-001'));
+    expect(textNoPdf, contains('Hand Sanitizer'));
+    expect(textNoPdf, contains('Terms: Net 15'));
+    expect(textNoPdf, contains('Prepared by John Mathew - Chowking Dar Al Salam Mall'));
   });
 }

@@ -423,50 +423,41 @@ class PurchaseOrderEmailService {
     ''';
 
     final pdfHint = includePdf
-        ? 'The official signed Purchase Order PDF is attached to this email for your records.'
-        : 'Please review the item details below.';
+        ? 'Please find attached Purchase Order <strong>$poNumber</strong> (${order.lineItems.length} item(s)) from ${_escapeStatic(cleanBranch)}.'
+        : 'Please arrange supply for the purchase order below.';
 
-    final preparedLine = preparedByName.trim().isEmpty
-        ? _escapeStatic(cleanBranch)
-        : 'Prepared by ${_escapeStatic(preparedByName.trim())} &nbsp;&bull;&nbsp; ${_escapeStatic(cleanBranch)}';
+    final itemCountText = '${order.lineItems.length} item(s)';
+    final totalFormatted = CurrencyFormatter.format(order.totalAmount);
 
-    return '''
-<!doctype html>
-<html lang="en">
-  <body style="margin:0;padding:0;background:#F3F4F6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;color:#111827;">
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F3F4F6;padding:28px 12px;">
-      <tr>
-        <td align="center">
-          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;background:#FFFFFF;border:1px solid #E5E7EB;border-radius:8px;border-collapse:separate;overflow:hidden;">
-            <!-- Crimson top accent bar -->
+    final mainBodySection = includePdf
+        ? '''
+            <!-- Compact summary strip (full line items are in the attached PDF) -->
             <tr>
-              <td style="height:4px;background:#B91C1C;font-size:0;line-height:0;">&nbsp;</td>
-            </tr>
-            <!-- Header -->
-            <tr>
-              <td style="padding:24px 28px 18px 28px;border-bottom:1px solid #E5E7EB;">
-                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
+              <td style="padding:4px 28px 20px 28px;">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:#F9FAFB;border:1px solid #E5E7EB;border-radius:6px;">
                   <tr>
-                    <td style="vertical-align:top;">
-                      <div style="font-size:11px;font-weight:700;letter-spacing:1.1px;text-transform:uppercase;color:#B91C1C;">Purchase Order</div>
-                      <h1 style="margin:4px 0 0 0;font-size:21px;line-height:1.25;color:#111827;">${_escapeStatic(cleanBranch)}</h1>
-                      ${contactBits.isEmpty ? '' : '<div style="margin-top:6px;font-size:12px;color:#6B7280;line-height:1.45;">$contactBits</div>'}
+                    <td width="26%" style="padding:12px 14px;border-right:1px solid #E5E7EB;vertical-align:top;">
+                      <div style="font-size:10px;font-weight:700;letter-spacing:0.7px;text-transform:uppercase;color:#6B7280;">PO Number</div>
+                      <div style="margin-top:4px;font-size:13px;font-weight:700;color:#111827;">$poNumber</div>
                     </td>
-                    <td align="right" style="vertical-align:top;padding-left:16px;white-space:nowrap;">
-                      <div style="display:inline-block;background:#FEF2F2;border:1px solid #FECACA;color:#991B1B;font-size:13px;font-weight:700;padding:6px 12px;border-radius:5px;">$poNumber</div>
-                      <div style="margin-top:6px;font-size:12px;color:#6B7280;">Date: ${_escapeStatic(orderDate)}</div>
+                    <td width="26%" style="padding:12px 14px;border-right:1px solid #E5E7EB;vertical-align:top;">
+                      <div style="font-size:10px;font-weight:700;letter-spacing:0.7px;text-transform:uppercase;color:#6B7280;">Expected Delivery</div>
+                      <div style="margin-top:4px;font-size:13px;font-weight:700;color:#111827;">${_escapeStatic(expected)}</div>
+                    </td>
+                    <td width="22%" style="padding:12px 14px;border-right:1px solid #E5E7EB;vertical-align:top;">
+                      <div style="font-size:10px;font-weight:700;letter-spacing:0.7px;text-transform:uppercase;color:#6B7280;">Payment Terms</div>
+                      <div style="margin-top:4px;font-size:13px;font-weight:700;color:#111827;">${_escapeStatic(paymentTerms)}</div>
+                    </td>
+                    <td width="26%" style="padding:12px 14px;vertical-align:top;">
+                      <div style="font-size:10px;font-weight:700;letter-spacing:0.7px;text-transform:uppercase;color:#6B7280;">Order Total</div>
+                      <div style="margin-top:4px;font-size:13px;font-weight:800;color:#B91C1C;">$totalFormatted</div>
                     </td>
                   </tr>
                 </table>
               </td>
             </tr>
-            <!-- Greeting -->
-            <tr>
-              <td style="padding:22px 28px 14px 28px;">
-                <p style="margin:0 0 10px 0;font-size:15px;color:#111827;">Dear <strong>${_escapeStatic(greetingName)}</strong>,</p>
-                <p style="margin:0;font-size:14px;line-height:1.6;color:#374151;">Please arrange supply for the purchase order below. $pdfHint</p>
-              </td>
-            </tr>
+        '''
+        : '''
             <!-- Summary metadata strip -->
             <tr>
               <td style="padding:4px 28px 20px 28px;">
@@ -507,14 +498,58 @@ class PurchaseOrderEmailService {
                   </tbody>
                   <tfoot>
                     <tr style="background:#F9FAFB;">
-                      <td colspan="4" style="padding:12px 10px;font-size:12px;color:#6B7280;border-top:2px solid #111827;">${order.lineItems.length} item(s)</td>
+                      <td colspan="4" style="padding:12px 10px;font-size:12px;color:#6B7280;border-top:2px solid #111827;">$itemCountText</td>
                       <td align="right" style="padding:12px 10px;font-size:13px;font-weight:700;color:#111827;border-top:2px solid #111827;white-space:nowrap;">TOTAL</td>
-                      <td align="right" style="padding:12px 10px;font-size:15px;font-weight:800;color:#B91C1C;border-top:2px solid #111827;white-space:nowrap;">${CurrencyFormatter.format(order.totalAmount)}</td>
+                      <td align="right" style="padding:12px 10px;font-size:15px;font-weight:800;color:#B91C1C;border-top:2px solid #111827;white-space:nowrap;">$totalFormatted</td>
                     </tr>
                   </tfoot>
                 </table>
               </td>
             </tr>
+        ''';
+
+    final preparedLine = preparedByName.trim().isEmpty
+        ? _escapeStatic(cleanBranch)
+        : 'Prepared by ${_escapeStatic(preparedByName.trim())} &nbsp;&bull;&nbsp; ${_escapeStatic(cleanBranch)}';
+
+    return '''
+<!doctype html>
+<html lang="en">
+  <body style="margin:0;padding:0;background:#F3F4F6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;color:#111827;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F3F4F6;padding:28px 12px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;background:#FFFFFF;border:1px solid #E5E7EB;border-radius:8px;border-collapse:separate;overflow:hidden;">
+            <!-- Crimson top accent bar -->
+            <tr>
+              <td style="height:4px;background:#B91C1C;font-size:0;line-height:0;">&nbsp;</td>
+            </tr>
+            <!-- Header -->
+            <tr>
+              <td style="padding:24px 28px 18px 28px;border-bottom:1px solid #E5E7EB;">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
+                  <tr>
+                    <td style="vertical-align:top;">
+                      <div style="font-size:11px;font-weight:700;letter-spacing:1.1px;text-transform:uppercase;color:#B91C1C;">Purchase Order</div>
+                      <h1 style="margin:4px 0 0 0;font-size:21px;line-height:1.25;color:#111827;">${_escapeStatic(cleanBranch)}</h1>
+                      ${contactBits.isEmpty ? '' : '<div style="margin-top:6px;font-size:12px;color:#6B7280;line-height:1.45;">$contactBits</div>'}
+                    </td>
+                    <td align="right" style="vertical-align:top;padding-left:16px;white-space:nowrap;">
+                      <div style="display:inline-block;background:#FEF2F2;border:1px solid #FECACA;color:#991B1B;font-size:13px;font-weight:700;padding:6px 12px;border-radius:5px;">$poNumber</div>
+                      <div style="margin-top:6px;font-size:12px;color:#6B7280;">Date: ${_escapeStatic(orderDate)}</div>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+            <!-- Greeting -->
+            <tr>
+              <td style="padding:22px 28px 14px 28px;">
+                <p style="margin:0 0 10px 0;font-size:15px;color:#111827;">Dear <strong>${_escapeStatic(greetingName)}</strong>,</p>
+                <p style="margin:0;font-size:14px;line-height:1.6;color:#374151;">$pdfHint</p>
+              </td>
+            </tr>
+            $mainBodySection
             $notesBlock
             <!-- Action note -->
             <tr>
@@ -596,13 +631,28 @@ class PurchaseOrderEmailService {
       if (branchPhone.trim().isNotEmpty) 'Tel: ${branchPhone.trim()}',
     ].join(' | ');
 
+    if (includePdf) {
+      return 'Dear $greetingName,\n\n'
+          'Please find attached Purchase Order ${order.poNumber} (${order.lineItems.length} item(s)) from $branchName.\n\n'
+          'PO Number: ${order.poNumber}\n'
+          'Order Date: $orderDate\n'
+          'Expected Delivery: $expected\n'
+          'Payment Terms: $paymentTerms\n'
+          'Order Total: ${CurrencyFormatter.format(order.totalAmount)}\n'
+          '${order.notes.trim().isEmpty ? '' : '\nNotes: ${order.notes.trim()}\n'}\n'
+          'Please reply directly to confirm receipt and delivery schedule. Quote ${order.poNumber} on all delivery notes and invoices.\n\n'
+          'Best regards,\n'
+          '${preparedByName.trim().isNotEmpty ? '${preparedByName.trim()}\n' : ''}$branchName'
+          '${contactLine.isNotEmpty ? '\n$contactLine' : ''}\n\n'
+          'Powered by Qore ERP';
+    }
+
     return '$branchName\n'
         'PURCHASE ORDER: ${order.poNumber}\n'
         'Date: $orderDate | Expected Delivery: $expected | Terms: $paymentTerms\n'
         '${contactLine.isNotEmpty ? '$contactLine\n' : ''}\n'
         'Dear $greetingName,\n\n'
-        'Please arrange supply for the purchase order below.'
-        '${includePdf ? ' The official PDF is attached.' : ''}\n\n'
+        'Please arrange supply for the purchase order below.\n\n'
         '$lines\n\n'
         'Total (${order.lineItems.length} item(s)): ${CurrencyFormatter.format(order.totalAmount)}\n'
         '${order.notes.trim().isEmpty ? '' : '\nNotes: ${order.notes.trim()}\n'}\n'
