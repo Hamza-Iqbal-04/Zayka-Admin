@@ -7,9 +7,11 @@
 import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 
@@ -39,7 +41,10 @@ class KioskSetupScreen extends StatefulWidget {
 class _KioskSetupScreenState extends State<KioskSetupScreen> {
   final _emailCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
+  final _pinCtrl = TextEditingController();
+  bool _usePinMode = true;
   bool _obscurePassword = true;
+  bool _obscurePin = true;
   bool _isBusy = false;
   String? _error;
 
@@ -68,6 +73,7 @@ class _KioskSetupScreenState extends State<KioskSetupScreen> {
   void dispose() {
     _emailCtrl.dispose();
     _passwordCtrl.dispose();
+    _pinCtrl.dispose();
     super.dispose();
   }
 
@@ -90,11 +96,150 @@ class _KioskSetupScreenState extends State<KioskSetupScreen> {
   }
 
   bool _hasKioskSetupAccess(UserScopeService scope) {
+    final normalizedRole = scope.role
+        .toLowerCase()
+        .replaceAll('-', '_')
+        .replaceAll(' ', '_')
+        .trim();
     return scope.isSuperAdmin ||
         scope.isDevAdmin ||
-        scope.role == 'branch_admin' ||
-        scope.role == 'admin' ||
+        normalizedRole == 'branch_admin' ||
+        normalizedRole == 'branchadmin' ||
+        normalizedRole == 'admin' ||
+        normalizedRole == 'branch_manager' ||
+        normalizedRole == 'branchmanager' ||
+        normalizedRole == 'manager' ||
         scope.can(Permissions.canManageSettings);
+  }
+
+  Future<void> _signInWithPin() async {
+    if (_isBusy) return;
+    final cleanPin = _pinCtrl.text.trim();
+    if (!RegExp(r'^\d{4,6}$').hasMatch(cleanPin)) {
+      setState(() => _error = 'Enter your 4 to 6 digit Manager / Admin PIN.');
+      return;
+    }
+
+    setState(() {
+      _isBusy = true;
+      _error = null;
+    });
+
+    try {
+      if (kIsWeb) {
+        await FirebaseAuth.instance.setPersistence(Persistence.LOCAL);
+      }
+
+      final fn = FirebaseFunctions.instanceFor(region: 'us-central1');
+      final callable = fn.httpsCallable(
+        'loginWithPosPin',
+        options: HttpsCallableOptions(timeout: const Duration(seconds: 25)),
+      );
+
+      HttpsCallableResult<Map<String, dynamic>>? result;
+      for (var attempt = 1; attempt <= 2; attempt++) {
+        try {
+          result = await callable.call<Map<String, dynamic>>({'pin': cleanPin});
+          break;
+        } on FirebaseFunctionsException catch (e) {
+          final transient = e.code == 'unavailable' ||
+              e.code == 'deadline-exceeded' ||
+              e.code == 'aborted';
+          if (attempt < 2 && transient) {
+            await Future<void>.delayed(const Duration(milliseconds: 400));
+            continue;
+          }
+          rethrow;
+        }
+      }
+
+      final token = result?.data['customToken']?.toString().trim() ?? '';
+      if (token.isEmpty) {
+        throw Exception(
+          'PIN sign-in did not return a valid session. Please try again or use Email & Password.',
+        );
+      }
+
+      final cred = await FirebaseAuth.instance
+          .signInWithCustomToken(token)
+          .timeout(const Duration(seconds: 20));
+      if (!mounted) return;
+      final scope = context.read<UserScopeService>();
+      final ok = await scope.loadUserScope(cred.user);
+      if (!mounted) return;
+      if (!ok) {
+        await FirebaseAuth.instance.signOut();
+        await scope.clearScope();
+        if (!mounted) return;
+        setState(() {
+          _pinCtrl.clear();
+          _error = scope.errorMessage.isNotEmpty
+              ? scope.errorMessage
+              : 'Could not load staff permissions.';
+          _isBusy = false;
+        });
+        return;
+      }
+      if (!_hasKioskSetupAccess(scope)) {
+        await FirebaseAuth.instance.signOut();
+        await scope.clearScope();
+        if (!mounted) return;
+        setState(() {
+          _pinCtrl.clear();
+          _error =
+              'Access denied. Only a Manager or Admin PIN can set up this kiosk.';
+          _isBusy = false;
+        });
+        return;
+      }
+      _pinCtrl.clear();
+      setState(() => _isBusy = false);
+      await _loadBranchesAndSettings();
+    } on FirebaseFunctionsException catch (e) {
+      if (!mounted) return;
+      final msg = (e.message ?? '').trim();
+      setState(() {
+        _pinCtrl.clear();
+        _error = msg.isNotEmpty
+            ? msg
+            : 'Invalid PIN. Please enter your Manager or Admin PIN.';
+        _isBusy = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pinCtrl.clear();
+        _error = e.toString().replaceFirst('Exception: ', '');
+        _isBusy = false;
+      });
+    }
+  }
+
+  void _onPinDigit(String digit) {
+    if (_isBusy || _pinCtrl.text.length >= 6) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _pinCtrl.text = '${_pinCtrl.text}$digit';
+      _error = null;
+    });
+  }
+
+  void _onPinBackspace() {
+    if (_isBusy || _pinCtrl.text.isEmpty) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _pinCtrl.text = _pinCtrl.text.substring(0, _pinCtrl.text.length - 1);
+      _error = null;
+    });
+  }
+
+  void _onPinClear() {
+    if (_isBusy || _pinCtrl.text.isEmpty) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _pinCtrl.clear();
+      _error = null;
+    });
   }
 
   Future<void> _signIn() async {
@@ -135,7 +280,7 @@ class _KioskSetupScreenState extends State<KioskSetupScreen> {
         if (!mounted) return;
         setState(() {
           _error =
-              'Access denied. Manager or Branch Admin permissions are required to configure this kiosk.';
+              'Access denied. Only a Manager or Admin account can configure this kiosk.';
           _isBusy = false;
         });
         return;
@@ -300,7 +445,8 @@ class _KioskSetupScreenState extends State<KioskSetupScreen> {
   Widget build(BuildContext context) {
     final user = FirebaseAuth.instance.currentUser;
     final scope = context.watch<UserScopeService>();
-    final isSignedIn = user != null && scope.isLoaded;
+    final isSignedIn =
+        user != null && scope.isLoaded && _hasKioskSetupAccess(scope);
 
     return Scaffold(
       backgroundColor: KioskBrandTheme.creamCanvas,
@@ -439,13 +585,258 @@ class _KioskSetupScreenState extends State<KioskSetupScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (_usePinMode) _buildPinForm() else _buildEmailPasswordForm(),
+        const SizedBox(height: 12),
+        Center(
+          child: TextButton.icon(
+            onPressed: _isBusy
+                ? null
+                : () {
+                    setState(() {
+                      _usePinMode = !_usePinMode;
+                      _error = null;
+                    });
+                  },
+            icon: Icon(
+              _usePinMode ? Icons.email_outlined : Icons.pin_outlined,
+              size: 17,
+              color: Colors.black54,
+            ),
+            label: Text(
+              _usePinMode
+                  ? 'Use Email & Password instead'
+                  : 'Use Manager / Admin PIN instead',
+              style: const TextStyle(
+                color: Colors.black54,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPinForm() {
+    final pinText = _pinCtrl.text;
+    final canSubmit = !_isBusy && pinText.length >= 4 && pinText.length <= 6;
+
+    Widget keypadButton({
+      required String label,
+      IconData? icon,
+      required VoidCallback onTap,
+      Color? bgColor,
+      Color? fgColor,
+    }) {
+      return Expanded(
+        child: Padding(
+          padding: const EdgeInsets.all(5),
+          child: Material(
+            color: bgColor ?? const Color(0xFFF6F6F6),
+            borderRadius: BorderRadius.circular(14),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: _isBusy ? null : onTap,
+              child: Container(
+                height: 58,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: Colors.black.withValues(alpha: 0.06),
+                  ),
+                ),
+                child: icon != null
+                    ? Icon(icon, size: 22, color: fgColor ?? const Color(0xFF1F2937))
+                    : Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w800,
+                          color: fgColor ?? const Color(0xFF1A1A1A),
+                        ),
+                      ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text(
+          'Enter your Manager or Admin PIN',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            color: Color(0xFF374151),
+          ),
+        ),
+        const SizedBox(height: 12),
+        // PIN display box (dots or digits toggle)
+        Container(
+          height: 56,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF9FAFB),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: pinText.isNotEmpty
+                  ? KioskBrandTheme.primaryRed.withValues(alpha: 0.45)
+                  : const Color(0xFFE5E7EB),
+              width: 1.5,
+            ),
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.lock_outline_rounded,
+                  size: 19, color: Colors.black45),
+              Expanded(
+                child: Center(
+                  child: pinText.isEmpty
+                      ? const Text(
+                          '4–6 digit PIN',
+                          style: TextStyle(
+                            fontSize: 15,
+                            color: Colors.black38,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        )
+                      : (_obscurePin
+                          ? Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: List.generate(
+                                pinText.length,
+                                (_) => Container(
+                                  width: 13,
+                                  height: 13,
+                                  margin: const EdgeInsets.symmetric(horizontal: 6),
+                                  decoration: const BoxDecoration(
+                                    color: Color(0xFF1A1A1A),
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                              ),
+                            )
+                          : Text(
+                              pinText.split('').join('  '),
+                              style: const TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 2,
+                                color: Color(0xFF1A1A1A),
+                              ),
+                            )),
+                ),
+              ),
+              IconButton(
+                onPressed: () => setState(() => _obscurePin = !_obscurePin),
+                icon: Icon(
+                  _obscurePin
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                  size: 20,
+                  color: Colors.black45,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        IgnorePointer(
+          ignoring: _isBusy,
+          child: Opacity(
+            opacity: _isBusy ? 0.55 : 1.0,
+            child: Column(
+              children: [
+                Row(children: [
+                  keypadButton(label: '1', onTap: () => _onPinDigit('1')),
+                  keypadButton(label: '2', onTap: () => _onPinDigit('2')),
+                  keypadButton(label: '3', onTap: () => _onPinDigit('3')),
+                ]),
+                Row(children: [
+                  keypadButton(label: '4', onTap: () => _onPinDigit('4')),
+                  keypadButton(label: '5', onTap: () => _onPinDigit('5')),
+                  keypadButton(label: '6', onTap: () => _onPinDigit('6')),
+                ]),
+                Row(children: [
+                  keypadButton(label: '7', onTap: () => _onPinDigit('7')),
+                  keypadButton(label: '8', onTap: () => _onPinDigit('8')),
+                  keypadButton(label: '9', onTap: () => _onPinDigit('9')),
+                ]),
+                Row(children: [
+                  keypadButton(
+                    label: 'CLR',
+                    onTap: _onPinClear,
+                    bgColor: const Color(0xFFFEF2F2),
+                    fgColor: KioskBrandTheme.primaryRed,
+                  ),
+                  keypadButton(label: '0', onTap: () => _onPinDigit('0')),
+                  keypadButton(
+                    label: 'DEL',
+                    icon: Icons.backspace_outlined,
+                    onTap: _onPinBackspace,
+                    bgColor: const Color(0xFFF3F4F6),
+                    fgColor: const Color(0xFF374151),
+                  ),
+                ]),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        SizedBox(
+          height: 52,
+          child: ElevatedButton.icon(
+            onPressed: canSubmit ? _signInWithPin : null,
+            icon: _isBusy
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.login_rounded, color: Colors.white),
+            label: Text(
+              _isBusy ? 'Verifying PIN…' : 'Sign In with PIN',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 15,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: KioskBrandTheme.primaryRed,
+              disabledBackgroundColor: _isBusy
+                  ? KioskBrandTheme.primaryRed.withValues(alpha: 0.72)
+                  : Colors.grey.shade300,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildEmailPasswordForm() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
         TextField(
           controller: _emailCtrl,
           keyboardType: TextInputType.emailAddress,
           textInputAction: TextInputAction.next,
           enabled: !_isBusy,
           decoration: InputDecoration(
-            labelText: 'Manager / Staff Email',
+            labelText: 'Manager / Admin Email',
             prefixIcon: const Icon(Icons.email_outlined),
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
           ),

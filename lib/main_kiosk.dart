@@ -225,6 +225,25 @@ class _KioskStandaloneAppState extends State<KioskStandaloneApp> {
               _userScope.isDevAdmin ||
               _userScope.branchIds.contains(candidateBranch);
           if (isAllowed) {
+            final branchSnap = await FirebaseFirestore.instance
+                .collection('Branch')
+                .doc(candidateBranch)
+                .get()
+                .timeout(const Duration(seconds: 6));
+            if (!branchSnap.exists) {
+              try {
+                await prefs?.remove(_kBoundBranchPrefKey);
+              } catch (_) {}
+              if (mounted) {
+                setState(() {
+                  _boundBranchId = null;
+                  _bootError =
+                      'The previously paired branch was removed. Please select an active branch.';
+                  _bootstrapping = false;
+                });
+              }
+              return;
+            }
             final settings = await CustomerKioskService.instance
                 .getSettings(branchId: candidateBranch);
             if (settings.kioskEnabled && mounted) {
